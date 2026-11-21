@@ -2,11 +2,14 @@ import SwiftUI
 import AppKit
 import AexusCore
 
-/// VS Code-ergonomics Activity Rail + collapsible, resizable Sidebar Panel container
+/// VS Code-ergonomics Activity Rail + collapsible, 120Hz locally-resizable Sidebar Panel container
 /// rendered on luminous macOS Light Paper tonal surfaces.
 public struct SidebarView: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
 
+    @AppStorage("aexus.sidebarPanelWidth") private var persistedPanelWidth: Double = 264
+    @State private var livePanelWidth: CGFloat? = nil
     @State private var dragStartWidth: CGFloat? = nil
     @State private var isHoveringResizeHandle: Bool = false
     @State private var isDraggingResizeHandle: Bool = false
@@ -16,10 +19,12 @@ public struct SidebarView: View {
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     private var clampedPanelWidth: CGFloat {
-        min(max(appState.sidebarPanelWidth, minPanelWidth), maxPanelWidth)
+        let raw = livePanelWidth ?? CGFloat(persistedPanelWidth)
+        return min(max(raw, minPanelWidth), maxPanelWidth)
     }
 
     public var body: some View {
@@ -29,7 +34,7 @@ public struct SidebarView: View {
 
             HairlineDivider(axis: .vertical)
 
-            if appState.isSidebarPanelExpanded {
+            if sidebarStore.isSidebarPanelExpanded {
                 ZStack(alignment: .trailing) {
                     activeSidebarPanel
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -47,7 +52,7 @@ public struct SidebarView: View {
 
     @ViewBuilder
     private var activeSidebarPanel: some View {
-        switch appState.activeSidebarTab {
+        switch sidebarStore.activeSidebarTab {
         case .explorer:
             ExplorerSidebarPanel(appState: appState)
         case .search:
@@ -67,7 +72,7 @@ public struct SidebarView: View {
         Rectangle()
             .fill(
                 isDraggingResizeHandle
-                    ? appState.accentColor.opacity(0.45)
+                    ? sidebarStore.accentColor.opacity(0.45)
                     : (isHoveringResizeHandle ? AppleNotesTheme.hairlineDivider : Color.clear)
             )
             .frame(width: 4)
@@ -91,14 +96,19 @@ public struct SidebarView: View {
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
                         if dragStartWidth == nil {
-                            dragStartWidth = appState.sidebarPanelWidth
+                            dragStartWidth = clampedPanelWidth
                             isDraggingResizeHandle = true
                         }
-                        let base = dragStartWidth ?? appState.sidebarPanelWidth
+                        let base = dragStartWidth ?? clampedPanelWidth
                         let proposed = base + value.translation.width
-                        appState.sidebarPanelWidth = min(max(proposed, minPanelWidth), maxPanelWidth)
+                        let clamped = min(max(proposed, minPanelWidth), maxPanelWidth)
+                        livePanelWidth = round(clamped)
                     }
                     .onEnded { _ in
+                        if let finalWidth = livePanelWidth {
+                            persistedPanelWidth = Double(finalWidth)
+                        }
+                        livePanelWidth = nil
                         dragStartWidth = nil
                         isDraggingResizeHandle = false
                     }

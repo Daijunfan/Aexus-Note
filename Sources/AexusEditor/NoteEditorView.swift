@@ -124,6 +124,10 @@ public struct NoteEditorView: View {
         return Color(nsColor: RichNoteConverter.defaultGoldenNSColor)
     }
 
+    private var indexedSegments: [IndexedSegmentItem] {
+        document.segments.enumerated().map { IndexedSegmentItem(index: $0.offset, segment: $0.element) }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             if showFindBar {
@@ -136,17 +140,21 @@ public struct NoteEditorView: View {
                     ZStack(alignment: .topLeading) {
                         ScrollView(.vertical) {
                             LazyVStack(alignment: .leading, spacing: 10) {
-                                ForEach(Array(document.segments.enumerated()), id: \.element.id) { index, segment in
-                                    segmentView(segment: segment, index: index)
-                                        .id(segment.id)
-                                        .background(
-                                            GeometryReader { segGeo in
-                                                Color.clear.preference(
-                                                    key: SegmentFramePreferenceKey.self,
-                                                    value: [segment.id: segGeo.frame(in: .named("AexusEditorCanvas"))]
-                                                )
-                                            }
-                                        )
+                                ForEach(indexedSegments) { item in
+                                    VStack(spacing: 0) {
+                                        Color.clear
+                                            .frame(height: 0)
+                                            .id(item.segment.id)
+                                        segmentView(segment: item.segment, index: item.index)
+                                    }
+                                    .background(
+                                        GeometryReader { segGeo in
+                                            Color.clear.preference(
+                                                key: SegmentFramePreferenceKey.self,
+                                                value: [item.segment.id: segGeo.frame(in: .named("AexusEditorCanvas"))]
+                                            )
+                                        }
+                                    )
                                 }
 
                                 // Tappable breathing space below last block to continue writing
@@ -191,14 +199,44 @@ public struct NoteEditorView: View {
             }
             clearFindHighlights()
         }
-        .onChange(of: noteId) { _, _ in
-            smartTrigger = nil
+        .onChange(of: noteId) { _, newNoteId in
+            clearFindHighlights()
             segmentHeights = [:]
             activeSegmentId = nil
+            smartTrigger = nil
+            triggerSelectedIndex = 0
+            findMatches = []
+            activeMatchIndex = 0
+            findQuery = ""
+            showFindBar = false
+            showReplaceRow = false
             ensureAtLeastOneSegment()
             wireCommandHandler()
-            if showFindBar {
-                recomputeFindMatches()
+
+            let validSegmentIds = Set(document.segments.map(\.id))
+            let shouldResetSelection = commandController.scrollToParagraphId == nil
+            for (segId, tv) in registry.allTextViews() {
+                if !validSegmentIds.contains(segId) {
+                    registry.unregister(segmentId: segId, textView: tv)
+                }
+                tv.undoManager?.removeAllActions()
+                if shouldResetSelection {
+                    tv.setSelectedRange(NSRange(location: 0, length: 0))
+                }
+            }
+
+            DispatchQueue.main.async {
+                guard noteId == newNoteId else { return }
+                for segment in document.segments {
+                    if case .richText(let segId, _) = segment,
+                       let tv = registry.textView(for: segId) {
+                        tv.undoManager?.removeAllActions()
+                        let measured = tv.computeContentHeight()
+                        if abs((segmentHeights[segId] ?? 0) - measured) > 0.5 {
+                            segmentHeights[segId] = measured
+                        }
+                    }
+                }
             }
         }
         .onChange(of: findQuery) { _, _ in
@@ -1340,6 +1378,22 @@ private struct DividerBlockView: View {
         .padding(.vertical, 6)
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
+    }
+}
+
+// MARK: - Indexed Segment Slot (Reuses TextKit 1 NSTextView Across Note Switches)
+
+private struct IndexedSegmentItem: Identifiable {
+    let index: Int
+    let segment: DocumentSegment
+
+    var id: String {
+        switch segment {
+        case .richText:
+            return "richText-\(index)"
+        default:
+            return segment.id.uuidString
+        }
     }
 }
 

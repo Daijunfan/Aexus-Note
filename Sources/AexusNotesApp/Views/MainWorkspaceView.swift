@@ -7,11 +7,13 @@ import AexusGraph
 /// Gallery / Attachments / Knowledge Graph modes, right-hand NoteInspectorView, sheets, and toast HUD.
 public struct MainWorkspaceView: View {
     @ObservedObject public var appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
     @Environment(\.openWindow) private var openWindow
     @FocusState private var isGallerySearchFocused: Bool
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     private var canEditActiveNote: Bool {
@@ -45,11 +47,11 @@ public struct MainWorkspaceView: View {
         .preferredColorScheme(appState.preferredColorScheme)
         .tint(appState.accentColor)
         .focusedSceneValue(\.editorCommandController, focusedEditorControllerForScene)
-        .onChange(of: appState.searchFocusToken) { _, _ in
-            guard !(appState.activeSidebarTab == .search && appState.isSidebarPanelExpanded) else { return }
-            if appState.viewMode == .gallery && appState.shouldFocusSearchField {
+        .onChange(of: sidebarStore.searchFocusToken) { _, _ in
+            guard !(sidebarStore.activeSidebarTab == .search && sidebarStore.isSidebarPanelExpanded) else { return }
+            if sidebarStore.viewMode == .gallery && sidebarStore.shouldFocusSearchField {
                 isGallerySearchFocused = true
-                appState.shouldFocusSearchField = false
+                sidebarStore.shouldFocusSearchField = false
             }
         }
         .alert(
@@ -71,7 +73,7 @@ public struct MainWorkspaceView: View {
                 appState.isAddLinkSheetPresented = false
             }
         }
-        .sheet(isPresented: $appState.isTemplatePickerPresented) {
+        .sheet(isPresented: $sidebarStore.isTemplatePickerPresented) {
             TemplatePickerSheet(
                 templates: appState.templates,
                 onSelectTemplate: { template in
@@ -81,14 +83,14 @@ public struct MainWorkspaceView: View {
                     appState.createCustomTemplate(arg1: arg1, arg2: arg2, arg3: arg3)
                 },
                 onCancel: {
-                    appState.isTemplatePickerPresented = false
+                    sidebarStore.isTemplatePickerPresented = false
                 }
             )
         }
         .sheet(isPresented: $appState.isSmartFolderEditorPresented) {
             SmartFolderEditorSheet(
                 existingFolder: appState.editingSmartFolder,
-                allFolders: appState.folders,
+                allFolders: sidebarStore.snapshot.folders,
                 availableTags: appState.availableTagNames,
                 onSave: { folder in
                     appState.saveSmartFolder(folder)
@@ -142,7 +144,7 @@ public struct MainWorkspaceView: View {
                 SidebarView(appState: appState)
             }
 
-            if appState.viewMode == .list && !appState.isFocusMode && appState.isSplitNotesListVisible {
+            if sidebarStore.viewMode == .list && !appState.isFocusMode && sidebarStore.isSplitNotesListVisible {
                 NotesListView(appState: appState, isEmbeddedInSidebar: false)
                     .frame(width: 280)
                 HairlineDivider(axis: .vertical)
@@ -151,7 +153,7 @@ public struct MainWorkspaceView: View {
             mainDetailArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if appState.isFocusMode || appState.viewMode != .attachments {
+            if appState.isFocusMode || sidebarStore.viewMode != .attachments {
                 optionalInspectorColumn
             }
         }
@@ -161,7 +163,7 @@ public struct MainWorkspaceView: View {
 
     @ViewBuilder
     private var mainDetailArea: some View {
-        let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : appState.viewMode
+        let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
         switch effectiveMode {
         case .list:
             NoteDetailView(appState: appState)
@@ -171,16 +173,16 @@ public struct MainWorkspaceView: View {
                 galleryHeaderBar
                 HairlineDivider(axis: .horizontal)
                 NotesGalleryView(
-                    notes: appState.displayedNotes,
-                    selectedNoteId: $appState.selectedNoteId,
-                    selectedNoteIds: $appState.selectedNoteIds,
-                    foldersById: appState.foldersById,
+                    notes: sidebarStore.snapshot.displayedFullNotes,
+                    selectedNoteId: $sidebarStore.selectedNoteId,
+                    selectedNoteIds: $sidebarStore.selectedNoteIds,
+                    foldersById: sidebarStore.snapshot.foldersById,
                     attachmentStore: appState.attachmentStore,
                     groupByDate: appState.settings.groupByDate,
-                    accentColor: appState.accentColor,
+                    accentColor: sidebarStore.accentColor,
                     onSelectNote: { id in
-                        appState.selectedNoteId = id
-                        appState.selectedNoteIds = [id]
+                        sidebarStore.selectedNoteId = id
+                        sidebarStore.selectedNoteIds = [id]
                     },
                     onOpenInNewWindow: { id in
                         openWindow(id: "detached-note", value: id)
@@ -206,10 +208,10 @@ public struct MainWorkspaceView: View {
 
         case .attachments:
             AttachmentBrowserView(
-                attachments: appState.allAttachments,
+                attachments: sidebarStore.snapshot.attachments.visibleAttachments,
                 notesById: appState.notesById,
                 attachmentStore: appState.attachmentStore,
-                accentColor: appState.accentColor,
+                accentColor: sidebarStore.accentColor,
                 onJumpToNote: { noteId in
                     appState.navigateToNote(id: noteId)
                 },
@@ -219,15 +221,15 @@ public struct MainWorkspaceView: View {
                 onDeleteAttachment: { attachment in
                     appState.deleteAttachment(attachment)
                 },
-                externalCategoryFilter: $appState.selectedAttachmentKindFilter
+                externalCategoryFilter: $sidebarStore.selectedAttachmentKindFilter
             )
 
         case .graph:
             KnowledgeGraphView(
                 notes: appState.unlockedActiveNotes,
-                folders: appState.folders,
+                folders: sidebarStore.snapshot.folders,
                 links: appState.allLinks,
-                selectedNoteId: appState.selectedNoteId,
+                selectedNoteId: sidebarStore.selectedNoteId,
                 isMiniMode: false,
                 onSelectNote: { noteId in
                     appState.navigateToNote(id: noteId)
@@ -245,14 +247,14 @@ public struct MainWorkspaceView: View {
                 backlinks: appState.activeBacklinks,
                 outgoingLinks: appState.activeOutgoingLinks,
                 allNotes: appState.unlockedActiveNotes,
-                allFolders: appState.folders,
+                allFolders: sidebarStore.snapshot.folders,
                 versions: appState.activeVersions,
                 onSelectNote: { targetId in
                     appState.navigateToNote(id: targetId)
                 },
                 onSelectHeading: { paragraphId in
-                    if appState.viewMode != .list {
-                        appState.viewMode = .list
+                    if sidebarStore.viewMode != .list {
+                        sidebarStore.viewMode = .list
                         DispatchQueue.main.async {
                             appState.editorCommandController.scrollToParagraphId = paragraphId
                         }
@@ -278,7 +280,7 @@ public struct MainWorkspaceView: View {
                 },
                 onOpenFullGraph: {
                     appState.isFocusMode = false
-                    appState.viewMode = .graph
+                    sidebarStore.viewMode = .graph
                 }
             )
             .frame(minWidth: 250, idealWidth: 275, maxWidth: 320)
@@ -290,9 +292,9 @@ public struct MainWorkspaceView: View {
 
     private var galleryHeaderBar: some View {
         HStack(spacing: 12) {
-            Text(appState.currentDestinationTitle)
+            Text(sidebarStore.currentDestinationTitle)
                 .font(.system(size: 15, weight: .semibold))
-            Text("\(appState.displayedNotes.count) notes")
+            Text("\(sidebarStore.snapshot.displayedFullNotes.count) notes")
                 .font(.system(size: 12))
                 .foregroundStyle(AppleNotesTheme.secondaryText)
 
@@ -302,12 +304,12 @@ public struct MainWorkspaceView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                TextField("Search Gallery", text: $appState.searchQuery)
+                TextField("Search Gallery", text: $sidebarStore.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .frame(width: 190)
                     .focused($isGallerySearchFocused)
-                if appState.isSearchActive {
+                if sidebarStore.isSearchActive {
                     Button {
                         appState.clearSearch()
                     } label: {
@@ -325,10 +327,10 @@ public struct MainWorkspaceView: View {
                     .fill(AppleNotesTheme.secondarySurface)
             )
 
-            if let selectedId = appState.selectedNoteId {
+            if let selectedId = sidebarStore.selectedNoteId {
                 Button("Open in Editor") {
-                    appState.selectedNoteId = selectedId
-                    appState.viewMode = .list
+                    sidebarStore.selectedNoteId = selectedId
+                    sidebarStore.viewMode = .list
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -349,7 +351,7 @@ public struct MainWorkspaceView: View {
             } label: {
                 Image(systemName: "sidebar.left")
             }
-            .help(appState.isSidebarPanelExpanded ? "Hide Sidebar (⌥⌘S)" : "Show Sidebar (⌥⌘S)")
+            .help(sidebarStore.isSidebarPanelExpanded ? "Hide Sidebar (⌥⌘S)" : "Show Sidebar (⌥⌘S)")
 
             HStack(spacing: 2) {
                 toolbarViewModeButton(mode: .list, icon: "list.bullet", help: "Editor View (⌘1)")
@@ -373,7 +375,7 @@ public struct MainWorkspaceView: View {
             } label: {
                 Image(systemName: "trash")
             }
-            .disabled(appState.selectedNoteId == nil && appState.selectedNoteIds.isEmpty)
+            .disabled(sidebarStore.selectedNoteId == nil && sidebarStore.selectedNoteIds.isEmpty)
             .help(appState.activeNote?.isDeleted == true ? "Delete Permanently" : "Delete Note")
 
             Button {
@@ -384,7 +386,7 @@ public struct MainWorkspaceView: View {
             .help("New Note (⌘N)")
 
             Button {
-                appState.isTemplatePickerPresented = true
+                sidebarStore.isTemplatePickerPresented = true
             } label: {
                 Image(systemName: "doc.badge.plus")
             }
@@ -476,10 +478,10 @@ public struct MainWorkspaceView: View {
     }
 
     private func toolbarViewModeButton(mode: WorkspaceViewMode, icon: String, help: String) -> some View {
-        let isActive = !appState.isFocusMode && appState.viewMode == mode
+        let isActive = !appState.isFocusMode && sidebarStore.viewMode == mode
         return Button {
             appState.isFocusMode = false
-            appState.viewMode = mode
+            sidebarStore.viewMode = mode
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: isActive ? .semibold : .medium))

@@ -7,6 +7,7 @@ import AexusCore
 /// drag-and-drop, full context menus, and double-click to open in a detached window.
 public struct NotesListView: View {
     @ObservedObject public var appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
     public let isEmbeddedInSidebar: Bool
     @Environment(\.openWindow) private var openWindow
 
@@ -16,6 +17,7 @@ public struct NotesListView: View {
 
     public init(appState: AppState, isEmbeddedInSidebar: Bool = false) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
         self.isEmbeddedInSidebar = isEmbeddedInSidebar
     }
 
@@ -24,17 +26,17 @@ public struct NotesListView: View {
     }
 
     private var notes: [Note] {
-        appState.displayedNotes
+        sidebarStore.snapshot.displayedFullNotes
     }
 
     private var isInFolderDestination: Bool {
-        if case .folder = appState.selectedDestination { return true }
+        if case .folder = sidebarStore.selectedDestination { return true }
         return false
     }
 
     private var activeFolder: Folder? {
-        if case .folder(let id) = appState.selectedDestination {
-            return appState.foldersById[id]
+        if case .folder(let id) = sidebarStore.selectedDestination {
+            return sidebarStore.snapshot.foldersById[id]
         }
         return nil
     }
@@ -44,21 +46,21 @@ public struct NotesListView: View {
             listHeader
             if !isEmbeddedInSidebar {
                 searchAndFilterBar
-            } else if !appState.selectedTags.isEmpty {
+            } else if !sidebarStore.selectedTags.isEmpty {
                 embeddedTagFilterStrip
             }
-            if appState.selectedNoteIds.count > 1 {
+            if sidebarStore.selectedNoteIds.count > 1 {
                 multiSelectBatchBar
             }
             HairlineDivider(axis: .horizontal)
             notesScrollContent
         }
         .background(surfaceBackground)
-        .onChange(of: appState.searchFocusToken) { _, _ in
-            guard !(appState.activeSidebarTab == .search && appState.isSidebarPanelExpanded) else { return }
-            if !isEmbeddedInSidebar && appState.shouldFocusSearchField {
+        .onChange(of: sidebarStore.searchFocusToken) { _, _ in
+            guard !(sidebarStore.activeSidebarTab == .search && sidebarStore.isSidebarPanelExpanded) else { return }
+            if !isEmbeddedInSidebar && sidebarStore.shouldFocusSearchField {
                 isSearchFieldFocused = true
-                appState.shouldFocusSearchField = false
+                sidebarStore.shouldFocusSearchField = false
             }
         }
     }
@@ -68,7 +70,7 @@ public struct NotesListView: View {
     private var listHeader: some View {
         HStack(spacing: isEmbeddedInSidebar ? 6 : 8) {
             if isEmbeddedInSidebar {
-                Text(appState.currentDestinationTitle)
+                Text(sidebarStore.currentDestinationTitle)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
@@ -83,12 +85,12 @@ public struct NotesListView: View {
 
                 Spacer(minLength: 4)
 
-                if appState.isSearchActive {
+                if sidebarStore.isSearchActive {
                     Button("Clear") {
                         appState.clearSearch()
                     }
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(appState.accentColor)
+                    .foregroundStyle(sidebarStore.accessibleAccentColor)
                     .buttonStyle(.plain)
                 }
 
@@ -108,7 +110,7 @@ public struct NotesListView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(appState.currentDestinationTitle)
+                    Text(sidebarStore.currentDestinationTitle)
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
@@ -141,7 +143,7 @@ public struct NotesListView: View {
     private var embeddedTagFilterStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                ForEach(appState.selectedTags.sorted(), id: \.self) { tag in
+                ForEach(sidebarStore.selectedTags.sorted(), id: \.self) { tag in
                     HStack(spacing: 3) {
                         Text("#\(tag)")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -155,8 +157,8 @@ public struct NotesListView: View {
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
-                    .background(Capsule().fill(appState.accentColor.opacity(0.16)))
-                    .foregroundStyle(appState.accentColor)
+                    .background(Capsule().fill(sidebarStore.accentColor.opacity(0.16)))
+                    .foregroundStyle(sidebarStore.accessibleAccentColor)
                 }
             }
             .padding(.horizontal, 12)
@@ -173,12 +175,12 @@ public struct NotesListView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
 
-                TextField("Search", text: $appState.searchQuery)
+                TextField("Search", text: $sidebarStore.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .focused($isSearchFieldFocused)
 
-                if appState.isSearchActive {
+                if sidebarStore.isSearchActive {
                     Button {
                         appState.clearSearch()
                     } label: {
@@ -197,28 +199,28 @@ public struct NotesListView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(isSearchFieldFocused ? appState.accentColor.opacity(0.7) : Color.clear, lineWidth: 1)
+                    .stroke(isSearchFieldFocused ? sidebarStore.accentColor.opacity(0.7) : Color.clear, lineWidth: 1)
             )
 
             // Search scope selector when searching inside a folder
-            if appState.isSearchActive && isInFolderDestination, let folder = activeFolder {
+            if sidebarStore.isSearchActive && isInFolderDestination, let folder = activeFolder {
                 HStack(spacing: 6) {
-                    scopePill(title: "All Notes", selected: !appState.searchInCurrentFolderOnly) {
-                        appState.searchInCurrentFolderOnly = false
+                    scopePill(title: "All Notes", selected: !sidebarStore.searchInCurrentFolderOnly) {
+                        sidebarStore.searchInCurrentFolderOnly = false
                     }
-                    scopePill(title: folder.name, selected: appState.searchInCurrentFolderOnly) {
-                        appState.searchInCurrentFolderOnly = true
+                    scopePill(title: folder.name, selected: sidebarStore.searchInCurrentFolderOnly) {
+                        sidebarStore.searchInCurrentFolderOnly = true
                     }
                     Spacer()
                 }
             }
 
             // Apple Notes Filter Chips (shown when search is focused or filters active)
-            if isSearchFieldFocused || appState.isSearchActive {
+            if isSearchFieldFocused || sidebarStore.isSearchActive {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) {
                         ForEach(Self.quickFilterChips, id: \.filter) { chip in
-                            let active = appState.activeSearchFilters.contains(chip.filter)
+                            let active = sidebarStore.activeSearchFilters.contains(chip.filter)
                             Button {
                                 appState.toggleSearchFilter(chip.filter)
                             } label: {
@@ -228,9 +230,9 @@ public struct NotesListView: View {
                                     .padding(.vertical, 3.5)
                                     .background(
                                         Capsule()
-                                            .fill(active ? appState.accentColor : AppleNotesTheme.secondarySurface)
+                                            .fill(active ? sidebarStore.accentColor : AppleNotesTheme.secondarySurface)
                                     )
-                                    .foregroundStyle(active ? appState.accentForegroundColor : AppleNotesTheme.primaryText)
+                                    .foregroundStyle(active ? sidebarStore.accentForegroundColor : AppleNotesTheme.primaryText)
                             }
                             .buttonStyle(.plain)
                         }
@@ -239,10 +241,10 @@ public struct NotesListView: View {
             }
 
             // Active sidebar tag filters strip
-            if !appState.selectedTags.isEmpty {
+            if !sidebarStore.selectedTags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) {
-                        ForEach(appState.selectedTags.sorted(), id: \.self) { tag in
+                        ForEach(sidebarStore.selectedTags.sorted(), id: \.self) { tag in
                             HStack(spacing: 3) {
                                 Text("#\(tag)")
                                     .font(.system(size: 11, weight: .semibold))
@@ -256,8 +258,8 @@ public struct NotesListView: View {
                             }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(Capsule().fill(appState.accentColor.opacity(0.18)))
-                            .foregroundStyle(appState.accentColor)
+                            .background(Capsule().fill(sidebarStore.accentColor.opacity(0.18)))
+                            .foregroundStyle(sidebarStore.accessibleAccentColor)
                         }
                     }
                 }
@@ -274,9 +276,9 @@ public struct NotesListView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
                 .background(
-                    Capsule().fill(selected ? appState.accentColor.opacity(0.2) : AppleNotesTheme.secondarySurface)
+                    Capsule().fill(selected ? sidebarStore.accentColor.opacity(0.2) : AppleNotesTheme.secondarySurface)
                 )
-                .foregroundStyle(selected ? appState.accentColor : AppleNotesTheme.secondaryText)
+                .foregroundStyle(selected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText)
         }
         .buttonStyle(.plain)
     }
@@ -285,13 +287,13 @@ public struct NotesListView: View {
 
     private var multiSelectBatchBar: some View {
         HStack(spacing: 8) {
-            Text("\(appState.selectedNoteIds.count) Selected")
+            Text("\(sidebarStore.selectedNoteIds.count) Selected")
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(appState.accentColor)
+                .foregroundStyle(sidebarStore.accessibleAccentColor)
 
             Spacer()
 
-            if appState.selectedDestination == .recentlyDeleted {
+            if sidebarStore.selectedDestination == .recentlyDeleted {
                 Button {
                     appState.restoreSelectedNotes()
                 } label: {
@@ -309,7 +311,7 @@ public struct NotesListView: View {
                 .help("Pin / Unpin Selected")
 
                 Menu {
-                    ForEach(appState.folders) { folder in
+                    ForEach(sidebarStore.snapshot.folders) { folder in
                         Button {
                             appState.moveSelectedNotes(toFolder: folder.id)
                         } label: {
@@ -331,13 +333,13 @@ public struct NotesListView: View {
                     .foregroundStyle(.red)
             }
             .buttonStyle(.plain)
-            .help(appState.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Delete Selected")
+            .help(sidebarStore.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Delete Selected")
 
             Button("Done") {
-                if let active = appState.selectedNoteId {
-                    appState.selectedNoteIds = [active]
+                if let active = sidebarStore.selectedNoteId {
+                    sidebarStore.selectedNoteIds = [active]
                 } else {
-                    appState.selectedNoteIds.removeAll()
+                    sidebarStore.selectedNoteIds.removeAll()
                 }
             }
             .font(.system(size: 11, weight: .medium))
@@ -345,7 +347,7 @@ public struct NotesListView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(appState.accentColor.opacity(0.10))
+        .background(sidebarStore.accentColor.opacity(0.10))
     }
 
     // MARK: - Notes Scroll Content (Pinned + Date-Grouped Sections)
@@ -355,6 +357,11 @@ public struct NotesListView: View {
         if notes.isEmpty {
             emptyStateView
         } else {
+            let searchHitsByNoteId = sidebarStore.isSearchActive ? sidebarStore.searchResultsByNoteId : [:]
+            let attachmentsById = Dictionary(
+                sidebarStore.snapshot.attachments.visibleAttachments.map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -364,8 +371,11 @@ public struct NotesListView: View {
                                     EmptyView()
                                 } else {
                                     ForEach(section.notes) { note in
-                                        noteRow(for: note)
-                                            .id(note.id)
+                                        noteRow(
+                                            for: note,
+                                            searchHit: searchHitsByNoteId[note.id],
+                                            attachmentsById: attachmentsById
+                                        )
                                     }
                                 }
                             } header: {
@@ -375,11 +385,9 @@ public struct NotesListView: View {
                     }
                     .padding(.vertical, 4)
                 }
-                .onChange(of: appState.selectedNoteId) { _, newId in
+                .onChange(of: sidebarStore.selectedNoteId) { _, newId in
                     if let newId {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            scrollProxy.scrollTo(newId, anchor: .center)
-                        }
+                        scrollProxy.scrollTo(newId, anchor: .center)
                     }
                 }
             }
@@ -390,14 +398,12 @@ public struct NotesListView: View {
         HStack(spacing: 5) {
             if section.isPinnedSection {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isPinnedSectionExpanded.toggle()
-                    }
+                    isPinnedSectionExpanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9.5))
-                            .foregroundStyle(appState.accentColor)
+                            .foregroundStyle(sidebarStore.accentColor)
                         Text(section.title)
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
@@ -420,36 +426,48 @@ public struct NotesListView: View {
         .background(surfaceBackground.opacity(0.96))
     }
 
-    private func noteRow(for note: Note) -> some View {
-        let isSelected = appState.selectedNoteId == note.id || appState.selectedNoteIds.contains(note.id)
+    private func noteRow(
+        for note: Note,
+        searchHit: SearchResult?,
+        attachmentsById: [UUID: Attachment]
+    ) -> some View {
+        let isSelected = sidebarStore.selectedNoteId == note.id || sidebarStore.selectedNoteIds.contains(note.id)
         let folderName: String? = {
-            if case .folder = appState.selectedDestination, !appState.isSearchActive {
+            if case .folder = sidebarStore.selectedDestination, !sidebarStore.isSearchActive {
                 return nil
             }
-            return appState.foldersById[note.folderId]?.name
+            return sidebarStore.snapshot.foldersById[note.folderId]?.name
         }()
-        let searchHit = appState.searchResultsByNoteId[note.id]
+        let thumbnailURL: URL? = {
+            guard !note.isLocked,
+                  let thumbId = note.thumbnailAttachmentId,
+                  let thumb = attachmentsById[thumbId] else {
+                return nil
+            }
+            return appState.attachmentStore.fileURL(for: thumb)
+        }()
 
         return NoteListRowCard(
             note: note,
             isSelected: isSelected,
-            accentColor: appState.accentColor,
+            accentColor: sidebarStore.accentColor,
+            accessibleAccentColor: sidebarStore.accessibleAccentColor,
             folderName: folderName,
             searchResult: searchHit,
-            attachmentStore: appState.attachmentStore,
-            allAttachments: appState.allAttachments,
+            thumbnailURL: thumbnailURL,
             sortOption: appState.activeSortOption,
             isCompact: isEmbeddedInSidebar
         )
         .padding(.horizontal, isEmbeddedInSidebar ? 6 : 8)
         .padding(.vertical, isEmbeddedInSidebar ? 1.5 : 2)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            selectNote(note, handleModifiers: false)
-            openWindow(id: "detached-note", value: note.id)
-        }
         .onTapGesture {
-            selectNote(note, handleModifiers: true)
+            if NSApp.currentEvent?.clickCount == 2 {
+                selectNote(note, handleModifiers: false)
+                openWindow(id: "detached-note", value: note.id)
+            } else {
+                selectNote(note, handleModifiers: true)
+            }
         }
         .draggable("note:\(note.id.uuidString)")
         .contextMenu {
@@ -500,7 +518,7 @@ public struct NotesListView: View {
             .disabled(note.isLocked)
 
             Menu {
-                ForEach(appState.folders) { folder in
+                ForEach(sidebarStore.snapshot.folders) { folder in
                     Button {
                         appState.moveNote(noteId: note.id, toFolder: folder.id)
                     } label: {
@@ -546,40 +564,40 @@ public struct NotesListView: View {
     private func selectNote(_ note: Note, handleModifiers: Bool) {
         let flags = handleModifiers ? NSEvent.modifierFlags : []
         if flags.contains(.command) {
-            if appState.selectedNoteIds.contains(note.id) {
-                appState.selectedNoteIds.remove(note.id)
-                if appState.selectedNoteId == note.id {
-                    appState.selectedNoteId = appState.selectedNoteIds.first
+            if sidebarStore.selectedNoteIds.contains(note.id) {
+                sidebarStore.selectedNoteIds.remove(note.id)
+                if sidebarStore.selectedNoteId == note.id {
+                    sidebarStore.selectedNoteId = sidebarStore.selectedNoteIds.first
                 }
             } else {
-                appState.selectedNoteIds.insert(note.id)
-                appState.selectedNoteId = note.id
+                sidebarStore.selectedNoteIds.insert(note.id)
+                sidebarStore.selectedNoteId = note.id
             }
-        } else if flags.contains(.shift), let anchorId = appState.selectedNoteId {
+        } else if flags.contains(.shift), let anchorId = sidebarStore.selectedNoteId {
             let orderedIds = notes.map(\.id)
             if let start = orderedIds.firstIndex(of: anchorId),
                let end = orderedIds.firstIndex(of: note.id) {
                 let range = min(start, end)...max(start, end)
-                appState.selectedNoteIds = Set(orderedIds[range])
-                appState.selectedNoteId = note.id
+                sidebarStore.selectedNoteIds = Set(orderedIds[range])
+                sidebarStore.selectedNoteId = note.id
             } else {
-                appState.selectedNoteId = note.id
-                appState.selectedNoteIds = [note.id]
+                sidebarStore.selectedNoteId = note.id
+                sidebarStore.selectedNoteIds = [note.id]
             }
         } else {
-            appState.selectedNoteId = note.id
-            appState.selectedNoteIds = [note.id]
+            sidebarStore.selectedNoteId = note.id
+            sidebarStore.selectedNoteIds = [note.id]
         }
     }
 
     // MARK: - Grouping Computation
 
     private var groupedSections: [NoteListSection] {
-        if appState.isSearchActive {
+        if sidebarStore.isSearchActive {
             return [NoteListSection(id: "search", title: "Top Hits", notes: notes, isPinnedSection: false)]
         }
 
-        let isDeleted = appState.selectedDestination == .recentlyDeleted
+        let isDeleted = sidebarStore.selectedDestination == .recentlyDeleted
         let pinned = isDeleted ? [] : notes.filter(\.isPinned)
         let unpinned = isDeleted ? notes : notes.filter { !$0.isPinned }
 
@@ -645,25 +663,25 @@ public struct NotesListView: View {
     private var emptyStateView: some View {
         VStack(spacing: 10) {
             Spacer()
-            Image(systemName: appState.isSearchActive ? "magnifyingglass" : "note.text")
+            Image(systemName: sidebarStore.isSearchActive ? "magnifyingglass" : "note.text")
                 .font(.system(size: 32, weight: .light))
                 .foregroundStyle(AppleNotesTheme.tertiaryText)
-            Text(appState.isSearchActive ? "No Matching Notes" : "No Notes")
+            Text(sidebarStore.isSearchActive ? "No Matching Notes" : "No Notes")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(AppleNotesTheme.secondaryText)
-            if appState.isSearchActive || !appState.selectedTags.isEmpty {
+            if sidebarStore.isSearchActive || !sidebarStore.selectedTags.isEmpty {
                 Button("Clear Search & Filters") {
                     appState.clearSearch()
                     appState.clearTagFilters()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-            } else if appState.selectedDestination != .recentlyDeleted {
+            } else if sidebarStore.selectedDestination != .recentlyDeleted {
                 Button("New Note") {
                     _ = appState.createNewNote()
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(appState.accentColor)
+                .tint(sidebarStore.accentColor)
                 .controlSize(.small)
             }
             Spacer()
@@ -705,19 +723,14 @@ private struct NoteListRowCard: View {
     let note: Note
     let isSelected: Bool
     let accentColor: Color
+    let accessibleAccentColor: Color
     let folderName: String?
     let searchResult: SearchResult?
-    let attachmentStore: AttachmentStore
-    let allAttachments: [Attachment]
+    let thumbnailURL: URL?
     let sortOption: NoteSortOption
     var isCompact: Bool = false
 
     @State private var isHovered: Bool = false
-
-    private var thumbnailAttachment: Attachment? {
-        guard !note.isLocked, let thumbId = note.thumbnailAttachmentId else { return nil }
-        return allAttachments.first(where: { $0.id == thumbId })
-    }
 
     var body: some View {
         HStack(alignment: .top, spacing: isCompact ? 8 : 10) {
@@ -794,7 +807,7 @@ private struct NoteListRowCard: View {
                             ForEach(note.tags.prefix(isCompact ? 1 : 2), id: \.self) { tag in
                                 Text("#\(tag)")
                                     .font(.system(size: isCompact ? 9.5 : 10.5, weight: .medium))
-                                    .foregroundStyle(accentColor.opacity(0.9))
+                                    .foregroundStyle(accessibleAccentColor)
                                     .lineLimit(1)
                             }
 
@@ -825,8 +838,8 @@ private struct NoteListRowCard: View {
                 }
             }
 
-            if let thumb = thumbnailAttachment {
-                NoteRowThumbnail(url: attachmentStore.fileURL(for: thumb), size: isCompact ? 34 : 44)
+            if let thumbnailURL {
+                NoteRowThumbnail(url: thumbnailURL, size: isCompact ? 34 : 44)
             }
         }
         .padding(.horizontal, isCompact ? 8 : 10)

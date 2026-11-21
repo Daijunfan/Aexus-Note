@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import AexusCore
 
 /// Sheet for browsing built-in and custom Note Templates, previewing structure, creating a note
@@ -163,12 +164,11 @@ public struct TemplatePickerSheet: View {
                         accentColor: Self.goldenAccent,
                         isSelected: isSelected
                     )
-                    .onTapGesture(count: 2) {
+                    .onTapGesture {
                         selectedTemplateId = template.id
-                        onSelectTemplate(template)
-                    }
-                    .onTapGesture(count: 1) {
-                        selectedTemplateId = template.id
+                        if NSApp.currentEvent?.clickCount == 2 {
+                            onSelectTemplate(template)
+                        }
                     }
                 }
             }

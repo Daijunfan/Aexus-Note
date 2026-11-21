@@ -1,38 +1,31 @@
 import SwiftUI
+import AppKit
 import AexusCore
-import AexusGraph
 
 // MARK: - 1. Attachments Sidebar Panel
 
 /// Dedicated VS Code-style Attachments sidebar panel with luminous Light Paper storage summary,
-/// proportional type breakdown bar, category filter rows bound to `appState.selectedAttachmentKindFilter`,
-/// and quick-jump recent attachments.
+/// proportional type breakdown bar, category filter rows bound to `sidebarStore.selectedAttachmentKindFilter`,
+/// and quick-jump recent attachments — all read from precomputed `AttachmentsSidebarSnapshot`.
 public struct AttachmentsSidebarPanel: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
-    private var totalItemCount: Int {
-        appState.attachmentCount(for: nil)
-    }
-
-    private var formattedTotalSize: String {
-        UtilityPanelFormatters.byteSize(appState.totalAttachmentsBytes)
-    }
-
-    private var accessibleAccent: Color {
-        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
+    private var attachmentsSnapshot: AttachmentsSidebarSnapshot {
+        sidebarStore.snapshot.attachments
     }
 
     private var recentVisibleAttachments: [Attachment] {
-        appState.visibleAttachments
+        let activeKind = sidebarStore.selectedAttachmentKindFilter
+        return attachmentsSnapshot.visibleAttachments
             .filter { attachment in
-                if let activeKind = appState.selectedAttachmentKindFilter {
-                    return attachment.kind == activeKind
-                }
-                return true
+                guard let activeKind else { return true }
+                return attachment.kind == activeKind
             }
             .sorted { $0.createdAt > $1.createdAt }
             .prefix(6)
@@ -40,19 +33,22 @@ public struct AttachmentsSidebarPanel: View {
     }
 
     public var body: some View {
+        let attSnapshot = attachmentsSnapshot
+        let recent = recentVisibleAttachments
+
         VStack(spacing: 0) {
             panelHeader
             HairlineDivider(axis: .horizontal)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    storageSummaryCard
-                    categoryFilterList
+                    storageSummaryCard(attSnapshot: attSnapshot)
+                    categoryFilterList(attSnapshot: attSnapshot)
 
-                    if !recentVisibleAttachments.isEmpty {
+                    if !recent.isEmpty {
                         HairlineDivider(axis: .horizontal)
                             .padding(.horizontal, 4)
-                        recentAttachmentsSection
+                        recentAttachmentsSection(recent: recent)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -72,13 +68,13 @@ public struct AttachmentsSidebarPanel: View {
 
             Spacer()
 
-            if appState.selectedAttachmentKindFilter != nil {
+            if sidebarStore.selectedAttachmentKindFilter != nil {
                 Button {
                     appState.selectedAttachmentKindFilter = nil
                 } label: {
                     Text("Show All")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(accessibleAccent)
+                        .foregroundStyle(sidebarStore.accessibleAccentColor)
                 }
                 .buttonStyle(.plain)
             }
@@ -87,17 +83,21 @@ public struct AttachmentsSidebarPanel: View {
         .frame(height: 38)
     }
 
-    private var storageSummaryCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
+    private func storageSummaryCard(attSnapshot: AttachmentsSidebarSnapshot) -> some View {
+        let totalCount = attSnapshot.totalCount
+        let formattedTotalSize = UtilityPanelFormatters.byteSize(attSnapshot.totalBytes)
+        let accentColor = sidebarStore.accentColor
+
+        return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor))
+                        .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
                         .frame(width: 28, height: 28)
 
                     Image(systemName: "externaldrive.fill")
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(appState.accentColor)
+                        .foregroundStyle(accentColor)
                 }
 
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -105,7 +105,7 @@ public struct AttachmentsSidebarPanel: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.primaryText)
 
-                    Text("\(totalItemCount) \(totalItemCount == 1 ? "item" : "items") · \(formattedTotalSize)")
+                    Text("\(totalCount) \(totalCount == 1 ? "item" : "items") · \(formattedTotalSize)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                         .monospacedDigit()
@@ -115,15 +115,15 @@ public struct AttachmentsSidebarPanel: View {
             }
 
             // Proportional storage breakdown bar across kinds
-            if totalItemCount > 0 {
-                let nonEmptyKinds = Self.typedCategories.filter { appState.attachmentCount(for: $0.kind) > 0 }
+            if totalCount > 0 {
+                let nonEmptyKinds = Self.typedCategories.filter { attSnapshot.count(for: $0.kind) > 0 }
                 GeometryReader { proxy in
                     let spacingTotal = CGFloat(max(0, nonEmptyKinds.count - 1)) * 1.5
                     let availableWidth = max(0, proxy.size.width - spacingTotal)
                     HStack(spacing: 1.5) {
                         ForEach(nonEmptyKinds) { category in
-                            let count = appState.attachmentCount(for: category.kind)
-                            let ratio = CGFloat(count) / CGFloat(max(1, totalItemCount))
+                            let count = attSnapshot.count(for: category.kind)
+                            let ratio = CGFloat(count) / CGFloat(max(1, totalCount))
                             Capsule()
                                 .fill(category.tint)
                                 .frame(width: max(4, availableWidth * ratio), height: 4.5)
@@ -150,8 +150,12 @@ public struct AttachmentsSidebarPanel: View {
         )
     }
 
-    private var categoryFilterList: some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func categoryFilterList(attSnapshot: AttachmentsSidebarSnapshot) -> some View {
+        let selectedKind = sidebarStore.selectedAttachmentKindFilter
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+
+        return VStack(alignment: .leading, spacing: 3) {
             Text("CATEGORIES")
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.6)
@@ -159,29 +163,37 @@ public struct AttachmentsSidebarPanel: View {
                 .padding(.horizontal, 6)
                 .padding(.bottom, 2)
 
-            ForEach(Self.allCategories) { category in
-                let count = appState.attachmentCount(for: category.kind)
-                let bytes = bytesForKind(category.kind)
-                let isSelected = appState.selectedAttachmentKindFilter == category.kind
+            LazyVStack(spacing: 3) {
+                ForEach(Self.allCategories) { category in
+                    let count = attSnapshot.count(for: category.kind)
+                    let bytes = attSnapshot.bytes(for: category.kind)
+                    let isSelected = selectedKind == category.kind
 
-                AttachmentCategoryRow(
-                    category: category,
-                    count: count,
-                    sizeLabel: count > 0 ? UtilityPanelFormatters.byteSize(bytes) : nil,
-                    isSelected: isSelected,
-                    accentColor: appState.accentColor
-                ) {
-                    appState.selectedAttachmentKindFilter = category.kind
-                    if appState.viewMode != .attachments {
-                        appState.viewMode = .attachments
+                    AttachmentCategoryRow(
+                        category: category,
+                        count: count,
+                        sizeLabel: count > 0 ? UtilityPanelFormatters.byteSize(bytes) : nil,
+                        isSelected: isSelected,
+                        accentColor: accentColor,
+                        accentHex: accentHex
+                    ) {
+                        appState.selectedAttachmentKindFilter = category.kind
+                        if sidebarStore.viewMode != .attachments {
+                            appState.viewMode = .attachments
+                        }
                     }
+                    .equatable()
                 }
             }
         }
     }
 
-    private var recentAttachmentsSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func recentAttachmentsSection(recent: [Attachment]) -> some View {
+        let notesLookup = appState.notesById
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+
+        return VStack(alignment: .leading, spacing: 4) {
             Text("RECENT FILES")
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.6)
@@ -189,33 +201,31 @@ public struct AttachmentsSidebarPanel: View {
                 .padding(.horizontal, 6)
                 .padding(.bottom, 2)
 
-            ForEach(recentVisibleAttachments) { attachment in
-                let noteTitle = appState.notesById[attachment.noteId]?.title ?? "Untitled Note"
-                RecentAttachmentMiniRow(
-                    attachment: attachment,
-                    noteTitle: noteTitle.isEmpty ? "Untitled Note" : noteTitle,
-                    accentColor: appState.accentColor
-                ) {
-                    appState.navigateToNote(id: attachment.noteId)
+            LazyVStack(spacing: 3) {
+                ForEach(recent) { attachment in
+                    let rawTitle = notesLookup[attachment.noteId]?.title ?? "Untitled Note"
+                    let noteTitle = rawTitle.isEmpty ? "Untitled Note" : rawTitle
+                    RecentAttachmentMiniRow(
+                        attachment: attachment,
+                        noteTitle: noteTitle,
+                        accentColor: accentColor,
+                        accentHex: accentHex
+                    ) {
+                        appState.navigateToNote(id: attachment.noteId)
+                    }
+                    .equatable()
                 }
             }
         }
     }
 
-    private func bytesForKind(_ kind: AttachmentKind?) -> Int64 {
-        guard let kind else { return appState.totalAttachmentsBytes }
-        return appState.visibleAttachments
-            .filter { $0.kind == kind }
-            .reduce(0) { $0 + max(0, $1.byteSize) }
-    }
-
     private static let allCategories: [AttachmentCategoryItem] = [
-        AttachmentCategoryItem(kind: nil, title: "All Attachments", icon: "square.grid.2x2", tint: AppleNotesTheme.goldenYellow),
-        AttachmentCategoryItem(kind: .image, title: "Photos & Scans", icon: "photo.on.rectangle", tint: Color(hex: "#007AFF")),
-        AttachmentCategoryItem(kind: .sketch, title: "Sketches", icon: "scribble.variable", tint: Color(hex: "#E5A900")),
-        AttachmentCategoryItem(kind: .pdf, title: "PDFs & Documents", icon: "doc.richtext", tint: Color(hex: "#FF3B30")),
-        AttachmentCategoryItem(kind: .audio, title: "Audio Recordings", icon: "waveform", tint: Color(hex: "#AF52DE")),
-        AttachmentCategoryItem(kind: .file, title: "Other Files", icon: "doc.fill", tint: Color(hex: "#00C7BE"))
+        AttachmentCategoryItem(kind: nil, title: "All Attachments", icon: "square.grid.2x2", tintHex: AppleNotesTheme.defaultAccentHex),
+        AttachmentCategoryItem(kind: .image, title: "Photos & Scans", icon: "photo.on.rectangle", tintHex: "#007AFF"),
+        AttachmentCategoryItem(kind: .sketch, title: "Sketches", icon: "scribble.variable", tintHex: "#E5A900"),
+        AttachmentCategoryItem(kind: .pdf, title: "PDFs & Documents", icon: "doc.richtext", tintHex: "#FF3B30"),
+        AttachmentCategoryItem(kind: .audio, title: "Audio Recordings", icon: "waveform", tintHex: "#AF52DE"),
+        AttachmentCategoryItem(kind: .file, title: "Other Files", icon: "doc.fill", tintHex: "#00C7BE")
     ]
 
     private static let typedCategories: [AttachmentCategoryItem] = allCategories.filter { $0.kind != nil }
@@ -223,11 +233,12 @@ public struct AttachmentsSidebarPanel: View {
 
 // MARK: - 2. Knowledge Graph Sidebar Panel
 
-/// Dedicated VS Code-style Knowledge Graph sidebar panel displaying live network stats,
-/// collapsible Top Connected Hubs, Unlinked / Orphan Notes, Folder Color Legend, and the
-/// Phase 2 Obsidian Mindmap engine readiness indicator.
+/// Dedicated VS Code-style Knowledge Graph sidebar panel reading strictly from precomputed
+/// `GraphSidebarSnapshot` (zero O(N+E) graph metrics computation in `body`), with instant section toggles
+/// and zero-delay click / double-click detection via `NSApp.currentEvent?.clickCount`.
 public struct GraphSidebarPanel: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
 
     @State private var isHubsExpanded: Bool = true
     @State private var isOrphansExpanded: Bool = true
@@ -236,21 +247,11 @@ public struct GraphSidebarPanel: View {
 
     public init(appState: AppState) {
         self.appState = appState
-    }
-
-    private var accessibleAccent: Color {
-        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
-    }
-
-    private var graphMetrics: GraphSidebarMetrics {
-        GraphSidebarMetrics.compute(
-            notes: appState.unlockedActiveNotes,
-            links: appState.allLinks
-        )
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     public var body: some View {
-        let metrics = graphMetrics
+        let graph = sidebarStore.snapshot.graph
 
         VStack(spacing: 0) {
             panelHeader
@@ -258,14 +259,14 @@ public struct GraphSidebarPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    statsCardsSection(metrics: metrics)
-                    hubsSection(metrics: metrics)
+                    statsCardsSection(graph: graph)
+                    hubsSection(graph: graph)
                     HairlineDivider(axis: .horizontal)
                         .padding(.horizontal, 4)
-                    orphansSection(metrics: metrics)
+                    orphansSection(graph: graph)
                     HairlineDivider(axis: .horizontal)
                         .padding(.horizontal, 4)
-                    folderLegendSection
+                    folderLegendSection(graph: graph)
                     mindmapPhaseBadge
                 }
                 .padding(.horizontal, 10)
@@ -287,39 +288,46 @@ public struct GraphSidebarPanel: View {
 
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(appState.accentColor)
+                .foregroundStyle(sidebarStore.accentColor)
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
     }
 
-    private func statsCardsSection(metrics: GraphSidebarMetrics) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func statsCardsSection(graph: GraphSidebarSnapshot) -> some View {
+        let accentColor = sidebarStore.accentColor
+        let ratio: Double = graph.totalNotes > 0
+            ? Double(graph.connectedNotes) / Double(graph.totalNotes)
+            : 0
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 GraphStatCard(
                     title: "Notes",
-                    value: metrics.totalNotes,
+                    value: graph.totalNotes,
                     icon: "doc.text.fill",
-                    tint: appState.accentColor
+                    tintHex: sidebarStore.snapshot.accentHex
                 )
+                .equatable()
+
                 GraphStatCard(
                     title: "Links",
-                    value: metrics.totalLinks,
+                    value: graph.totalLinks,
                     icon: "link",
-                    tint: Color(hex: "#007AFF")
+                    tintHex: "#007AFF"
                 )
+                .equatable()
+
                 GraphStatCard(
                     title: "Connected",
-                    value: metrics.connectedCount,
+                    value: graph.connectedNotes,
                     icon: "circle.hexagongrid.fill",
-                    tint: Color(hex: "#34C759")
+                    tintHex: "#34C759"
                 )
+                .equatable()
             }
 
             // Connectivity micro-bar
-            let ratio: Double = metrics.totalNotes > 0
-                ? Double(metrics.connectedCount) / Double(metrics.totalNotes)
-                : 0
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Graph Connectivity")
@@ -337,7 +345,7 @@ public struct GraphSidebarPanel: View {
                             .fill(AppleNotesTheme.hairlineDivider)
                             .frame(height: 4)
                         Capsule()
-                            .fill(appState.accentColor)
+                            .fill(accentColor)
                             .frame(width: max(ratio > 0 ? 6 : 0, proxy.size.width * CGFloat(ratio)), height: 4)
                     }
                 }
@@ -356,44 +364,45 @@ public struct GraphSidebarPanel: View {
         }
     }
 
-    private func hubsSection(metrics: GraphSidebarMetrics) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private func hubsSection(graph: GraphSidebarSnapshot) -> some View {
+        let selectedId = sidebarStore.selectedNoteId
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+
+        return VStack(alignment: .leading, spacing: 5) {
             collapsibleHeader(
                 title: "TOP CONNECTED HUBS",
-                count: metrics.topHubs.count,
+                count: graph.hubs.count,
                 isExpanded: $isHubsExpanded
             )
 
             if isHubsExpanded {
-                if metrics.topHubs.isEmpty {
+                if graph.hubs.isEmpty {
                     Text("Connect notes with [[Note Title]] or ⌘K to grow knowledge hubs.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)
                 } else {
-                    VStack(spacing: 2.5) {
-                        ForEach(metrics.topHubs, id: \.note.id) { entry in
-                            let folder = appState.foldersById[entry.note.folderId]
-                            let dotHex = GraphTheme.resolvedFolderColorHex(
-                                folderId: entry.note.folderId,
-                                explicitHex: folder?.colorHex
-                            )
-
+                    LazyVStack(spacing: 2.5) {
+                        ForEach(graph.hubs) { hub in
                             GraphNoteHubRow(
-                                note: entry.note,
-                                folderColor: Color(hex: dotHex),
-                                badgeText: "\(entry.degree)",
+                                noteId: hub.id,
+                                title: hub.title,
+                                folderColorHex: hub.folderColorHex,
+                                badgeText: "\(hub.degree)",
                                 badgeIcon: "link",
-                                isSelected: appState.selectedNoteId == entry.note.id,
-                                accentColor: appState.accentColor,
+                                isSelected: selectedId == hub.id,
+                                accentColor: accentColor,
+                                accentHex: accentHex,
                                 onSelect: {
-                                    selectInGraphOrOpen(entry.note.id)
+                                    selectInGraphOrOpen(hub.id)
                                 },
                                 onOpenInEditor: {
-                                    appState.navigateToNote(id: entry.note.id)
+                                    appState.navigateToNote(id: hub.id)
                                 }
                             )
+                            .equatable()
                         }
                     }
                 }
@@ -401,20 +410,24 @@ public struct GraphSidebarPanel: View {
         }
     }
 
-    private func orphansSection(metrics: GraphSidebarMetrics) -> some View {
+    private func orphansSection(graph: GraphSidebarSnapshot) -> some View {
         let visibleOrphans = showAllOrphans
-            ? metrics.orphanNotes
-            : Array(metrics.orphanNotes.prefix(8))
+            ? graph.orphans
+            : Array(graph.orphans.prefix(8))
+        let selectedId = sidebarStore.selectedNoteId
+        let accentColor = sidebarStore.accentColor
+        let accessibleAccent = sidebarStore.accessibleAccentColor
+        let accentHex = sidebarStore.snapshot.accentHex
 
         return VStack(alignment: .leading, spacing: 5) {
             collapsibleHeader(
                 title: "UNLINKED NOTES",
-                count: metrics.orphanNotes.count,
+                count: graph.orphans.count,
                 isExpanded: $isOrphansExpanded
             )
 
             if isOrphansExpanded {
-                if metrics.orphanNotes.isEmpty {
+                if graph.orphans.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 11.5))
@@ -426,37 +439,32 @@ public struct GraphSidebarPanel: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
                 } else {
-                    VStack(spacing: 2.5) {
-                        ForEach(visibleOrphans) { note in
-                            let folder = appState.foldersById[note.folderId]
-                            let dotHex = GraphTheme.resolvedFolderColorHex(
-                                folderId: note.folderId,
-                                explicitHex: folder?.colorHex
-                            )
-
+                    LazyVStack(spacing: 2.5) {
+                        ForEach(visibleOrphans) { orphan in
                             GraphNoteHubRow(
-                                note: note,
-                                folderColor: Color(hex: dotHex),
+                                noteId: orphan.id,
+                                title: orphan.title,
+                                folderColorHex: orphan.folderColorHex,
                                 badgeText: nil,
                                 badgeIcon: nil,
-                                isSelected: appState.selectedNoteId == note.id,
-                                accentColor: appState.accentColor,
+                                isSelected: selectedId == orphan.id,
+                                accentColor: accentColor,
+                                accentHex: accentHex,
                                 onSelect: {
-                                    selectInGraphOrOpen(note.id)
+                                    selectInGraphOrOpen(orphan.id)
                                 },
                                 onOpenInEditor: {
-                                    appState.navigateToNote(id: note.id)
+                                    appState.navigateToNote(id: orphan.id)
                                 }
                             )
+                            .equatable()
                         }
 
-                        if metrics.orphanNotes.count > 8 {
+                        if graph.orphans.count > 8 {
                             Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    showAllOrphans.toggle()
-                                }
+                                showAllOrphans.toggle()
                             } label: {
-                                Text(showAllOrphans ? "Show fewer" : "Show all \(metrics.orphanNotes.count) unlinked notes")
+                                Text(showAllOrphans ? "Show fewer" : "Show all \(graph.orphans.count) unlinked notes")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(accessibleAccent)
                                     .padding(.horizontal, 8)
@@ -470,29 +478,19 @@ public struct GraphSidebarPanel: View {
         }
     }
 
-    private var folderLegendSection: some View {
-        let countsByFolder = Dictionary(grouping: appState.unlockedActiveNotes, by: \.folderId)
-            .mapValues(\.count)
-
-        return VStack(alignment: .leading, spacing: 5) {
+    private func folderLegendSection(graph: GraphSidebarSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             collapsibleHeader(
                 title: "FOLDER COLOR LEGEND",
-                count: appState.folders.count,
+                count: graph.legend.count,
                 isExpanded: $isLegendExpanded
             )
 
             if isLegendExpanded {
-                VStack(spacing: 3) {
-                    ForEach(appState.folders) { folder in
-                        let resolvedHex = GraphTheme.resolvedFolderColorHex(
-                            folderId: folder.id,
-                            explicitHex: folder.colorHex
-                        )
-                        GraphFolderLegendRow(
-                            folderName: folder.name,
-                            color: Color(hex: resolvedHex),
-                            noteCount: countsByFolder[folder.id, default: 0]
-                        )
+                LazyVStack(spacing: 3) {
+                    ForEach(graph.legend) { item in
+                        GraphFolderLegendRow(item: item)
+                            .equatable()
                     }
                 }
             }
@@ -500,15 +498,17 @@ public struct GraphSidebarPanel: View {
     }
 
     private var mindmapPhaseBadge: some View {
-        HStack(spacing: 8) {
+        let accentColor = sidebarStore.accentColor
+
+        return HStack(spacing: 8) {
             ZStack {
                 RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(appState.accentColor.opacity(0.20))
+                    .fill(accentColor.opacity(0.20))
                     .frame(width: 26, height: 26)
 
                 Image(systemName: "sparkles")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(appState.accentColor)
+                    .foregroundStyle(accentColor)
             }
 
             VStack(alignment: .leading, spacing: 1.5) {
@@ -527,19 +527,17 @@ public struct GraphSidebarPanel: View {
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor))
+                .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(AppleNotesTheme.sidebarSelectedBorder(accent: appState.accentColor), lineWidth: 1)
+                .stroke(AppleNotesTheme.sidebarSelectedBorder(accent: accentColor), lineWidth: 1)
         )
     }
 
     private func collapsibleHeader(title: String, count: Int, isExpanded: Binding<Bool>) -> some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                isExpanded.wrappedValue.toggle()
-            }
+            isExpanded.wrappedValue.toggle()
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "chevron.right")
@@ -563,7 +561,7 @@ public struct GraphSidebarPanel: View {
     }
 
     private func selectInGraphOrOpen(_ noteId: UUID) {
-        if appState.viewMode == .graph {
+        if sidebarStore.viewMode == .graph {
             appState.selectedNoteId = noteId
             appState.selectedNoteIds = [noteId]
         } else {
@@ -574,27 +572,31 @@ public struct GraphSidebarPanel: View {
 
 // MARK: - 3. Recently Deleted (Trash) Sidebar Panel
 
-/// Dedicated VS Code-style Recently Deleted sidebar panel with a clean 30-day retention banner,
-/// safe confirmation for emptying trash, deletion timestamps, 1-click Restore buttons, and context menus.
+/// Dedicated VS Code-style Recently Deleted sidebar panel reading strictly from
+/// `sidebarStore.snapshot.trashNotes` (`[NoteRowModel]`), with a clean 30-day retention banner,
+/// safe confirmation for emptying trash, 1-click Restore buttons, and pure `Equatable` rows.
 public struct TrashSidebarPanel: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
     @State private var showEmptyConfirmation: Bool = false
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
-    private var sortedDeletedNotes: [Note] {
-        appState.recentlyDeletedNotes.sorted { lhs, rhs in
-            let leftDate = lhs.deletedAt ?? lhs.updatedAt
-            let rightDate = rhs.deletedAt ?? rhs.updatedAt
-            return leftDate > rightDate
-        }
+    private var trashNotes: [NoteRowModel] {
+        sidebarStore.snapshot.trashNotes
     }
 
     public var body: some View {
+        let notes = trashNotes
+        let selectedId = sidebarStore.selectedNoteId
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+
         VStack(spacing: 0) {
-            panelHeader
+            panelHeader(isEmpty: notes.isEmpty)
             HairlineDivider(axis: .horizontal)
 
             retentionBanner
@@ -602,19 +604,20 @@ public struct TrashSidebarPanel: View {
                 .padding(.top, 10)
                 .padding(.bottom, 8)
 
-            if sortedDeletedNotes.isEmpty {
+            if notes.isEmpty {
                 emptyStateView
             } else {
                 ScrollView {
                     LazyVStack(spacing: 4) {
-                        ForEach(sortedDeletedNotes) { note in
+                        ForEach(notes) { note in
                             TrashDeletedNoteRow(
                                 note: note,
-                                isSelected: appState.selectedNoteId == note.id,
-                                accentColor: appState.accentColor,
+                                isSelected: selectedId == note.id,
+                                accentColor: accentColor,
+                                accentHex: accentHex,
                                 onSelect: {
                                     appState.selectedDestination = .recentlyDeleted
-                                    if appState.viewMode == .attachments || appState.viewMode == .graph {
+                                    if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
                                         appState.viewMode = .list
                                     }
                                     appState.selectedNoteId = note.id
@@ -624,6 +627,7 @@ public struct TrashSidebarPanel: View {
                                     restoreDeletedNote(note.id)
                                 }
                             )
+                            .equatable()
                             .contextMenu {
                                 Button {
                                     restoreDeletedNote(note.id)
@@ -652,12 +656,12 @@ public struct TrashSidebarPanel: View {
                 appState.emptyRecentlyDeleted()
             }
         } message: {
-            let count = appState.recentlyDeletedNotes.count
+            let count = trashNotes.count
             Text("All \(count) \(count == 1 ? "note" : "notes") in Recently Deleted will be permanently erased. This cannot be undone.")
         }
     }
 
-    private var panelHeader: some View {
+    private func panelHeader(isEmpty: Bool) -> some View {
         HStack(spacing: 6) {
             Text("RECENTLY DELETED")
                 .font(AppleNotesTheme.panelHeaderFont)
@@ -673,7 +677,7 @@ public struct TrashSidebarPanel: View {
                 Text("Empty")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(
-                        appState.recentlyDeletedNotes.isEmpty
+                        isEmpty
                             ? AppleNotesTheme.tertiaryText
                             : Color.red
                     )
@@ -682,14 +686,14 @@ public struct TrashSidebarPanel: View {
                     .background(
                         Capsule()
                             .fill(
-                                appState.recentlyDeletedNotes.isEmpty
+                                isEmpty
                                     ? Color.clear
                                     : Color.red.opacity(0.10)
                             )
                     )
             }
             .buttonStyle(.plain)
-            .disabled(appState.recentlyDeletedNotes.isEmpty)
+            .disabled(isEmpty)
             .help("Permanently delete all notes in Recently Deleted")
         }
         .padding(.horizontal, 12)
@@ -700,7 +704,7 @@ public struct TrashSidebarPanel: View {
         HStack(alignment: .top, spacing: 7) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(appState.accentColor)
+                .foregroundStyle(sidebarStore.accentColor)
                 .padding(.top, 1)
 
             Text("Notes are permanently removed after 30 days.")
@@ -741,7 +745,7 @@ public struct TrashSidebarPanel: View {
     }
 
     private func restoreDeletedNote(_ noteId: UUID) {
-        let wasSelected = appState.selectedNoteId == noteId
+        let wasSelected = sidebarStore.selectedNoteId == noteId
         appState.restoreNote(noteId: noteId)
         if wasSelected {
             let nextId = appState.recentlyDeletedNotes.first?.id
@@ -751,26 +755,36 @@ public struct TrashSidebarPanel: View {
     }
 }
 
-// MARK: - Private Attachment Panel Helpers
+// MARK: - Private Pure Equatable Attachment Panel Helpers
 
-private struct AttachmentCategoryItem: Identifiable {
+private struct AttachmentCategoryItem: Identifiable, Equatable {
     let kind: AttachmentKind?
     let title: String
     let icon: String
-    let tint: Color
+    let tintHex: String
 
     var id: String { kind?.rawValue ?? "all" }
+    var tint: Color { Color(hex: tintHex) }
 }
 
-private struct AttachmentCategoryRow: View {
+private struct AttachmentCategoryRow: View, Equatable {
     let category: AttachmentCategoryItem
     let count: Int
     let sizeLabel: String?
     let isSelected: Bool
     let accentColor: Color
+    let accentHex: String
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: AttachmentCategoryRow, rhs: AttachmentCategoryRow) -> Bool {
+        lhs.category == rhs.category
+            && lhs.count == rhs.count
+            && lhs.sizeLabel == rhs.sizeLabel
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
 
     var body: some View {
         Button(action: onTap) {
@@ -836,13 +850,20 @@ private struct AttachmentCategoryRow: View {
     }
 }
 
-private struct RecentAttachmentMiniRow: View {
+private struct RecentAttachmentMiniRow: View, Equatable {
     let attachment: Attachment
     let noteTitle: String
     let accentColor: Color
+    let accentHex: String
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: RecentAttachmentMiniRow, rhs: RecentAttachmentMiniRow) -> Bool {
+        lhs.attachment == rhs.attachment
+            && lhs.noteTitle == rhs.noteTitle
+            && lhs.accentHex == rhs.accentHex
+    }
 
     private var iconName: String {
         switch attachment.kind {
@@ -891,78 +912,19 @@ private struct RecentAttachmentMiniRow: View {
     }
 }
 
-// MARK: - Private Graph Panel Helpers
+// MARK: - Private Pure Equatable Graph Panel Helpers
 
-private struct GraphSidebarMetrics {
-    struct HubEntry {
-        let note: Note
-        let degree: Int
-    }
-
-    let totalNotes: Int
-    let totalLinks: Int
-    let connectedCount: Int
-    let topHubs: [HubEntry]
-    let orphanNotes: [Note]
-
-    static func compute(notes: [Note], links: [NoteLink]) -> GraphSidebarMetrics {
-        let activeIds = Set(notes.map(\.id))
-        var seenEdges = Set<String>()
-        var degreeById: [UUID: Int] = [:]
-
-        for link in links {
-            guard link.sourceNoteId != link.targetNoteId,
-                  activeIds.contains(link.sourceNoteId),
-                  activeIds.contains(link.targetNoteId) else {
-                continue
-            }
-            let key = "\(link.sourceNoteId.uuidString)->\(link.targetNoteId.uuidString)"
-            guard seenEdges.insert(key).inserted else { continue }
-            degreeById[link.sourceNoteId, default: 0] += 1
-            degreeById[link.targetNoteId, default: 0] += 1
-        }
-
-        var connected = 0
-        var hubs: [HubEntry] = []
-        var orphans: [Note] = []
-
-        for note in notes {
-            let deg = degreeById[note.id, default: 0]
-            if deg > 0 {
-                connected += 1
-                hubs.append(HubEntry(note: note, degree: deg))
-            } else {
-                orphans.append(note)
-            }
-        }
-
-        hubs.sort { lhs, rhs in
-            if lhs.degree != rhs.degree { return lhs.degree > rhs.degree }
-            return lhs.note.updatedAt > rhs.note.updatedAt
-        }
-        orphans.sort { $0.updatedAt > $1.updatedAt }
-
-        return GraphSidebarMetrics(
-            totalNotes: notes.count,
-            totalLinks: seenEdges.count,
-            connectedCount: connected,
-            topHubs: Array(hubs.prefix(6)),
-            orphanNotes: orphans
-        )
-    }
-}
-
-private struct GraphStatCard: View {
+private struct GraphStatCard: View, Equatable {
     let title: String
     let value: Int
     let icon: String
-    let tint: Color
+    let tintHex: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(tint)
+                .foregroundStyle(Color(hex: tintHex))
 
             Text("\(value)")
                 .font(.system(size: 16, weight: .bold, design: .rounded))
@@ -988,25 +950,37 @@ private struct GraphStatCard: View {
     }
 }
 
-private struct GraphNoteHubRow: View {
-    let note: Note
-    let folderColor: Color
+private struct GraphNoteHubRow: View, Equatable {
+    let noteId: UUID
+    let title: String
+    let folderColorHex: String
     let badgeText: String?
     let badgeIcon: String?
     let isSelected: Bool
     let accentColor: Color
+    let accentHex: String
     let onSelect: () -> Void
     let onOpenInEditor: () -> Void
 
     @State private var isHovered: Bool = false
 
+    static func == (lhs: GraphNoteHubRow, rhs: GraphNoteHubRow) -> Bool {
+        lhs.noteId == rhs.noteId
+            && lhs.title == rhs.title
+            && lhs.folderColorHex == rhs.folderColorHex
+            && lhs.badgeText == rhs.badgeText
+            && lhs.badgeIcon == rhs.badgeIcon
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
+
     var body: some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(folderColor)
+                .fill(Color(hex: folderColorHex))
                 .frame(width: 7.5, height: 7.5)
 
-            Text(note.title.isEmpty ? "Untitled Note" : note.title)
+            Text(title.isEmpty ? "Untitled Note" : title)
                 .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
@@ -1058,11 +1032,12 @@ private struct GraphNoteHubRow: View {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            onOpenInEditor()
-        }
         .onTapGesture {
-            onSelect()
+            if NSApp.currentEvent?.clickCount == 2 {
+                onOpenInEditor()
+            } else {
+                onSelect()
+            }
         }
         .onHover { isHovered = $0 }
         .contextMenu {
@@ -1080,25 +1055,23 @@ private struct GraphNoteHubRow: View {
     }
 }
 
-private struct GraphFolderLegendRow: View {
-    let folderName: String
-    let color: Color
-    let noteCount: Int
+private struct GraphFolderLegendRow: View, Equatable {
+    let item: GraphFolderLegendItem
 
     var body: some View {
         HStack(spacing: 7) {
             Circle()
-                .fill(color)
+                .fill(Color(hex: item.colorHex))
                 .frame(width: 8, height: 8)
 
-            Text(folderName)
+            Text(item.name)
                 .font(.system(size: 12))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
 
             Spacer(minLength: 4)
 
-            Text("\(noteCount)")
+            Text("\(item.noteCount)")
                 .font(AppleNotesTheme.compactBadgeFont)
                 .foregroundStyle(AppleNotesTheme.tertiaryText)
                 .monospacedDigit()
@@ -1108,16 +1081,23 @@ private struct GraphFolderLegendRow: View {
     }
 }
 
-// MARK: - Private Trash Panel Row
+// MARK: - Private Pure Equatable Trash Panel Row
 
-private struct TrashDeletedNoteRow: View {
-    let note: Note
+private struct TrashDeletedNoteRow: View, Equatable {
+    let note: NoteRowModel
     let isSelected: Bool
     let accentColor: Color
+    let accentHex: String
     let onSelect: () -> Void
     let onRestore: () -> Void
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: TrashDeletedNoteRow, rhs: TrashDeletedNoteRow) -> Bool {
+        lhs.note == rhs.note
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
 
     private var deletionDate: Date {
         note.deletedAt ?? note.updatedAt

@@ -238,14 +238,12 @@ public struct AttachmentBrowserView: View {
                         .onHover { hovering in
                             hoveredAttachmentId = hovering ? attachment.id : (hoveredAttachmentId == attachment.id ? nil : hoveredAttachmentId)
                         }
-                        .onTapGesture(count: 2) {
+                        .onTapGesture {
                             selectedAttachmentId = attachment.id
                             isGridFocused = true
-                            onQuickLook(url)
-                        }
-                        .onTapGesture(count: 1) {
-                            selectedAttachmentId = attachment.id
-                            isGridFocused = true
+                            if NSApp.currentEvent?.clickCount == 2 {
+                                onQuickLook(url)
+                            }
                         }
                         .contextMenu {
                             Button {

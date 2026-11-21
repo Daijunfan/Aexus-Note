@@ -1,11 +1,12 @@
 import SwiftUI
 import AexusCore
 
-/// Dedicated VS Code-style Smart Folders & Tags Explorer sidebar panel with luminous Light Paper styling,
-/// collapsible Smart Folder cards, proportional golden tag frequency bars, full tag management actions,
-/// and an inline Filtered Notes Preview for instant jumping without opening the split list column.
+/// Dedicated VS Code-style Smart Folders & Tags Explorer sidebar panel with luminous Light Paper styling.
+/// Reads exclusively from precomputed `SidebarStore` snapshots (zero `SmartFolderEvaluator` calls in `body`),
+/// renders virtualized `LazyVStack` lists of pure `Equatable` rows, and toggles sections instantaneously.
 public struct TagsAndSmartSidebarPanel: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
 
     @State private var isSmartFoldersExpanded: Bool = true
     @State private var isTagsExpanded: Bool = true
@@ -19,48 +20,41 @@ public struct TagsAndSmartSidebarPanel: View {
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
-    private var activeSmartFolder: SmartFolder? {
-        if case .smartFolder(let id) = appState.selectedDestination {
-            return appState.smartFolders.first(where: { $0.id == id })
+    private var activeSmartFolder: SmartFolderRowModel? {
+        if case .smartFolder(let id) = sidebarStore.selectedDestination {
+            return sidebarStore.snapshot.smartFolderRows.first(where: { $0.id == id })
         }
         return nil
     }
 
     private var isFilterPreviewActive: Bool {
-        activeSmartFolder != nil || !appState.selectedTags.isEmpty
+        activeSmartFolder != nil || !sidebarStore.selectedTags.isEmpty
     }
 
-    private var filteredTagCounts: [(tag: String, count: Int)] {
+    private var filteredTagCounts: [TagCountItem] {
         let needle = tagSearchQuery
             .trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
             .lowercased()
-        guard !needle.isEmpty else { return appState.tagCounts }
-        return appState.tagCounts.filter { $0.tag.lowercased().contains(needle) }
+        guard !needle.isEmpty else { return sidebarStore.snapshot.tagCounts }
+        return sidebarStore.snapshot.tagCounts.filter { $0.tag.lowercased().contains(needle) }
     }
 
     private var maxTagCount: Int {
-        max(1, appState.tagCounts.map(\.count).max() ?? 1)
-    }
-
-    private var accentForeground: Color {
-        AppleNotesTheme.contrastingForeground(forAccentHex: appState.settings.accentColorHex)
-    }
-
-    private var accessibleAccent: Color {
-        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
+        max(1, sidebarStore.snapshot.tagCounts.map(\.count).max() ?? 1)
     }
 
     private var activeFilterHeadline: String {
-        let sorted = appState.selectedTags.sorted()
+        let sorted = sidebarStore.selectedTags.sorted()
         let suffix = sorted.count > 2 ? " +\(sorted.count - 2)" : ""
         if let sf = activeSmartFolder, !sorted.isEmpty {
             let tagLabel = sorted.prefix(2).map { "#\($0)" }.joined(separator: " ") + suffix
-            return "\(sf.name) · \(tagLabel)"
+            return "\(sf.smartFolder.name) · \(tagLabel)"
         }
         if let sf = activeSmartFolder {
-            return sf.name
+            return sf.smartFolder.name
         }
         if sorted.count == 1, let single = sorted.first {
             return "#\(single)"
@@ -96,7 +90,7 @@ public struct TagsAndSmartSidebarPanel: View {
             TagsPanelRenameSheet(
                 oldTag: token.tag,
                 draft: $renameTagDraft,
-                accentColor: appState.accentColor,
+                accentColor: sidebarStore.accentColor,
                 onSave: { updated in
                     appState.renameTag(from: token.tag, to: updated)
                     renameToken = nil
@@ -162,12 +156,16 @@ public struct TagsAndSmartSidebarPanel: View {
     // MARK: - Section 1: Smart Folders (Collapsible)
 
     private var smartFoldersSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let rows = sidebarStore.snapshot.smartFolderRows
+        let accentColor = sidebarStore.accentColor
+        let accessibleAccent = sidebarStore.accessibleAccentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+        let destination = sidebarStore.selectedDestination
+
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isSmartFoldersExpanded.toggle()
-                    }
+                    isSmartFoldersExpanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.right")
@@ -183,8 +181,8 @@ public struct TagsAndSmartSidebarPanel: View {
                 }
                 .buttonStyle(.plain)
 
-                if !appState.smartFolders.isEmpty {
-                    Text("\(appState.smartFolders.count)")
+                if !rows.isEmpty {
+                    Text("\(rows.count)")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .monospacedDigit()
@@ -194,7 +192,7 @@ public struct TagsAndSmartSidebarPanel: View {
 
                 if activeSmartFolder != nil {
                     Button("All Notes") {
-                        if appState.isSearchActive {
+                        if sidebarStore.isSearchActive {
                             appState.clearSearch()
                         }
                         appState.selectedDestination = .allNotes
@@ -207,7 +205,7 @@ public struct TagsAndSmartSidebarPanel: View {
             .padding(.horizontal, 4)
 
             if isSmartFoldersExpanded {
-                if appState.smartFolders.isEmpty {
+                if rows.isEmpty {
                     VStack(alignment: .leading, spacing: 7) {
                         Text("Create dynamic folders powered by tags, dates, checklists, or attachments.")
                             .font(.system(size: 11.5))
@@ -234,33 +232,27 @@ public struct TagsAndSmartSidebarPanel: View {
                             .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
                     )
                 } else {
-                    VStack(spacing: 4) {
-                        ForEach(appState.smartFolders) { smartFolder in
-                            let isSelected = appState.selectedDestination == .smartFolder(smartFolder.id)
-                            let matchCount = appState.matchCount(for: smartFolder)
-                            let summary = TagsPanelRuleFormatter.summary(
-                                for: smartFolder,
-                                foldersById: appState.foldersById
-                            )
-
+                    LazyVStack(spacing: 4) {
+                        ForEach(rows) { row in
+                            let isSelected = destination == .smartFolder(row.id)
                             SmartFolderSidebarRow(
-                                smartFolder: smartFolder,
-                                ruleSummary: summary,
-                                matchCount: matchCount,
+                                row: row,
                                 isSelected: isSelected,
-                                accentColor: appState.accentColor
+                                accentColor: accentColor,
+                                accentHex: accentHex
                             ) {
-                                selectSmartFolder(smartFolder)
+                                selectSmartFolder(row.smartFolder)
                             }
+                            .equatable()
                             .contextMenu {
                                 Button {
-                                    appState.openEditSmartFolderSheet(smartFolder)
+                                    appState.openEditSmartFolderSheet(row.smartFolder)
                                 } label: {
                                     Label("Edit Smart Folder…", systemImage: "pencil")
                                 }
                                 Divider()
                                 Button(role: .destructive) {
-                                    appState.deleteSmartFolder(id: smartFolder.id)
+                                    appState.deleteSmartFolder(id: row.id)
                                 } label: {
                                     Label("Delete Smart Folder", systemImage: "trash")
                                 }
@@ -275,12 +267,18 @@ public struct TagsAndSmartSidebarPanel: View {
     // MARK: - Section 2: Tags Explorer (Collapsible)
 
     private var tagsExplorerSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let allTags = sidebarStore.snapshot.tagCounts
+        let visibleTags = filteredTagCounts
+        let maxCount = maxTagCount
+        let selectedTags = sidebarStore.selectedTags
+        let accentColor = sidebarStore.accentColor
+        let accentForeground = sidebarStore.accentForegroundColor
+        let accentHex = sidebarStore.snapshot.accentHex
+
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 5) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isTagsExpanded.toggle()
-                    }
+                    isTagsExpanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.right")
@@ -296,8 +294,8 @@ public struct TagsAndSmartSidebarPanel: View {
                 }
                 .buttonStyle(.plain)
 
-                if !appState.tagCounts.isEmpty {
-                    Text("\(appState.tagCounts.count)")
+                if !allTags.isEmpty {
+                    Text("\(allTags.count)")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .monospacedDigit()
@@ -305,9 +303,9 @@ public struct TagsAndSmartSidebarPanel: View {
 
                 Spacer()
 
-                if !appState.selectedTags.isEmpty {
+                if !selectedTags.isEmpty {
                     Button {
-                        if appState.isSearchActive {
+                        if sidebarStore.isSearchActive {
                             appState.clearSearch()
                         }
                         appState.clearTagFilters()
@@ -317,7 +315,7 @@ public struct TagsAndSmartSidebarPanel: View {
                             .foregroundStyle(accentForeground)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(Capsule().fill(appState.accentColor))
+                            .background(Capsule().fill(accentColor))
                     }
                     .buttonStyle(.plain)
                     .help("Clear active tag filters")
@@ -327,7 +325,7 @@ public struct TagsAndSmartSidebarPanel: View {
 
             if isTagsExpanded {
                 // Compact tag filter input
-                if !appState.tagCounts.isEmpty {
+                if !allTags.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 11))
@@ -362,10 +360,10 @@ public struct TagsAndSmartSidebarPanel: View {
                 }
 
                 // Active multi-tag chips summary
-                if !appState.selectedTags.isEmpty {
+                if !selectedTags.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
-                            ForEach(appState.selectedTags.sorted(), id: \.self) { selectedTag in
+                            ForEach(selectedTags.sorted(), id: \.self) { selectedTag in
                                 HStack(spacing: 3) {
                                     Text("#\(selectedTag)")
                                         .font(.system(size: 10.5, weight: .semibold))
@@ -382,12 +380,12 @@ public struct TagsAndSmartSidebarPanel: View {
                                 .padding(.vertical, 3)
                                 .background(
                                     Capsule()
-                                        .fill(AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor))
+                                        .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
                                 )
                                 .overlay(
                                     Capsule()
                                         .stroke(
-                                            AppleNotesTheme.sidebarSelectedBorder(accent: appState.accentColor),
+                                            AppleNotesTheme.sidebarSelectedBorder(accent: accentColor),
                                             lineWidth: 0.75
                                         )
                                 )
@@ -396,13 +394,13 @@ public struct TagsAndSmartSidebarPanel: View {
                     }
                 }
 
-                if appState.tagCounts.isEmpty {
+                if allTags.isEmpty {
                     Text("Type #tag in any note to see tags organized here.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)
-                } else if filteredTagCounts.isEmpty {
+                } else if visibleTags.isEmpty {
                     Text("No tags match \"\(tagSearchQuery)\"")
                         .font(.system(size: 11.5))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
@@ -410,20 +408,21 @@ public struct TagsAndSmartSidebarPanel: View {
                         .padding(.vertical, 4)
                 } else {
                     LazyVStack(spacing: 3) {
-                        ForEach(filteredTagCounts, id: \.tag) { entry in
-                            let isSelected = appState.selectedTags.contains(entry.tag)
-                            let fraction = Double(entry.count) / Double(maxTagCount)
+                        ForEach(visibleTags) { entry in
+                            let isSelected = selectedTags.contains(entry.tag)
+                            let fraction = Double(entry.count) / Double(maxCount)
 
                             TagFrequencyRow(
-                                tag: entry.tag,
-                                count: entry.count,
+                                item: entry,
                                 frequencyFraction: fraction,
                                 isSelected: isSelected,
-                                accentColor: appState.accentColor,
-                                accentForeground: accentForeground
+                                accentColor: accentColor,
+                                accentForeground: accentForeground,
+                                accentHex: accentHex
                             ) {
                                 toggleTag(entry.tag)
                             }
+                            .equatable()
                             .contextMenu {
                                 Button {
                                     renameTagDraft = entry.tag
@@ -456,14 +455,16 @@ public struct TagsAndSmartSidebarPanel: View {
     // MARK: - Section 3: Filtered Notes Preview
 
     private var filteredNotesPreviewSection: some View {
-        let notes = appState.displayedNotes
+        let notes = sidebarStore.snapshot.displayedNotes
+        let selectedId = sidebarStore.selectedNoteId
+        let accentColor = sidebarStore.accentColor
+        let accessibleAccent = sidebarStore.accessibleAccentColor
+        let accentHex = sidebarStore.snapshot.accentHex
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isPreviewExpanded.toggle()
-                    }
+                    isPreviewExpanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.right")
@@ -490,11 +491,11 @@ public struct TagsAndSmartSidebarPanel: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    if appState.isSearchActive {
+                    if sidebarStore.isSearchActive {
                         appState.clearSearch()
                     }
                     appState.clearTagFilters()
-                    if case .smartFolder = appState.selectedDestination {
+                    if case .smartFolder = sidebarStore.selectedDestination {
                         appState.selectedDestination = .allNotes
                     }
                 } label: {
@@ -529,12 +530,13 @@ public struct TagsAndSmartSidebarPanel: View {
                             ForEach(notes) { note in
                                 FilteredNotePreviewRow(
                                     note: note,
-                                    folder: appState.foldersById[note.folderId],
-                                    isSelected: appState.selectedNoteId == note.id,
-                                    accentColor: appState.accentColor
+                                    isSelected: selectedId == note.id,
+                                    accentColor: accentColor,
+                                    accentHex: accentHex
                                 ) {
                                     appState.navigateToNote(id: note.id)
                                 }
+                                .equatable()
                             }
                         }
                         .padding(.horizontal, 8)
@@ -549,19 +551,20 @@ public struct TagsAndSmartSidebarPanel: View {
     // MARK: - Helpers
 
     private func selectSmartFolder(_ smartFolder: SmartFolder) {
-        if appState.isSearchActive {
+        if sidebarStore.isSearchActive {
             appState.clearSearch()
         }
-        if appState.selectedDestination == .smartFolder(smartFolder.id) {
+        if sidebarStore.selectedDestination == .smartFolder(smartFolder.id) {
             appState.selectedDestination = .allNotes
         } else {
             appState.selectedDestination = .smartFolder(smartFolder.id)
-            if appState.viewMode == .attachments || appState.viewMode == .graph {
+            if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
                 appState.viewMode = .list
             }
-            if let selected = appState.selectedNoteId,
-               !appState.displayedNotes.contains(where: { $0.id == selected }) {
-                let first = appState.displayedNotes.first?.id
+            let matching = appState.displayedNotes
+            if let selected = sidebarStore.selectedNoteId,
+               !matching.contains(where: { $0.id == selected }) {
+                let first = matching.first?.id
                 appState.selectedNoteId = first
                 appState.selectedNoteIds = first.map { [$0] } ?? []
             }
@@ -569,32 +572,38 @@ public struct TagsAndSmartSidebarPanel: View {
     }
 
     private func toggleTag(_ tag: String) {
-        if appState.isSearchActive {
+        if sidebarStore.isSearchActive {
             appState.clearSearch()
         }
-        if case .smartFolder = appState.selectedDestination {
+        if case .smartFolder = sidebarStore.selectedDestination {
             // Keep active Smart Folder so tag filters compose within it.
-        } else if appState.selectedDestination != .allNotes {
+        } else if sidebarStore.selectedDestination != .allNotes {
             appState.selectedDestination = .allNotes
         }
         appState.toggleTagFilter(tag)
     }
 }
 
-// MARK: - Private Smart Folder Row
+// MARK: - Private Pure Equatable Smart Folder Row
 
-private struct SmartFolderSidebarRow: View {
-    let smartFolder: SmartFolder
-    let ruleSummary: String
-    let matchCount: Int
+private struct SmartFolderSidebarRow: View, Equatable {
+    let row: SmartFolderRowModel
     let isSelected: Bool
     let accentColor: Color
+    let accentHex: String
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
 
+    static func == (lhs: SmartFolderSidebarRow, rhs: SmartFolderSidebarRow) -> Bool {
+        lhs.row == rhs.row
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
+
     var body: some View {
-        Button(action: onTap) {
+        let smartFolder = row.smartFolder
+        return Button(action: onTap) {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
@@ -616,7 +625,7 @@ private struct SmartFolderSidebarRow: View {
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
-                    Text(ruleSummary)
+                    Text(row.ruleSummary)
                         .font(.system(size: 10.5))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .lineLimit(1)
@@ -624,7 +633,7 @@ private struct SmartFolderSidebarRow: View {
 
                 Spacer(minLength: 4)
 
-                Text("\(matchCount)")
+                Text("\(row.matchCount)")
                     .font(AppleNotesTheme.compactBadgeFont)
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
                     .padding(.horizontal, 6.5)
@@ -659,18 +668,25 @@ private struct SmartFolderSidebarRow: View {
     }
 }
 
-// MARK: - Private Tag Frequency Row (with Proportional Golden Frequency Bar)
+// MARK: - Private Pure Equatable Tag Frequency Row
 
-private struct TagFrequencyRow: View {
-    let tag: String
-    let count: Int
+private struct TagFrequencyRow: View, Equatable {
+    let item: TagCountItem
     let frequencyFraction: Double
     let isSelected: Bool
     let accentColor: Color
     let accentForeground: Color
+    let accentHex: String
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: TagFrequencyRow, rhs: TagFrequencyRow) -> Bool {
+        lhs.item == rhs.item
+            && lhs.frequencyFraction == rhs.frequencyFraction
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
 
     private var clampedFraction: CGFloat {
         CGFloat(min(1.0, max(0.06, frequencyFraction)))
@@ -685,14 +701,14 @@ private struct TagFrequencyRow: View {
                         .foregroundStyle(isSelected ? accentColor : accentColor.opacity(0.85))
                         .frame(width: 14)
 
-                    Text("#\(tag)")
+                    Text("#\(item.tag)")
                         .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
 
-                    Text("\(count)")
+                    Text("\(item.count)")
                         .font(AppleNotesTheme.compactBadgeFont)
                         .foregroundStyle(isSelected ? accentForeground : AppleNotesTheme.secondaryText)
                         .padding(.horizontal, 6.5)
@@ -763,19 +779,25 @@ private struct TagFrequencyRow: View {
     }
 }
 
-// MARK: - Private Filtered Note Preview Row
+// MARK: - Private Pure Equatable Filtered Note Preview Row
 
-private struct FilteredNotePreviewRow: View {
-    let note: Note
-    let folder: Folder?
+private struct FilteredNotePreviewRow: View, Equatable {
+    let note: NoteRowModel
     let isSelected: Bool
     let accentColor: Color
+    let accentHex: String
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
 
+    static func == (lhs: FilteredNotePreviewRow, rhs: FilteredNotePreviewRow) -> Bool {
+        lhs.note == rhs.note
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
+
     private var folderColor: Color {
-        Color.fromHex(folder?.colorHex) ?? accentColor
+        Color.fromHex(note.folderColorHex) ?? accentColor
     }
 
     var body: some View {
@@ -796,7 +818,7 @@ private struct FilteredNotePreviewRow: View {
                         Circle()
                             .fill(folderColor)
                             .frame(width: 5.5, height: 5.5)
-                        Text(folder?.name ?? "Notes")
+                        Text(note.folderName)
                             .font(.system(size: 10))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                             .lineLimit(1)
@@ -805,7 +827,7 @@ private struct FilteredNotePreviewRow: View {
 
                 Spacer(minLength: 4)
 
-                Text(TagsPanelDateFormatters.compactDate(for: note.updatedAt))
+                Text(note.formattedCompactDate)
                     .font(.system(size: 10))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
                     .fixedSize()
@@ -890,79 +912,5 @@ private struct TagsPanelRenameSheet: View {
         let cleaned = cleanedDraft
         guard !cleaned.isEmpty else { return }
         onSave(cleaned)
-    }
-}
-
-// MARK: - Private Rule Summary & Date Formatters
-
-private enum TagsPanelRuleFormatter {
-    static func summary(for smartFolder: SmartFolder, foldersById: [UUID: Folder]) -> String {
-        let count = smartFolder.rules.count
-        if count == 0 {
-            return "No rules"
-        }
-        if count == 1, let single = smartFolder.rules.first {
-            return "1 rule · \(describe(rule: single, foldersById: foldersById))"
-        }
-        let modeText = smartFolder.matchMode == .all ? "Match All" : "Match Any"
-        return "\(count) rules · \(modeText)"
-    }
-
-    private static func describe(rule: SmartFolderRule, foldersById: [UUID: Folder]) -> String {
-        switch rule {
-        case .tag(let tag):
-            return "#\(tag)"
-        case .createdWithinDays(let days):
-            return "Created ≤ \(days)d"
-        case .editedWithinDays(let days):
-            return "Edited ≤ \(days)d"
-        case .checklist(let filter):
-            switch filter {
-            case .any: return "Checklists"
-            case .hasUnchecked: return "Open todos"
-            case .allChecked: return "Completed todos"
-            }
-        case .hasAttachments(let kind):
-            return kind.map { "Has \($0.displayName)" } ?? "Has attachments"
-        case .inFolder(let folderId):
-            return "In \(foldersById[folderId]?.name ?? "Folder")"
-        case .isPinned(let flag):
-            return flag ? "Pinned" : "Not pinned"
-        case .isLocked(let flag):
-            return flag ? "Locked" : "Unlocked"
-        case .isQuickNote(let flag):
-            return flag ? "Quick Notes" : "Standard Notes"
-        case .hasLinks(let flag):
-            return flag ? "Linked notes" : "Unlinked notes"
-        case .textContains(let needle):
-            return "\"\(needle)\""
-        }
-    }
-}
-
-private enum TagsPanelDateFormatters {
-    private static let timeFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.timeStyle = .short
-        df.dateStyle = .none
-        return df
-    }()
-
-    private static let shortDateFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateStyle = .short
-        df.timeStyle = .none
-        return df
-    }()
-
-    static func compactDate(for date: Date) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(date) {
-            return timeFormatter.string(from: date)
-        }
-        if cal.isDateInYesterday(date) {
-            return "Yesterday"
-        }
-        return shortDateFormatter.string(from: date)
     }
 }

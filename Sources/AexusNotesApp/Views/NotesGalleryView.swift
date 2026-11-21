@@ -88,14 +88,15 @@ public struct NotesGalleryView: View {
                                         .onHover { hovering in
                                             hoveredNoteId = hovering ? note.id : (hoveredNoteId == note.id ? nil : hoveredNoteId)
                                         }
-                                        .onTapGesture(count: 2) {
-                                            selectedNoteId = note.id
-                                            selectedNoteIds = [note.id]
-                                            onSelectNote(note.id)
-                                            onOpenInNewWindow(note.id)
-                                        }
-                                        .onTapGesture(count: 1) {
-                                            handleSelection(for: note.id, in: orderedIds)
+                                        .onTapGesture {
+                                            if NSApp.currentEvent?.clickCount == 2 {
+                                                selectedNoteId = note.id
+                                                selectedNoteIds = [note.id]
+                                                onSelectNote(note.id)
+                                                onOpenInNewWindow(note.id)
+                                            } else {
+                                                handleSelection(for: note.id, in: orderedIds)
+                                            }
                                         }
                                         .contextMenu {
                                             noteContextMenu(for: note)

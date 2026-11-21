@@ -2,47 +2,44 @@ import SwiftUI
 import AexusCore
 
 /// Dedicated VS Code-style Search sidebar panel paired with luminous macOS Light Paper styling.
-/// Provides auto-focused FTS5 + OCR search, interactive filter chips, active-folder scope switching,
-/// warm-gold `<mark>` highlighted snippets, and helpful idle discovery suggestions.
+/// Decoupled from `AppState` broad broadcasts via `SidebarStore`, with zero-lag `Button` selection,
+/// pure `Equatable` rows, auto-focused FTS5 + OCR search, interactive filter chips, active-folder scope,
+/// and high-contrast `<mark>` highlighted snippets.
 public struct SearchSidebarPanel: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
     @Environment(\.openWindow) private var openWindow
     @FocusState private var isSearchFieldFocused: Bool
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     private var activeFolder: Folder? {
-        if case .folder(let folderId) = appState.selectedDestination {
-            return appState.foldersById[folderId]
+        if case .folder(let folderId) = sidebarStore.selectedDestination {
+            return sidebarStore.snapshot.foldersById[folderId]
         }
         return nil
     }
 
-    private var accentForeground: Color {
-        AppleNotesTheme.contrastingForeground(forAccentHex: appState.settings.accentColorHex)
+    private var pinnedSuggestions: [NoteRowModel] {
+        Array(sidebarStore.snapshot.pinnedNotes.prefix(3))
     }
 
-    private var accessibleAccent: Color {
-        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
-    }
-
-    private var pinnedSuggestions: [Note] {
-        appState.notes
-            .filter { $0.isPinned && !$0.isDeleted }
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .prefix(3)
-            .map { $0 }
-    }
-
-    private var recentSuggestions: [Note] {
+    private var recentSuggestions: [NoteRowModel] {
         let pinnedIds = Set(pinnedSuggestions.map(\.id))
-        return appState.notes
-            .filter { !$0.isDeleted && !pinnedIds.contains($0.id) }
-            .sorted { $0.updatedAt > $1.updatedAt }
-            .prefix(5)
-            .map { $0 }
+        let primary = sidebarStore.snapshot.displayedNotes.filter { !$0.isDeleted && !pinnedIds.contains($0.id) }
+        if !primary.isEmpty {
+            return Array(primary.prefix(5))
+        }
+        return Array(
+            sidebarStore.snapshot.directNotesByFolder.values
+                .flatMap { $0 }
+                .filter { !$0.isDeleted && !pinnedIds.contains($0.id) }
+                .sorted { $0.updatedAt > $1.updatedAt }
+                .prefix(5)
+        )
     }
 
     public var body: some View {
@@ -57,10 +54,10 @@ public struct SearchSidebarPanel: View {
         .onAppear {
             focusSearchFieldIfRequested()
         }
-        .onChange(of: appState.searchFocusToken) { _, _ in
+        .onChange(of: sidebarStore.searchFocusToken) { _, _ in
             focusSearchFieldIfRequested()
         }
-        .onChange(of: appState.shouldFocusSearchField) { _, shouldFocus in
+        .onChange(of: sidebarStore.shouldFocusSearchField) { _, shouldFocus in
             if shouldFocus {
                 focusSearchFieldIfRequested()
             }
@@ -78,18 +75,18 @@ public struct SearchSidebarPanel: View {
 
             Spacer()
 
-            if appState.isSearchActive {
+            if sidebarStore.isSearchActive {
                 Button {
                     appState.clearSearch()
                 } label: {
                     Text("Clear")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(accessibleAccent)
+                        .foregroundStyle(sidebarStore.accessibleAccentColor)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
                             Capsule()
-                                .fill(AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor))
+                                .fill(AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor))
                         )
                 }
                 .buttonStyle(.plain)
@@ -103,26 +100,29 @@ public struct SearchSidebarPanel: View {
     // MARK: - Search Input, Scope Toggle & Filter Chips
 
     private var searchControlsSection: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+
+        return VStack(alignment: .leading, spacing: 9) {
             // Rounded search field
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(
-                        isSearchFieldFocused || appState.isSearchActive
-                            ? appState.accentColor
+                        isSearchFieldFocused || sidebarStore.isSearchActive
+                            ? accentColor
                             : AppleNotesTheme.secondaryText
                     )
 
-                TextField("Search notes, #tags, OCR…", text: $appState.searchQuery)
+                TextField("Search notes, #tags, OCR…", text: $sidebarStore.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .focused($isSearchFieldFocused)
 
-                if !appState.searchQuery.isEmpty {
+                if !sidebarStore.searchQuery.isEmpty {
                     Button {
-                        appState.searchQuery = ""
+                        sidebarStore.searchQuery = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
@@ -142,7 +142,7 @@ public struct SearchSidebarPanel: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(
                         isSearchFieldFocused
-                            ? appState.accentColor.opacity(0.75)
+                            ? accentColor.opacity(0.75)
                             : AppleNotesTheme.hairlineDivider,
                         lineWidth: isSearchFieldFocused ? 1.25 : 0.75
                     )
@@ -154,17 +154,19 @@ public struct SearchSidebarPanel: View {
                     scopeButton(
                         title: "All Notes",
                         dotColor: nil,
-                        isSelected: !appState.searchInCurrentFolderOnly
+                        isSelected: !sidebarStore.searchInCurrentFolderOnly,
+                        accentColor: accentColor
                     ) {
-                        appState.searchInCurrentFolderOnly = false
+                        sidebarStore.searchInCurrentFolderOnly = false
                     }
 
                     scopeButton(
                         title: folder.name,
-                        dotColor: Color.fromHex(folder.colorHex) ?? appState.accentColor,
-                        isSelected: appState.searchInCurrentFolderOnly
+                        dotColor: Color.fromHex(folder.colorHex) ?? accentColor,
+                        isSelected: sidebarStore.searchInCurrentFolderOnly,
+                        accentColor: accentColor
                     ) {
-                        appState.searchInCurrentFolderOnly = true
+                        sidebarStore.searchInCurrentFolderOnly = true
                     }
                 }
                 .padding(2.5)
@@ -177,14 +179,16 @@ public struct SearchSidebarPanel: View {
             // Interactive Search Filter Chips (wrapped cleanly)
             SearchChipFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
                 ForEach(Self.filterChips) { chip in
-                    let isActive = appState.activeSearchFilters.contains(chip.filter)
+                    let isActive = sidebarStore.activeSearchFilters.contains(chip.filter)
                     SearchFilterChipButton(
                         chip: chip,
                         isActive: isActive,
-                        accentColor: appState.accentColor
+                        accentColor: accentColor,
+                        accentHex: accentHex
                     ) {
                         appState.toggleSearchFilter(chip.filter)
                     }
+                    .equatable()
                 }
             }
         }
@@ -196,6 +200,7 @@ public struct SearchSidebarPanel: View {
         title: String,
         dotColor: Color?,
         isSelected: Bool,
+        accentColor: Color,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -215,12 +220,12 @@ public struct SearchSidebarPanel: View {
             .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
             .background(
                 RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    .fill(isSelected ? AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor) : Color.clear)
+                    .fill(isSelected ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor) : Color.clear)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                     .stroke(
-                        isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: appState.accentColor) : Color.clear,
+                        isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
                         lineWidth: 0.75
                     )
             )
@@ -233,7 +238,7 @@ public struct SearchSidebarPanel: View {
 
     @ViewBuilder
     private var resultsArea: some View {
-        if !appState.isSearchActive {
+        if !sidebarStore.isSearchActive {
             idleSearchContent
         } else {
             activeResultsContent
@@ -241,14 +246,21 @@ public struct SearchSidebarPanel: View {
     }
 
     private var idleSearchContent: some View {
-        ScrollView {
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+        let selectedId = sidebarStore.selectedNoteId
+        let popularTags = Array(sidebarStore.snapshot.tagCounts.prefix(6))
+        let pinned = pinnedSuggestions
+        let recent = recentSuggestions
+
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 // Friendly search tips card
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(appState.accentColor)
+                            .foregroundStyle(accentColor)
                         Text("Search Everything")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(AppleNotesTheme.primaryText)
@@ -260,9 +272,9 @@ public struct SearchSidebarPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        searchTipLine(icon: "number", text: "Search #tag names or phrases")
-                        searchTipLine(icon: "text.viewfinder", text: "Matches OCR text in images & PDFs")
-                        searchTipLine(icon: "line.3.horizontal.decrease.circle", text: "Combine multiple filter chips")
+                        searchTipLine(icon: "number", text: "Search #tag names or phrases", accentColor: accentColor)
+                        searchTipLine(icon: "text.viewfinder", text: "Matches OCR text in images & PDFs", accentColor: accentColor)
+                        searchTipLine(icon: "line.3.horizontal.decrease.circle", text: "Combine multiple filter chips", accentColor: accentColor)
                     }
                     .padding(.top, 2)
                 }
@@ -278,7 +290,7 @@ public struct SearchSidebarPanel: View {
                 )
 
                 // Quick clickable popular tag suggestions
-                if !appState.tagCounts.isEmpty {
+                if !popularTags.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("POPULAR TAGS")
                             .font(.system(size: 10, weight: .semibold))
@@ -287,9 +299,9 @@ public struct SearchSidebarPanel: View {
                             .padding(.horizontal, 2)
 
                         SearchChipFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
-                            ForEach(Array(appState.tagCounts.prefix(6)), id: \.tag) { entry in
+                            ForEach(popularTags) { entry in
                                 Button {
-                                    appState.searchQuery = "#\(entry.tag)"
+                                    sidebarStore.searchQuery = "#\(entry.tag)"
                                 } label: {
                                     HStack(spacing: 3) {
                                         Text("#\(entry.tag)")
@@ -318,12 +330,12 @@ public struct SearchSidebarPanel: View {
                 }
 
                 // Quick clickable pinned notes
-                if !pinnedSuggestions.isEmpty {
+                if !pinned.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 4) {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: 9))
-                                .foregroundStyle(appState.accentColor)
+                                .foregroundStyle(accentColor)
                             Text("PINNED")
                                 .font(.system(size: 10, weight: .semibold))
                                 .tracking(0.6)
@@ -332,21 +344,24 @@ public struct SearchSidebarPanel: View {
                         .padding(.horizontal, 2)
                         .padding(.bottom, 2)
 
-                        ForEach(pinnedSuggestions) { note in
-                            SearchSuggestionRow(
-                                note: note,
-                                folder: appState.foldersById[note.folderId],
-                                isSelected: appState.selectedNoteId == note.id,
-                                accentColor: appState.accentColor
-                            ) {
-                                appState.navigateToNote(id: note.id)
+                        LazyVStack(spacing: 3) {
+                            ForEach(pinned) { note in
+                                SearchSuggestionRow(
+                                    note: note,
+                                    isSelected: selectedId == note.id,
+                                    accentColor: accentColor,
+                                    accentHex: accentHex
+                                ) {
+                                    appState.navigateToNote(id: note.id)
+                                }
+                                .equatable()
                             }
                         }
                     }
                 }
 
                 // Quick clickable recent notes
-                if !recentSuggestions.isEmpty {
+                if !recent.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("RECENT NOTES")
                             .font(.system(size: 10, weight: .semibold))
@@ -355,14 +370,17 @@ public struct SearchSidebarPanel: View {
                             .padding(.horizontal, 2)
                             .padding(.bottom, 2)
 
-                        ForEach(recentSuggestions) { note in
-                            SearchSuggestionRow(
-                                note: note,
-                                folder: appState.foldersById[note.folderId],
-                                isSelected: appState.selectedNoteId == note.id,
-                                accentColor: appState.accentColor
-                            ) {
-                                appState.navigateToNote(id: note.id)
+                        LazyVStack(spacing: 3) {
+                            ForEach(recent) { note in
+                                SearchSuggestionRow(
+                                    note: note,
+                                    isSelected: selectedId == note.id,
+                                    accentColor: accentColor,
+                                    accentHex: accentHex
+                                ) {
+                                    appState.navigateToNote(id: note.id)
+                                }
+                                .equatable()
                             }
                         }
                     }
@@ -372,11 +390,11 @@ public struct SearchSidebarPanel: View {
         }
     }
 
-    private func searchTipLine(icon: String, text: String) -> some View {
+    private func searchTipLine(icon: String, text: String, accentColor: Color) -> some View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 10))
-                .foregroundStyle(appState.accentColor)
+                .foregroundStyle(accentColor)
                 .frame(width: 14)
             Text(text)
                 .font(.system(size: 11))
@@ -386,17 +404,25 @@ public struct SearchSidebarPanel: View {
     }
 
     private var activeResultsContent: some View {
-        VStack(spacing: 0) {
+        let accentColor = sidebarStore.accentColor
+        let accessibleAccent = sidebarStore.accessibleAccentColor
+        let accentForeground = sidebarStore.accentForegroundColor
+        let accentHex = sidebarStore.snapshot.accentHex
+        let foldersById = sidebarStore.snapshot.foldersById
+        let selectedId = sidebarStore.selectedNoteId
+        let results = sidebarStore.searchResults
+
+        return VStack(spacing: 0) {
             // Results count bar
             HStack(spacing: 6) {
-                let count = appState.searchResults.count
+                let count = results.count
                 Text("\(count) \(count == 1 ? "result" : "results")")
                     .font(AppleNotesTheme.compactBadgeFont)
                     .foregroundStyle(AppleNotesTheme.secondaryText)
                     .monospacedDigit()
 
-                if !appState.activeSearchFilters.isEmpty {
-                    Text("· \(appState.activeSearchFilters.count) \(appState.activeSearchFilters.count == 1 ? "filter" : "filters")")
+                if !sidebarStore.activeSearchFilters.isEmpty {
+                    Text("· \(sidebarStore.activeSearchFilters.count) \(sidebarStore.activeSearchFilters.count == 1 ? "filter" : "filters")")
                         .font(AppleNotesTheme.compactBadgeFont)
                         .foregroundStyle(accessibleAccent)
                 }
@@ -406,7 +432,7 @@ public struct SearchSidebarPanel: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
 
-            if appState.searchResults.isEmpty {
+            if results.isEmpty {
                 VStack(spacing: 9) {
                     Spacer()
                     Image(systemName: "magnifyingglass")
@@ -429,7 +455,7 @@ public struct SearchSidebarPanel: View {
                             .foregroundStyle(accentForeground)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(appState.accentColor))
+                            .background(Capsule().fill(accentColor))
                     }
                     .buttonStyle(.plain)
                     .padding(.top, 2)
@@ -439,17 +465,20 @@ public struct SearchSidebarPanel: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(appState.searchResults) { result in
-                            let folder = appState.foldersById[result.note.folderId]
+                        ForEach(results) { result in
+                            let folder = foldersById[result.note.folderId]
                             SearchResultRowCard(
                                 result: result,
-                                folder: folder,
-                                isSelected: appState.selectedNoteId == result.note.id,
-                                accentColor: appState.accentColor,
-                                accessibleAccentColor: accessibleAccent
+                                folderName: folder?.name ?? "Notes",
+                                folderColorHex: folder?.colorHex,
+                                isSelected: selectedId == result.note.id,
+                                accentColor: accentColor,
+                                accessibleAccentColor: accessibleAccent,
+                                accentHex: accentHex
                             ) {
                                 appState.navigateToNote(id: result.note.id)
                             }
+                            .equatable()
                             .contextMenu {
                                 Button {
                                     appState.navigateToNote(id: result.note.id)
@@ -480,10 +509,10 @@ public struct SearchSidebarPanel: View {
     // MARK: - Helpers
 
     private func focusSearchFieldIfRequested() {
-        guard appState.shouldFocusSearchField else { return }
+        guard sidebarStore.shouldFocusSearchField else { return }
         DispatchQueue.main.async {
             isSearchFieldFocused = true
-            appState.shouldFocusSearchField = false
+            sidebarStore.shouldFocusSearchField = false
         }
     }
 
@@ -499,9 +528,9 @@ public struct SearchSidebarPanel: View {
     ]
 }
 
-// MARK: - Private Filter Chip Model & Button
+// MARK: - Private Filter Chip Model & Pure Equatable Button
 
-private struct SearchFilterChipDefinition: Identifiable {
+private struct SearchFilterChipDefinition: Identifiable, Equatable {
     let filter: SearchFilter
     let label: String
     let icon: String
@@ -509,13 +538,20 @@ private struct SearchFilterChipDefinition: Identifiable {
     var id: String { label }
 }
 
-private struct SearchFilterChipButton: View {
+private struct SearchFilterChipButton: View, Equatable {
     let chip: SearchFilterChipDefinition
     let isActive: Bool
     let accentColor: Color
+    let accentHex: String
     let action: () -> Void
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: SearchFilterChipButton, rhs: SearchFilterChipButton) -> Bool {
+        lhs.chip == rhs.chip
+            && lhs.isActive == rhs.isActive
+            && lhs.accentHex == rhs.accentHex
+    }
 
     var body: some View {
         Button(action: action) {
@@ -553,22 +589,32 @@ private struct SearchFilterChipButton: View {
     }
 }
 
-// MARK: - Private Search Result Row Card
+// MARK: - Private Pure Equatable Search Result Row Card
 
-private struct SearchResultRowCard: View {
+private struct SearchResultRowCard: View, Equatable {
     let result: SearchResult
-    let folder: Folder?
+    let folderName: String
+    let folderColorHex: String?
     let isSelected: Bool
     let accentColor: Color
     let accessibleAccentColor: Color
+    let accentHex: String
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
 
+    static func == (lhs: SearchResultRowCard, rhs: SearchResultRowCard) -> Bool {
+        lhs.result == rhs.result
+            && lhs.folderName == rhs.folderName
+            && lhs.folderColorHex == rhs.folderColorHex
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
+
     private var note: Note { result.note }
 
     private var folderColor: Color {
-        Color.fromHex(folder?.colorHex) ?? accentColor
+        Color.fromHex(folderColorHex) ?? accentColor
     }
 
     var body: some View {
@@ -627,7 +673,7 @@ private struct SearchResultRowCard: View {
                         .fill(folderColor)
                         .frame(width: 6.5, height: 6.5)
 
-                    Text(folder?.name ?? "Notes")
+                    Text(folderName)
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .lineLimit(1)
@@ -696,19 +742,25 @@ private struct SearchResultRowCard: View {
     }
 }
 
-// MARK: - Private Idle Suggestion Row
+// MARK: - Private Pure Equatable Idle Suggestion Row
 
-private struct SearchSuggestionRow: View {
-    let note: Note
-    let folder: Folder?
+private struct SearchSuggestionRow: View, Equatable {
+    let note: NoteRowModel
     let isSelected: Bool
     let accentColor: Color
+    let accentHex: String
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
 
+    static func == (lhs: SearchSuggestionRow, rhs: SearchSuggestionRow) -> Bool {
+        lhs.note == rhs.note
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+    }
+
     private var folderColor: Color {
-        Color.fromHex(folder?.colorHex) ?? accentColor
+        Color.fromHex(note.folderColorHex) ?? accentColor
     }
 
     var body: some View {
@@ -729,7 +781,7 @@ private struct SearchSuggestionRow: View {
                         Circle()
                             .fill(folderColor)
                             .frame(width: 5.5, height: 5.5)
-                        Text(folder?.name ?? "Notes")
+                        Text(note.folderName)
                             .font(.system(size: 10.5))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                             .lineLimit(1)
@@ -738,7 +790,7 @@ private struct SearchSuggestionRow: View {
 
                 Spacer(minLength: 4)
 
-                Text(SearchDateFormatters.relativeDate(for: note.updatedAt))
+                Text(note.formattedCompactDate)
                     .font(.system(size: 10))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
                     .fixedSize()

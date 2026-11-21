@@ -657,4 +657,77 @@ final class EdgeCaseAndAuditTests: XCTestCase {
         XCTAssertTrue(rawCheck.ocrIsNull)
         XCTAssertEqual(rawCheck.ftsCount, 0)
     }
+
+    // MARK: - 10. 500-Note + 40-Folder Performance Benchmark Regression Test
+
+    func testPerformanceBenchmark500Notes40FoldersAndCoreEngines() throws {
+        // Seed 40 folders (10 top-level + 30 nested subfolders)
+        var folders: [Folder] = []
+        folders.reserveCapacity(40)
+        for rootIdx in 0..<10 {
+            let root = try repo.createFolder(name: "PerfRoot-\(rootIdx)")
+            folders.append(root)
+            for subIdx in 0..<3 {
+                let sub = try repo.createFolder(name: "PerfSub-\(rootIdx)-\(subIdx)", parentId: root.id)
+                folders.append(sub)
+            }
+        }
+        XCTAssertEqual(folders.count, 40)
+
+        // Build & seed 500 structured notes across all 40 folders
+        var documents: [NoteDocument] = []
+        documents.reserveCapacity(500)
+        for i in 1...500 {
+            let folder = folders[(i - 1) % folders.count]
+            let tag = (i % 4 == 0) ? "#perf/core" : ((i % 2 == 0) ? "#perf/ui" : "#general")
+            let needle = (i % 25 == 0) ? "UltraFastNeedleToken" : "RoutineWorkspaceNote"
+            var paragraphs: [RichParagraph] = [
+                RichParagraph(style: .title, runs: [TextRun(text: "Performance Note \(i)")]),
+                RichParagraph(style: .body, runs: [TextRun(text: "\(needle) entry \(i) \(tag)")])
+            ]
+            if i % 5 == 0 {
+                paragraphs.append(
+                    RichParagraph(style: .checklist, runs: [TextRun(text: "Verify task \(i)")], isChecked: i > 400)
+                )
+            }
+            if i % 20 == 0 {
+                paragraphs.append(
+                    RichParagraph(style: .body, runs: [TextRun(text: "See [[Performance Note 1]] for reference")])
+                )
+            }
+            let doc = NoteDocument(segments: [.richText(id: UUID(), paragraphs: paragraphs)])
+            documents.append(doc)
+            _ = try repo.createNote(inFolder: folder.id, document: doc, isPinned: i <= 8)
+        }
+
+        let allNotes = try repo.fetchAllNotes()
+        XCTAssertEqual(allNotes.count, 500)
+
+        let engine = SearchEngine(repository: repo, database: db)
+        let smartFolder = SmartFolder(
+            name: "Core Open Checklists",
+            matchMode: .all,
+            rules: [.tag("perf/core"), .checklist(.hasUnchecked)]
+        )
+
+        // Benchmark core analysis + smart folder evaluation + FTS5 search across 500 notes
+        let benchStart = CFAbsoluteTimeGetCurrent()
+
+        var analyzedCount = 0
+        for doc in documents {
+            let metrics = LinkAndTagParser.analyze(document: doc)
+            if !metrics.title.isEmpty {
+                analyzedCount += 1
+            }
+        }
+        let smartMatches = SmartFolderEvaluator.evaluate(smartFolder, notes: allNotes, attachments: [])
+        let searchMatches = try engine.search(query: "UltraFastNeedleToken", limit: 100)
+
+        let elapsed = CFAbsoluteTimeGetCurrent() - benchStart
+
+        XCTAssertEqual(analyzedCount, 500)
+        XCTAssertEqual(smartMatches.count, 20) // multiples of 20 in 1...400 (unchecked #perf/core)
+        XCTAssertEqual(searchMatches.count, 20) // multiples of 25 in 1...500
+        XCTAssertLessThan(elapsed, 0.5, "500-note LinkAndTagParser + SmartFolderEvaluator + SearchEngine should complete in <0.5s (took \(String(format: "%.3f", elapsed))s)")
+    }
 }

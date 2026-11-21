@@ -2,34 +2,31 @@ import SwiftUI
 import AppKit
 import AexusCore
 
-/// VS Code-inspired Explorer sidebar panel styled in luminous macOS Light Paper.
-/// Combines a compact scope switcher (`Tree`, `All`, `Quick`, `Locked`) with a collapsible
-/// `PINNED` section and recursive `FOLDERS` tree displaying crisp vertical indent guide lines
-/// and inline note rows with full drag-and-drop, inline rename, customization, and context menus.
+/// High-performance VS Code-inspired Explorer sidebar panel styled in luminous macOS Light Paper.
+/// Subscribes strictly to `SidebarStore`, flattens the folder/note hierarchy into a single
+/// virtualized `LazyVStack` of pure `Equatable` leaf rows with 0ms tap response and zero hover thrash.
 public struct ExplorerSidebarPanel: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
+    @Environment(\.openWindow) private var openWindow
 
     @State private var expandedFolderIds: Set<UUID> = []
     @State private var hasPerformedInitialExpand: Bool = false
     @State private var isPinnedSectionExpanded: Bool = true
     @State private var isFoldersSectionExpanded: Bool = true
 
-    // Inline folder rename state
+    // Inline folder rename state (only ID tracked here; live text lives in the active row)
     @State private var renamingFolderId: UUID?
-    @State private var renameDraft: String = ""
 
-    // Folder customization popover state
-    @State private var customizingFolderId: UUID?
+    // Single panel-level folder customization popover
+    @State private var customizingFolder: Folder?
 
-    // Drag-and-drop state
+    // Drag-and-drop state on root header
     @State private var isDropTargetedOnFoldersRoot: Bool = false
 
     public init(appState: AppState) {
         self.appState = appState
-    }
-
-    private var audioNoteIds: Set<UUID> {
-        Set(appState.allAttachments.filter { $0.kind == .audio }.map(\.noteId))
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     public var body: some View {
@@ -38,7 +35,7 @@ public struct ExplorerSidebarPanel: View {
             scopePillBar
             HairlineDivider(axis: .horizontal)
 
-            if appState.explorerScope == .tree {
+            if sidebarStore.explorerScope == .tree {
                 treeExplorerBody
             } else {
                 NotesListView(appState: appState, isEmbeddedInSidebar: true)
@@ -46,14 +43,23 @@ public struct ExplorerSidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppleNotesTheme.sidebarBackground)
+        .popover(item: $customizingFolder, arrowEdge: .trailing) { folder in
+            ExplorerFolderCustomizationPopover(
+                folder: folder,
+                onSave: { updated in
+                    appState.updateFolder(updated)
+                    customizingFolder = nil
+                }
+            )
+        }
         .onAppear {
             performInitialExpandIfNeeded()
         }
-        .onChange(of: appState.folders.count) { _, _ in
+        .onChange(of: sidebarStore.snapshot.folders.count) { _, _ in
             performInitialExpandIfNeeded()
         }
-        .onChange(of: appState.selectedNoteId) { _, newId in
-            if let newId, let note = appState.note(for: newId), !note.isDeleted {
+        .onChange(of: sidebarStore.selectedNoteId) { _, newId in
+            if let newId, let note = appState.notesById[newId], !note.isDeleted {
                 expandAncestorChain(for: note.folderId)
             }
         }
@@ -62,7 +68,11 @@ public struct ExplorerSidebarPanel: View {
     // MARK: - Explorer Header (~38pt)
 
     private var explorerHeader: some View {
-        HStack(spacing: 4) {
+        let accentColor = sidebarStore.accentColor
+        let isSplitVisible = sidebarStore.isSplitNotesListVisible
+        let isTreeScope = sidebarStore.explorerScope == .tree
+
+        return HStack(spacing: 4) {
             Text("EXPLORER")
                 .font(AppleNotesTheme.panelHeaderFont)
                 .tracking(0.8)
@@ -75,7 +85,7 @@ public struct ExplorerSidebarPanel: View {
                 systemImage: "square.and.pencil",
                 tooltip: "New Note (⌘N)",
                 isActive: false,
-                accentColor: appState.accentColor
+                accentColor: accentColor
             ) {
                 createNoteInActiveContext()
             }
@@ -84,9 +94,9 @@ public struct ExplorerSidebarPanel: View {
                 systemImage: "folder.badge.plus",
                 tooltip: "New Folder (⇧⌘N)",
                 isActive: false,
-                accentColor: appState.accentColor
+                accentColor: accentColor
             ) {
-                if appState.explorerScope != .tree {
+                if sidebarStore.explorerScope != .tree {
                     appState.setExplorerScope(.tree)
                 }
                 isFoldersSectionExpanded = true
@@ -95,15 +105,13 @@ public struct ExplorerSidebarPanel: View {
 
             ExplorerHeaderIconButton(
                 systemImage: "rectangle.split.2x1",
-                tooltip: appState.isSplitNotesListVisible ? "Hide Split Notes List" : "Show Split Notes List",
-                isActive: appState.isSplitNotesListVisible,
-                accentColor: appState.accentColor
+                tooltip: isSplitVisible ? "Hide Split Notes List" : "Show Split Notes List",
+                isActive: isSplitVisible,
+                accentColor: accentColor
             ) {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    appState.isSplitNotesListVisible.toggle()
-                    if appState.isSplitNotesListVisible && appState.viewMode != .list {
-                        appState.viewMode = .list
-                    }
+                appState.isSplitNotesListVisible.toggle()
+                if appState.isSplitNotesListVisible && appState.viewMode != .list {
+                    appState.viewMode = .list
                 }
             }
 
@@ -111,12 +119,10 @@ public struct ExplorerSidebarPanel: View {
                 systemImage: "rectangle.compress.vertical",
                 tooltip: "Collapse All Folders",
                 isActive: false,
-                isDisabled: appState.explorerScope != .tree || expandedFolderIds.isEmpty,
-                accentColor: appState.accentColor
+                isDisabled: !isTreeScope || expandedFolderIds.isEmpty,
+                accentColor: accentColor
             ) {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    expandedFolderIds.removeAll()
-                }
+                expandedFolderIds.removeAll()
             }
         }
         .padding(.horizontal, 12)
@@ -126,15 +132,18 @@ public struct ExplorerSidebarPanel: View {
     // MARK: - Compact 1-Row Scope Pill Bar
 
     private var scopePillBar: some View {
-        HStack(spacing: 2) {
+        let accentColor = sidebarStore.accentColor
+        let accessibleAccent = sidebarStore.accessibleAccentColor
+        let currentScope = sidebarStore.explorerScope
+        let snapshot = sidebarStore.snapshot
+
+        return HStack(spacing: 2) {
             ForEach(ExplorerScope.allCases) { scope in
-                let isSelected = appState.explorerScope == scope
-                let badgeCount = scopeBadgeCount(for: scope)
+                let isSelected = currentScope == scope
+                let badgeCount = scopeBadgeCount(for: scope, snapshot: snapshot)
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        appState.setExplorerScope(scope)
-                    }
+                    appState.setExplorerScope(scope)
                 } label: {
                     HStack(spacing: 3) {
                         Text(scope.title)
@@ -148,7 +157,7 @@ public struct ExplorerSidebarPanel: View {
                                 .monospacedDigit()
                                 .foregroundStyle(
                                     isSelected
-                                        ? AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
+                                        ? accessibleAccent
                                         : AppleNotesTheme.tertiaryText
                                 )
                         }
@@ -161,7 +170,7 @@ public struct ExplorerSidebarPanel: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(
                                 isSelected
-                                    ? AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor)
+                                    ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
                                     : Color.clear
                             )
                     )
@@ -169,7 +178,7 @@ public struct ExplorerSidebarPanel: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(
                                 isSelected
-                                    ? AppleNotesTheme.sidebarSelectedBorder(accent: appState.accentColor)
+                                    ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
                                     : Color.clear,
                                 lineWidth: 0.75
                             )
@@ -188,216 +197,366 @@ public struct ExplorerSidebarPanel: View {
         .padding(.bottom, 8)
     }
 
-    private func scopeBadgeCount(for scope: ExplorerScope) -> Int? {
+    private func scopeBadgeCount(for scope: ExplorerScope, snapshot: SidebarSnapshot) -> Int? {
         switch scope {
         case .quick:
-            return appState.quickNotesCount > 0 ? appState.quickNotesCount : nil
+            return snapshot.quickNotesCount > 0 ? snapshot.quickNotesCount : nil
         case .locked:
-            return appState.lockedNotesCount > 0 ? appState.lockedNotesCount : nil
+            return snapshot.lockedNotesCount > 0 ? snapshot.lockedNotesCount : nil
         case .tree, .all:
             return nil
         }
     }
 
-    // MARK: - Tree Explorer Body
+    // MARK: - Virtualized Flat Tree Explorer Body
 
     private var treeExplorerBody: some View {
-        let pinnedNotes = appState.pinnedActiveNotes
-        let audioIds = audioNoteIds
+        let snapshot = sidebarStore.snapshot
+        let accentColor = sidebarStore.accentColor
+        let accentHex = snapshot.accentHex
+        let selectedNoteId = sidebarStore.selectedNoteId
+        let selectedDestination = sidebarStore.selectedDestination
+        let isSplitVisible = sidebarStore.isSplitNotesListVisible
+        let selectedNoteFolderId: UUID? = selectedNoteId.flatMap { appState.notesById[$0]?.folderId }
+
+        let pinnedItems = buildPinnedFlatItems(snapshot: snapshot)
+        let folderTreeItems = buildFolderTreeFlatItems(snapshot: snapshot)
+        let hasRootFolders = !(snapshot.childFoldersByParent[nil]?.isEmpty ?? true)
 
         return ScrollViewReader { scrollProxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !pinnedNotes.isEmpty {
-                        pinnedSection(notes: pinnedNotes, audioIds: audioIds)
-                            .padding(.bottom, 10)
+                    if !snapshot.pinnedNotes.isEmpty {
+                        pinnedSectionHeader(count: snapshot.pinnedNotes.count, accentColor: accentColor)
+
+                        if isPinnedSectionExpanded {
+                            ForEach(pinnedItems) { item in
+                                flatItemRow(
+                                    item: item,
+                                    accentColor: accentColor,
+                                    accentHex: accentHex,
+                                    selectedNoteId: selectedNoteId,
+                                    selectedNoteFolderId: selectedNoteFolderId,
+                                    selectedDestination: selectedDestination,
+                                    isSplitVisible: isSplitVisible
+                                )
+                            }
+                        }
+
+                        Spacer()
+                            .frame(height: 10)
                     }
 
-                    foldersTreeSection(audioIds: audioIds)
+                    foldersSectionHeader(accentColor: accentColor)
+
+                    if isFoldersSectionExpanded {
+                        if !hasRootFolders {
+                            VStack(spacing: 6) {
+                                Text("No folders yet")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                                Button("Create Folder") {
+                                    createAndBeginRenamingFolder(parentId: nil)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                        } else {
+                            ForEach(folderTreeItems) { item in
+                                flatItemRow(
+                                    item: item,
+                                    accentColor: accentColor,
+                                    accentHex: accentHex,
+                                    selectedNoteId: selectedNoteId,
+                                    selectedNoteFolderId: selectedNoteFolderId,
+                                    selectedDestination: selectedDestination,
+                                    isSplitVisible: isSplitVisible
+                                )
+                            }
+                        }
+                    }
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 8)
             }
-            .onChange(of: appState.selectedNoteId) { _, newId in
+            .onChange(of: sidebarStore.selectedNoteId) { _, newId in
                 if let newId {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        scrollProxy.scrollTo("tree-note-\(newId.uuidString)", anchor: .center)
-                    }
+                    scrollProxy.scrollTo("tree-note-\(newId.uuidString)", anchor: .center)
                 }
             }
         }
     }
 
-    // MARK: - Collapsible PINNED Section
-
-    private func pinnedSection(notes: [Note], audioIds: Set<UUID>) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isPinnedSectionExpanded.toggle()
+    @ViewBuilder
+    private func flatItemRow(
+        item: ExplorerFlatItem,
+        accentColor: Color,
+        accentHex: String,
+        selectedNoteId: UUID?,
+        selectedNoteFolderId: UUID?,
+        selectedDestination: SidebarDestination,
+        isSplitVisible: Bool
+    ) -> some View {
+        switch item {
+        case .folder(let folder, let depth, let isExpanded):
+            ExplorerFolderRowView(
+                folder: folder,
+                depth: depth,
+                isExpanded: isExpanded,
+                isSelected: selectedDestination == .folder(folder.id),
+                hasSelectedDirectNote: selectedNoteFolderId == folder.id,
+                isSplitNotesListVisible: isSplitVisible,
+                isRenaming: renamingFolderId == folder.id,
+                accentColor: accentColor,
+                accentHex: accentHex,
+                onToggleExpanded: {
+                    toggleFolderExpanded(folder.id)
+                },
+                onSelect: {
+                    selectFolderRow(folder)
+                },
+                onBeginRename: {
+                    renamingFolderId = folder.id
+                },
+                onCommitRename: { newName in
+                    appState.renameFolder(id: folder.id, newName: newName)
+                    if renamingFolderId == folder.id {
+                        renamingFolderId = nil
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .rotationEffect(.degrees(isPinnedSectionExpanded ? 90 : 0))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                            .frame(width: 10)
-
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(appState.accentColor)
-
-                        Text("PINNED")
-                            .font(AppleNotesTheme.panelHeaderFont)
-                            .tracking(0.6)
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                },
+                onCancelRename: {
+                    if renamingFolderId == folder.id {
+                        renamingFolderId = nil
                     }
-                    .contentShape(Rectangle())
+                },
+                onCreateNoteInFolder: {
+                    expandedFolderIds.insert(folder.id)
+                    _ = appState.createNewNote(inFolder: folder.id, isQuickNote: false)
+                },
+                onCreateSubfolder: {
+                    expandedFolderIds.insert(folder.id)
+                    createAndBeginRenamingFolder(parentId: folder.id)
+                },
+                onCustomize: {
+                    if let fullFolder = sidebarStore.snapshot.foldersById[folder.id] {
+                        customizingFolder = fullFolder
+                    }
+                },
+                onMoveToTopLevel: {
+                    appState.moveFolder(id: folder.id, newParentId: nil)
+                },
+                onExportMarkdown: {
+                    if let fullFolder = sidebarStore.snapshot.foldersById[folder.id] {
+                        appState.exportFolderAsMarkdown(fullFolder)
+                    }
+                },
+                onDelete: {
+                    appState.deleteFolder(id: folder.id)
+                },
+                onHandleDrop: { items in
+                    handleDrop(items, ontoFolderId: folder.id)
                 }
-                .buttonStyle(.plain)
+            )
+            .equatable()
 
-                Spacer(minLength: 4)
-
-                Text("\(notes.count)")
-                    .font(AppleNotesTheme.compactBadgeFont)
-                    .monospacedDigit()
-                    .foregroundStyle(AppleNotesTheme.tertiaryText)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4.5)
-
-            if isPinnedSectionExpanded {
-                ForEach(notes) { note in
-                    ExplorerInlineNoteRow(
-                        note: note,
-                        depth: 0,
-                        appState: appState,
-                        hasAudio: audioIds.contains(note.id),
-                        isInPinnedSection: true
-                    )
-                    .id("pinned-note-\(note.id.uuidString)")
+        case .note(let note, let depth, let isInPinned):
+            ExplorerInlineNoteRow(
+                note: note,
+                depth: depth,
+                isSelected: selectedNoteId == note.id,
+                isInPinnedSection: isInPinned,
+                accentColor: accentColor,
+                accentHex: accentHex,
+                onSelect: {
+                    selectNoteRow(note)
+                },
+                onOpenDetached: {
+                    openWindow(id: "detached-note", value: note.id)
+                },
+                onTogglePin: {
+                    appState.togglePin(noteId: note.id)
+                },
+                onDuplicate: {
+                    appState.duplicateNote(noteId: note.id)
+                },
+                onToggleLock: {
+                    appState.toggleLock(noteId: note.id)
+                },
+                availableMoveFolders: {
+                    sidebarStore.snapshot.folders
+                },
+                onMoveToFolder: { targetFolderId in
+                    appState.moveNote(noteId: note.id, toFolder: targetFolderId)
+                },
+                onCopyDeepLink: {
+                    appState.copyDeepLink(for: note.id)
+                },
+                onExportMarkdown: {
+                    if let resolved = appState.note(for: note.id) {
+                        appState.exportNote(resolved, format: .markdown)
+                    }
+                },
+                onDelete: {
+                    appState.deleteNote(noteId: note.id)
                 }
-            }
+            )
+            .equatable()
+            .id(item.id)
         }
     }
 
-    // MARK: - Hierarchical FOLDERS Section
+    // MARK: - Section Headers
 
-    private func foldersTreeSection(audioIds: Set<UUID>) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isFoldersSectionExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .rotationEffect(.degrees(isFoldersSectionExpanded ? 90 : 0))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                            .frame(width: 10)
+    private func pinnedSectionHeader(count: Int, accentColor: Color) -> some View {
+        HStack(spacing: 5) {
+            Button {
+                isPinnedSectionExpanded.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .rotationEffect(.degrees(isPinnedSectionExpanded ? 90 : 0))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .frame(width: 10)
 
-                        Text("FOLDERS")
-                            .font(AppleNotesTheme.panelHeaderFont)
-                            .tracking(0.6)
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(accentColor)
 
-                Spacer(minLength: 4)
-
-                Button {
-                    isFoldersSectionExpanded = true
-                    createAndBeginRenamingFolder(parentId: nil)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("PINNED")
+                        .font(AppleNotesTheme.panelHeaderFont)
+                        .tracking(0.6)
                         .foregroundStyle(AppleNotesTheme.secondaryText)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("New Top-Level Folder")
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isDropTargetedOnFoldersRoot ? AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor) : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(isDropTargetedOnFoldersRoot ? appState.accentColor : Color.clear, lineWidth: 1.25)
-            )
-            .dropDestination(for: String.self) { items, _ in
-                handleDropOnFoldersRoot(items)
-            } isTargeted: { targeted in
-                isDropTargetedOnFoldersRoot = targeted
-            }
+            .buttonStyle(.plain)
 
-            if isFoldersSectionExpanded {
-                let rootFolders = appState.childFolders(of: nil)
-                if rootFolders.isEmpty {
-                    VStack(spacing: 6) {
-                        Text("No folders yet")
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        Button("Create Folder") {
-                            createAndBeginRenamingFolder(parentId: nil)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                } else {
-                    ForEach(rootFolders) { folder in
-                        ExplorerFolderNodeView(
-                            folder: folder,
-                            depth: 0,
-                            appState: appState,
-                            audioNoteIds: audioIds,
-                            expandedFolderIds: $expandedFolderIds,
-                            renamingFolderId: $renamingFolderId,
-                            renameDraft: $renameDraft,
-                            customizingFolderId: $customizingFolderId,
-                            onCreateNoteInFolder: { folderId in
-                                expandedFolderIds.insert(folderId)
-                                _ = appState.createNewNote(inFolder: folderId, isQuickNote: false)
-                            },
-                            onCreateSubfolder: { parentId in
-                                expandedFolderIds.insert(parentId)
-                                createAndBeginRenamingFolder(parentId: parentId)
-                            }
-                        )
-                    }
+            Spacer(minLength: 4)
+
+            Text("\(count)")
+                .font(AppleNotesTheme.compactBadgeFont)
+                .monospacedDigit()
+                .foregroundStyle(AppleNotesTheme.tertiaryText)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+    }
+
+    private func foldersSectionHeader(accentColor: Color) -> some View {
+        HStack(spacing: 5) {
+            Button {
+                isFoldersSectionExpanded.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .rotationEffect(.degrees(isFoldersSectionExpanded ? 90 : 0))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .frame(width: 10)
+
+                    Text("FOLDERS")
+                        .font(AppleNotesTheme.panelHeaderFont)
+                        .tracking(0.6)
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
                 }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            Button {
+                isFoldersSectionExpanded = true
+                createAndBeginRenamingFolder(parentId: nil)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("New Top-Level Folder")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isDropTargetedOnFoldersRoot ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(isDropTargetedOnFoldersRoot ? accentColor : Color.clear, lineWidth: 1.25)
+        )
+        .dropDestination(for: String.self) { items, _ in
+            handleDropOnFoldersRoot(items)
+        } isTargeted: { targeted in
+            isDropTargetedOnFoldersRoot = targeted
         }
     }
 
-    // MARK: - Helpers
+    // MARK: - Flat Tree Builder
+
+    private func buildPinnedFlatItems(snapshot: SidebarSnapshot) -> [ExplorerFlatItem] {
+        guard isPinnedSectionExpanded, !snapshot.pinnedNotes.isEmpty else { return [] }
+        return snapshot.pinnedNotes.map { .note($0, depth: 0, isInPinned: true) }
+    }
+
+    private func buildFolderTreeFlatItems(snapshot: SidebarSnapshot) -> [ExplorerFlatItem] {
+        guard isFoldersSectionExpanded else { return [] }
+        let rootFolders = snapshot.childFoldersByParent[nil] ?? []
+        guard !rootFolders.isEmpty else { return [] }
+
+        var items: [ExplorerFlatItem] = []
+        items.reserveCapacity(snapshot.folders.count + snapshot.totalActiveNotesCount)
+        var visitedFolders: Set<UUID> = []
+
+        func appendBranch(_ folder: FolderRowModel, depth: Int) {
+            guard visitedFolders.insert(folder.id).inserted else { return }
+            let isExpanded = expandedFolderIds.contains(folder.id)
+            items.append(.folder(folder, depth: depth, isExpanded: isExpanded))
+
+            guard isExpanded else { return }
+            if let children = snapshot.childFoldersByParent[folder.id] {
+                for child in children {
+                    appendBranch(child, depth: depth + 1)
+                }
+            }
+            if let notes = snapshot.directNotesByFolder[folder.id] {
+                for note in notes {
+                    items.append(.note(note, depth: depth + 1, isInPinned: false))
+                }
+            }
+        }
+
+        for root in rootFolders {
+            appendBranch(root, depth: 0)
+        }
+        return items
+    }
+
+    // MARK: - Actions & Helpers
 
     private func performInitialExpandIfNeeded() {
-        guard !hasPerformedInitialExpand, !appState.folders.isEmpty else { return }
+        let snapshot = sidebarStore.snapshot
+        guard !hasPerformedInitialExpand, !snapshot.folders.isEmpty else { return }
         hasPerformedInitialExpand = true
 
-        for folder in appState.folders {
+        for folder in snapshot.folders {
+            let row = snapshot.folderRowsById[folder.id]
             let isRoot = folder.parentId == nil
-            let hasSubfolders = !appState.childFolders(of: folder.id).isEmpty
-            let hasNotes = appState.noteCount(inFolder: folder.id) > 0
+            let hasSubfolders = !(snapshot.childFoldersByParent[folder.id]?.isEmpty ?? true)
+            let hasNotes = (row?.noteCount ?? 0) > 0
             if isRoot || hasSubfolders || hasNotes {
                 expandedFolderIds.insert(folder.id)
             }
         }
 
-        if let activeNoteId = appState.selectedNoteId,
-           let activeNote = appState.note(for: activeNoteId),
+        if let activeNoteId = sidebarStore.selectedNoteId,
+           let activeNote = appState.notesById[activeNoteId],
            !activeNote.isDeleted {
             expandAncestorChain(for: activeNote.folderId)
         }
@@ -408,17 +567,46 @@ public struct ExplorerSidebarPanel: View {
         var guardDepth = 0
         while let id = current, guardDepth < 32 {
             expandedFolderIds.insert(id)
-            current = appState.foldersById[id]?.parentId
+            current = sidebarStore.snapshot.folderRowsById[id]?.parentId
             guardDepth += 1
         }
     }
 
+    private func toggleFolderExpanded(_ folderId: UUID) {
+        if expandedFolderIds.contains(folderId) {
+            expandedFolderIds.remove(folderId)
+        } else {
+            expandedFolderIds.insert(folderId)
+        }
+    }
+
+    private func selectFolderRow(_ folder: FolderRowModel) {
+        appState.selectedDestination = .folder(folder.id)
+        if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
+            appState.viewMode = .list
+        }
+        if folder.hasChildren || folder.noteCount > 0 {
+            toggleFolderExpanded(folder.id)
+        }
+    }
+
+    private func selectNoteRow(_ note: NoteRowModel) {
+        appState.selectedNoteId = note.id
+        appState.selectedNoteIds = [note.id]
+        if sidebarStore.selectedDestination == .recentlyDeleted {
+            appState.selectedDestination = .folder(note.folderId)
+        }
+        if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
+            appState.viewMode = .list
+        }
+    }
+
     private func createNoteInActiveContext() {
-        if appState.explorerScope == .quick || appState.selectedDestination == .quickNotes {
+        if sidebarStore.explorerScope == .quick || sidebarStore.selectedDestination == .quickNotes {
             if let created = appState.createNewNote(isQuickNote: true) {
                 appState.selectedNoteId = created.id
                 appState.selectedNoteIds = [created.id]
-                if appState.viewMode == .attachments || appState.viewMode == .graph {
+                if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
                     appState.viewMode = .list
                 }
                 expandAncestorChain(for: created.folderId)
@@ -429,16 +617,16 @@ public struct ExplorerSidebarPanel: View {
             return
         }
 
-        if appState.explorerScope == .locked {
+        if sidebarStore.explorerScope == .locked {
             appState.setExplorerScope(.all)
         }
 
         let explicitFolder: UUID? = {
-            if case .folder(let id) = appState.selectedDestination {
+            if case .folder(let id) = sidebarStore.selectedDestination {
                 return id
             }
-            if let activeId = appState.selectedNoteId,
-               let activeNote = appState.note(for: activeId),
+            if let activeId = sidebarStore.selectedNoteId,
+               let activeNote = appState.notesById[activeId],
                !activeNote.isDeleted {
                 return activeNote.folderId
             }
@@ -454,9 +642,34 @@ public struct ExplorerSidebarPanel: View {
             if let parentId {
                 expandedFolderIds.insert(parentId)
             }
-            renameDraft = created.name
             renamingFolderId = created.id
         }
+    }
+
+    private func handleDrop(_ items: [String], ontoFolderId folderId: UUID) -> Bool {
+        var handled = false
+        for payload in items {
+            if payload.hasPrefix("note:"),
+               let noteId = UUID(uuidString: String(payload.dropFirst("note:".count))) {
+                let selectedIds = sidebarStore.selectedNoteIds
+                if selectedIds.contains(noteId) && selectedIds.count > 1 {
+                    for multiId in selectedIds {
+                        appState.moveNote(noteId: multiId, toFolder: folderId)
+                    }
+                } else {
+                    appState.moveNote(noteId: noteId, toFolder: folderId)
+                }
+                expandedFolderIds.insert(folderId)
+                handled = true
+            } else if payload.hasPrefix("folder:"),
+                      let draggedFolderId = UUID(uuidString: String(payload.dropFirst("folder:".count))),
+                      draggedFolderId != folderId {
+                appState.moveFolder(id: draggedFolderId, newParentId: folderId)
+                expandedFolderIds.insert(folderId)
+                handled = true
+            }
+        }
+        return handled
     }
 
     private func handleDropOnFoldersRoot(_ items: [String]) -> Bool {
@@ -469,6 +682,22 @@ public struct ExplorerSidebarPanel: View {
             }
         }
         return handled
+    }
+}
+
+// MARK: - Flattened Virtualized Tree Item
+
+private enum ExplorerFlatItem: Identifiable, Equatable {
+    case folder(FolderRowModel, depth: Int, isExpanded: Bool)
+    case note(NoteRowModel, depth: Int, isInPinned: Bool)
+
+    var id: String {
+        switch self {
+        case .folder(let folder, _, _):
+            return "folder-\(folder.id.uuidString)"
+        case .note(let note, _, let isInPinned):
+            return isInPinned ? "pinned-note-\(note.id.uuidString)" : "tree-note-\(note.id.uuidString)"
+        }
     }
 }
 
@@ -518,7 +747,8 @@ private enum ExplorerTreeMetrics {
     static let baseLeading: CGFloat = 8
     static let indentStep: CGFloat = 14
     static let chevronWidth: CGFloat = 14
-    /// Horizontal center of a folder's chevron at a given depth: `baseLeading + depth * indentStep + chevronWidth / 2`.
+
+    /// Horizontal center of a folder's chevron at a given depth.
     static func guideX(forLevel level: Int) -> CGFloat {
         baseLeading + CGFloat(level) * indentStep + (chevronWidth / 2)
     }
@@ -543,98 +773,86 @@ private struct TreeIndentGuidesOverlay: View {
     }
 }
 
-// MARK: - Recursive Hierarchical Folder Node View
+// MARK: - Pure Equatable Folder Row View
 
-private struct ExplorerFolderNodeView: View {
-    let folder: Folder
+private struct ExplorerFolderRowView: View, Equatable {
+    let folder: FolderRowModel
     let depth: Int
-    @ObservedObject var appState: AppState
-    let audioNoteIds: Set<UUID>
-    @Binding var expandedFolderIds: Set<UUID>
-    @Binding var renamingFolderId: UUID?
-    @Binding var renameDraft: String
-    @Binding var customizingFolderId: UUID?
-    let onCreateNoteInFolder: (UUID) -> Void
-    let onCreateSubfolder: (UUID) -> Void
+    let isExpanded: Bool
+    let isSelected: Bool
+    let hasSelectedDirectNote: Bool
+    let isSplitNotesListVisible: Bool
+    let isRenaming: Bool
+    let accentColor: Color
+    let accentHex: String
+
+    let onToggleExpanded: () -> Void
+    let onSelect: () -> Void
+    let onBeginRename: () -> Void
+    let onCommitRename: (String) -> Void
+    let onCancelRename: () -> Void
+    let onCreateNoteInFolder: () -> Void
+    let onCreateSubfolder: () -> Void
+    let onCustomize: () -> Void
+    let onMoveToTopLevel: () -> Void
+    let onExportMarkdown: () -> Void
+    let onDelete: () -> Void
+    let onHandleDrop: ([String]) -> Bool
 
     @State private var isHovered: Bool = false
     @State private var isDropTargeted: Bool = false
+    @State private var renameDraft: String = ""
     @FocusState private var isRenameFocused: Bool
 
-    private var childFolders: [Folder] {
-        appState.childFolders(of: folder.id)
-    }
-
-    private var directNotes: [Note] {
-        appState.notes(inFolderDirect: folder.id)
+    static func == (lhs: ExplorerFolderRowView, rhs: ExplorerFolderRowView) -> Bool {
+        lhs.folder == rhs.folder
+            && lhs.depth == rhs.depth
+            && lhs.isExpanded == rhs.isExpanded
+            && lhs.isSelected == rhs.isSelected
+            && lhs.hasSelectedDirectNote == rhs.hasSelectedDirectNote
+            && lhs.isSplitNotesListVisible == rhs.isSplitNotesListVisible
+            && lhs.isRenaming == rhs.isRenaming
+            && lhs.accentHex == rhs.accentHex
     }
 
     private var hasExpandableContent: Bool {
-        !childFolders.isEmpty || !directNotes.isEmpty
-    }
-
-    private var isExpanded: Bool {
-        expandedFolderIds.contains(folder.id)
-    }
-
-    private var isSelected: Bool {
-        appState.selectedDestination == .folder(folder.id)
-    }
-
-    private var isDefaultFolder: Bool {
-        folder.id == appState.defaultFolderId
+        folder.hasChildren || folder.noteCount > 0
     }
 
     private var folderIconColor: Color {
-        Color.fromHex(folder.colorHex) ?? appState.accentColor
+        Color.fromHex(folder.colorHex) ?? accentColor
     }
 
-    private var hasSelectedDirectNote: Bool {
-        guard let activeId = appState.selectedNoteId else { return false }
-        return directNotes.contains(where: { $0.id == activeId })
+    private var rowBackgroundFill: Color {
+        if isDropTargeted {
+            return accentColor.opacity(0.22)
+        }
+        if isSelected {
+            return hasSelectedDirectNote && !isSplitNotesListVisible
+                ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor).opacity(0.45)
+                : AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
+        }
+        if isHovered {
+            return AppleNotesTheme.hoverSurface
+        }
+        return Color.clear
+    }
+
+    private var rowBorderStroke: Color {
+        if isDropTargeted {
+            return accentColor
+        }
+        if isSelected && (!hasSelectedDirectNote || isSplitNotesListVisible) {
+            return AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
+        }
+        return Color.clear
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            folderRow
-
-            if isExpanded && hasExpandableContent {
-                ForEach(childFolders) { child in
-                    ExplorerFolderNodeView(
-                        folder: child,
-                        depth: depth + 1,
-                        appState: appState,
-                        audioNoteIds: audioNoteIds,
-                        expandedFolderIds: $expandedFolderIds,
-                        renamingFolderId: $renamingFolderId,
-                        renameDraft: $renameDraft,
-                        customizingFolderId: $customizingFolderId,
-                        onCreateNoteInFolder: onCreateNoteInFolder,
-                        onCreateSubfolder: onCreateSubfolder
-                    )
-                }
-
-                ForEach(directNotes) { note in
-                    ExplorerInlineNoteRow(
-                        note: note,
-                        depth: depth + 1,
-                        appState: appState,
-                        hasAudio: audioNoteIds.contains(note.id),
-                        isInPinnedSection: false
-                    )
-                    .id("tree-note-\(note.id.uuidString)")
-                }
-            }
-        }
-    }
-
-    private var folderRow: some View {
         HStack(spacing: 4) {
-            // Smooth disclosure chevron
+            // Instant disclosure chevron
             if hasExpandableContent {
-                Button {
-                    toggleExpanded()
-                } label: {
+                Button(action: onToggleExpanded) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8.5, weight: .bold))
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
@@ -653,24 +871,25 @@ private struct ExplorerFolderNodeView: View {
                 .foregroundStyle(folderIconColor)
                 .frame(width: 17, height: 17)
 
-            if renamingFolderId == folder.id {
+            if isRenaming {
                 TextField("Folder Name", text: $renameDraft)
                     .textFieldStyle(.plain)
                     .font(AppleNotesTheme.sidebarRowFont)
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .focused($isRenameFocused)
                     .onAppear {
+                        renameDraft = folder.name
                         isRenameFocused = true
                     }
                     .onSubmit {
-                        commitRename()
+                        onCommitRename(renameDraft)
                     }
                     .onExitCommand {
-                        renamingFolderId = nil
+                        onCancelRename()
                     }
                     .onChange(of: isRenameFocused) { _, focused in
-                        if !focused && renamingFolderId == folder.id {
-                            commitRename()
+                        if !focused && isRenaming {
+                            onCommitRename(renameDraft)
                         }
                     }
             } else {
@@ -684,46 +903,42 @@ private struct ExplorerFolderNodeView: View {
 
             Spacer(minLength: 4)
 
-            if isHovered && renamingFolderId != folder.id {
-                HStack(spacing: 2) {
-                    Button {
-                        onCreateNoteInFolder(folder.id)
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                            .frame(width: 18, height: 18)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(AppleNotesTheme.hoverSurface)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Note in \(folder.name)")
-
-                    Button {
-                        onCreateSubfolder(folder.id)
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                            .frame(width: 18, height: 18)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(AppleNotesTheme.hoverSurface)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Subfolder in \(folder.name)")
+            // Fixed-width trailing hover action slot prevents layout thrash on hover
+            HStack(spacing: 2) {
+                Button(action: onCreateNoteInFolder) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(AppleNotesTheme.hoverSurface)
+                        )
+                        .contentShape(Rectangle())
                 }
-                .transition(.opacity)
-            }
+                .buttonStyle(.plain)
+                .help("New Note in \(folder.name)")
 
-            let count = appState.noteCount(inFolder: folder.id)
-            if count > 0 {
-                Text("\(count)")
+                Button(action: onCreateSubfolder) {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(AppleNotesTheme.hoverSurface)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New Subfolder in \(folder.name)")
+            }
+            .frame(width: 38, alignment: .trailing)
+            .opacity(isHovered && !isRenaming ? 1 : 0)
+            .allowsHitTesting(isHovered && !isRenaming)
+
+            if folder.noteCount > 0 {
+                Text("\(folder.noteCount)")
                     .font(AppleNotesTheme.compactBadgeFont)
                     .monospacedDigit()
                     .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
@@ -747,191 +962,91 @@ private struct ExplorerFolderNodeView: View {
             TreeIndentGuidesOverlay(depth: depth)
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            beginRename()
-        }
         .onTapGesture {
-            selectFolderRow()
-        }
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.12)) {
-                isHovered = hovering
+            guard !isRenaming else { return }
+            if NSApp.currentEvent?.clickCount == 2 {
+                onBeginRename()
+            } else {
+                onSelect()
             }
         }
+        .onHover { isHovered = $0 }
         .draggable("folder:\(folder.id.uuidString)")
         .dropDestination(for: String.self) { items, _ in
-            handleDrop(items)
+            onHandleDrop(items)
         } isTargeted: { targeted in
             isDropTargeted = targeted
         }
-        .popover(
-            isPresented: Binding(
-                get: { customizingFolderId == folder.id },
-                set: { if !$0 { customizingFolderId = nil } }
-            ),
-            arrowEdge: .trailing
-        ) {
-            ExplorerFolderCustomizationPopover(
-                folder: folder,
-                onSave: { updated in
-                    appState.updateFolder(updated)
-                    customizingFolderId = nil
-                }
-            )
-        }
         .contextMenu {
-            Button {
-                onCreateNoteInFolder(folder.id)
-            } label: {
+            Button(action: onCreateNoteInFolder) {
                 Label("New Note in Folder", systemImage: "square.and.pencil")
             }
 
-            Button {
-                onCreateSubfolder(folder.id)
-            } label: {
+            Button(action: onCreateSubfolder) {
                 Label("New Subfolder", systemImage: "folder.badge.plus")
             }
 
             Divider()
 
-            Button {
-                beginRename()
-            } label: {
+            Button(action: onBeginRename) {
                 Label("Rename", systemImage: "pencil")
             }
 
-            Button {
-                customizingFolderId = folder.id
-            } label: {
+            Button(action: onCustomize) {
                 Label("Customize Icon & Color…", systemImage: "paintbrush")
             }
 
             if folder.parentId != nil {
-                Button {
-                    appState.moveFolder(id: folder.id, newParentId: nil)
-                } label: {
+                Button(action: onMoveToTopLevel) {
                     Label("Move to Top Level", systemImage: "arrow.up.to.line")
                 }
             }
 
             Divider()
 
-            Button {
-                appState.exportFolderAsMarkdown(folder)
-            } label: {
+            Button(action: onExportMarkdown) {
                 Label("Export Folder as Markdown…", systemImage: "square.and.arrow.up")
             }
 
             Divider()
 
-            Button(role: .destructive) {
-                appState.deleteFolder(id: folder.id)
-            } label: {
+            Button(role: .destructive, action: onDelete) {
                 Label("Delete Folder", systemImage: "trash")
             }
-            .disabled(isDefaultFolder)
+            .disabled(folder.isDefault)
         }
-    }
-
-    private var rowBackgroundFill: Color {
-        if isDropTargeted {
-            return appState.accentColor.opacity(0.22)
-        }
-        if isSelected {
-            return hasSelectedDirectNote && !appState.isSplitNotesListVisible
-                ? AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor).opacity(0.45)
-                : AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor)
-        }
-        if isHovered {
-            return AppleNotesTheme.hoverSurface
-        }
-        return Color.clear
-    }
-
-    private var rowBorderStroke: Color {
-        if isDropTargeted {
-            return appState.accentColor
-        }
-        if isSelected && (!hasSelectedDirectNote || appState.isSplitNotesListVisible) {
-            return AppleNotesTheme.sidebarSelectedBorder(accent: appState.accentColor)
-        }
-        return Color.clear
-    }
-
-    private func toggleExpanded() {
-        withAnimation(.easeInOut(duration: 0.16)) {
-            if isExpanded {
-                expandedFolderIds.remove(folder.id)
-            } else {
-                expandedFolderIds.insert(folder.id)
-            }
-        }
-    }
-
-    private func selectFolderRow() {
-        appState.selectedDestination = .folder(folder.id)
-        if appState.viewMode == .attachments || appState.viewMode == .graph {
-            appState.viewMode = .list
-        }
-        if hasExpandableContent {
-            toggleExpanded()
-        }
-    }
-
-    private func beginRename() {
-        renameDraft = folder.name
-        renamingFolderId = folder.id
-    }
-
-    private func commitRename() {
-        appState.renameFolder(id: folder.id, newName: renameDraft)
-        renamingFolderId = nil
-    }
-
-    private func handleDrop(_ items: [String]) -> Bool {
-        var handled = false
-        for payload in items {
-            if payload.hasPrefix("note:"),
-               let noteId = UUID(uuidString: String(payload.dropFirst("note:".count))) {
-                if appState.selectedNoteIds.contains(noteId) && appState.selectedNoteIds.count > 1 {
-                    for multiId in appState.selectedNoteIds {
-                        appState.moveNote(noteId: multiId, toFolder: folder.id)
-                    }
-                } else {
-                    appState.moveNote(noteId: noteId, toFolder: folder.id)
-                }
-                expandedFolderIds.insert(folder.id)
-                handled = true
-            } else if payload.hasPrefix("folder:"),
-                      let draggedFolderId = UUID(uuidString: String(payload.dropFirst("folder:".count))),
-                      draggedFolderId != folder.id {
-                appState.moveFolder(id: draggedFolderId, newParentId: folder.id)
-                expandedFolderIds.insert(folder.id)
-                handled = true
-            }
-        }
-        return handled
     }
 }
 
-// MARK: - Inline Note Tree Row
+// MARK: - Pure Equatable Inline Note Row
 
-private struct ExplorerInlineNoteRow: View {
-    let note: Note
+private struct ExplorerInlineNoteRow: View, Equatable {
+    let note: NoteRowModel
     let depth: Int
-    @ObservedObject var appState: AppState
-    let hasAudio: Bool
+    let isSelected: Bool
     let isInPinnedSection: Bool
+    let accentColor: Color
+    let accentHex: String
 
-    @Environment(\.openWindow) private var openWindow
+    let onSelect: () -> Void
+    let onOpenDetached: () -> Void
+    let onTogglePin: () -> Void
+    let onDuplicate: () -> Void
+    let onToggleLock: () -> Void
+    let availableMoveFolders: () -> [Folder]
+    let onMoveToFolder: (UUID) -> Void
+    let onCopyDeepLink: () -> Void
+    let onExportMarkdown: () -> Void
+    let onDelete: () -> Void
+
     @State private var isHovered: Bool = false
 
-    private var isSelected: Bool {
-        appState.selectedNoteId == note.id
-    }
-
-    private var isRedactedLocked: Bool {
-        appState.isNoteRedactedLocked(note)
+    static func == (lhs: ExplorerInlineNoteRow, rhs: ExplorerInlineNoteRow) -> Bool {
+        lhs.note == rhs.note
+            && lhs.depth == rhs.depth
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isInPinnedSection == rhs.isInPinnedSection
+            && lhs.accentHex == rhs.accentHex
     }
 
     private var leadingIconName: String {
@@ -940,10 +1055,10 @@ private struct ExplorerInlineNoteRow: View {
 
     private var leadingIconColor: Color {
         if isSelected {
-            return appState.accentColor
+            return accentColor
         }
         if note.isLocked {
-            return appState.accentColor.opacity(0.85)
+            return accentColor.opacity(0.85)
         }
         return AppleNotesTheme.secondaryText
     }
@@ -952,10 +1067,10 @@ private struct ExplorerInlineNoteRow: View {
         var result: [(String, Color)] = []
 
         if isInPinnedSection || note.isPinned {
-            result.append(("pin.fill", appState.accentColor))
+            result.append(("pin.fill", accentColor))
         }
 
-        if !isRedactedLocked {
+        if !note.isRedactedLocked {
             if note.hasChecklist {
                 result.append(("checklist", AppleNotesTheme.tertiaryText))
             }
@@ -965,7 +1080,7 @@ private struct ExplorerInlineNoteRow: View {
             if note.hasSketches {
                 result.append(("scribble", AppleNotesTheme.tertiaryText))
             }
-            if hasAudio {
+            if note.hasAudio {
                 result.append(("waveform", AppleNotesTheme.tertiaryText))
             }
             if note.hasAttachments {
@@ -974,6 +1089,13 @@ private struct ExplorerInlineNoteRow: View {
         }
 
         return Array(result.prefix(3))
+    }
+
+    private var noteLeadingPadding: CGFloat {
+        if isInPinnedSection {
+            return 10
+        }
+        return ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep + 4
     }
 
     var body: some View {
@@ -1001,7 +1123,7 @@ private struct ExplorerInlineNoteRow: View {
                 }
             }
 
-            Text(Self.compactRelativeTimestamp(for: note.updatedAt))
+            Text(note.formattedCompactDate)
                 .font(AppleNotesTheme.compactBadgeFont)
                 .monospacedDigit()
                 .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
@@ -1014,7 +1136,7 @@ private struct ExplorerInlineNoteRow: View {
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(
                     isSelected
-                        ? AppleNotesTheme.sidebarSelectedFill(accent: appState.accentColor)
+                        ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
                         : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
                 )
                 .padding(.vertical, 1)
@@ -1023,7 +1145,7 @@ private struct ExplorerInlineNoteRow: View {
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .stroke(
                     isSelected
-                        ? AppleNotesTheme.sidebarSelectedBorder(accent: appState.accentColor)
+                        ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
                         : Color.clear,
                     lineWidth: 1
                 )
@@ -1033,47 +1155,40 @@ private struct ExplorerInlineNoteRow: View {
             TreeIndentGuidesOverlay(depth: depth)
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            selectNote()
-            openWindow(id: "detached-note", value: note.id)
-        }
         .onTapGesture {
-            selectNote()
+            if NSApp.currentEvent?.clickCount == 2 {
+                onSelect()
+                onOpenDetached()
+            } else {
+                onSelect()
+            }
         }
         .onHover { isHovered = $0 }
         .draggable("note:\(note.id.uuidString)")
         .contextMenu {
-            Button {
-                openWindow(id: "detached-note", value: note.id)
-            } label: {
+            Button(action: onOpenDetached) {
                 Label("Open in New Window", systemImage: "macwindow.badge.plus")
             }
 
             Divider()
 
-            Button {
-                appState.togglePin(noteId: note.id)
-            } label: {
+            Button(action: onTogglePin) {
                 Label(note.isPinned ? "Unpin" : "Pin", systemImage: note.isPinned ? "pin.slash" : "pin")
             }
 
-            Button {
-                appState.duplicateNote(noteId: note.id)
-            } label: {
+            Button(action: onDuplicate) {
                 Label("Duplicate", systemImage: "doc.on.doc")
             }
             .disabled(note.isLocked)
 
-            Button {
-                appState.toggleLock(noteId: note.id)
-            } label: {
+            Button(action: onToggleLock) {
                 Label(note.isLocked ? "Remove Lock" : "Lock", systemImage: note.isLocked ? "lock.open" : "lock")
             }
 
             Menu {
-                ForEach(appState.folders) { targetFolder in
+                ForEach(availableMoveFolders()) { targetFolder in
                     Button {
-                        appState.moveNote(noteId: note.id, toFolder: targetFolder.id)
+                        onMoveToFolder(targetFolder.id)
                     } label: {
                         Label(targetFolder.name, systemImage: targetFolder.icon.isEmpty ? "folder" : targetFolder.icon)
                     }
@@ -1085,78 +1200,21 @@ private struct ExplorerInlineNoteRow: View {
 
             Divider()
 
-            Button {
-                appState.copyDeepLink(for: note.id)
-            } label: {
+            Button(action: onCopyDeepLink) {
                 Label("Copy Deep Link", systemImage: "link")
             }
 
-            Button {
-                if let resolved = appState.note(for: note.id) {
-                    appState.exportNote(resolved, format: .markdown)
-                }
-            } label: {
+            Button(action: onExportMarkdown) {
                 Label("Export as Markdown", systemImage: "square.and.arrow.up")
             }
-            .disabled(isRedactedLocked)
+            .disabled(note.isRedactedLocked)
 
             Divider()
 
-            Button(role: .destructive) {
-                appState.deleteNote(noteId: note.id)
-            } label: {
+            Button(role: .destructive, action: onDelete) {
                 Label("Delete", systemImage: "trash")
             }
         }
-    }
-
-    private var noteLeadingPadding: CGFloat {
-        if isInPinnedSection {
-            return 10
-        }
-        return ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep + 4
-    }
-
-    private func selectNote() {
-        appState.selectedNoteId = note.id
-        appState.selectedNoteIds = [note.id]
-        if appState.selectedDestination == .recentlyDeleted {
-            appState.selectedDestination = .folder(note.folderId)
-        }
-        if appState.viewMode == .attachments || appState.viewMode == .graph {
-            appState.viewMode = .list
-        }
-    }
-
-    // MARK: - Compact Timestamp Formatting
-
-    private static let timeFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm"
-        return df
-    }()
-
-    private static let monthDayFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "MMM d"
-        return df
-    }()
-
-    private static let shortYearFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "MMM d, yy"
-        return df
-    }()
-
-    private static func compactRelativeTimestamp(for date: Date) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(date) {
-            return timeFormatter.string(from: date)
-        }
-        if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
-            return monthDayFormatter.string(from: date)
-        }
-        return shortYearFormatter.string(from: date)
     }
 }
 

@@ -200,6 +200,10 @@ public final class AppState: ObservableObject {
     public let editorCommandController: EditorCommandController
     public let quickNoteCommandController: EditorCommandController
 
+    // MARK: Decoupled High-Performance UI Stores
+    public let sidebarStore = SidebarStore()
+    public let editorStatsStore = EditorStatsStore()
+
     private struct StorageUnavailableError: LocalizedError {
         var errorDescription: String? { "Local database storage is unavailable." }
     }
@@ -207,6 +211,60 @@ public final class AppState: ObservableObject {
     private func requireRepository() throws -> NoteRepository {
         guard let repository else { throw StorageUnavailableError() }
         return repository
+    }
+
+    private struct LiveDraftMetadata: Equatable {
+        struct SidebarSignature: Equatable {
+            let title: String
+            let tags: [String]
+            let hasChecklist: Bool
+            let hasAttachments: Bool
+            let hasTables: Bool
+            let hasSketches: Bool
+            let hasLinks: Bool
+            let hasMath: Bool
+        }
+
+        var title: String
+        var snippet: String
+        var plainText: String
+        var tags: [String]
+        var hasChecklist: Bool
+        var hasAttachments: Bool
+        var hasTables: Bool
+        var hasSketches: Bool
+        var hasLinks: Bool
+        var hasMath: Bool
+        var wordCount: Int
+        var characterCount: Int
+        var thumbnailAttachmentId: UUID?
+        var updatedAt: Date
+
+        var sidebarSignature: SidebarSignature {
+            SidebarSignature(
+                title: title,
+                tags: tags,
+                hasChecklist: hasChecklist,
+                hasAttachments: hasAttachments,
+                hasTables: hasTables,
+                hasSketches: hasSketches,
+                hasLinks: hasLinks,
+                hasMath: hasMath
+            )
+        }
+
+        static func sidebarSignature(for note: Note) -> SidebarSignature {
+            SidebarSignature(
+                title: note.title,
+                tags: note.isLocked ? [] : note.tags,
+                hasChecklist: note.hasChecklist,
+                hasAttachments: note.hasAttachments,
+                hasTables: note.hasTables,
+                hasSketches: note.hasSketches,
+                hasLinks: note.hasLinks,
+                hasMath: note.hasMath
+            )
+        }
     }
 
     // MARK: Persisted Domain Collections
@@ -222,36 +280,161 @@ public final class AppState: ObservableObject {
     @Published public var settings: AppSettings = AppSettings()
     @Published public var hasMasterPassword: Bool = false
 
-    // MARK: Navigation, View Modes & Filtering
-    @Published public var activeSidebarTab: SidebarActivityTab = .explorer
-    @Published public var isSidebarPanelExpanded: Bool = true
-    @Published public var explorerScope: ExplorerScope = .tree
-    @Published public var isSplitNotesListVisible: Bool = false
-    @Published public var sidebarPanelWidth: CGFloat = 264
-    @Published public var selectedAttachmentKindFilter: AttachmentKind? = nil
-    @Published public var selectedDestination: SidebarDestination = .allNotes
-    @Published public var viewMode: WorkspaceViewMode = .list
-    @Published public var selectedTags: Set<String> = []
-    @Published public var searchQuery: String = ""
-    @Published public var activeSearchFilters: Set<SearchFilter> = []
-    @Published public var searchInCurrentFolderOnly: Bool = false
-    @Published public var searchResults: [SearchResult] = []
-    @Published public var searchFocusToken: UUID = UUID()
-    @Published public var shouldFocusSearchField: Bool = false
-
-    // MARK: Selection & Active Note Context
-    @Published public var selectedNoteId: UUID? {
-        didSet {
-            if selectedNoteId != oldValue {
-                if let previousId = oldValue {
-                    commitDocumentSave(noteId: previousId)
-                }
-                refreshActiveNoteContext()
-                recordUserActivity()
+    // MARK: Forwarded SidebarStore Properties (Zero-Broadcast Decoupling)
+    public var activeSidebarTab: SidebarActivityTab {
+        get { sidebarStore.activeSidebarTab }
+        set {
+            if sidebarStore.activeSidebarTab != newValue {
+                sidebarStore.activeSidebarTab = newValue
             }
         }
     }
-    @Published public var selectedNoteIds: Set<UUID> = []
+
+    public var isSidebarPanelExpanded: Bool {
+        get { sidebarStore.isSidebarPanelExpanded }
+        set {
+            if sidebarStore.isSidebarPanelExpanded != newValue {
+                sidebarStore.isSidebarPanelExpanded = newValue
+            }
+        }
+    }
+
+    public var explorerScope: ExplorerScope {
+        get { sidebarStore.explorerScope }
+        set {
+            if sidebarStore.explorerScope != newValue {
+                sidebarStore.explorerScope = newValue
+            }
+        }
+    }
+
+    public var isSplitNotesListVisible: Bool {
+        get { sidebarStore.isSplitNotesListVisible }
+        set {
+            if sidebarStore.isSplitNotesListVisible != newValue {
+                sidebarStore.isSplitNotesListVisible = newValue
+            }
+        }
+    }
+
+    public var selectedAttachmentKindFilter: AttachmentKind? {
+        get { sidebarStore.selectedAttachmentKindFilter }
+        set {
+            if sidebarStore.selectedAttachmentKindFilter != newValue {
+                sidebarStore.selectedAttachmentKindFilter = newValue
+            }
+        }
+    }
+
+    public var selectedDestination: SidebarDestination {
+        get { sidebarStore.selectedDestination }
+        set {
+            if sidebarStore.selectedDestination != newValue {
+                sidebarStore.selectedDestination = newValue
+            }
+        }
+    }
+
+    public var viewMode: WorkspaceViewMode {
+        get { sidebarStore.viewMode }
+        set {
+            if sidebarStore.viewMode != newValue {
+                sidebarStore.viewMode = newValue
+            }
+        }
+    }
+
+    public var selectedTags: Set<String> {
+        get { sidebarStore.selectedTags }
+        set {
+            if sidebarStore.selectedTags != newValue {
+                sidebarStore.selectedTags = newValue
+            }
+        }
+    }
+
+    public var searchQuery: String {
+        get { sidebarStore.searchQuery }
+        set {
+            if sidebarStore.searchQuery != newValue {
+                sidebarStore.searchQuery = newValue
+            }
+        }
+    }
+
+    public var activeSearchFilters: Set<SearchFilter> {
+        get { sidebarStore.activeSearchFilters }
+        set {
+            if sidebarStore.activeSearchFilters != newValue {
+                sidebarStore.activeSearchFilters = newValue
+            }
+        }
+    }
+
+    public var searchInCurrentFolderOnly: Bool {
+        get { sidebarStore.searchInCurrentFolderOnly }
+        set {
+            if sidebarStore.searchInCurrentFolderOnly != newValue {
+                sidebarStore.searchInCurrentFolderOnly = newValue
+            }
+        }
+    }
+
+    public var searchResults: [SearchResult] {
+        get { sidebarStore.searchResults }
+        set {
+            if sidebarStore.searchResults != newValue {
+                sidebarStore.searchResults = newValue
+            }
+        }
+    }
+
+    public var searchFocusToken: UUID {
+        get { sidebarStore.searchFocusToken }
+        set {
+            if sidebarStore.searchFocusToken != newValue {
+                sidebarStore.searchFocusToken = newValue
+            }
+        }
+    }
+
+    public var shouldFocusSearchField: Bool {
+        get { sidebarStore.shouldFocusSearchField }
+        set {
+            if sidebarStore.shouldFocusSearchField != newValue {
+                sidebarStore.shouldFocusSearchField = newValue
+            }
+        }
+    }
+
+    public var selectedNoteId: UUID? {
+        get { sidebarStore.selectedNoteId }
+        set {
+            if sidebarStore.selectedNoteId != newValue {
+                sidebarStore.selectedNoteId = newValue
+            }
+        }
+    }
+
+    public var selectedNoteIds: Set<UUID> {
+        get { sidebarStore.selectedNoteIds }
+        set {
+            if sidebarStore.selectedNoteIds != newValue {
+                sidebarStore.selectedNoteIds = newValue
+            }
+        }
+    }
+
+    public var isTemplatePickerPresented: Bool {
+        get { sidebarStore.isTemplatePickerPresented }
+        set {
+            if sidebarStore.isTemplatePickerPresented != newValue {
+                sidebarStore.isTemplatePickerPresented = newValue
+            }
+        }
+    }
+
+    // MARK: Selection & Active Note Context
     @Published public var quickNoteId: UUID?
     @Published public var unlockedNoteCache: [UUID: Note] = [:]
     @Published public var activeBacklinks: [NoteLink] = []
@@ -264,7 +447,6 @@ public final class AppState: ObservableObject {
     @Published public var isInspectorVisible: Bool = false
     @Published public var isFormattingPopoverPresented: Bool = false
     @Published public var isAddLinkSheetPresented: Bool = false
-    @Published public var isTemplatePickerPresented: Bool = false
     @Published public var editingSmartFolder: SmartFolder? = nil
     @Published public var isSmartFolderEditorPresented: Bool = false
     @Published public var isSetMasterPasswordPresented: Bool = false
@@ -274,11 +456,19 @@ public final class AppState: ObservableObject {
     @Published public var isMainWindowFloating: Bool = false
     @Published public var startupError: String? = nil
 
-    // MARK: Private Session & Autosave Tracking
+    // MARK: Private Session, Live Drafts & Caching
     private var sessionMasterPassword: String?
     private var pendingLockAfterPasswordSetupNoteId: UUID?
+    private var liveDraftDocuments: [UUID: NoteDocument] = [:]
+    private var liveDraftMetadata: [UUID: LiveDraftMetadata] = [:]
+    private var statsDebounceTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingSaveTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingSaveDocuments: [UUID: NoteDocument] = [:]
+    private var cachedNotesById: [UUID: Note] = [:]
+    private var lastObservedSelectedNoteId: UUID?
+    private var isBatchingSidebarUpdates: Bool = false
+    private var activeContextTask: Task<Void, Never>?
+    private var searchTask: Task<Void, Never>?
     private var lastAutoSnapshotDate: [UUID: Date] = [:]
     private var lastAutoSnapshotCharCount: [UUID: Int] = [:]
     private var lastActivityDate: Date = Date()
@@ -339,6 +529,11 @@ public final class AppState: ObservableObject {
     deinit {
         autoLockTask?.cancel()
         toastDismissTask?.cancel()
+        activeContextTask?.cancel()
+        searchTask?.cancel()
+        for task in statsDebounceTasks.values {
+            task.cancel()
+        }
         for task in pendingSaveTasks.values {
             task.cancel()
         }
@@ -357,10 +552,14 @@ public final class AppState: ObservableObject {
             hasMasterPassword = cryptoService.hasMasterPassword()
             reloadAll()
             if selectedNoteId == nil {
-                selectedNoteId = displayedNotes.first?.id
-                if let first = selectedNoteId {
-                    selectedNoteIds = [first]
+                let firstId = displayedNotes.first?.id
+                sidebarStore.selectedNoteId = firstId
+                if let firstId {
+                    sidebarStore.selectedNoteIds = [firstId]
                 }
+                lastObservedSelectedNoteId = firstId
+                syncEditorStatsFromActiveNote(noteId: firstId)
+                refreshActiveNoteContext(for: firstId)
             }
             if let firstQuick = notes.first(where: { $0.isQuickNote && !$0.isDeleted && !$0.isLocked }) {
                 quickNoteId = firstQuick.id
@@ -371,7 +570,19 @@ public final class AppState: ObservableObject {
     }
 
     private func setupObservers() {
-        // Persist AppSettings changes automatically.
+        // Persist AppSettings changes automatically and keep sidebar sort/accent snapshot in sync.
+        $settings
+            .dropFirst()
+            .sink { [weak self] newSettings in
+                guard let self else { return }
+                self.rebuildSidebarSnapshot(
+                    defaultSortOverride: newSettings.defaultSort,
+                    sortDirectionOverride: newSettings.sortDirection,
+                    accentHexOverride: newSettings.accentColorHex
+                )
+            }
+            .store(in: &cancellables)
+
         $settings
             .dropFirst()
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
@@ -381,40 +592,178 @@ public final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Re-run search whenever query, filters, scope, or destination changes.
-        Publishers.CombineLatest4(
-            $searchQuery.debounce(for: .milliseconds(140), scheduler: RunLoop.main),
-            $activeSearchFilters,
-            $searchInCurrentFolderOnly,
-            $selectedDestination
-        )
-        .sink { [weak self] _, _, _, _ in
-            self?.runSearchIfNeeded()
-        }
-        .store(in: &cancellables)
+        // Instant note switching (< 5ms): update editor stats immediately, defer prior autosave,
+        // and fetch backlinks/outgoing links/versions asynchronously off the main thread.
+        sidebarStore.$selectedNoteId
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] newId in
+                guard let self else { return }
+                guard newId != self.lastObservedSelectedNoteId else { return }
+                let previousId = self.lastObservedSelectedNoteId
+                self.lastObservedSelectedNoteId = newId
+                self.objectWillChange.send()
+                self.syncEditorStatsFromActiveNote(noteId: newId)
+                self.recordUserActivity()
+
+                if let previousId, self.pendingSaveDocuments[previousId] != nil {
+                    Task { @MainActor [weak self] in
+                        self?.commitDocumentSave(noteId: previousId)
+                    }
+                }
+                self.refreshActiveNoteContext(for: newId)
+            }
+            .store(in: &cancellables)
+
+        sidebarStore.$selectedNoteIds
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
 
         // Keep Activity Rail tab synchronized whenever viewMode changes (⌘1/⌘2/⌘3/⌘4, toolbar, etc.).
-        $viewMode
+        sidebarStore.$viewMode
             .dropFirst()
             .removeDuplicates()
             .sink { [weak self] mode in
                 guard let self else { return }
+                self.objectWillChange.send()
                 switch mode {
                 case .attachments:
-                    if self.activeSidebarTab != .attachments {
-                        self.activeSidebarTab = .attachments
+                    if self.sidebarStore.activeSidebarTab != .attachments {
+                        self.sidebarStore.activeSidebarTab = .attachments
                     }
                 case .graph:
-                    if self.activeSidebarTab != .graph {
-                        self.activeSidebarTab = .graph
+                    if self.sidebarStore.activeSidebarTab != .graph {
+                        self.sidebarStore.activeSidebarTab = .graph
                     }
                 case .list, .gallery:
-                    if self.activeSidebarTab == .attachments || self.activeSidebarTab == .graph {
-                        self.activeSidebarTab = .explorer
+                    if self.sidebarStore.activeSidebarTab == .attachments || self.sidebarStore.activeSidebarTab == .graph {
+                        self.sidebarStore.activeSidebarTab = .explorer
                     }
                 }
             }
             .store(in: &cancellables)
+
+        // Notify AppState observers only for shell-level chrome state that MainWorkspaceView / Menus read.
+        sidebarStore.$isSidebarPanelExpanded
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        sidebarStore.$isSplitNotesListVisible
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        sidebarStore.$isTemplatePickerPresented
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
+        sidebarStore.$selectedAttachmentKindFilter
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.sidebarStore.viewMode == .attachments {
+                    self.objectWillChange.send()
+                }
+            }
+            .store(in: &cancellables)
+
+        sidebarStore.$searchFocusToken
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.sidebarStore.viewMode == .gallery || self.sidebarStore.isSplitNotesListVisible {
+                    self.objectWillChange.send()
+                }
+            }
+            .store(in: &cancellables)
+
+        // Keep sidebarStore.isSearchActive updated immediately without debounce.
+        Publishers.CombineLatest(
+            sidebarStore.$searchQuery,
+            sidebarStore.$activeSearchFilters
+        )
+        .sink { [weak self] query, filters in
+            guard let self else { return }
+            let active = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !filters.isEmpty
+            if self.sidebarStore.isSearchActive != active {
+                self.sidebarStore.isSearchActive = active
+            }
+            if !active && !self.sidebarStore.searchResults.isEmpty {
+                self.searchTask?.cancel()
+                self.sidebarStore.searchResults = []
+                self.rebuildSidebarSnapshot(isSearchActiveOverride: false, searchResultsOverride: [])
+            }
+            if self.sidebarStore.viewMode == .gallery || self.sidebarStore.isSplitNotesListVisible {
+                self.objectWillChange.send()
+            }
+        }
+        .store(in: &cancellables)
+
+        // Re-run debounced search whenever query, filters, scope, or destination changes.
+        Publishers.CombineLatest4(
+            sidebarStore.$searchQuery.debounce(for: .milliseconds(140), scheduler: RunLoop.main),
+            sidebarStore.$activeSearchFilters,
+            sidebarStore.$searchInCurrentFolderOnly,
+            sidebarStore.$selectedDestination
+        )
+        .sink { [weak self] query, filters, inFolderOnly, destination in
+            self?.runSearchIfNeeded(
+                query: query,
+                filters: filters,
+                inFolderOnly: inFolderOnly,
+                destination: destination
+            )
+        }
+        .store(in: &cancellables)
+
+        // Rebuild precomputed displayedNotes whenever destination or tag filters change.
+        Publishers.CombineLatest(
+            sidebarStore.$selectedDestination,
+            sidebarStore.$selectedTags
+        )
+        .dropFirst()
+        .sink { [weak self] destination, tags in
+            guard let self else { return }
+            guard !self.isBatchingSidebarUpdates else { return }
+            self.rebuildSidebarSnapshot(
+                selectedDestinationOverride: destination,
+                selectedTagsOverride: tags
+            )
+            if self.sidebarStore.viewMode == .gallery || self.sidebarStore.isSplitNotesListVisible {
+                self.objectWillChange.send()
+            }
+        }
+        .store(in: &cancellables)
+    }
+
+    private func performBatchedSidebarUpdate(_ body: () -> Void) {
+        let wasBatching = isBatchingSidebarUpdates
+        isBatchingSidebarUpdates = true
+        body()
+        isBatchingSidebarUpdates = wasBatching
+        if !wasBatching {
+            rebuildSidebarSnapshot()
+            if sidebarStore.viewMode == .gallery || sidebarStore.isSplitNotesListVisible {
+                objectWillChange.send()
+            }
+        }
     }
 
     private func startAutoLockMonitor() {
@@ -440,7 +789,130 @@ public final class AppState: ObservableObject {
         lastActivityDate = Date()
     }
 
-    // MARK: - Computed Properties
+    // MARK: - Snapshot & Cache Maintenance
+
+    private static func areTagCountsEqual(_ lhs: [(tag: String, count: Int)], _ rhs: [(tag: String, count: Int)]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for idx in lhs.indices {
+            if lhs[idx].tag != rhs[idx].tag || lhs[idx].count != rhs[idx].count {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func rebuildNotesByIdCache() {
+        var map: [UUID: Note] = [:]
+        map.reserveCapacity(notes.count + recentlyDeletedNotes.count)
+        for note in notes {
+            map[note.id] = unlockedNoteCache[note.id] ?? note
+        }
+        for note in recentlyDeletedNotes {
+            map[note.id] = unlockedNoteCache[note.id] ?? note
+        }
+        cachedNotesById = map
+    }
+
+    private func notesWithLiveMetadataOverlays() -> [Note] {
+        guard !liveDraftMetadata.isEmpty else { return notes }
+        return notes.map { note in
+            guard let draftMeta = liveDraftMetadata[note.id] else { return note }
+            var copy = note
+            copy.title = draftMeta.title
+            copy.snippet = copy.isLocked ? "" : draftMeta.snippet
+            copy.plainText = copy.isLocked ? "" : draftMeta.plainText
+            copy.tags = copy.isLocked ? [] : draftMeta.tags
+            copy.hasChecklist = draftMeta.hasChecklist
+            copy.hasAttachments = draftMeta.hasAttachments
+            copy.hasTables = draftMeta.hasTables
+            copy.hasSketches = draftMeta.hasSketches
+            copy.hasLinks = draftMeta.hasLinks
+            copy.hasMath = draftMeta.hasMath
+            copy.wordCount = draftMeta.wordCount
+            copy.characterCount = draftMeta.characterCount
+            if copy.thumbnailAttachmentId == nil {
+                copy.thumbnailAttachmentId = draftMeta.thumbnailAttachmentId
+            }
+            copy.updatedAt = draftMeta.updatedAt
+            return copy
+        }
+    }
+
+    private func rebuildSidebarSnapshot(
+        selectedDestinationOverride: SidebarDestination? = nil,
+        selectedTagsOverride: Set<String>? = nil,
+        isSearchActiveOverride: Bool? = nil,
+        searchResultsOverride: [SearchResult]? = nil,
+        defaultSortOverride: NoteSortOption? = nil,
+        sortDirectionOverride: SortDirection? = nil,
+        accentHexOverride: String? = nil
+    ) {
+        let effectiveNotes = notesWithLiveMetadataOverlays()
+        let next = SidebarStore.buildSnapshot(
+            folders: folders,
+            notes: effectiveNotes,
+            recentlyDeletedNotes: recentlyDeletedNotes,
+            smartFolders: smartFolders,
+            allAttachments: allAttachments,
+            allLinks: allLinks,
+            tagCounts: tagCounts,
+            unlockedNoteIds: Set(unlockedNoteCache.keys),
+            selectedDestination: selectedDestinationOverride ?? sidebarStore.selectedDestination,
+            selectedTags: selectedTagsOverride ?? sidebarStore.selectedTags,
+            isSearchActive: isSearchActiveOverride ?? sidebarStore.isSearchActive,
+            searchResults: searchResultsOverride ?? sidebarStore.searchResults,
+            defaultSort: defaultSortOverride ?? settings.defaultSort,
+            sortDirection: sortDirectionOverride ?? settings.sortDirection,
+            accentHex: accentHexOverride ?? settings.accentColorHex,
+            defaultFolderId: defaultFolderId
+        )
+        if sidebarStore.snapshot != next {
+            sidebarStore.snapshot = next
+        }
+    }
+
+    private func syncEditorStatsFromActiveNote(noteId explicitId: UUID? = nil) {
+        let targetId = explicitId ?? sidebarStore.selectedNoteId
+        guard let targetId, let current = note(for: targetId) else {
+            editorStatsStore.update(
+                wordCount: 0,
+                characterCount: 0,
+                tags: [],
+                backlinksCount: 0,
+                outgoingLinksCount: 0,
+                updatedAt: Date(),
+                createdAt: Date()
+            )
+            return
+        }
+        let isSameActiveContext = (targetId == sidebarStore.selectedNoteId)
+        let backlinksCount = isSameActiveContext ? activeBacklinks.count : 0
+        let outgoingCount = isSameActiveContext ? activeOutgoingLinks.count : 0
+
+        if let draftMeta = liveDraftMetadata[targetId] {
+            editorStatsStore.update(
+                wordCount: draftMeta.wordCount,
+                characterCount: draftMeta.characterCount,
+                tags: draftMeta.tags,
+                backlinksCount: backlinksCount,
+                outgoingLinksCount: outgoingCount,
+                updatedAt: draftMeta.updatedAt,
+                createdAt: current.createdAt
+            )
+        } else {
+            editorStatsStore.update(
+                wordCount: current.wordCount,
+                characterCount: current.characterCount,
+                tags: current.tags,
+                backlinksCount: backlinksCount,
+                outgoingLinksCount: outgoingCount,
+                updatedAt: current.updatedAt,
+                createdAt: current.createdAt
+            )
+        }
+    }
+
+    // MARK: - Computed Properties (O(1) Cached Lookups)
 
     public var accentColor: Color {
         Color(hex: settings.accentColorHex)
@@ -455,26 +927,19 @@ public final class AppState: ObservableObject {
     }
 
     public var foldersById: [UUID: Folder] {
-        Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        sidebarStore.snapshot.foldersById
     }
 
     public var notesById: [UUID: Note] {
-        var map: [UUID: Note] = [:]
-        for note in notes {
-            map[note.id] = unlockedNoteCache[note.id] ?? note
-        }
-        for note in recentlyDeletedNotes {
-            map[note.id] = unlockedNoteCache[note.id] ?? note
-        }
-        return map
+        cachedNotesById
     }
 
     public var isSearchActive: Bool {
-        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !activeSearchFilters.isEmpty
+        sidebarStore.isSearchActive
     }
 
     public var searchResultsByNoteId: [UUID: SearchResult] {
-        Dictionary(uniqueKeysWithValues: searchResults.map { ($0.note.id, $0) })
+        sidebarStore.searchResultsByNoteId
     }
 
     public var availableNoteSummaries: [NoteSummary] {
@@ -482,9 +947,10 @@ public final class AppState: ObservableObject {
         return notes
             .filter { !$0.isDeleted }
             .map { note in
-                NoteSummary(
+                let title = liveDraftMetadata[note.id]?.title ?? note.title
+                return NoteSummary(
                     id: note.id,
-                    title: note.title.isEmpty ? "New Note" : note.title,
+                    title: title.isEmpty ? "New Note" : title,
                     folderName: folderLookup[note.folderId]?.name ?? "Notes"
                 )
             }
@@ -495,23 +961,7 @@ public final class AppState: ObservableObject {
     }
 
     public var currentDestinationTitle: String {
-        if isSearchActive {
-            return "Search Results"
-        }
-        switch selectedDestination {
-        case .allNotes:
-            return "All Notes"
-        case .quickNotes:
-            return "Quick Notes"
-        case .locked:
-            return "Locked"
-        case .folder(let id):
-            return foldersById[id]?.name ?? "Folder"
-        case .smartFolder(let id):
-            return smartFolders.first(where: { $0.id == id })?.name ?? "Smart Folder"
-        case .recentlyDeleted:
-            return "Recently Deleted"
-        }
+        sidebarStore.currentDestinationTitle
     }
 
     public var activeSortOption: NoteSortOption {
@@ -523,113 +973,33 @@ public final class AppState: ObservableObject {
     }
 
     public var displayedNotes: [Note] {
-        var base: [Note]
-
-        if isSearchActive {
-            base = searchResults.map(\.note)
-        } else {
-            switch selectedDestination {
-            case .allNotes:
-                base = notes
-            case .quickNotes:
-                base = notes.filter(\.isQuickNote)
-            case .locked:
-                base = notes.filter(\.isLocked)
-            case .folder(let folderId):
-                base = notes.filter { $0.folderId == folderId }
-            case .smartFolder(let smartFolderId):
-                if let sf = smartFolders.first(where: { $0.id == smartFolderId }) {
-                    base = SmartFolderEvaluator.evaluate(sf, notes: notes, attachments: allAttachments)
-                } else {
-                    base = []
-                }
-            case .recentlyDeleted:
-                base = recentlyDeletedNotes
-            }
-        }
-
-        // Apply sidebar multi-tag filter (AND semantics across selected tags).
-        if !selectedTags.isEmpty {
-            let needles = selectedTags.map {
-                $0.trimmingCharacters(in: CharacterSet(charactersIn: "#")).lowercased()
-            }
-            base = base.filter { note in
-                guard !note.isLocked else { return false }
-                return needles.allSatisfy { needle in
-                    note.tags.contains { tag in
-                        let lower = tag.lowercased()
-                        return lower == needle || lower.hasPrefix(needle + "/")
-                    }
-                }
-            }
-        }
-
-        if isSearchActive {
-            // Preserve relevance ranking from FTS5 search engine.
-            return base
-        }
-
-        let sortOpt = activeSortOption
-        let ascending = settings.sortDirection == .ascending
-        let isDeletedView = selectedDestination == .recentlyDeleted
-
-        return sortNotes(base, by: sortOpt, ascending: ascending, pinnedFirst: !isDeletedView)
-    }
-
-    private func sortNotes(_ items: [Note], by sortOpt: NoteSortOption, ascending: Bool, pinnedFirst: Bool) -> [Note] {
-        items.sorted { lhs, rhs in
-            if pinnedFirst && lhs.isPinned != rhs.isPinned {
-                return lhs.isPinned && !rhs.isPinned
-            }
-            switch sortOpt {
-            case .dateEdited:
-                return ascending ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
-            case .dateCreated:
-                return ascending ? lhs.createdAt < rhs.createdAt : lhs.createdAt > rhs.createdAt
-            case .title:
-                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
-                if cmp == .orderedSame {
-                    return lhs.updatedAt > rhs.updatedAt
-                }
-                return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
-            }
-        }
+        sidebarStore.snapshot.displayedFullNotes
     }
 
     /// Returns active notes directly inside `folderId`, sorted by folder/default sort preference (pinned first).
     public func notes(inFolderDirect folderId: UUID) -> [Note] {
-        let sortOpt = foldersById[folderId]?.sortPreference ?? settings.defaultSort
-        let ascending = settings.sortDirection == .ascending
-        let matching = notes.filter { $0.folderId == folderId && !$0.isDeleted }
-        return sortNotes(matching, by: sortOpt, ascending: ascending, pinnedFirst: true)
+        guard let rows = sidebarStore.snapshot.directNotesByFolder[folderId] else { return [] }
+        return rows.compactMap { cachedNotesById[$0.id] }
     }
 
     /// All active pinned notes sorted by default sort preference.
     public var pinnedActiveNotes: [Note] {
-        let ascending = settings.sortDirection == .ascending
-        let pinned = notes.filter { $0.isPinned && !$0.isDeleted }
-        return sortNotes(pinned, by: settings.defaultSort, ascending: ascending, pinnedFirst: false)
+        sidebarStore.snapshot.pinnedNotes.compactMap { cachedNotesById[$0.id] }
     }
 
     /// Attachments belonging to active, unlocked notes (matching `AttachmentBrowserView`'s privacy filter).
     public var visibleAttachments: [Attachment] {
-        let lookup = notesById
-        return allAttachments.filter { att in
-            guard let owner = lookup[att.noteId] else { return false }
-            return !owner.isDeleted && !owner.isLocked
-        }
+        sidebarStore.snapshot.attachments.visibleAttachments
     }
 
     /// Total byte size across visible (active, unlocked-note) attachments.
     public var totalAttachmentsBytes: Int64 {
-        visibleAttachments.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+        sidebarStore.snapshot.attachments.totalBytes
     }
 
     /// Visible attachment count for a specific category (or total visible count when `kind == nil`).
     public func attachmentCount(for kind: AttachmentKind?) -> Int {
-        let visible = visibleAttachments
-        guard let kind else { return visible.count }
-        return visible.filter { $0.kind == kind }.count
+        sidebarStore.snapshot.attachments.count(for: kind)
     }
 
     /// Returns the selected note (decrypted if unlocked in session, otherwise metadata note).
@@ -638,15 +1008,42 @@ public final class AppState: ObservableObject {
         return note(for: selectedNoteId)
     }
 
-    public func note(for id: UUID) -> Note? {
+    private func baseNote(for id: UUID) -> Note? {
         if let unlocked = unlockedNoteCache[id] {
             return unlocked
         }
-        return notes.first(where: { $0.id == id }) ?? recentlyDeletedNotes.first(where: { $0.id == id })
+        return cachedNotesById[id]
+    }
+
+    public func note(for id: UUID) -> Note? {
+        guard var base = baseNote(for: id) else { return nil }
+        if let draftDoc = liveDraftDocuments[id] {
+            if !base.isLocked || unlockedNoteCache[id] != nil {
+                base.document = draftDoc
+            }
+        }
+        if let draftMeta = liveDraftMetadata[id] {
+            base.title = draftMeta.title
+            base.hasChecklist = draftMeta.hasChecklist
+            base.hasAttachments = draftMeta.hasAttachments
+            base.hasTables = draftMeta.hasTables
+            base.hasSketches = draftMeta.hasSketches
+            base.hasLinks = draftMeta.hasLinks
+            base.hasMath = draftMeta.hasMath
+            base.wordCount = draftMeta.wordCount
+            base.characterCount = draftMeta.characterCount
+            base.updatedAt = draftMeta.updatedAt
+            if !base.isLocked || unlockedNoteCache[id] != nil {
+                base.snippet = draftMeta.snippet
+                base.plainText = draftMeta.plainText
+                base.tags = draftMeta.tags
+            }
+        }
+        return base
     }
 
     public func isNoteUnlocked(_ noteId: UUID) -> Bool {
-        guard let target = note(for: noteId) else { return false }
+        guard let target = baseNote(for: noteId) else { return false }
         if !target.isLocked { return true }
         return unlockedNoteCache[noteId] != nil
     }
@@ -671,28 +1068,27 @@ public final class AppState: ObservableObject {
     }
 
     public var lockedNotesCount: Int {
-        notes.filter(\.isLocked).count
+        sidebarStore.snapshot.lockedNotesCount
     }
 
     public var quickNotesCount: Int {
-        notes.filter(\.isQuickNote).count
+        sidebarStore.snapshot.quickNotesCount
     }
 
     public func childFolders(of parentId: UUID?) -> [Folder] {
-        folders
-            .filter { $0.parentId == parentId }
-            .sorted { lhs, rhs in
-                if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
-                return lhs.createdAt < rhs.createdAt
-            }
+        guard let rows = sidebarStore.snapshot.childFoldersByParent[parentId] else { return [] }
+        return rows.compactMap { sidebarStore.snapshot.foldersById[$0.id] }
     }
 
     public func noteCount(inFolder folderId: UUID) -> Int {
-        notes.filter { $0.folderId == folderId }.count
+        sidebarStore.snapshot.folderRowsById[folderId]?.noteCount ?? 0
     }
 
     public func matchCount(for smartFolder: SmartFolder) -> Int {
-        SmartFolderEvaluator.evaluate(smartFolder, notes: notes, attachments: allAttachments).count
+        if let row = sidebarStore.snapshot.smartFolderRows.first(where: { $0.id == smartFolder.id }) {
+            return row.matchCount
+        }
+        return SmartFolderEvaluator.evaluate(smartFolder, notes: notes, attachments: allAttachments).count
     }
 
     public var passwordHint: String? {
@@ -705,68 +1101,133 @@ public final class AppState: ObservableObject {
         flushPendingSaves()
         guard let repository else { return }
         do {
-            folders = try repository.fetchAllFolders()
-            defaultFolderId = try repository.defaultNotesFolder().id
-            notes = try repository.fetchAllNotes(includeDeleted: false)
-            recentlyDeletedNotes = try repository.fetchRecentlyDeletedNotes()
-            smartFolders = try repository.fetchAllSmartFolders()
-            allAttachments = try repository.fetchAllAttachments()
-            allLinks = try repository.fetchAllLinks()
-            tagCounts = try repository.fetchAllTags()
-            templates = try repository.fetchAllTemplates()
-            hasMasterPassword = cryptoService.hasMasterPassword()
+            let fetchedFolders = try repository.fetchAllFolders()
+            let fetchedDefaultFolderId = try repository.defaultNotesFolder().id
+            let fetchedNotes = try repository.fetchAllNotes(includeDeleted: false)
+            let fetchedDeleted = try repository.fetchRecentlyDeletedNotes()
+            let fetchedSmartFolders = try repository.fetchAllSmartFolders()
+            let fetchedAttachments = try repository.fetchAllAttachments()
+            let fetchedLinks = try repository.fetchAllLinks()
+            let fetchedTags = try repository.fetchAllTags()
+            let fetchedTemplates = try repository.fetchAllTemplates()
+            let fetchedHasPassword = cryptoService.hasMasterPassword()
 
             // Remove stale entries from unlockedNoteCache if notes were deleted/unlocked.
-            let validLockedIds = Set((notes + recentlyDeletedNotes).filter(\.isLocked).map(\.id))
-            unlockedNoteCache = unlockedNoteCache.filter { validLockedIds.contains($0.key) }
+            let validLockedIds = Set((fetchedNotes + fetchedDeleted).filter(\.isLocked).map(\.id))
+            let filteredUnlocked = unlockedNoteCache.filter { validLockedIds.contains($0.key) }
 
-            runSearchIfNeeded()
+            if folders != fetchedFolders { folders = fetchedFolders }
+            if defaultFolderId != fetchedDefaultFolderId { defaultFolderId = fetchedDefaultFolderId }
+            if notes != fetchedNotes { notes = fetchedNotes }
+            if recentlyDeletedNotes != fetchedDeleted { recentlyDeletedNotes = fetchedDeleted }
+            if smartFolders != fetchedSmartFolders { smartFolders = fetchedSmartFolders }
+            if allAttachments != fetchedAttachments { allAttachments = fetchedAttachments }
+            if allLinks != fetchedLinks { allLinks = fetchedLinks }
+            if !Self.areTagCountsEqual(tagCounts, fetchedTags) { tagCounts = fetchedTags }
+            if templates != fetchedTemplates { templates = fetchedTemplates }
+            if hasMasterPassword != fetchedHasPassword { hasMasterPassword = fetchedHasPassword }
+            if unlockedNoteCache != filteredUnlocked { unlockedNoteCache = filteredUnlocked }
+
+            rebuildNotesByIdCache()
+            rebuildSidebarSnapshot()
+            syncEditorStatsFromActiveNote()
+            if isSearchActive {
+                runSearchIfNeeded()
+            }
             refreshActiveNoteContext()
         } catch {
             showToast("Refresh failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }
     }
 
-    public func refreshActiveNoteContext() {
-        guard let noteId = selectedNoteId, let repository else {
-            activeBacklinks = []
-            activeOutgoingLinks = []
-            activeVersions = []
+    public func refreshActiveNoteContext(for explicitNoteId: UUID? = nil) {
+        activeContextTask?.cancel()
+        let targetNoteId = explicitNoteId ?? sidebarStore.selectedNoteId
+        guard let noteId = targetNoteId, let repository else {
+            if !activeBacklinks.isEmpty { activeBacklinks = [] }
+            if !activeOutgoingLinks.isEmpty { activeOutgoingLinks = [] }
+            if !activeVersions.isEmpty { activeVersions = [] }
+            editorStatsStore.backlinksCount = 0
+            editorStatsStore.outgoingLinksCount = 0
             return
         }
-        activeBacklinks = (try? repository.fetchBacklinks(for: noteId)) ?? []
-        activeOutgoingLinks = (try? repository.fetchOutgoingLinks(for: noteId)) ?? []
-        activeVersions = (try? repository.fetchVersions(for: noteId)) ?? []
+
+        let repo = repository
+        activeContextTask = Task { [weak self] in
+            let fetched: ([NoteLink], [NoteLink], [NoteVersion]) = await Task.detached(priority: .userInitiated) {
+                let backlinks = (try? repo.fetchBacklinks(for: noteId)) ?? []
+                let outgoing = (try? repo.fetchOutgoingLinks(for: noteId)) ?? []
+                let versions = (try? repo.fetchVersions(for: noteId)) ?? []
+                return (backlinks, outgoing, versions)
+            }.value
+
+            guard !Task.isCancelled, let self, self.sidebarStore.selectedNoteId == noteId else { return }
+            if self.activeBacklinks != fetched.0 { self.activeBacklinks = fetched.0 }
+            if self.activeOutgoingLinks != fetched.1 { self.activeOutgoingLinks = fetched.1 }
+            if self.activeVersions != fetched.2 { self.activeVersions = fetched.2 }
+            self.editorStatsStore.backlinksCount = fetched.0.count
+            self.editorStatsStore.outgoingLinksCount = fetched.1.count
+        }
     }
 
-    private func runSearchIfNeeded() {
-        guard isSearchActive, let searchEngine else {
-            searchResults = []
+    private func runSearchIfNeeded(
+        query explicitQuery: String? = nil,
+        filters explicitFilters: Set<SearchFilter>? = nil,
+        inFolderOnly explicitInFolderOnly: Bool? = nil,
+        destination explicitDestination: SidebarDestination? = nil
+    ) {
+        searchTask?.cancel()
+        let query = explicitQuery ?? sidebarStore.searchQuery
+        let filters = explicitFilters ?? sidebarStore.activeSearchFilters
+        let inFolderOnly = explicitInFolderOnly ?? sidebarStore.searchInCurrentFolderOnly
+        let destination = explicitDestination ?? sidebarStore.selectedDestination
+
+        let active = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !filters.isEmpty
+        if sidebarStore.isSearchActive != active {
+            sidebarStore.isSearchActive = active
+        }
+        guard active, let searchEngine else {
+            if !sidebarStore.searchResults.isEmpty {
+                sidebarStore.searchResults = []
+                rebuildSidebarSnapshot(isSearchActiveOverride: false, searchResultsOverride: [])
+            }
             return
         }
+
         let folderScope: UUID?
-        if searchInCurrentFolderOnly, case .folder(let id) = selectedDestination {
+        if inFolderOnly, case .folder(let id) = destination {
             folderScope = id
         } else {
             folderScope = nil
         }
-        do {
-            searchResults = try searchEngine.search(
-                query: searchQuery,
-                filters: activeSearchFilters,
-                folderId: folderScope
-            )
-        } catch {
-            searchResults = []
+
+        let engine = searchEngine
+        searchTask = Task { [weak self] in
+            let results: [SearchResult] = await Task.detached(priority: .userInitiated) {
+                (try? engine.search(query: query, filters: filters, folderId: folderScope)) ?? []
+            }.value
+
+            guard !Task.isCancelled, let self else { return }
+            if self.sidebarStore.searchResults != results {
+                self.sidebarStore.searchResults = results
+            }
+            self.rebuildSidebarSnapshot(isSearchActiveOverride: true, searchResultsOverride: results)
+            if self.sidebarStore.viewMode == .gallery || self.sidebarStore.isSplitNotesListVisible {
+                self.objectWillChange.send()
+            }
         }
     }
 
-    // MARK: - Document Editing, Debounced 300ms Autosave & Auto-Versions
+    // MARK: - Document Editing, Keystroke-Isolated Drafts & Debounced 300ms Autosave
 
     public func documentBinding(for noteId: UUID) -> Binding<NoteDocument> {
         Binding(
             get: { [weak self] in
-                self?.note(for: noteId)?.document ?? .empty()
+                guard let self else { return .empty() }
+                if let draft = self.liveDraftDocuments[noteId] {
+                    return draft
+                }
+                return self.baseNote(for: noteId)?.document ?? .empty()
             },
             set: { [weak self] newDocument in
                 self?.updateNoteDocument(noteId: noteId, document: newDocument)
@@ -800,74 +1261,88 @@ public final class AppState: ObservableObject {
     }
 
     public func updateNoteDocument(noteId: UUID, document: NoteDocument) {
-        if pendingSaveDocuments[noteId] == document, note(for: noteId)?.document == document {
+        if let existingDraft = liveDraftDocuments[noteId] {
+            if existingDraft == document { return }
+        } else if baseNote(for: noteId)?.document == document {
             return
         }
         recordUserActivity()
+
+        // Buffer keystrokes in non-@Published storage: ZERO AppState/SidebarStore blasts per keystroke.
+        liveDraftDocuments[noteId] = document
+        pendingSaveDocuments[noteId] = document
+
+        statsDebounceTasks[noteId]?.cancel()
+        statsDebounceTasks[noteId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000) // 80ms stats & sidebar-diff debounce
+            guard !Task.isCancelled, let self else { return }
+            self.processDebouncedDraftMetrics(for: noteId)
+        }
+
+        pendingSaveTasks[noteId]?.cancel()
+        pendingSaveTasks[noteId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000) // 300ms SQLite autosave debounce
+            guard !Task.isCancelled, let self else { return }
+            self.commitDocumentSave(noteId: noteId)
+        }
+    }
+
+    private func processDebouncedDraftMetrics(for noteId: UUID) {
+        statsDebounceTasks.removeValue(forKey: noteId)
+        guard let document = liveDraftDocuments[noteId], let base = baseNote(for: noteId) else { return }
 
         let noteAttachments = allAttachments.filter { $0.noteId == noteId }
         let metrics = LinkAndTagParser.analyze(document: document, attachments: noteAttachments)
         let now = Date()
 
-        func applyOptimistic(_ note: inout Note) {
-            note.document = document
-            note.title = metrics.title
-            note.snippet = note.isLocked ? "" : metrics.snippet
-            note.plainText = note.isLocked ? "" : metrics.plainText
-            note.tags = note.isLocked ? [] : metrics.tags
-            note.hasChecklist = metrics.hasChecklist
-            note.hasAttachments = metrics.hasAttachments
-            note.hasTables = metrics.hasTables
-            note.hasSketches = metrics.hasSketches
-            note.hasLinks = metrics.hasLinks
-            note.hasMath = metrics.hasMath
-            note.wordCount = metrics.wordCount
-            note.characterCount = metrics.characterCount
-            if note.thumbnailAttachmentId == nil {
-                note.thumbnailAttachmentId = metrics.thumbnailAttachmentId
-            }
-            note.updatedAt = now
+        let previousSig = liveDraftMetadata[noteId]?.sidebarSignature ?? LiveDraftMetadata.sidebarSignature(for: base)
+        let nextMeta = LiveDraftMetadata(
+            title: metrics.title,
+            snippet: metrics.snippet,
+            plainText: metrics.plainText,
+            tags: base.isLocked ? [] : metrics.tags,
+            hasChecklist: metrics.hasChecklist,
+            hasAttachments: metrics.hasAttachments,
+            hasTables: metrics.hasTables,
+            hasSketches: metrics.hasSketches,
+            hasLinks: metrics.hasLinks,
+            hasMath: metrics.hasMath,
+            wordCount: metrics.wordCount,
+            characterCount: metrics.characterCount,
+            thumbnailAttachmentId: base.thumbnailAttachmentId ?? metrics.thumbnailAttachmentId,
+            updatedAt: now
+        )
+        liveDraftMetadata[noteId] = nextMeta
+
+        // Update keystroke-isolated EditorStatsStore (only re-renders the bottom status bar).
+        if sidebarStore.selectedNoteId == noteId {
+            editorStatsStore.update(
+                wordCount: metrics.wordCount,
+                characterCount: metrics.characterCount,
+                tags: metrics.tags,
+                backlinksCount: activeBacklinks.count,
+                outgoingLinksCount: activeOutgoingLinks.count,
+                updatedAt: now,
+                createdAt: base.createdAt
+            )
         }
 
-        if var cached = unlockedNoteCache[noteId] {
-            applyOptimistic(&cached)
-            cached.snippet = metrics.snippet
-            cached.plainText = metrics.plainText
-            cached.tags = metrics.tags
-            unlockedNoteCache[noteId] = cached
-        }
-
-        if let idx = notes.firstIndex(where: { $0.id == noteId }) {
-            var copy = notes[idx]
-            applyOptimistic(&copy)
-            if copy.isLocked {
-                copy.document = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
-            }
-            notes[idx] = copy
-        } else if let idx = recentlyDeletedNotes.firstIndex(where: { $0.id == noteId }) {
-            var copy = recentlyDeletedNotes[idx]
-            applyOptimistic(&copy)
-            if copy.isLocked {
-                copy.document = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
-            }
-            recentlyDeletedNotes[idx] = copy
-        }
-
-        pendingSaveDocuments[noteId] = document
-        pendingSaveTasks[noteId]?.cancel()
-        pendingSaveTasks[noteId] = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000) // 300ms debounce
-            guard !Task.isCancelled, let self else { return }
-            self.commitDocumentSave(noteId: noteId)
+        // Only refresh SidebarStore snapshot if title, tags, or micro-badge flags actually changed.
+        if previousSig != nextMeta.sidebarSignature {
+            rebuildSidebarSnapshot()
         }
     }
 
     private func commitDocumentSave(noteId: UUID) {
         pendingSaveTasks[noteId]?.cancel()
         pendingSaveTasks.removeValue(forKey: noteId)
+        statsDebounceTasks[noteId]?.cancel()
+        statsDebounceTasks.removeValue(forKey: noteId)
         guard let document = pendingSaveDocuments[noteId] else { return }
         guard var target = note(for: noteId) else {
             pendingSaveDocuments.removeValue(forKey: noteId)
+            liveDraftDocuments.removeValue(forKey: noteId)
+            liveDraftMetadata.removeValue(forKey: noteId)
             return
         }
         if target.isLocked, sessionMasterPassword == nil {
@@ -885,25 +1360,46 @@ public final class AppState: ObservableObject {
                     return
                 }
                 let savedLocked = try repository.saveLockedNote(target, password: password)
-                if let idx = notes.firstIndex(where: { $0.id == noteId }) {
+                if let idx = notes.firstIndex(where: { $0.id == noteId }), notes[idx] != savedLocked {
                     notes[idx] = savedLocked
                 }
                 var updatedUnlocked = target
                 updatedUnlocked.title = savedLocked.title
                 updatedUnlocked.updatedAt = savedLocked.updatedAt
                 unlockedNoteCache[noteId] = updatedUnlocked
+                if pendingSaveDocuments[noteId] == nil {
+                    liveDraftDocuments.removeValue(forKey: noteId)
+                    liveDraftMetadata.removeValue(forKey: noteId)
+                }
+                rebuildNotesByIdCache()
+                rebuildSidebarSnapshot()
+                if noteId == sidebarStore.selectedNoteId {
+                    syncEditorStatsFromActiveNote()
+                }
             } else {
                 let saved = try repository.saveNote(target)
-                if let idx = notes.firstIndex(where: { $0.id == noteId }) {
+                if let idx = notes.firstIndex(where: { $0.id == noteId }), notes[idx] != saved {
                     notes[idx] = saved
-                } else if let idx = recentlyDeletedNotes.firstIndex(where: { $0.id == noteId }) {
+                } else if let idx = recentlyDeletedNotes.firstIndex(where: { $0.id == noteId }), recentlyDeletedNotes[idx] != saved {
                     recentlyDeletedNotes[idx] = saved
                 }
+                if pendingSaveDocuments[noteId] == nil {
+                    liveDraftDocuments.removeValue(forKey: noteId)
+                    liveDraftMetadata.removeValue(forKey: noteId)
+                }
+                rebuildNotesByIdCache()
 
                 maybeCreateAutoVersionSnapshot(for: saved)
-                allLinks = (try? repository.fetchAllLinks()) ?? allLinks
-                tagCounts = (try? repository.fetchAllTags()) ?? tagCounts
-                if noteId == selectedNoteId {
+                if let fetchedLinks = try? repository.fetchAllLinks(), fetchedLinks != allLinks {
+                    allLinks = fetchedLinks
+                }
+                if let fetchedTags = try? repository.fetchAllTags(),
+                   !Self.areTagCountsEqual(tagCounts, fetchedTags) {
+                    tagCounts = fetchedTags
+                }
+                rebuildSidebarSnapshot()
+                if noteId == sidebarStore.selectedNoteId {
+                    syncEditorStatsFromActiveNote()
                     refreshActiveNoteContext()
                 }
                 if isSearchActive {
@@ -1830,6 +2326,9 @@ public final class AppState: ObservableObject {
             if settings.useBiometricsForLockedNotes {
                 cryptoService.storeKeychainSecret(password)
             }
+            rebuildNotesByIdCache()
+            rebuildSidebarSnapshot()
+            syncEditorStatsFromActiveNote()
             refreshActiveNoteContext()
             showToast("Unlocked note", icon: "lock.open.fill")
             return true
@@ -1854,9 +2353,17 @@ public final class AppState: ObservableObject {
     public func lockAllNotes(showToast shouldShowToast: Bool = true, reason: String = "Locked all protected notes") {
         // Flush edits to locked notes before discarding the session password!
         flushPendingSaves()
+        let lockedIds = Set(unlockedNoteCache.keys)
         let hadUnlocked = !unlockedNoteCache.isEmpty || sessionMasterPassword != nil
         unlockedNoteCache.removeAll()
+        for id in lockedIds {
+            liveDraftDocuments.removeValue(forKey: id)
+            liveDraftMetadata.removeValue(forKey: id)
+        }
         sessionMasterPassword = nil
+        rebuildNotesByIdCache()
+        rebuildSidebarSnapshot()
+        syncEditorStatsFromActiveNote()
         if shouldShowToast && hadUnlocked {
             showToast(reason, icon: "lock.fill")
         }
@@ -1894,145 +2401,146 @@ public final class AppState: ObservableObject {
 
     public func selectSidebarTab(_ tab: SidebarActivityTab) {
         if isFocusMode {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                isFocusMode = false
-                activeSidebarTab = tab
-                isSidebarPanelExpanded = true
-            }
+            isFocusMode = false
+            activeSidebarTab = tab
+            isSidebarPanelExpanded = true
         } else if activeSidebarTab == tab && isSidebarPanelExpanded {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                isSidebarPanelExpanded = false
-            }
+            isSidebarPanelExpanded = false
             return
         } else {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                activeSidebarTab = tab
-                isSidebarPanelExpanded = true
-            }
+            activeSidebarTab = tab
+            isSidebarPanelExpanded = true
         }
 
-        switch tab {
-        case .attachments:
-            if viewMode != .attachments {
-                viewMode = .attachments
-            }
-        case .graph:
-            if viewMode != .graph {
-                viewMode = .graph
-            }
-        case .explorer:
-            if viewMode == .attachments || viewMode == .graph {
-                viewMode = .list
-            }
-            if selectedDestination == .recentlyDeleted {
-                switch explorerScope {
-                case .tree, .all:
-                    selectedDestination = .allNotes
-                case .quick:
-                    selectedDestination = .quickNotes
-                case .locked:
-                    selectedDestination = .locked
+        performBatchedSidebarUpdate {
+            switch tab {
+            case .attachments:
+                if viewMode != .attachments {
+                    viewMode = .attachments
                 }
+            case .graph:
+                if viewMode != .graph {
+                    viewMode = .graph
+                }
+            case .explorer:
+                if viewMode == .attachments || viewMode == .graph {
+                    viewMode = .list
+                }
+                if selectedDestination == .recentlyDeleted {
+                    switch explorerScope {
+                    case .tree, .all:
+                        selectedDestination = .allNotes
+                    case .quick:
+                        selectedDestination = .quickNotes
+                    case .locked:
+                        selectedDestination = .locked
+                    }
+                }
+            case .search:
+                if viewMode == .attachments || viewMode == .graph {
+                    viewMode = .list
+                }
+                searchFocusToken = UUID()
+                shouldFocusSearchField = true
+            case .tagsAndSmart:
+                if viewMode == .attachments || viewMode == .graph {
+                    viewMode = .list
+                }
+                if case .smartFolder = selectedDestination {
+                    // Keep active Smart Folder selected.
+                } else {
+                    selectedDestination = .allNotes
+                }
+                if isSearchActive {
+                    clearSearch()
+                }
+            case .trash:
+                if viewMode == .attachments || viewMode == .graph {
+                    viewMode = .list
+                }
+                selectedTags.removeAll()
+                selectedDestination = .recentlyDeleted
+                let firstDeletedId = recentlyDeletedNotes.first?.id
+                selectedNoteId = firstDeletedId
+                selectedNoteIds = firstDeletedId.map { [$0] } ?? []
             }
-        case .search:
-            if viewMode == .attachments || viewMode == .graph {
-                viewMode = .list
-            }
-            searchFocusToken = UUID()
-            shouldFocusSearchField = true
-        case .tagsAndSmart:
-            if viewMode == .attachments || viewMode == .graph {
-                viewMode = .list
-            }
-            if case .smartFolder = selectedDestination {
-                // Keep active Smart Folder selected.
-            } else {
-                selectedDestination = .allNotes
-            }
-            if isSearchActive {
-                clearSearch()
-            }
-        case .trash:
-            if viewMode == .attachments || viewMode == .graph {
-                viewMode = .list
-            }
-            selectedTags.removeAll()
-            selectedDestination = .recentlyDeleted
-            let firstDeletedId = recentlyDeletedNotes.first?.id
-            selectedNoteId = firstDeletedId
-            selectedNoteIds = firstDeletedId.map { [$0] } ?? []
         }
     }
 
     public func setExplorerScope(_ scope: ExplorerScope) {
-        explorerScope = scope
-        if viewMode == .attachments || viewMode == .graph {
-            viewMode = .list
-        }
-        switch scope {
-        case .tree:
-            if selectedDestination == .recentlyDeleted {
+        performBatchedSidebarUpdate {
+            explorerScope = scope
+            if viewMode == .attachments || viewMode == .graph {
+                viewMode = .list
+            }
+            switch scope {
+            case .tree:
+                if selectedDestination == .recentlyDeleted {
+                    selectedDestination = .allNotes
+                }
+            case .all:
+                if isSearchActive {
+                    clearSearch()
+                }
                 selectedDestination = .allNotes
+            case .quick:
+                if isSearchActive {
+                    clearSearch()
+                }
+                selectedDestination = .quickNotes
+            case .locked:
+                if isSearchActive {
+                    clearSearch()
+                }
+                selectedTags.removeAll()
+                selectedDestination = .locked
             }
-        case .all:
-            if isSearchActive {
-                clearSearch()
-            }
-            selectedDestination = .allNotes
-        case .quick:
-            if isSearchActive {
-                clearSearch()
-            }
-            selectedDestination = .quickNotes
-        case .locked:
-            if isSearchActive {
-                clearSearch()
-            }
-            selectedTags.removeAll()
-            selectedDestination = .locked
         }
     }
 
     public func toggleSidebarPanel() {
         columnVisibility = .all
         if isFocusMode {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                isFocusMode = false
-                isSidebarPanelExpanded = true
-            }
+            isFocusMode = false
+            isSidebarPanelExpanded = true
             return
         }
-        withAnimation(.easeInOut(duration: 0.18)) {
-            isSidebarPanelExpanded.toggle()
-        }
+        isSidebarPanelExpanded.toggle()
     }
 
     // MARK: - Search, View Chrome & Focus Mode
 
     public func focusSearch(allNotesScope: Bool = false) {
-        if allNotesScope {
-            searchInCurrentFolderOnly = false
-            selectedDestination = .allNotes
+        performBatchedSidebarUpdate {
+            if allNotesScope {
+                searchInCurrentFolderOnly = false
+                selectedDestination = .allNotes
+            }
+            if isFocusMode {
+                isFocusMode = false
+            }
+            if viewMode == .attachments || viewMode == .graph {
+                viewMode = .list
+            }
+            if columnVisibility == .detailOnly {
+                columnVisibility = .all
+            }
+            activeSidebarTab = .search
+            isSidebarPanelExpanded = true
+            searchFocusToken = UUID()
+            shouldFocusSearchField = true
         }
-        if isFocusMode {
-            isFocusMode = false
-        }
-        if viewMode == .attachments || viewMode == .graph {
-            viewMode = .list
-        }
-        if columnVisibility == .detailOnly {
-            columnVisibility = .all
-        }
-        activeSidebarTab = .search
-        isSidebarPanelExpanded = true
-        searchFocusToken = UUID()
-        shouldFocusSearchField = true
     }
 
     public func clearSearch() {
+        searchTask?.cancel()
         searchQuery = ""
         activeSearchFilters.removeAll()
         searchResults = []
+        sidebarStore.isSearchActive = false
+        if !isBatchingSidebarUpdates {
+            rebuildSidebarSnapshot(isSearchActiveOverride: false, searchResultsOverride: [])
+        }
     }
 
     public func toggleSearchFilter(_ filter: SearchFilter) {
@@ -2048,15 +2556,11 @@ public final class AppState: ObservableObject {
     }
 
     public func toggleInspector() {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            isInspectorVisible.toggle()
-        }
+        isInspectorVisible.toggle()
     }
 
     public func toggleFocusMode() {
-        withAnimation(.easeInOut(duration: 0.22)) {
-            isFocusMode.toggle()
-        }
+        isFocusMode.toggle()
     }
 
     public func toggleFloatOnTop() {

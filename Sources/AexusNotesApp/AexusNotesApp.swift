@@ -204,9 +204,15 @@ struct AexusNotesApp: App {
 
 private struct AexusMenuCommands: Commands {
     @ObservedObject var appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
     @ObservedObject private var windowManager = WindowManager.shared
     @FocusedValue(\.editorCommandController) private var focusedController: EditorCommandController?
     @Environment(\.openWindow) private var openWindow
+
+    init(appState: AppState) {
+        self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+    }
 
     private var canEdit: Bool {
         guard let active = appState.activeNote else { return false }
@@ -236,7 +242,7 @@ private struct AexusMenuCommands: Commands {
             .keyboardShortcut("n", modifiers: [.control, .option, .command])
 
             Button("New Note from Template…") {
-                appState.isTemplatePickerPresented = true
+                sidebarStore.isTemplatePickerPresented = true
             }
 
             Divider()
@@ -253,18 +259,18 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Button("Duplicate Note") {
-                if let id = appState.selectedNoteId {
+                if let id = sidebarStore.selectedNoteId {
                     appState.duplicateNote(noteId: id)
                 }
             }
             .disabled(!canEdit)
 
             Button("Open Note in New Window") {
-                if let id = appState.selectedNoteId {
+                if let id = sidebarStore.selectedNoteId {
                     openWindow(id: "detached-note", value: id)
                 }
             }
-            .disabled(appState.selectedNoteId == nil)
+            .disabled(sidebarStore.selectedNoteId == nil)
 
             Divider()
 
@@ -471,25 +477,25 @@ private struct AexusMenuCommands: Commands {
 
             Button("as List") {
                 appState.isFocusMode = false
-                appState.viewMode = .list
+                sidebarStore.viewMode = .list
             }
             .keyboardShortcut("1", modifiers: .command)
 
             Button("as Gallery") {
                 appState.isFocusMode = false
-                appState.viewMode = .gallery
+                sidebarStore.viewMode = .gallery
             }
             .keyboardShortcut("2", modifiers: .command)
 
             Button("Show Attachments Browser") {
                 appState.isFocusMode = false
-                appState.viewMode = .attachments
+                sidebarStore.viewMode = .attachments
             }
             .keyboardShortcut("3", modifiers: .command)
 
             Button("Show Knowledge Graph") {
                 appState.isFocusMode = false
-                appState.viewMode = .graph
+                sidebarStore.viewMode = .graph
             }
             .keyboardShortcut("4", modifiers: .command)
 
@@ -500,18 +506,16 @@ private struct AexusMenuCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.option, .command])
 
-            Button(appState.isSplitNotesListVisible ? "Hide Split Notes List" : "Show Split Notes List") {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    if !appState.isSplitNotesListVisible {
-                        if appState.isFocusMode {
-                            appState.isFocusMode = false
-                        }
-                        if appState.viewMode != .list {
-                            appState.viewMode = .list
-                        }
+            Button(sidebarStore.isSplitNotesListVisible ? "Hide Split Notes List" : "Show Split Notes List") {
+                if !sidebarStore.isSplitNotesListVisible {
+                    if appState.isFocusMode {
+                        appState.isFocusMode = false
                     }
-                    appState.isSplitNotesListVisible.toggle()
+                    if sidebarStore.viewMode != .list {
+                        sidebarStore.viewMode = .list
+                    }
                 }
+                sidebarStore.isSplitNotesListVisible.toggle()
             }
 
             Button(appState.isInspectorVisible ? "Hide Inspector" : "Show Inspector") {

@@ -2,9 +2,10 @@ import SwiftUI
 import AexusCore
 
 /// Compact VS Code-style left Activity Rail paired with the luminous macOS Light Paper palette.
-/// Hosts primary workspace navigation tabs on top and Trash, Templates, and Settings utilities at the bottom.
+/// Subscribes strictly to `SidebarStore` so editor keystrokes never re-render rail buttons.
 public struct ActivityRailView: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
     @Environment(\.openSettings) private var openSettings
 
     private static let primaryTabs: [SidebarActivityTab] = [
@@ -17,24 +18,31 @@ public struct ActivityRailView: View {
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     public var body: some View {
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+        let activeTab = sidebarStore.activeSidebarTab
+        let isExpanded = sidebarStore.isSidebarPanelExpanded
+        let trashCount = sidebarStore.snapshot.trashNotes.count
+
         VStack(spacing: 0) {
             VStack(spacing: 6) {
                 ForEach(Self.primaryTabs) { tab in
                     ActivityRailTabButton(
                         tab: tab,
-                        isActive: appState.activeSidebarTab == tab && appState.isSidebarPanelExpanded,
-                        isCollapsedSelection: appState.activeSidebarTab == tab && !appState.isSidebarPanelExpanded,
+                        isActive: activeTab == tab && isExpanded,
+                        isCollapsedSelection: activeTab == tab && !isExpanded,
                         showDotBadge: shouldShowDotBadge(for: tab),
                         badgeCount: nil,
-                        accentColor: appState.accentColor
+                        accentColor: accentColor,
+                        accentHex: accentHex
                     ) {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            appState.selectSidebarTab(tab)
-                        }
+                        appState.selectSidebarTab(tab)
                     }
+                    .equatable()
                 }
             }
             .padding(.top, 10)
@@ -49,34 +57,38 @@ public struct ActivityRailView: View {
             VStack(spacing: 6) {
                 ActivityRailTabButton(
                     tab: .trash,
-                    isActive: appState.activeSidebarTab == .trash && appState.isSidebarPanelExpanded,
-                    isCollapsedSelection: appState.activeSidebarTab == .trash && !appState.isSidebarPanelExpanded,
+                    isActive: activeTab == .trash && isExpanded,
+                    isCollapsedSelection: activeTab == .trash && !isExpanded,
                     showDotBadge: false,
-                    badgeCount: appState.recentlyDeletedNotes.isEmpty ? nil : appState.recentlyDeletedNotes.count,
-                    accentColor: appState.accentColor
+                    badgeCount: trashCount > 0 ? trashCount : nil,
+                    accentColor: accentColor,
+                    accentHex: accentHex
                 ) {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        appState.selectSidebarTab(.trash)
-                    }
+                    appState.selectSidebarTab(.trash)
                 }
+                .equatable()
 
                 ActivityRailUtilityButton(
                     systemImage: "doc.badge.plus",
                     tooltip: "New Note from Template…",
-                    isHighlighted: appState.isTemplatePickerPresented,
-                    accentColor: appState.accentColor
+                    isHighlighted: sidebarStore.isTemplatePickerPresented,
+                    accentColor: accentColor,
+                    accentHex: accentHex
                 ) {
                     appState.isTemplatePickerPresented = true
                 }
+                .equatable()
 
                 ActivityRailUtilityButton(
                     systemImage: "gearshape",
                     tooltip: "Settings (⌘,)",
                     isHighlighted: false,
-                    accentColor: appState.accentColor
+                    accentColor: accentColor,
+                    accentHex: accentHex
                 ) {
                     openSettings()
                 }
+                .equatable()
             }
             .padding(.bottom, 10)
         }
@@ -88,9 +100,9 @@ public struct ActivityRailView: View {
     private func shouldShowDotBadge(for tab: SidebarActivityTab) -> Bool {
         switch tab {
         case .search:
-            return appState.isSearchActive
+            return sidebarStore.isSearchActive
         case .tagsAndSmart:
-            return !appState.selectedTags.isEmpty
+            return !sidebarStore.selectedTags.isEmpty
         default:
             return false
         }
@@ -99,16 +111,26 @@ public struct ActivityRailView: View {
 
 // MARK: - Activity Rail Tab Button
 
-private struct ActivityRailTabButton: View {
+private struct ActivityRailTabButton: View, Equatable {
     let tab: SidebarActivityTab
     let isActive: Bool
     let isCollapsedSelection: Bool
     let showDotBadge: Bool
     let badgeCount: Int?
     let accentColor: Color
+    let accentHex: String
     let action: () -> Void
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: ActivityRailTabButton, rhs: ActivityRailTabButton) -> Bool {
+        lhs.tab == rhs.tab
+            && lhs.isActive == rhs.isActive
+            && lhs.isCollapsedSelection == rhs.isCollapsedSelection
+            && lhs.showDotBadge == rhs.showDotBadge
+            && lhs.badgeCount == rhs.badgeCount
+            && lhs.accentHex == rhs.accentHex
+    }
 
     private var iconForeground: Color {
         if isActive {
@@ -138,7 +160,6 @@ private struct ActivityRailTabButton: View {
                     .fill(isActive ? accentColor : Color.clear)
                     .frame(width: 2.5, height: 18)
                     .padding(.leading, 1)
-                    .animation(.easeInOut(duration: 0.16), value: isActive)
 
                 // Centered 34x34 rounded square icon pill
                 HStack {
@@ -204,14 +225,22 @@ private struct ActivityRailTabButton: View {
 
 // MARK: - Activity Rail Utility Button
 
-private struct ActivityRailUtilityButton: View {
+private struct ActivityRailUtilityButton: View, Equatable {
     let systemImage: String
     let tooltip: String
     let isHighlighted: Bool
     let accentColor: Color
+    let accentHex: String
     let action: () -> Void
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: ActivityRailUtilityButton, rhs: ActivityRailUtilityButton) -> Bool {
+        lhs.systemImage == rhs.systemImage
+            && lhs.tooltip == rhs.tooltip
+            && lhs.isHighlighted == rhs.isHighlighted
+            && lhs.accentHex == rhs.accentHex
+    }
 
     private var iconForeground: Color {
         if isHighlighted {

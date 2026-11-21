@@ -6,11 +6,11 @@ import AexusEditor
 /// Recently Deleted recovery banner, LockedNoteGateView, NoteEditorView host, and bottom stats/backlinks/focus strip.
 public struct NoteDetailView: View {
     @ObservedObject public var appState: AppState
-
-    @State private var showCreatedDate: Bool = false
+    @ObservedObject private var sidebarStore: SidebarStore
 
     public init(appState: AppState) {
         self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     public var body: some View {
@@ -26,7 +26,7 @@ public struct NoteDetailView: View {
                             noteTitle: note.title.isEmpty ? "Locked Note" : note.title,
                             passwordHint: appState.passwordHint,
                             biometricsEnabled: appState.settings.useBiometricsForLockedNotes,
-                            accentColor: appState.accentColor,
+                            accentColor: sidebarStore.accentColor,
                             onUnlockWithPassword: { password in
                                 appState.unlockNote(id: note.id, password: password)
                             },
@@ -37,7 +37,17 @@ public struct NoteDetailView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(AppleNotesTheme.editorBackground)
                     } else {
-                        noteTimestampHeader(for: note)
+                        NoteTimestampHeaderView(
+                            statsStore: appState.editorStatsStore,
+                            isFocusMode: appState.isFocusMode,
+                            folder: sidebarStore.snapshot.foldersById[note.folderId],
+                            isLocked: note.isLocked,
+                            accentColor: sidebarStore.accentColor,
+                            accentColorHex: sidebarStore.snapshot.accentHex,
+                            onLockAll: {
+                                appState.lockAllNotes()
+                            }
+                        )
 
                         NoteEditorView(
                             document: appState.documentBinding(for: note.id),
@@ -67,12 +77,25 @@ public struct NoteDetailView: View {
                                 appState.deleteAttachment(id: attachmentId)
                             }
                         )
-                        .id(note.id)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                         if appState.settings.showWordCountBar || appState.isFocusMode {
                             HairlineDivider(axis: .horizontal)
-                            bottomStatsAndBacklinksStrip(for: note)
+                            BottomStatsStripView(
+                                statsStore: appState.editorStatsStore,
+                                isFocusMode: appState.isFocusMode,
+                                accentColor: sidebarStore.accentColor,
+                                accentColorHex: sidebarStore.snapshot.accentHex,
+                                onSelectTag: { tag in
+                                    appState.selectSingleTag(tag)
+                                },
+                                onShowInspector: {
+                                    appState.isInspectorVisible = true
+                                },
+                                onToggleFocusMode: {
+                                    appState.toggleFocusMode()
+                                }
+                            )
                         }
                     }
                 }
@@ -104,7 +127,7 @@ public struct NoteDetailView: View {
                 appState.restoreNote(noteId: note.id)
             }
             .buttonStyle(.borderedProminent)
-            .tint(appState.accentColor)
+            .tint(sidebarStore.accentColor)
             .controlSize(.small)
 
             Button("Delete Permanently", role: .destructive) {
@@ -119,156 +142,6 @@ public struct NoteDetailView: View {
         .overlay(alignment: .bottom) {
             HairlineDivider(axis: .horizontal)
         }
-    }
-
-    // MARK: - Clickable Edited / Created Timestamp Header
-
-    private func noteTimestampHeader(for note: Note) -> some View {
-        ZStack {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    showCreatedDate.toggle()
-                }
-            } label: {
-                let prefix = showCreatedDate ? "Created" : "Edited"
-                let date = showCreatedDate ? note.createdAt : note.updatedAt
-                Text("\(prefix) \(Self.headerDateFormatter.string(from: date))")
-                    .font(AppleNotesTheme.detailTimestampFont)
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Click to toggle between Edited and Created date")
-
-            HStack {
-                if appState.isFocusMode, let folder = appState.foldersById[note.folderId] {
-                    Label(folder.name, systemImage: folder.icon)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
-                }
-
-                Spacer()
-
-                if note.isLocked {
-                    HStack(spacing: 6) {
-                        Label("Unlocked", systemImage: "lock.open.fill")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(appState.accentColor)
-                        Button("Lock Now") {
-                            appState.lockAllNotes()
-                        }
-                        .font(.system(size: 11, weight: .semibold))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(appState.accentColor)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(appState.accentColor.opacity(0.14)))
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-        .padding(.top, 10)
-        .padding(.bottom, 4)
-    }
-
-    // MARK: - Bottom Stats / Backlinks / Focus Strip
-
-    private func bottomStatsAndBacklinksStrip(for note: Note) -> some View {
-        let readingMinutes = max(1, Int(ceil(Double(max(1, note.wordCount)) / 220.0)))
-
-        return HStack(spacing: 12) {
-            // Word / character counts + reading time
-            HStack(spacing: 6) {
-                Text("\(note.wordCount) \(note.wordCount == 1 ? "word" : "words")")
-                Text("·")
-                Text("\(note.characterCount) chars")
-                if note.wordCount >= 30 {
-                    Text("·")
-                    Text("\(readingMinutes) min read")
-                }
-            }
-            .font(AppleNotesTheme.statusStripFont)
-            .foregroundStyle(AppleNotesTheme.secondaryText)
-            .monospacedDigit()
-
-            // Inline clickable tags preview
-            if !note.tags.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(note.tags.prefix(4), id: \.self) { tag in
-                            Button {
-                                appState.selectSingleTag(tag)
-                            } label: {
-                                Text("#\(tag)")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(appState.accentColor)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(appState.accentColor.opacity(0.12)))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .frame(maxWidth: 260)
-            }
-
-            Spacer()
-
-            // Backlinks & outgoing links indicator (opens Inspector)
-            Button {
-                appState.isInspectorVisible = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 10.5))
-                    Text("\(appState.activeBacklinks.count) backlinks")
-                    if !appState.activeOutgoingLinks.isEmpty {
-                        Text("· \(appState.activeOutgoingLinks.count) out")
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    }
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(appState.activeBacklinks.isEmpty ? AppleNotesTheme.secondaryText : appState.accentColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(
-                    Capsule().fill(
-                        appState.activeBacklinks.isEmpty
-                            ? AppleNotesTheme.secondarySurface
-                            : appState.accentColor.opacity(0.14)
-                    )
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Show Backlinks & Inspector (⌥⌘I)")
-
-            // Focus Mode toggle button
-            Button {
-                appState.toggleFocusMode()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: appState.isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10.5))
-                    Text(appState.isFocusMode ? "Exit Focus" : "Focus")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(appState.isFocusMode ? appState.accentColor : AppleNotesTheme.secondaryText)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(
-                    Capsule().fill(appState.isFocusMode ? appState.accentColor.opacity(0.15) : AppleNotesTheme.secondarySurface)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Toggle Focus Mode (⌥⌘D)")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(AppleNotesTheme.editorBackground)
     }
 
     // MARK: - Empty State
@@ -291,10 +164,10 @@ public struct NoteDetailView: View {
                     Label("New Note", systemImage: "square.and.pencil")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(appState.accentColor)
+                .tint(sidebarStore.accentColor)
 
                 Button {
-                    appState.isTemplatePickerPresented = true
+                    sidebarStore.isTemplatePickerPresented = true
                 } label: {
                     Label("From Template", systemImage: "doc.badge.plus")
                 }
@@ -304,6 +177,73 @@ public struct NoteDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppleNotesTheme.editorBackground)
     }
+}
+
+// MARK: - Isolated Timestamp Header (Observes ONLY EditorStatsStore)
+
+private struct NoteTimestampHeaderView: View {
+    @ObservedObject var statsStore: EditorStatsStore
+    let isFocusMode: Bool
+    let folder: Folder?
+    let isLocked: Bool
+    let accentColor: Color
+    let accentColorHex: String
+    let onLockAll: () -> Void
+
+    @State private var showCreatedDate: Bool = false
+
+    private var accessibleAccent: Color {
+        AppleNotesTheme.accessibleAccentText(for: accentColorHex)
+    }
+
+    var body: some View {
+        ZStack {
+            Button {
+                showCreatedDate.toggle()
+            } label: {
+                let prefix = showCreatedDate ? "Created" : "Edited"
+                let date = showCreatedDate ? statsStore.createdAt : statsStore.updatedAt
+                Text("\(prefix) \(Self.headerDateFormatter.string(from: date))")
+                    .font(AppleNotesTheme.detailTimestampFont)
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Click to toggle between Edited and Created date")
+
+            HStack {
+                if isFocusMode, let folder {
+                    Label(folder.name, systemImage: folder.icon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                }
+
+                Spacer()
+
+                if isLocked {
+                    HStack(spacing: 6) {
+                        Label("Unlocked", systemImage: "lock.open.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(accessibleAccent)
+                        Button("Lock Now") {
+                            onLockAll()
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(accessibleAccent)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(accentColor.opacity(0.14)))
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+    }
 
     private static let headerDateFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -311,4 +251,116 @@ public struct NoteDetailView: View {
         df.timeStyle = .short
         return df
     }()
+}
+
+// MARK: - Isolated Bottom Stats / Backlinks / Focus Strip (Observes ONLY EditorStatsStore)
+
+private struct BottomStatsStripView: View {
+    @ObservedObject var statsStore: EditorStatsStore
+    let isFocusMode: Bool
+    let accentColor: Color
+    let accentColorHex: String
+    let onSelectTag: (String) -> Void
+    let onShowInspector: () -> Void
+    let onToggleFocusMode: () -> Void
+
+    private var accessibleAccent: Color {
+        AppleNotesTheme.accessibleAccentText(for: accentColorHex)
+    }
+
+    var body: some View {
+        let wordCount = statsStore.wordCount
+        let readingMinutes = max(1, Int(ceil(Double(max(1, wordCount)) / 220.0)))
+
+        HStack(spacing: 12) {
+            // Word / character counts + reading time
+            HStack(spacing: 6) {
+                Text("\(wordCount) \(wordCount == 1 ? "word" : "words")")
+                Text("·")
+                Text("\(statsStore.characterCount) chars")
+                if wordCount >= 30 {
+                    Text("·")
+                    Text("\(readingMinutes) min read")
+                }
+            }
+            .font(AppleNotesTheme.statusStripFont)
+            .foregroundStyle(AppleNotesTheme.secondaryText)
+            .monospacedDigit()
+
+            // Inline clickable tags preview
+            if !statsStore.tags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(statsStore.tags.prefix(4), id: \.self) { tag in
+                            Button {
+                                onSelectTag(tag)
+                            } label: {
+                                Text("#\(tag)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(accessibleAccent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(accentColor.opacity(0.12)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxWidth: 260)
+            }
+
+            Spacer()
+
+            // Backlinks & outgoing links indicator (opens Inspector)
+            Button {
+                onShowInspector()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 10.5))
+                    Text("\(statsStore.backlinksCount) backlinks")
+                    if statsStore.outgoingLinksCount > 0 {
+                        Text("· \(statsStore.outgoingLinksCount) out")
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    }
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(statsStore.backlinksCount == 0 ? AppleNotesTheme.secondaryText : accessibleAccent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule().fill(
+                        statsStore.backlinksCount == 0
+                            ? AppleNotesTheme.secondarySurface
+                            : accentColor.opacity(0.14)
+                    )
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Show Backlinks & Inspector (⌥⌘I)")
+
+            // Focus Mode toggle button
+            Button {
+                onToggleFocusMode()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 10.5))
+                    Text(isFocusMode ? "Exit Focus" : "Focus")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(isFocusMode ? accessibleAccent : AppleNotesTheme.secondaryText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule().fill(isFocusMode ? accentColor.opacity(0.15) : AppleNotesTheme.secondarySurface)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Focus Mode (⌥⌘D)")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(AppleNotesTheme.editorBackground)
+    }
 }
