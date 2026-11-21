@@ -269,6 +269,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     internal private(set) var lastReportedHeight: CGFloat = 0
     private var lastLayoutWidth: CGFloat = 0
     private var isUpdatingInternally: Bool = false
+    private var isInitializingColorPanel: Bool = false
+    private var isCoalescingColorPanelDrag: Bool = false
+    private var colorPanelDragSelectionRange: NSRange?
+    private var lastColorPanelDragTimestamp: TimeInterval = 0
     internal private(set) var hoveredChevronParagraphIndex: Int?
     private var trackingAreaRef: NSTrackingArea?
 
@@ -410,6 +414,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         applyFindHighlights(matches: [], activeMatch: nil)
         undoManager?.removeAllActions()
         hoveredChevronParagraphIndex = nil
+        isCoalescingColorPanelDrag = false
+        colorPanelDragSelectionRange = nil
         lastReportedHeight = 0
         hiddenCharacterRanges = []
     }
@@ -1527,6 +1533,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public func handleSelectionDidChange() {
         guard !isUpdatingInternally else { return }
+        isCoalescingColorPanelDrag = false
+        colorPanelDragSelectionRange = nil
         clampSelectionOutOfHiddenRanges()
         publishActiveFormattingState()
         updateSmartTrigger()
@@ -2137,29 +2145,60 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     /// Responds to macOS `NSColorPanel` updates by converting the chosen color to sRGB `#RRGGBB` and applying it in one undoable edit.
     public override func changeColor(_ sender: Any?) {
-        guard isEditable else { return }
+        guard isEditable, !isInitializingColorPanel else { return }
         let panel = (sender as? NSColorPanel) ?? NSColorPanel.shared
         guard let hex = RichNoteConverter.hexString(from: panel.color) else { return }
-        applyTextColorToSelection(hex, registerUndo: true)
+
+        let sel = selectedRange()
+        let isDragging = NSApp?.currentEvent?.type == .leftMouseDragged
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldRegisterUndo: Bool
+
+        if isDragging {
+            let continuingSameDrag = isCoalescingColorPanelDrag
+                && colorPanelDragSelectionRange == sel
+                && (now - lastColorPanelDragTimestamp) <= 0.4
+            shouldRegisterUndo = !continuingSameDrag
+        } else {
+            isCoalescingColorPanelDrag = false
+            colorPanelDragSelectionRange = nil
+            shouldRegisterUndo = true
+        }
+
+        let didMutate = applyTextColorToSelection(hex, registerUndo: shouldRegisterUndo)
+        if isDragging && didMutate {
+            isCoalescingColorPanelDrag = true
+            colorPanelDragSelectionRange = sel
+            lastColorPanelDragTimestamp = now
+        }
     }
 
     /// Makes this editor first responder and displays the shared macOS `NSColorPanel`.
     public func openCustomColorPanel() {
         guard isEditable else { return }
-        window?.makeFirstResponder(self)
         let panel = NSColorPanel.shared
+        isInitializingColorPanel = true
+        defer { isInitializingColorPanel = false }
+
+        isCoalescingColorPanelDrag = false
+        colorPanelDragSelectionRange = nil
+        panel.setTarget(nil)
+        panel.setAction(nil)
         panel.isContinuous = true
         if let activeHex = currentActiveTextColorHex(), let nsColor = RichNoteConverter.nsColor(fromHex: activeHex) {
             panel.color = nsColor
         }
-        panel.orderFront(self)
+        window?.makeKey()
+        window?.makeFirstResponder(self)
+        panel.orderFront(nil)
     }
 
-    private func applyTextColorToSelection(_ rawHex: String?, registerUndo: Bool = true) {
-        guard let storage = textStorage else { return }
+    @discardableResult
+    private func applyTextColorToSelection(_ rawHex: String?, registerUndo: Bool = true) -> Bool {
+        guard let storage = textStorage else { return false }
         let normalizedHex: String?
         if let rawHex, !rawHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let valid = RichNoteConverter.normalizeHex(rawHex) else { return }
+            guard let valid = RichNoteConverter.normalizeHex(rawHex) else { return false }
             normalizedHex = valid
         } else {
             normalizedHex = nil
@@ -2169,6 +2208,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let sel = selectedRange()
 
         if sel.length == 0 {
+            let currentTypingHex = (typingAttributes[.aexusTextColorHex] as? String)
+                .flatMap(RichNoteConverter.normalizeHex)
+            if currentTypingHex == normalizedHex {
+                return false
+            }
+
             let previousTypingAttrs = typingAttributes
             typingAttributes = updatedTextColorAttributes(from: typingAttributes, hex: normalizedHex)
             if registerUndo, let undoManager = self.undoManager {
@@ -2180,13 +2225,22 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 }
             }
             publishActiveFormattingState()
-            return
+            return true
         }
 
-        guard NSMaxRange(sel) <= storage.length else { return }
+        guard NSMaxRange(sel) <= storage.length else { return false }
         var previousSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
         storage.enumerateAttributes(in: sel, options: []) { attrs, spanRange, _ in
             previousSlices.append((spanRange, attrs))
+        }
+
+        let allSlicesAlreadyMatch = !previousSlices.isEmpty && previousSlices.allSatisfy { _, attrs in
+            let existingHex = (attrs[.aexusTextColorHex] as? String)
+                .flatMap(RichNoteConverter.normalizeHex)
+            return existingHex == normalizedHex
+        }
+        if allSlicesAlreadyMatch {
+            return false
         }
 
         let newSlices: [(NSRange, [NSAttributedString.Key: Any])] = previousSlices.map { spanRange, attrs in
@@ -2195,19 +2249,27 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         applyAttributeSlices(
             newSlices,
-            undoSlices: previousSlices,
             actionName: actionName,
             registerUndo: registerUndo
         )
+        return true
     }
 
     private func applyAttributeSlices(
         _ slices: [(NSRange, [NSAttributedString.Key: Any])],
-        undoSlices: [(NSRange, [NSAttributedString.Key: Any])],
         actionName: String,
         registerUndo: Bool
     ) {
         guard let storage = textStorage else { return }
+
+        var undoSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
+        if registerUndo {
+            for (spanRange, _) in slices where spanRange.location >= 0 && NSMaxRange(spanRange) <= storage.length {
+                storage.enumerateAttributes(in: spanRange, options: []) { attrs, subRange, _ in
+                    undoSlices.append((subRange, attrs))
+                }
+            }
+        }
 
         isUpdatingInternally = true
         storage.beginEditing()
@@ -2215,11 +2277,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             storage.setAttributes(attrs, range: spanRange)
         }
         storage.endEditing()
+        // Suppress re-entrant handleTextDidChange() so delegates forwarding textDidChange(_:)
+        // do not publish formatting state or emit document changes twice.
+        didChangeText()
         isUpdatingInternally = false
 
-        if registerUndo, let undoManager = self.undoManager {
+        if registerUndo, let undoManager = self.undoManager, !undoSlices.isEmpty {
             undoManager.registerUndo(withTarget: self) { target in
-                target.applyAttributeSlices(undoSlices, undoSlices: slices, actionName: actionName, registerUndo: true)
+                target.applyAttributeSlices(undoSlices, actionName: actionName, registerUndo: true)
             }
             if !undoManager.isUndoing && !undoManager.isRedoing {
                 undoManager.setActionName(actionName)
@@ -2231,7 +2296,6 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             typingAttributes = storage.attributes(at: sel.location, effectiveRange: nil)
         }
 
-        didChangeText()
         publishActiveFormattingState()
         emitDocumentChange()
         needsDisplay = true
@@ -2286,7 +2350,30 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let sel = selectedRange()
         if sel.length == 0 {
             if let info = activeParagraphInfo() {
-                convertParagraph(info, to: .body, isChecked: false, indentLevel: 0, codeLanguage: nil, clearContent: false)
+                var paragraphs = currentParagraphs()
+                guard paragraphs.indices.contains(info.index) else { return }
+                paragraphs[info.index].style = .body
+                paragraphs[info.index].isChecked = false
+                paragraphs[info.index].indentLevel = 0
+                paragraphs[info.index].codeLanguage = nil
+                paragraphs[info.index].isCollapsed = false
+                paragraphs[info.index].runs = paragraphs[info.index].runs.map { run in
+                    var cleanRun = run
+                    cleanRun.isBold = false
+                    cleanRun.isItalic = false
+                    cleanRun.isUnderline = false
+                    cleanRun.isStrikethrough = false
+                    cleanRun.isInlineCode = false
+                    cleanRun.highlight = nil
+                    cleanRun.textColorHex = nil
+                    cleanRun.fontSizeDelta = 0
+                    return cleanRun
+                }
+                replaceStorageWithParagraphs(paragraphs, preservingSelection: true, targetParagraphIndex: info.index)
+                emitDocumentChange()
+            } else {
+                typingAttributes = RichNoteConverter.baseAttributes(for: .body, settings: settings)
+                publishActiveFormattingState()
             }
             return
         }
@@ -2695,12 +2782,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         textColorSubmenu.addItem(defaultColorItem)
         textColorSubmenu.addItem(NSMenuItem.separator())
 
+        let activePresetId = activeHex.flatMap { TextColorPreset.preset(matchingHex: $0)?.id }
         for preset in TextColorPreset.colorPresets {
             let item = makeActionItem(preset.name, #selector(ctxApplyPresetTextColor(_:)))
             item.representedObject = preset.lightHex
             item.image = Self.makeColorSwatchImage(hex: preset.swatchHex)
-            if let activeHex, let presetHex = preset.lightHex,
-               activeHex.caseInsensitiveCompare(presetHex) == .orderedSame {
+            if activePresetId == preset.id {
                 item.state = .on
             }
             textColorSubmenu.addItem(item)

@@ -92,7 +92,7 @@ public struct NoteDetailView: View {
                                     isCompleted: checked
                                 )
                             },
-                            databaseBlockBuilder: { dbId, preferredView, onDelete in
+                            databaseBlockBuilder: { dbId, preferredView, onDelete, onUpdate in
                                 AnyView(
                                     InlineDatabaseBlockView(
                                         store: appState.workspaceStore,
@@ -103,7 +103,8 @@ public struct NoteDetailView: View {
                                         onOpenFullStudio: { targetDbId, viewType in
                                             appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
                                         },
-                                        onDeleteBlock: note.isDeleted ? nil : onDelete
+                                        onDeleteBlock: note.isDeleted ? nil : onDelete,
+                                        onUpdateBlock: note.isDeleted ? nil : onUpdate
                                     )
                                 )
                             },

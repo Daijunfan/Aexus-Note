@@ -2596,7 +2596,8 @@ public final class AppState: ObservableObject {
     public func insertInlineDatabaseBlock(
         into noteId: UUID,
         preferredViewType: DatabaseViewType?,
-        databaseId: UUID? = nil
+        databaseId: UUID? = nil,
+        commandController: EditorCommandController? = nil
     ) {
         guard let targetNote = note(for: noteId), !targetNote.isDeleted, isNoteUnlocked(noteId) else { return }
         let resolvedDbId = databaseId
@@ -2621,21 +2622,52 @@ public final class AppState: ObservableObject {
             preferredViewType: preferredViewType
         )
 
-        let hasTrailingEmptyRichText: Bool = {
-            guard doc.segments.count > 1,
-                  case .richText(_, let paragraphs)? = doc.segments.last else {
-                return false
-            }
-            return paragraphs.allSatisfy { $0.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        }()
+        let activeController = commandController ?? editorCommandController
+        if let targetSegId = activeController.activeSegmentId,
+           let segIdx = doc.segments.firstIndex(where: { $0.id == targetSegId }),
+           case .richText(let existingId, let paragraphs) = doc.segments[segIdx] {
+            let splitIndex = activeController.activeParagraphIndex ?? max(0, paragraphs.count - 1)
+            let clamped = min(max(0, splitIndex), max(0, paragraphs.count - 1))
 
-        if hasTrailingEmptyRichText {
-            doc.segments.insert(block, at: doc.segments.count - 1)
+            let before = paragraphs.isEmpty ? [] : Array(paragraphs.prefix(clamped + 1))
+            let after = (clamped + 1 < paragraphs.count) ? Array(paragraphs.suffix(from: clamped + 1)) : []
+
+            var replacement: [DocumentSegment] = []
+            if !before.isEmpty {
+                replacement.append(.richText(id: existingId, paragraphs: before))
+            }
+            replacement.append(block)
+            if !after.isEmpty {
+                replacement.append(.richText(id: UUID(), paragraphs: after))
+            } else {
+                let hasFollowingRichText = (segIdx + 1 < doc.segments.count) && {
+                    if case .richText = doc.segments[segIdx + 1] { return true }
+                    return false
+                }()
+                if !hasFollowingRichText {
+                    replacement.append(
+                        .richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])])
+                    )
+                }
+            }
+            doc.segments.replaceSubrange(segIdx...segIdx, with: replacement)
         } else {
-            doc.segments.append(block)
-            doc.segments.append(
-                .richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])])
-            )
+            let hasTrailingEmptyRichText: Bool = {
+                guard doc.segments.count > 1,
+                      case .richText(_, let paragraphs)? = doc.segments.last else {
+                    return false
+                }
+                return paragraphs.allSatisfy { $0.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            }()
+
+            if hasTrailingEmptyRichText {
+                doc.segments.insert(block, at: doc.segments.count - 1)
+            } else {
+                doc.segments.append(block)
+                doc.segments.append(
+                    .richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])])
+                )
+            }
         }
 
         updateNoteDocument(noteId: noteId, document: doc)

@@ -548,4 +548,232 @@ final class WorkspaceRepositoryTests: XCTestCase {
         XCTAssertEqual(try repo.fetchDatabases().count, 2)
         XCTAssertEqual(try repo.fetchAllItems().count, initialItemCount)
     }
+
+    // MARK: - PropertyValue Date Formatting
+
+    func testPropertyValueDateDisplayTextUsesISO8601() {
+        let sampleDate = Date(timeIntervalSince1970: 1_735_689_600) // 2025-01-01T00:00:00Z
+        XCTAssertEqual(PropertyValue.date(sampleDate).displayText(), "2025-01-01T00:00:00Z")
+        XCTAssertEqual(PropertyValue.date(nil).displayText(), "")
+    }
+
+    // MARK: - Column Completion Stage Sync
+
+    func testUpdateColumnsSyncingItemsFlipsCompletionAndReportsChangedItems() throws {
+        let todoCol = KanbanColumn(name: "To Do", sortOrder: 0, isCompletedStage: false)
+        let reviewCol = KanbanColumn(name: "Review", sortOrder: 1, isCompletedStage: false)
+        let doneCol = KanbanColumn(name: "Done", sortOrder: 2, isCompletedStage: true)
+        let workspaceDB = try repo.saveDatabase(WorkspaceDatabase(
+            title: "Release Pipeline",
+            columns: [todoCol, reviewCol, doneCol]
+        ))
+
+        let linkedNoteId = UUID()
+        let linkedChecklistId = UUID()
+
+        let todoItem = try repo.saveItem(WorkspaceItem(
+            databaseId: workspaceDB.id,
+            title: "Backlog item",
+            columnId: todoCol.id,
+            isCompleted: false
+        ))
+        let reviewItem = try repo.saveItem(WorkspaceItem(
+            databaseId: workspaceDB.id,
+            title: "Verify RC",
+            columnId: reviewCol.id,
+            isCompleted: false,
+            linkedNoteId: linkedNoteId,
+            linkedChecklistItemId: linkedChecklistId
+        ))
+        let doneItem = try repo.saveItem(WorkspaceItem(
+            databaseId: workspaceDB.id,
+            title: "Shipped item",
+            columnId: doneCol.id,
+            isCompleted: true,
+            completedAt: Date(timeIntervalSince1970: 1_735_689_600)
+        ))
+
+        // 1. Mark Review column as a completed stage -> reviewItem flips to completed & is returned
+        var completedReviewCol = reviewCol
+        completedReviewCol.isCompletedStage = true
+        let markCompletedResult = try repo.updateColumnsSyncingItems(
+            databaseId: workspaceDB.id,
+            columns: [todoCol, completedReviewCol, doneCol]
+        )
+        XCTAssertEqual(
+            markCompletedResult.database.columns.first(where: { $0.id == reviewCol.id })?.isCompletedStage,
+            true
+        )
+        XCTAssertEqual(markCompletedResult.updatedItems.map(\.id), [reviewItem.id])
+        XCTAssertTrue(markCompletedResult.updatedItems[0].isCompleted)
+        XCTAssertNotNil(markCompletedResult.updatedItems[0].completedAt)
+        XCTAssertEqual(markCompletedResult.updatedItems[0].linkedNoteId, linkedNoteId)
+        XCTAssertEqual(markCompletedResult.updatedItems[0].linkedChecklistItemId, linkedChecklistId)
+
+        let reloadedReview = try XCTUnwrap(try repo.fetchItem(id: reviewItem.id))
+        XCTAssertTrue(reloadedReview.isCompleted)
+        XCTAssertNotNil(reloadedReview.completedAt)
+        XCTAssertEqual(try repo.fetchItem(id: todoItem.id)?.isCompleted, false)
+        XCTAssertEqual(try repo.fetchItem(id: doneItem.id)?.isCompleted, true)
+
+        // 2. Unmark Done column as a completed stage -> doneItem flips back to open & clears completedAt
+        var reopenedDoneCol = doneCol
+        reopenedDoneCol.isCompletedStage = false
+        let reopenResult = try repo.updateColumnsSyncingItems(
+            databaseId: workspaceDB.id,
+            columns: [todoCol, completedReviewCol, reopenedDoneCol]
+        )
+        XCTAssertEqual(reopenResult.updatedItems.map(\.id), [doneItem.id])
+        XCTAssertFalse(reopenResult.updatedItems[0].isCompleted)
+        XCTAssertNil(reopenResult.updatedItems[0].completedAt)
+
+        let reloadedDone = try XCTUnwrap(try repo.fetchItem(id: doneItem.id))
+        XCTAssertFalse(reloadedDone.isCompleted)
+        XCTAssertNil(reloadedDone.completedAt)
+    }
+
+    // MARK: - BackupManager v2 Workspace Archive & v1 Compatibility
+
+    func testBackupManagerV2ExportRestoreIncludesWorkspaceAndSupportsV1Legacy() throws {
+        XCTAssertEqual(BackupManager.currentSchemaVersion, 2)
+        XCTAssertEqual(BackupManifest.currentSchemaVersion, 2)
+
+        let store = AttachmentStore(baseURL: tempDir)
+        let noteRepo = NoteRepository(database: db, attachmentStore: store)
+        let folder = try noteRepo.createFolder(name: "Projects")
+        let note = try noteRepo.createNote(inFolder: folder.id, document: .fromPlainText("Sprint Plan\nShip backup v2"))
+
+        let todoCol = KanbanColumn(name: "To Do", colorHex: "#007AFF", sortOrder: 0, isCompletedStage: false)
+        let doneCol = KanbanColumn(name: "Done", colorHex: "#34C759", sortOrder: 1, wipLimit: 5, isCompletedStage: true)
+        let optA = PropertyOption(label: "Backend", colorHex: "#5856D6")
+        let optB = PropertyOption(label: "High", colorHex: "#FF3B30")
+        let selectProp = DatabasePropertySchema(name: "Team", type: .select, options: [optA, optB])
+        let multiProp = DatabasePropertySchema(name: "Labels", type: .multiSelect, options: [optA, optB])
+        let textProp = DatabasePropertySchema(name: "Owner", type: .text)
+        let numProp = DatabasePropertySchema(name: "Points", type: .number)
+        let dateProp = DatabasePropertySchema(name: "Launch", type: .date)
+        let checkProp = DatabasePropertySchema(name: "Approved", type: .checkbox)
+        let urlProp = DatabasePropertySchema(name: "Spec", type: .url)
+
+        let remindersDB = try repo.saveDatabase(WorkspaceDatabase(
+            title: "Tasks & Reminders",
+            icon: "checklist",
+            colorHex: "#007AFF",
+            columns: [todoCol, doneCol],
+            properties: [selectProp, multiProp, textProp, numProp, dateProp, checkProp, urlProp],
+            views: WorkspaceDatabase.defaultViews(),
+            defaultViewType: .reminders,
+            isSystemRemindersList: true
+        ))
+        let kanbanDB = try repo.saveDatabase(WorkspaceDatabase(
+            title: "Engineering Board",
+            icon: "rectangle.split.3x1",
+            colorHex: "#AF52DE",
+            columns: [todoCol, doneCol],
+            defaultViewType: .board,
+            isSystemRemindersList: false
+        ))
+
+        let sampleDate = Date(timeIntervalSince1970: 1_735_689_600)
+        let linkedChecklistId = UUID()
+        let richItem = try repo.saveItem(WorkspaceItem(
+            databaseId: remindersDB.id,
+            title: "Backup Workspace Tables",
+            notes: "Include custom properties and subtasks",
+            columnId: todoCol.id,
+            sortOrder: 0,
+            isCompleted: false,
+            dueDate: sampleDate,
+            hasTime: true,
+            priority: .high,
+            isFlagged: true,
+            tags: ["backup", "core"],
+            coverColorHex: "#FF9500",
+            subtasks: [
+                TaskSubtask(title: "Export JSON v2", isCompleted: true, sortOrder: 0),
+                TaskSubtask(title: "Restore atomically", isCompleted: false, sortOrder: 1)
+            ],
+            propertyValues: [
+                selectProp.id: .select(optA.id),
+                multiProp.id: .multiSelect([optA.id, optB.id]),
+                textProp.id: .text("Core Team"),
+                numProp.id: .number(8),
+                dateProp.id: .date(sampleDate),
+                checkProp.id: .checkbox(true),
+                urlProp.id: .url("https://example.com/backup-v2")
+            ],
+            linkedNoteId: note.id,
+            linkedChecklistItemId: linkedChecklistId
+        ))
+        let boardItem = try repo.saveItem(WorkspaceItem(
+            databaseId: kanbanDB.id,
+            title: "Shipped Card",
+            columnId: doneCol.id,
+            sortOrder: 0,
+            isCompleted: true,
+            completedAt: sampleDate
+        ))
+
+        let backupURL = tempDir.appendingPathComponent("WorkspaceV2.aexusbackup", isDirectory: true)
+        try BackupManager().exportBackup(from: noteRepo, to: backupURL)
+
+        // Verify manifest JSON schemaVersion == 2 and contains workspace data
+        let manifestData = try Data(contentsOf: backupURL.appendingPathComponent("manifest.json"))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let exportedManifest = try decoder.decode(BackupManifest.self, from: manifestData)
+        XCTAssertEqual(exportedManifest.schemaVersion, 2)
+        XCTAssertEqual(exportedManifest.workspaceDatabases?.count, 2)
+        XCTAssertEqual(exportedManifest.workspaceItems?.count, 2)
+
+        // Restore into a second DB that already contains stale workspace rows
+        let restoreRoot = tempDir.appendingPathComponent("RestoreTarget", isDirectory: true)
+        try FileManager.default.createDirectory(at: restoreRoot, withIntermediateDirectories: true)
+        let restoreDB = try DatabaseManager(databaseURL: restoreRoot.appendingPathComponent("restore.sqlite"))
+        let restoreNoteRepo = NoteRepository(database: restoreDB, attachmentStore: AttachmentStore(baseURL: restoreRoot))
+        let restoreWSRepo = WorkspaceRepository(database: restoreDB)
+
+        let staleCol = KanbanColumn(name: "Stale", sortOrder: 0)
+        let staleDB = try restoreWSRepo.saveDatabase(WorkspaceDatabase(title: "Stale Board", columns: [staleCol]))
+        _ = try restoreWSRepo.saveItem(WorkspaceItem(databaseId: staleDB.id, title: "Stale Task", columnId: staleCol.id))
+
+        try BackupManager().restoreBackup(from: backupURL, into: restoreNoteRepo)
+
+        // Stale rows must be gone; v2 workspace databases & items must round-trip faithfully
+        XCTAssertNil(try restoreWSRepo.fetchDatabase(id: staleDB.id))
+        let restoredDBs = try restoreWSRepo.fetchDatabases()
+        XCTAssertEqual(Set(restoredDBs.map(\.id)), [remindersDB.id, kanbanDB.id])
+        let restoredRemindersDB = try XCTUnwrap(try restoreWSRepo.fetchDatabase(id: remindersDB.id))
+        XCTAssertEqual(restoredRemindersDB.properties, remindersDB.properties)
+        XCTAssertEqual(restoredRemindersDB.columns, remindersDB.columns)
+
+        let restoredRichItem = try XCTUnwrap(try restoreWSRepo.fetchItem(id: richItem.id))
+        XCTAssertEqual(restoredRichItem.title, richItem.title)
+        XCTAssertEqual(restoredRichItem.notes, richItem.notes)
+        XCTAssertEqual(restoredRichItem.tags, ["backup", "core"])
+        XCTAssertEqual(restoredRichItem.coverColorHex, "#FF9500")
+        XCTAssertEqual(restoredRichItem.subtasks, richItem.subtasks)
+        XCTAssertEqual(restoredRichItem.propertyValues, richItem.propertyValues)
+        XCTAssertEqual(restoredRichItem.linkedNoteId, note.id)
+        XCTAssertEqual(restoredRichItem.linkedChecklistItemId, linkedChecklistId)
+
+        let restoredBoardItem = try XCTUnwrap(try restoreWSRepo.fetchItem(id: boardItem.id))
+        XCTAssertTrue(restoredBoardItem.isCompleted)
+        XCTAssertEqual(restoredBoardItem.columnId, doneCol.id)
+
+        // Backward compatibility: restore a genuine legacy schemaVersion == 1 manifest without workspace keys
+        let v1BundleURL = tempDir.appendingPathComponent("LegacyV1.aexusbackup", isDirectory: true)
+        try FileManager.default.createDirectory(at: v1BundleURL, withIntermediateDirectories: true)
+        var rawJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        rawJSON["schemaVersion"] = 1
+        rawJSON.removeValue(forKey: "workspaceDatabases")
+        rawJSON.removeValue(forKey: "workspaceItems")
+        let v1Data = try JSONSerialization.data(withJSONObject: rawJSON, options: [.prettyPrinted])
+        try v1Data.write(to: v1BundleURL.appendingPathComponent("manifest.json"))
+
+        try BackupManager().restoreBackup(from: v1BundleURL, into: restoreNoteRepo)
+        XCTAssertEqual(try restoreNoteRepo.fetchNote(id: note.id)?.title, "Sprint Plan")
+        XCTAssertTrue(try restoreWSRepo.fetchDatabases().isEmpty)
+        XCTAssertTrue(try restoreWSRepo.fetchAllItems().isEmpty)
+    }
 }

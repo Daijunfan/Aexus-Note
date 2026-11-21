@@ -35,7 +35,7 @@ public enum WorkspaceSortKey: String, CaseIterable, Identifiable, Hashable, Send
 // MARK: - Internal Light Paper & Color Helpers
 
 extension Color {
-    /// Parses `#RGB`, `#RRGGBB`, or `#AARRGGBB` hex strings into a SwiftUI `Color`,
+    /// Parses `#RGB`, `#RRGGBB`, or `#RRGGBBAA` hex strings into a SwiftUI `Color`,
     /// safely falling back to Apple Blue (`#007AFF`) for invalid inputs.
     internal init(wsHex: String) {
         let trimmed = wsHex
@@ -57,10 +57,10 @@ extension Color {
                 self.init(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
                 return
             case 8:
-                let a = Double((value >> 24) & 0xFF) / 255.0
-                let r = Double((value >> 16) & 0xFF) / 255.0
-                let g = Double((value >> 8) & 0xFF) / 255.0
-                let b = Double(value & 0xFF) / 255.0
+                let r = Double((value >> 24) & 0xFF) / 255.0
+                let g = Double((value >> 16) & 0xFF) / 255.0
+                let b = Double((value >> 8) & 0xFF) / 255.0
+                let a = Double(value & 0xFF) / 255.0
                 self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
                 return
             default:
@@ -431,9 +431,31 @@ public final class WorkspaceStore: ObservableObject {
         guard let idx = updatedColumns.firstIndex(where: { $0.id == column.id }) else {
             return
         }
+
+        let previousCompletionById = Dictionary(
+            uniqueKeysWithValues: allItems
+                .filter { $0.databaseId == databaseId }
+                .map { ($0.id, $0.isCompleted) }
+        )
+
         updatedColumns[idx] = column
-        _ = try? repository.updateColumns(databaseId: databaseId, columns: updatedColumns)
+        guard let result = try? repository.updateColumnsSyncingItems(
+            databaseId: databaseId,
+            columns: updatedColumns
+        ) else {
+            return
+        }
+
         reloadAll()
+
+        for item in result.updatedItems {
+            let didFlip = previousCompletionById[item.id].map { $0 != item.isCompleted } ?? true
+            if didFlip,
+               let noteId = item.linkedNoteId,
+               let checklistId = item.linkedChecklistItemId {
+                onItemCompletionSyncedToNote?(noteId, checklistId, item.isCompleted)
+            }
+        }
     }
 
     public func deleteColumn(databaseId: UUID, columnId: UUID) {
@@ -604,13 +626,32 @@ public final class WorkspaceStore: ObservableObject {
         guard let saved = try? repository.saveItem(item) else {
             return
         }
-        reloadAll()
+        applySavedItem(saved)
 
         if let previousIsCompleted,
            previousIsCompleted != saved.isCompleted,
            let noteId = saved.linkedNoteId,
            let checklistId = saved.linkedChecklistItemId {
             onItemCompletionSyncedToNote?(noteId, checklistId, saved.isCompleted)
+        }
+    }
+
+    private func applySavedItem(_ saved: WorkspaceItem) {
+        if let index = allItems.firstIndex(where: { $0.id == saved.id }) {
+            if allItems[index] != saved {
+                allItems[index] = saved
+            }
+        } else {
+            allItems.append(saved)
+        }
+
+        let computedCounts = Self.computeSmartListCounts(from: allItems)
+        if smartListCounts != computedCounts {
+            smartListCounts = computedCounts
+        }
+
+        if inspectedItem?.id == saved.id, inspectedItem != saved {
+            inspectedItem = saved
         }
     }
 
@@ -795,33 +836,78 @@ public final class WorkspaceStore: ObservableObject {
         filterValue: String,
         schema: DatabasePropertySchema?
     ) -> Bool {
-        guard let value = item.propertyValues[propertyId] else {
+        let normalizedFilter = filterValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedFilter.isEmpty else { return true }
+
+        let value = item.propertyValues[propertyId]
+
+        let isCheckboxProperty: Bool = {
+            if schema?.type == .checkbox { return true }
+            if case .checkbox = value { return true }
+            return false
+        }()
+
+        if isCheckboxProperty {
+            let checked: Bool
+            if case .checkbox(let flag) = value {
+                checked = flag
+            } else {
+                checked = false
+            }
+            let lower = normalizedFilter.lowercased()
+            if ["yes", "true", "1", "checked"].contains(lower) {
+                return checked
+            }
+            if ["no", "false", "0", "unchecked"].contains(lower) {
+                return !checked
+            }
+            return (checked ? "Yes" : "No").localizedCaseInsensitiveCompare(normalizedFilter) == .orderedSame
+        }
+
+        guard let value else {
             return false
         }
 
         switch value {
         case .select(let optionId):
             guard let optionId else { return false }
-            if optionId.uuidString.caseInsensitiveCompare(filterValue) == .orderedSame {
+            if let filterUUID = UUID(uuidString: normalizedFilter) {
+                return optionId == filterUUID
+            }
+            if optionId.uuidString.caseInsensitiveCompare(normalizedFilter) == .orderedSame {
                 return true
             }
-            return value.displayText(schema: schema).localizedCaseInsensitiveContains(filterValue)
+            guard let option = schema?.options.first(where: { $0.id == optionId }) else {
+                return false
+            }
+            return option.label.localizedCaseInsensitiveCompare(normalizedFilter) == .orderedSame
+
         case .multiSelect(let optionIds):
-            if optionIds.contains(where: { $0.uuidString.caseInsensitiveCompare(filterValue) == .orderedSame }) {
+            guard !optionIds.isEmpty else { return false }
+            if let filterUUID = UUID(uuidString: normalizedFilter) {
+                return optionIds.contains(filterUUID)
+            }
+            if optionIds.contains(where: { $0.uuidString.caseInsensitiveCompare(normalizedFilter) == .orderedSame }) {
                 return true
             }
-            return value.displayText(schema: schema).localizedCaseInsensitiveContains(filterValue)
+            guard let schema else { return false }
+            return optionIds.contains { optId in
+                guard let opt = schema.options.first(where: { $0.id == optId }) else { return false }
+                return opt.label.localizedCaseInsensitiveCompare(normalizedFilter) == .orderedSame
+            }
+
         case .checkbox(let checked):
-            let normalized = filterValue.lowercased()
-            if ["yes", "true", "1", "checked"].contains(normalized) {
+            let lower = normalizedFilter.lowercased()
+            if ["yes", "true", "1", "checked"].contains(lower) {
                 return checked
             }
-            if ["no", "false", "0", "unchecked"].contains(normalized) {
+            if ["no", "false", "0", "unchecked"].contains(lower) {
                 return !checked
             }
-            return value.displayText(schema: schema).localizedCaseInsensitiveContains(filterValue)
+            return (checked ? "Yes" : "No").localizedCaseInsensitiveCompare(normalizedFilter) == .orderedSame
+
         case .text, .number, .date, .url:
-            return value.displayText(schema: schema).localizedCaseInsensitiveContains(filterValue)
+            return value.displayText(schema: schema).localizedCaseInsensitiveContains(normalizedFilter)
         }
     }
 
@@ -836,7 +922,10 @@ public final class WorkspaceStore: ObservableObject {
                 if lhs.sortOrder != rhs.sortOrder {
                     return ascending ? (lhs.sortOrder < rhs.sortOrder) : (lhs.sortOrder > rhs.sortOrder)
                 }
-                return ascending ? (lhs.createdAt < rhs.createdAt) : (lhs.createdAt > rhs.createdAt)
+                if lhs.createdAt != rhs.createdAt {
+                    return ascending ? (lhs.createdAt < rhs.createdAt) : (lhs.createdAt > rhs.createdAt)
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
 
             case .dueDate:
                 switch (lhs.dueDate, rhs.dueDate) {
@@ -848,7 +937,9 @@ public final class WorkspaceStore: ObservableObject {
                     return false
                 default:
                     if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
-                    return lhs.sortOrder < rhs.sortOrder
+                    if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                    if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+                    return lhs.id.uuidString < rhs.id.uuidString
                 }
 
             case .priority:
@@ -856,20 +947,23 @@ public final class WorkspaceStore: ObservableObject {
                     return ascending ? (lhs.priority < rhs.priority) : (lhs.priority > rhs.priority)
                 }
                 if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
-                return lhs.createdAt < rhs.createdAt
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+                return lhs.id.uuidString < rhs.id.uuidString
 
             case .title:
                 let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
                 if cmp != .orderedSame {
                     return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
                 }
-                return lhs.createdAt < rhs.createdAt
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+                return lhs.id.uuidString < rhs.id.uuidString
 
             case .createdAt:
                 if lhs.createdAt != rhs.createdAt {
                     return ascending ? (lhs.createdAt < rhs.createdAt) : (lhs.createdAt > rhs.createdAt)
                 }
-                return lhs.sortOrder < rhs.sortOrder
+                if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                return lhs.id.uuidString < rhs.id.uuidString
             }
         }
     }

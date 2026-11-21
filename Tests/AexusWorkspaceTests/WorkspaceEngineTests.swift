@@ -359,7 +359,7 @@ final class WorkspaceEngineTests: XCTestCase {
         let searchMatched = store.items(forDatabase: db.id, applyCurrentFilters: true)
         XCTAssertEqual(searchMatched.map(\.id), [itemA.id])
 
-        // Filter: custom property filter (select option label & checkbox "No")
+        // Filter: custom property filter (select option label & checkbox "No" including unset rows)
         store.filterQuery = ""
         store.selectedFilterPropertyId = trackProp.id
         store.selectedFilterValue = "Alpha"
@@ -367,7 +367,7 @@ final class WorkspaceEngineTests: XCTestCase {
 
         store.selectedFilterPropertyId = approvedProp.id
         store.selectedFilterValue = "No"
-        XCTAssertEqual(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id), [itemB.id])
+        XCTAssertEqual(Set(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id)), [itemB.id, itemC.id])
 
         // Clear property filter and verify sorting by title, priority, and dueDate
         store.selectedFilterPropertyId = nil
@@ -470,7 +470,8 @@ final class WorkspaceEngineTests: XCTestCase {
             preferredViewType: .table,
             availableNotes: [noteTuple],
             accentColor: .accentColor,
-            onOpenFullStudio: { _, _ in }
+            onOpenFullStudio: { _, _ in },
+            onUpdateBlock: { _, _ in }
         )
         XCTAssertEqual(inlineBlock.databaseId, db.id)
         XCTAssertEqual(inlineBlock.preferredViewType, .table)
@@ -486,5 +487,200 @@ final class WorkspaceEngineTests: XCTestCase {
 
         let detailSheet = ItemDetailSheet(store: store, itemId: item.id, availableNotes: [noteTuple], accentColor: .accentColor)
         XCTAssertEqual(detailSheet.itemId, item.id)
+    }
+
+    // MARK: - Regression Tests (CRITICAL-1, HIGH-3, MEDIUM-1)
+
+    @MainActor
+    func testCompactTableDescendingSortStrictWeakOrderingWithEqualFields() throws {
+        let dbId = UUID()
+        let colId = UUID()
+        let sharedDate = Date(timeIntervalSince1970: 1_760_000_000)
+
+        let equalItems: [WorkspaceItem] = (0..<5).map { _ in
+            WorkspaceItem(
+                id: UUID(),
+                databaseId: dbId,
+                title: "Identical Task",
+                columnId: colId,
+                sortOrder: 0,
+                dueDate: sharedDate,
+                priority: .medium,
+                createdAt: sharedDate,
+                updatedAt: sharedDate
+            )
+        }
+
+        let undatedEqualItems: [WorkspaceItem] = (0..<5).map { _ in
+            WorkspaceItem(
+                id: UUID(),
+                databaseId: dbId,
+                title: "Identical Undated",
+                columnId: colId,
+                sortOrder: 0,
+                dueDate: nil,
+                priority: .none,
+                createdAt: sharedDate,
+                updatedAt: sharedDate
+            )
+        }
+
+        for key in WorkspaceSortKey.allCases {
+            let descEqual = DatabaseTableView.sortCompactItems(equalItems, by: key, ascending: false)
+            let descEqualAgain = DatabaseTableView.sortCompactItems(equalItems, by: key, ascending: false)
+            XCTAssertEqual(descEqual.count, 5)
+            XCTAssertEqual(Set(descEqual.map(\.id)), Set(equalItems.map(\.id)))
+            XCTAssertEqual(descEqual.map(\.id), descEqualAgain.map(\.id))
+
+            let ascEqual = DatabaseTableView.sortCompactItems(equalItems, by: key, ascending: true)
+            XCTAssertEqual(ascEqual.count, 5)
+            XCTAssertEqual(Set(ascEqual.map(\.id)), Set(equalItems.map(\.id)))
+
+            let descUndated = DatabaseTableView.sortCompactItems(undatedEqualItems, by: key, ascending: false)
+            XCTAssertEqual(descUndated.count, 5)
+            XCTAssertEqual(Set(descUndated.map(\.id)), Set(undatedEqualItems.map(\.id)))
+        }
+
+        // Mixed dated (with ties) + undated descending: dated items precede undated, newer before older.
+        let earlier = sharedDate.addingTimeInterval(-86_400)
+        let later = sharedDate.addingTimeInterval(86_400)
+        let mixed: [WorkspaceItem] = [
+            WorkspaceItem(databaseId: dbId, title: "Undated 1", columnId: colId, sortOrder: 0, dueDate: nil, createdAt: sharedDate, updatedAt: sharedDate),
+            WorkspaceItem(databaseId: dbId, title: "Earlier", columnId: colId, sortOrder: 1, dueDate: earlier, createdAt: sharedDate, updatedAt: sharedDate),
+            WorkspaceItem(databaseId: dbId, title: "Later A", columnId: colId, sortOrder: 2, dueDate: later, createdAt: sharedDate, updatedAt: sharedDate),
+            WorkspaceItem(databaseId: dbId, title: "Later B", columnId: colId, sortOrder: 3, dueDate: later, createdAt: sharedDate, updatedAt: sharedDate),
+            WorkspaceItem(databaseId: dbId, title: "Undated 2", columnId: colId, sortOrder: 4, dueDate: nil, createdAt: sharedDate, updatedAt: sharedDate)
+        ]
+        let sortedMixed = DatabaseTableView.sortCompactItems(mixed, by: .dueDate, ascending: false)
+        XCTAssertEqual(sortedMixed.map(\.title), ["Later A", "Later B", "Earlier", "Undated 1", "Undated 2"])
+    }
+
+    @MainActor
+    func testUpdateColumnTogglingIsCompletedStageSyncsItemsAndFiresNoteCallback() throws {
+        let (_, _, store) = try makeHarness(seed: false)
+        let db = try XCTUnwrap(store.createDatabase(title: "Release Pipeline", defaultView: .board))
+        store.addColumn(databaseId: db.id, name: "QA Signoff", colorHex: "#AF52DE", isCompletedStage: false)
+
+        let updatedDb = try XCTUnwrap(store.databases.first(where: { $0.id == db.id }))
+        var qaCol = try XCTUnwrap(updatedDb.columns.first(where: { $0.name == "QA Signoff" }))
+
+        let noteId = UUID()
+        let checklistId = UUID()
+        let linkedItem = try XCTUnwrap(store.createItem(
+            inDatabase: db.id,
+            title: "Verify Checklist Sync",
+            columnId: qaCol.id,
+            linkedNoteId: noteId,
+            linkedChecklistItemId: checklistId
+        ))
+        let plainItem = try XCTUnwrap(store.createItem(
+            inDatabase: db.id,
+            title: "Unlinked QA Task",
+            columnId: qaCol.id
+        ))
+        XCTAssertFalse(linkedItem.isCompleted)
+        XCTAssertFalse(plainItem.isCompleted)
+
+        var syncedEvents: [(UUID, UUID, Bool)] = []
+        store.onItemCompletionSyncedToNote = { nId, cId, completed in
+            syncedEvents.append((nId, cId, completed))
+        }
+
+        // Mark QA Signoff as a completed stage -> both items flip to completed and note callback fires once
+        qaCol.isCompletedStage = true
+        store.updateColumn(databaseId: db.id, column: qaCol)
+
+        let completedLinked = try XCTUnwrap(store.allItems.first(where: { $0.id == linkedItem.id }))
+        let completedPlain = try XCTUnwrap(store.allItems.first(where: { $0.id == plainItem.id }))
+        XCTAssertTrue(completedLinked.isCompleted)
+        XCTAssertNotNil(completedLinked.completedAt)
+        XCTAssertTrue(completedPlain.isCompleted)
+        XCTAssertEqual(store.smartListCounts[.completed], 2)
+        XCTAssertEqual(syncedEvents.count, 1)
+        XCTAssertEqual(syncedEvents[0].0, noteId)
+        XCTAssertEqual(syncedEvents[0].1, checklistId)
+        XCTAssertEqual(syncedEvents[0].2, true)
+
+        // Unmark QA Signoff as completed stage -> both items reopen and note callback fires false
+        qaCol.isCompletedStage = false
+        store.updateColumn(databaseId: db.id, column: qaCol)
+
+        let reopenedLinked = try XCTUnwrap(store.allItems.first(where: { $0.id == linkedItem.id }))
+        let reopenedPlain = try XCTUnwrap(store.allItems.first(where: { $0.id == plainItem.id }))
+        XCTAssertFalse(reopenedLinked.isCompleted)
+        XCTAssertNil(reopenedLinked.completedAt)
+        XCTAssertFalse(reopenedPlain.isCompleted)
+        XCTAssertEqual(store.smartListCounts[.completed], 0)
+        XCTAssertEqual(syncedEvents.count, 2)
+        XCTAssertEqual(syncedEvents[1].0, noteId)
+        XCTAssertEqual(syncedEvents[1].1, checklistId)
+        XCTAssertEqual(syncedEvents[1].2, false)
+    }
+
+    @MainActor
+    func testPropertyFiltersCheckboxFalseMatchesUnsetAndSelectUsesExactOptionMatch() throws {
+        let (_, _, store) = try makeHarness(seed: false)
+        let db = try XCTUnwrap(store.createDatabase(title: "Filter Precision", defaultView: .table))
+
+        let optWork = PropertyOption(label: "Work", colorHex: "#007AFF")
+        let optWorkshop = PropertyOption(label: "Workshop", colorHex: "#FF9500")
+
+        store.addProperty(databaseId: db.id, name: "Approved", type: .checkbox)
+        store.addProperty(databaseId: db.id, name: "Category", type: .select, options: [optWork, optWorkshop])
+        store.addProperty(databaseId: db.id, name: "Tracks", type: .multiSelect, options: [optWork, optWorkshop])
+
+        let schemaDb = try XCTUnwrap(store.databases.first(where: { $0.id == db.id }))
+        let approvedProp = try XCTUnwrap(schemaDb.properties.first(where: { $0.name == "Approved" }))
+        let categoryProp = try XCTUnwrap(schemaDb.properties.first(where: { $0.name == "Category" }))
+        let tracksProp = try XCTUnwrap(schemaDb.properties.first(where: { $0.name == "Tracks" }))
+
+        var workItem = try XCTUnwrap(store.createItem(inDatabase: db.id, title: "Work Task"))
+        workItem.propertyValues = [
+            approvedProp.id: .checkbox(true),
+            categoryProp.id: .select(optWork.id),
+            tracksProp.id: .multiSelect([optWork.id])
+        ]
+        store.saveItem(workItem)
+
+        var workshopItem = try XCTUnwrap(store.createItem(inDatabase: db.id, title: "Workshop Task"))
+        workshopItem.propertyValues = [
+            approvedProp.id: .checkbox(false),
+            categoryProp.id: .select(optWorkshop.id),
+            tracksProp.id: .multiSelect([optWorkshop.id])
+        ]
+        store.saveItem(workshopItem)
+
+        let unsetItem = try XCTUnwrap(store.createItem(inDatabase: db.id, title: "Unset Task"))
+
+        store.selectDatabase(db.id, viewType: .table)
+        store.showCompletedItems = true
+
+        // Checkbox "false" / "No" / "Unchecked" must match BOTH explicit false AND unset (nil) rows
+        store.selectedFilterPropertyId = approvedProp.id
+        for falsyFilter in ["false", "No", "Unchecked"] {
+            store.selectedFilterValue = falsyFilter
+            let matchedIds = Set(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id))
+            XCTAssertEqual(matchedIds, [workshopItem.id, unsetItem.id], "Expected false+nil rows for filter '\(falsyFilter)'")
+        }
+
+        store.selectedFilterValue = "true"
+        XCTAssertEqual(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id), [workItem.id])
+
+        // Select filter by exact Option UUID matches ONLY "Work" (never "Workshop")
+        store.selectedFilterPropertyId = categoryProp.id
+        store.selectedFilterValue = optWork.id.uuidString
+        XCTAssertEqual(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id), [workItem.id])
+
+        // Select label fallback uses exact match (NO substring false positive: "Work" must not match "Workshop")
+        store.selectedFilterValue = "Work"
+        XCTAssertEqual(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id), [workItem.id])
+
+        // MultiSelect filter by exact Option UUID and exact label (no "Work"/"Workshop" substring false positive)
+        store.selectedFilterPropertyId = tracksProp.id
+        store.selectedFilterValue = optWork.id.uuidString
+        XCTAssertEqual(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id), [workItem.id])
+
+        store.selectedFilterValue = "Work"
+        XCTAssertEqual(store.items(forDatabase: db.id, applyCurrentFilters: true).map(\.id), [workItem.id])
     }
 }

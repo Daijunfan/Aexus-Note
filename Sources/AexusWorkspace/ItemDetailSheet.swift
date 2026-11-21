@@ -13,11 +13,18 @@ public struct ItemDetailSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
 
+    private enum DetailFocusField: Hashable {
+        case title
+        case notes
+    }
+
     @State private var titleDraft: String = ""
     @State private var notesDraft: String = ""
     @State private var newTagDraft: String = ""
     @State private var newSubtaskDraft: String = ""
     @State private var didLoadInitialDrafts = false
+    @State private var pendingDraftCommitTask: Task<Void, Never>? = nil
+    @FocusState private var focusedField: DetailFocusField?
 
     public init(
         store: WorkspaceStore,
@@ -87,9 +94,16 @@ public struct ItemDetailSheet: View {
                     loadDrafts(from: item)
                 }
                 .onChange(of: itemId) { _, _ in
+                    pendingDraftCommitTask?.cancel()
+                    pendingDraftCommitTask = nil
                     didLoadInitialDrafts = false
                     if let refreshed = liveItem {
                         loadDrafts(from: refreshed)
+                    }
+                }
+                .onChange(of: focusedField) { oldField, newField in
+                    if oldField != nil && oldField != newField {
+                        flushDraftsIfNeeded()
                     }
                 }
                 .onDisappear {
@@ -108,6 +122,7 @@ public struct ItemDetailSheet: View {
     private func sheetHeader(item: WorkspaceItem, database: WorkspaceDatabase?) -> some View {
         HStack(alignment: .center, spacing: 12) {
             Button {
+                flushDraftsIfNeeded()
                 store.toggleItemCompleted(id: item.id)
             } label: {
                 Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
@@ -123,11 +138,10 @@ public struct ItemDetailSheet: View {
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(item.isCompleted ? .secondary : .primary)
                     .strikethrough(item.isCompleted)
+                    .focused($focusedField, equals: .title)
                     .onSubmit { flushDraftsIfNeeded() }
-                    .onChange(of: titleDraft) { _, newValue in
-                        guard didLoadInitialDrafts, var current = liveItem, current.title != newValue else { return }
-                        current.title = newValue
-                        store.saveItem(current)
+                    .onChange(of: titleDraft) { _, _ in
+                        scheduleDebouncedDraftCommit()
                     }
 
                 if let database {
@@ -145,9 +159,7 @@ public struct ItemDetailSheet: View {
             Spacer(minLength: 8)
 
             Button {
-                var updated = item
-                updated.isFlagged.toggle()
-                store.saveItem(updated)
+                mutateItem { $0.isFlagged.toggle() }
             } label: {
                 Image(systemName: item.isFlagged ? "flag.fill" : "flag")
                     .font(.system(size: 15))
@@ -188,6 +200,7 @@ public struct ItemDetailSheet: View {
                     Picker("Status Stage", selection: Binding(
                         get: { item.columnId },
                         set: { newColId in
+                            flushDraftsIfNeeded()
                             store.moveItemToColumn(itemId: item.id, columnId: newColId)
                         }
                     )) {
@@ -205,9 +218,7 @@ public struct ItemDetailSheet: View {
                 Picker("Priority", selection: Binding(
                     get: { item.priority },
                     set: { newPriority in
-                        var updated = item
-                        updated.priority = newPriority
-                        store.saveItem(updated)
+                        mutateItem { $0.priority = newPriority }
                     }
                 )) {
                     ForEach(TaskPriority.allCases, id: \.self) { level in
@@ -226,14 +237,14 @@ public struct ItemDetailSheet: View {
                         Toggle("Has Due Date", isOn: Binding(
                             get: { item.dueDate != nil },
                             set: { enabled in
-                                var updated = item
-                                if enabled {
-                                    updated.dueDate = Calendar.current.startOfDay(for: Date())
-                                } else {
-                                    updated.dueDate = nil
-                                    updated.hasTime = false
+                                mutateItem { updated in
+                                    if enabled {
+                                        updated.dueDate = Calendar.current.startOfDay(for: Date())
+                                    } else {
+                                        updated.dueDate = nil
+                                        updated.hasTime = false
+                                    }
                                 }
-                                store.saveItem(updated)
                             }
                         ))
                         .toggleStyle(.checkbox)
@@ -242,9 +253,7 @@ public struct ItemDetailSheet: View {
                             Toggle("Include Time", isOn: Binding(
                                 get: { item.hasTime },
                                 set: { includeTime in
-                                    var updated = item
-                                    updated.hasTime = includeTime
-                                    store.saveItem(updated)
+                                    mutateItem { $0.hasTime = includeTime }
                                 }
                             ))
                             .toggleStyle(.checkbox)
@@ -259,9 +268,7 @@ public struct ItemDetailSheet: View {
                                 selection: Binding(
                                     get: { dueDate },
                                     set: { newDate in
-                                        var updated = item
-                                        updated.dueDate = newDate
-                                        store.saveItem(updated)
+                                        mutateItem { $0.dueDate = newDate }
                                     }
                                 ),
                                 displayedComponents: item.hasTime ? [.date, .hourAndMinute] : [.date]
@@ -288,9 +295,7 @@ public struct ItemDetailSheet: View {
                     ForEach(NotionSurfaceStyle.swatchHexes, id: \.self) { hex in
                         let isSelected = item.coverColorHex == hex
                         Button {
-                            var updated = item
-                            updated.coverColorHex = hex
-                            store.saveItem(updated)
+                            mutateItem { $0.coverColorHex = hex }
                         } label: {
                             Circle()
                                 .fill(Color(wsHex: hex))
@@ -305,9 +310,7 @@ public struct ItemDetailSheet: View {
                     }
 
                     Button("Clear") {
-                        var updated = item
-                        updated.coverColorHex = nil
-                        store.saveItem(updated)
+                        mutateItem { $0.coverColorHex = nil }
                     }
                     .font(.caption)
                     .buttonStyle(.borderless)
@@ -326,9 +329,7 @@ public struct ItemDetailSheet: View {
                                         Text("#\(tag)")
                                             .font(.system(size: 11.5, weight: .medium))
                                         Button {
-                                            var updated = item
-                                            updated.tags.removeAll { $0 == tag }
-                                            store.saveItem(updated)
+                                            mutateItem { $0.tags.removeAll { $0 == tag } }
                                         } label: {
                                             Image(systemName: "xmark")
                                                 .font(.system(size: 8.5, weight: .bold))
@@ -363,9 +364,7 @@ public struct ItemDetailSheet: View {
                     Picker("Linked Note", selection: Binding<UUID?>(
                         get: { item.linkedNoteId },
                         set: { newNoteId in
-                            var updated = item
-                            updated.linkedNoteId = newNoteId
-                            store.saveItem(updated)
+                            mutateItem { $0.linkedNoteId = newNoteId }
                         }
                     )) {
                         Text("None").tag(Optional<UUID>.none)
@@ -521,10 +520,9 @@ public struct ItemDetailSheet: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(NotionSurfaceStyle.border(colorScheme), lineWidth: 1)
                 )
-                .onChange(of: notesDraft) { _, newValue in
-                    guard didLoadInitialDrafts, var current = liveItem, current.notes != newValue else { return }
-                    current.notes = newValue
-                    store.saveItem(current)
+                .focused($focusedField, equals: .notes)
+                .onChange(of: notesDraft) { _, _ in
+                    scheduleDebouncedDraftCommit()
                 }
         }
     }
@@ -534,6 +532,8 @@ public struct ItemDetailSheet: View {
     private func sheetFooter(item: WorkspaceItem) -> some View {
         HStack {
             Button(role: .destructive) {
+                pendingDraftCommitTask?.cancel()
+                pendingDraftCommitTask = nil
                 store.deleteItem(id: item.id)
                 dismiss()
             } label: {
@@ -584,20 +584,53 @@ public struct ItemDetailSheet: View {
     }
 
     private func loadDrafts(from item: WorkspaceItem) {
+        pendingDraftCommitTask?.cancel()
+        pendingDraftCommitTask = nil
         titleDraft = item.title
         notesDraft = item.notes
         didLoadInitialDrafts = true
     }
 
-    private func flushDraftsIfNeeded() {
-        guard didLoadInitialDrafts, var current = liveItem else { return }
+    private func scheduleDebouncedDraftCommit() {
+        guard didLoadInitialDrafts else { return }
+        pendingDraftCommitTask?.cancel()
+        pendingDraftCommitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            flushDraftsIfNeeded()
+        }
+    }
+
+    private func applyPendingDrafts(to target: inout WorkspaceItem) -> Bool {
+        pendingDraftCommitTask?.cancel()
+        pendingDraftCommitTask = nil
+        guard didLoadInitialDrafts else { return false }
         let trimmedTitle = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTitle = trimmedTitle.isEmpty ? current.title : titleDraft
-        if current.title != resolvedTitle || current.notes != notesDraft {
-            current.title = resolvedTitle
-            current.notes = notesDraft
+        let resolvedTitle = trimmedTitle.isEmpty ? target.title : titleDraft
+        let changed = target.title != resolvedTitle || target.notes != notesDraft
+        if changed {
+            target.title = resolvedTitle
+            target.notes = notesDraft
+        }
+        return changed
+    }
+
+    private func flushDraftsIfNeeded() {
+        guard var current = liveItem else {
+            pendingDraftCommitTask?.cancel()
+            pendingDraftCommitTask = nil
+            return
+        }
+        if applyPendingDrafts(to: &current) {
             store.saveItem(current)
         }
+    }
+
+    private func mutateItem(_ mutation: (inout WorkspaceItem) -> Void) {
+        guard var updated = liveItem else { return }
+        _ = applyPendingDrafts(to: &updated)
+        mutation(&updated)
+        store.saveItem(updated)
     }
 
     private func addTag(to item: WorkspaceItem) {
@@ -606,9 +639,7 @@ public struct ItemDetailSheet: View {
             .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         guard !cleaned.isEmpty else { return }
         if !item.tags.contains(where: { $0.caseInsensitiveCompare(cleaned) == .orderedSame }) {
-            var updated = item
-            updated.tags.append(cleaned)
-            store.saveItem(updated)
+            mutateItem { $0.tags.append(cleaned) }
         }
         newTagDraft = ""
     }
@@ -645,6 +676,9 @@ private struct DetailCustomPropertyEditor: View {
     let openURL: OpenURLAction
 
     @State private var textDraft: String = ""
+    @State private var didSyncDraft: Bool = false
+    @State private var pendingCommitTask: Task<Void, Never>? = nil
+    @FocusState private var isFieldFocused: Bool
 
     private var currentValue: PropertyValue? {
         item.propertyValues[schema.id]
@@ -657,18 +691,10 @@ private struct DetailCustomPropertyEditor: View {
                 TextField("Empty", text: $textDraft)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 320)
-                    .onChange(of: textDraft) { _, newValue in
-                        let existing: String
-                        if case .text(let val) = currentValue { existing = val } else { existing = "" }
-                        if newValue != existing {
-                            var updated = item
-                            if newValue.isEmpty {
-                                updated.propertyValues.removeValue(forKey: schema.id)
-                            } else {
-                                updated.propertyValues[schema.id] = .text(newValue)
-                            }
-                            store.saveItem(updated)
-                        }
+                    .focused($isFieldFocused)
+                    .onSubmit { commitDraft(restoreOnInvalidNumber: false) }
+                    .onChange(of: textDraft) { _, _ in
+                        scheduleDebouncedCommit()
                     }
 
             case .number:
@@ -676,24 +702,10 @@ private struct DetailCustomPropertyEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 13, design: .monospaced))
                     .frame(maxWidth: 160)
-                    .onSubmit { commitNumber() }
-                    .onChange(of: textDraft) { _, newValue in
-                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty {
-                            if currentValue != nil {
-                                var updated = item
-                                updated.propertyValues.removeValue(forKey: schema.id)
-                                store.saveItem(updated)
-                            }
-                        } else if let num = Double(trimmed) {
-                            let existing: Double?
-                            if case .number(let old) = currentValue { existing = old } else { existing = nil }
-                            if existing != num {
-                                var updated = item
-                                updated.propertyValues[schema.id] = .number(num)
-                                store.saveItem(updated)
-                            }
-                        }
+                    .focused($isFieldFocused)
+                    .onSubmit { commitDraft(restoreOnInvalidNumber: true) }
+                    .onChange(of: textDraft) { _, _ in
+                        scheduleDebouncedCommit()
                     }
 
             case .select:
@@ -704,7 +716,7 @@ private struct DetailCustomPropertyEditor: View {
                 Picker(schema.name, selection: Binding<UUID?>(
                     get: { selectedId },
                     set: { nextId in
-                        var updated = item
+                        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
                         updated.propertyValues[schema.id] = .select(nextId)
                         store.saveItem(updated)
                     }
@@ -738,7 +750,7 @@ private struct DetailCustomPropertyEditor: View {
                                 } else {
                                     next.append(opt.id)
                                 }
-                                var updated = item
+                                var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
                                 updated.propertyValues[schema.id] = .multiSelect(next)
                                 store.saveItem(updated)
                             } label: {
@@ -772,7 +784,7 @@ private struct DetailCustomPropertyEditor: View {
                     Toggle("Set Date", isOn: Binding(
                         get: { currentDate != nil },
                         set: { enabled in
-                            var updated = item
+                            var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
                             updated.propertyValues[schema.id] = .date(enabled ? Date() : nil)
                             store.saveItem(updated)
                         }
@@ -785,7 +797,7 @@ private struct DetailCustomPropertyEditor: View {
                             selection: Binding(
                                 get: { currentDate },
                                 set: { next in
-                                    var updated = item
+                                    var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
                                     updated.propertyValues[schema.id] = .date(next)
                                     store.saveItem(updated)
                                 }
@@ -804,7 +816,7 @@ private struct DetailCustomPropertyEditor: View {
                 Toggle(isChecked ? "Checked" : "Unchecked", isOn: Binding(
                     get: { isChecked },
                     set: { next in
-                        var updated = item
+                        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
                         updated.propertyValues[schema.id] = .checkbox(next)
                         store.saveItem(updated)
                     }
@@ -816,23 +828,15 @@ private struct DetailCustomPropertyEditor: View {
                     TextField("https://example.com", text: $textDraft)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 260)
-                        .onChange(of: textDraft) { _, newValue in
-                            let existing: String
-                            if case .url(let val) = currentValue { existing = val } else { existing = "" }
-                            if newValue != existing {
-                                var updated = item
-                                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if trimmed.isEmpty {
-                                    updated.propertyValues.removeValue(forKey: schema.id)
-                                } else {
-                                    updated.propertyValues[schema.id] = .url(trimmed)
-                                }
-                                store.saveItem(updated)
-                            }
+                        .focused($isFieldFocused)
+                        .onSubmit { commitDraft(restoreOnInvalidNumber: false) }
+                        .onChange(of: textDraft) { _, _ in
+                            scheduleDebouncedCommit()
                         }
 
                     if let parsed = NotionSurfaceStyle.normalizedURL(from: textDraft) {
                         Button {
+                            commitDraft(restoreOnInvalidNumber: false)
                             openURL(parsed)
                         } label: {
                             HStack(spacing: 3) {
@@ -849,8 +853,23 @@ private struct DetailCustomPropertyEditor: View {
                 }
             }
         }
-        .onAppear { syncDraft() }
-        .onChange(of: currentValue) { _, _ in syncDraft() }
+        .onAppear {
+            syncDraft()
+            didSyncDraft = true
+        }
+        .onChange(of: currentValue) { _, _ in
+            if !isFieldFocused {
+                syncDraft()
+            }
+        }
+        .onChange(of: isFieldFocused) { wasFocused, isFocused in
+            if wasFocused && !isFocused {
+                commitDraft(restoreOnInvalidNumber: true)
+            }
+        }
+        .onDisappear {
+            commitDraft(restoreOnInvalidNumber: false)
+        }
     }
 
     private func syncDraft() {
@@ -879,14 +898,66 @@ private struct DetailCustomPropertyEditor: View {
         }
     }
 
-    private func commitNumber() {
-        let trimmed = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        var updated = item
-        if trimmed.isEmpty {
-            updated.propertyValues.removeValue(forKey: schema.id)
-        } else if let num = Double(trimmed) {
-            updated.propertyValues[schema.id] = .number(num)
+    private func scheduleDebouncedCommit() {
+        guard didSyncDraft, isFieldFocused else { return }
+        pendingCommitTask?.cancel()
+        pendingCommitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            commitDraft(restoreOnInvalidNumber: false)
         }
-        store.saveItem(updated)
+    }
+
+    private func commitDraft(restoreOnInvalidNumber: Bool) {
+        pendingCommitTask?.cancel()
+        pendingCommitTask = nil
+        guard didSyncDraft else { return }
+
+        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+        let existingValue = updated.propertyValues[schema.id]
+
+        switch schema.type {
+        case .text:
+            let existing: String
+            if case .text(let val) = existingValue { existing = val } else { existing = "" }
+            guard textDraft != existing else { return }
+            if textDraft.isEmpty {
+                updated.propertyValues.removeValue(forKey: schema.id)
+            } else {
+                updated.propertyValues[schema.id] = .text(textDraft)
+            }
+            store.saveItem(updated)
+
+        case .number:
+            let existing: Double?
+            if case .number(let num) = existingValue { existing = num } else { existing = nil }
+            let trimmed = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                guard existing != nil else { return }
+                updated.propertyValues.removeValue(forKey: schema.id)
+                store.saveItem(updated)
+            } else if let num = Double(trimmed) {
+                guard existing != num else { return }
+                updated.propertyValues[schema.id] = .number(num)
+                store.saveItem(updated)
+            } else if restoreOnInvalidNumber {
+                syncDraft()
+            }
+
+        case .url:
+            let existing: String
+            if case .url(let val) = existingValue { existing = val } else { existing = "" }
+            let trimmed = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed != existing else { return }
+            if trimmed.isEmpty {
+                updated.propertyValues.removeValue(forKey: schema.id)
+            } else {
+                updated.propertyValues[schema.id] = .url(trimmed)
+            }
+            store.saveItem(updated)
+
+        default:
+            break
+        }
     }
 }

@@ -69,7 +69,7 @@ public struct NoteEditorView: View {
     public let onAttachmentDeleted: ((UUID) -> Void)?
     public let onChecklistToggled: ((UUID, Bool) -> Void)?
     public let onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
-    public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void) -> AnyView)?
+    public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)?
     public let onRequestInsertDatabase: ((DatabaseViewType?) -> Void)?
 
     @State private var registry = SegmentTextViewRegistry()
@@ -109,7 +109,7 @@ public struct NoteEditorView: View {
         onAttachmentDeleted: ((UUID) -> Void)? = nil,
         onChecklistToggled: ((UUID, Bool) -> Void)? = nil,
         onSendChecklistToReminders: ((UUID, String, Bool) -> Void)? = nil,
-        databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void) -> AnyView)? = nil,
+        databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)? = nil,
         onRequestInsertDatabase: ((DatabaseViewType?) -> Void)? = nil
     ) {
         self._document = document
@@ -219,6 +219,8 @@ public struct NoteEditorView: View {
             clearFindHighlights()
             segmentHeights = segmentHeights.filter { validSegmentIds.contains($0.key) }
             activeSegmentId = nil
+            commandController.activeSegmentId = nil
+            commandController.activeParagraphIndex = nil
             smartTrigger = nil
             triggerSelectedIndex = 0
             findMatches = []
@@ -306,6 +308,10 @@ public struct NoteEditorView: View {
                         if commandController.activeFormatting != formattingState {
                             commandController.activeFormatting = formattingState
                         }
+                        if activeSegmentId == segId || commandController.activeSegmentId == nil {
+                            commandController.activeSegmentId = segId
+                            commandController.activeParagraphIndex = registry.textView(for: segId)?.currentParagraphIndex()
+                        }
                     }
                 },
                 onHeightChange: { newHeight in
@@ -320,6 +326,8 @@ public struct NoteEditorView: View {
                             if activeSegmentId != segId {
                                 activeSegmentId = segId
                             }
+                            commandController.activeSegmentId = segId
+                            commandController.activeParagraphIndex = registry.textView(for: segId)?.currentParagraphIndex()
                         }
                     }
                 },
@@ -461,9 +469,20 @@ public struct NoteEditorView: View {
         case .database(let segId, let databaseId, let preferredViewType):
             Group {
                 if let builder = databaseBlockBuilder {
-                    builder(databaseId, preferredViewType, {
-                        deleteSegment(id: segId)
-                    })
+                    builder(
+                        databaseId,
+                        preferredViewType,
+                        {
+                            deleteSegment(id: segId)
+                        },
+                        { updatedDatabaseId, updatedViewType in
+                            updateDatabaseSegment(
+                                id: segId,
+                                databaseId: updatedDatabaseId,
+                                preferredViewType: updatedViewType
+                            )
+                        }
+                    )
                 } else {
                     DatabasePlaceholderBlockView(
                         databaseId: databaseId,
@@ -834,9 +853,12 @@ public struct NoteEditorView: View {
     }
 
     private func applySlashCommand(_ item: SlashCommandItem, trigger: SmartTriggerState) {
-        registry.textView(for: trigger.segmentId)?.removeTriggerRange(trigger.triggerRange)
+        let targetTextView = registry.textView(for: trigger.segmentId)
+        targetTextView?.removeTriggerRange(trigger.triggerRange)
         smartTrigger = nil
         activeSegmentId = trigger.segmentId
+        commandController.activeSegmentId = trigger.segmentId
+        commandController.activeParagraphIndex = targetTextView?.currentParagraphIndex()
         handleCommand(item.command)
     }
 
@@ -1039,6 +1061,7 @@ public struct NoteEditorView: View {
             insertBlockSegment(.divider(id: UUID()))
         case .insertDatabase(let viewType):
             guard !isReadOnly else { return }
+            syncActiveCursorContext()
             onRequestInsertDatabase?(viewType)
         case .insertAttachment:
             presentAttachmentOpenPanel()
@@ -1083,6 +1106,13 @@ public struct NoteEditorView: View {
         return nil
     }
 
+    private func syncActiveCursorContext() {
+        let targetTextView = activeOrFirstTextView()
+        let focusedSegId = activeSegmentId ?? targetTextView?.segmentId
+        commandController.activeSegmentId = focusedSegId
+        commandController.activeParagraphIndex = targetTextView?.currentParagraphIndex()
+    }
+
     private func insertInlineLinkIntoActiveEditor(_ link: InlineLink) {
         guard !isReadOnly, let tv = activeOrFirstTextView() else { return }
         tv.insertNoteLink(link)
@@ -1117,6 +1147,42 @@ public struct NoteEditorView: View {
         let updated = DocumentSegment.richText(id: id, paragraphs: paragraphs)
         if document.segments[idx] != updated {
             document.segments[idx] = updated
+        }
+    }
+
+    /// Updates a `.database` segment's target database ID and preferred view type when either actually changed.
+    @discardableResult
+    public static func updateDatabaseSegment(
+        id: UUID,
+        databaseId: UUID,
+        preferredViewType: DatabaseViewType,
+        in document: inout NoteDocument
+    ) -> Bool {
+        guard let idx = document.segments.firstIndex(where: { $0.id == id }),
+              case .database(_, let existingDatabaseId, let existingViewType) = document.segments[idx] else {
+            return false
+        }
+        guard existingDatabaseId != databaseId || existingViewType != preferredViewType else {
+            return false
+        }
+        document.segments[idx] = .database(
+            id: id,
+            databaseId: databaseId,
+            preferredViewType: preferredViewType
+        )
+        return true
+    }
+
+    private func updateDatabaseSegment(id: UUID, databaseId: UUID, preferredViewType: DatabaseViewType) {
+        guard !isReadOnly else { return }
+        var updated = document
+        if Self.updateDatabaseSegment(
+            id: id,
+            databaseId: databaseId,
+            preferredViewType: preferredViewType,
+            in: &updated
+        ) {
+            document = updated
         }
     }
 
@@ -1658,9 +1724,9 @@ public struct FormattingPopoverView: View {
                     .buttonStyle(.plain)
                     .help("Default (Reset)")
 
+                    let activePresetId = state.textColorHex.flatMap { TextColorPreset.preset(matchingHex: $0)?.id }
                     ForEach(TextColorPreset.colorPresets) { preset in
-                        let isSelected = preset.lightHex != nil
-                            && state.textColorHex?.caseInsensitiveCompare(preset.lightHex!) == .orderedSame
+                        let isSelected = activePresetId == preset.id
                         let swatchColor: Color = RichNoteConverter.nsColor(fromHex: preset.swatchHex)
                             .map { Color(nsColor: $0) } ?? Color.primary
                         Button {

@@ -1091,9 +1091,31 @@ final class RichEditorTests: XCTestCase {
             onAttachmentAdded: { _ in },
             onChecklistToggled: { _, _ in },
             onSendChecklistToReminders: { _, _, _ in },
-            databaseBlockBuilder: { _, _, _ in AnyView(EmptyView()) },
+            databaseBlockBuilder: { _, _, _, _ in AnyView(EmptyView()) },
             onRequestInsertDatabase: { _ in }
         )
+
+        // Persist updated databaseId / preferredViewType back into DocumentSegment.database (and skip no-ops)
+        let otherDbId = UUID()
+        XCTAssertTrue(NoteEditorView.updateDatabaseSegment(
+            id: dbSegId,
+            databaseId: otherDbId,
+            preferredViewType: .table,
+            in: &doc
+        ))
+        if case .database(let segId, let persistedDbId, let persistedViewType) = doc.segments[1] {
+            XCTAssertEqual(segId, dbSegId)
+            XCTAssertEqual(persistedDbId, otherDbId)
+            XCTAssertEqual(persistedViewType, .table)
+        } else {
+            XCTFail("Expected updated .database segment")
+        }
+        XCTAssertFalse(NoteEditorView.updateDatabaseSegment(
+            id: dbSegId,
+            databaseId: otherDbId,
+            preferredViewType: .table,
+            in: &doc
+        ))
 
         let deletedAtts = NoteEditorView.removeSegment(id: dbSegId, from: &doc)
         XCTAssertTrue(deletedAtts.isEmpty)
@@ -1103,5 +1125,209 @@ final class RichEditorTests: XCTestCase {
         } else {
             XCTFail("Expected adjacent richText segments to merge after removing database block")
         }
+    }
+
+    private final class TestForwardingUndoTextViewDelegate: NSObject, NSTextViewDelegate {
+        let customUndoManager = UndoManager()
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            customUndoManager
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let appleTV = notification.object as? AppleNotesTextView else { return }
+            appleTV.handleTextDidChange()
+        }
+    }
+
+    private final class DummyColorPanelTarget: NSObject {
+        var didHijack = false
+        @objc func hijackColor(_ sender: Any?) {
+            didHijack = true
+        }
+    }
+
+    func testClearFormattingWithZeroLengthCaretClearsParagraphAndInlineTextColor() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var latestState = ActiveFormattingState()
+        tv.onFormattingStateChange = { latestState = $0 }
+
+        tv.loadParagraphs([
+            RichParagraph(
+                style: .heading,
+                runs: [
+                    TextRun(
+                        text: "Styled heading",
+                        isBold: true,
+                        isItalic: true,
+                        isUnderline: true,
+                        isStrikethrough: true,
+                        highlight: .purple,
+                        textColorHex: "#DC2626"
+                    )
+                ]
+            )
+        ], settings: AppSettings())
+
+        // Zero-length caret inside the formatted paragraph
+        tv.setSelectedRange(NSRange(location: 4, length: 0))
+        tv.applyCommand(.clearFormatting)
+
+        let paragraphs = tv.currentParagraphs()
+        XCTAssertEqual(paragraphs.count, 1)
+        XCTAssertEqual(paragraphs[0].style, .body)
+        XCTAssertEqual(paragraphs[0].plainText, "Styled heading")
+        XCTAssertTrue(paragraphs[0].runs.allSatisfy {
+            $0.textColorHex == nil && !$0.isBold && !$0.isItalic && !$0.isUnderline && !$0.isStrikethrough && !$0.isInlineCode && $0.highlight == nil
+        })
+        XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 0, effectiveRange: nil))
+        XCTAssertNil(tv.typingAttributes[.aexusTextColorHex])
+        XCTAssertNil(latestState.textColorHex)
+        XCTAssertEqual(latestState.paragraphStyle, .body)
+
+        // Setting caret-only text color and clearing formatting resets typingAttributes textColorHex too
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.applyCommand(.setTextColor("#2563EB"))
+        XCTAssertEqual(tv.typingAttributes[.aexusTextColorHex] as? String, "#2563EB")
+        tv.applyCommand(.clearFormatting)
+        XCTAssertNil(tv.typingAttributes[.aexusTextColorHex])
+        XCTAssertNil(latestState.textColorHex)
+    }
+
+    func testOpenCustomColorPanelDoesNotCreateSpuriousUndoAndClearsStaleTarget() {
+        _ = NSApplication.shared
+        let undoDelegate = TestUndoTextViewDelegate()
+        undoDelegate.customUndoManager.groupsByEvent = false
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.delegate = undoDelegate
+        tv.loadParagraphs([
+            RichParagraph(style: .body, runs: [TextRun(text: "Crimson text", textColorHex: "#DC2626")])
+        ], settings: AppSettings())
+        tv.setSelectedRange(NSRange(location: 0, length: 7))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(tv)
+        undoDelegate.customUndoManager.removeAllActions()
+
+        let panel = NSColorPanel.shared
+        let originalColor = panel.color
+        let hijacker = DummyColorPanelTarget()
+        panel.setTarget(hijacker)
+        panel.setAction(#selector(DummyColorPanelTarget.hijackColor(_:)))
+        defer {
+            panel.orderOut(nil)
+            panel.setTarget(nil)
+            panel.setAction(nil)
+            panel.color = originalColor
+            tv.removeFromSuperview()
+            window.orderOut(nil)
+            window.close()
+        }
+
+        tv.openCustomColorPanel()
+
+        XCTAssertFalse(undoDelegate.customUndoManager.canUndo, "Opening NSColorPanel must not push a spurious undo entry")
+        XCTAssertTrue(window.firstResponder === tv)
+
+        // Updating panel color after openCustomColorPanel must not route to stale hijacker target
+        panel.color = NSColor(srgbRed: 0.2, green: 0.4, blue: 0.8, alpha: 1.0)
+        XCTAssertFalse(hijacker.didHijack)
+    }
+
+    func testSameHexChangeColorIsNoOpAndApplyAttributeSlicesEmitsOnce() {
+        let delegate = TestForwardingUndoTextViewDelegate()
+        delegate.customUndoManager.groupsByEvent = false
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.delegate = delegate
+
+        var emitCount = 0
+        var formattingPublishCount = 0
+        var latestState = ActiveFormattingState()
+        tv.onParagraphsChange = { _ in emitCount += 1 }
+        tv.onFormattingStateChange = { state in
+            formattingPublishCount += 1
+            latestState = state
+        }
+
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "Check dedup color")])], settings: AppSettings())
+        tv.setSelectedRange(NSRange(location: 6, length: 5)) // "dedup"
+        emitCount = 0
+        formattingPublishCount = 0
+
+        let panel = NSColorPanel.shared
+        let originalColor = panel.color
+        defer { panel.color = originalColor }
+        panel.color = NSColor(srgbRed: 0x12 / 255.0, green: 0xAB / 255.0, blue: 0x34 / 255.0, alpha: 1.0)
+
+        delegate.customUndoManager.beginUndoGrouping()
+        tv.changeColor(panel)
+        delegate.customUndoManager.endUndoGrouping()
+
+        XCTAssertEqual(latestState.textColorHex, "#12AB34")
+        XCTAssertEqual(emitCount, 1, "applyAttributeSlices must emit document change exactly once")
+        XCTAssertEqual(formattingPublishCount, 1, "applyAttributeSlices must publish formatting state exactly once")
+
+        // Single undo reverts back to default and redo restores #12AB34
+        delegate.customUndoManager.undo()
+        XCTAssertNil(latestState.textColorHex)
+        XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 6, effectiveRange: nil))
+        delegate.customUndoManager.redo()
+        XCTAssertEqual(latestState.textColorHex, "#12AB34")
+
+        // Re-applying identical hex (via NSColorPanel or lowercase .setTextColor) must be a complete no-op with zero undo entries
+        delegate.customUndoManager.removeAllActions()
+        delegate.customUndoManager.groupsByEvent = true
+        let emitBeforeNoOp = emitCount
+        let publishBeforeNoOp = formattingPublishCount
+        tv.changeColor(panel)
+        tv.applyCommand(.setTextColor("#12ab34"))
+
+        XCTAssertEqual(emitCount, emitBeforeNoOp)
+        XCTAssertEqual(formattingPublishCount, publishBeforeNoOp)
+        XCTAssertFalse(delegate.customUndoManager.canUndo, "Identical hex changeColor/setTextColor must not register undo")
+
+        // Zero-length caret same-hex guard
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        delegate.customUndoManager.groupsByEvent = false
+        delegate.customUndoManager.removeAllActions()
+        delegate.customUndoManager.beginUndoGrouping()
+        tv.applyCommand(.setTextColor("#2563EB"))
+        delegate.customUndoManager.endUndoGrouping()
+        XCTAssertEqual(tv.typingAttributes[.aexusTextColorHex] as? String, "#2563EB")
+
+        delegate.customUndoManager.removeAllActions()
+        delegate.customUndoManager.groupsByEvent = true
+        tv.applyCommand(.setTextColor("#2563eb"))
+        XCTAssertFalse(delegate.customUndoManager.canUndo, "Identical caret hex must not register undo")
+    }
+
+    func testContextMenuCheckmarksDarkPresetHexMatch() throws {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.loadParagraphs([
+            RichParagraph(style: .body, runs: [TextRun(text: "Dark mode crimson", textColorHex: "#F87171")])
+        ], settings: AppSettings())
+        tv.setSelectedRange(NSRange(location: 0, length: 4))
+
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: NSPoint(x: 16, y: 16),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+        let menu = try XCTUnwrap(tv.menu(for: event))
+        let textColorMenu = try XCTUnwrap(menu.items.first(where: { $0.title == "Text Color" })?.submenu)
+        let crimsonItem = try XCTUnwrap(textColorMenu.items.first(where: { $0.title == "Crimson Red" }))
+        XCTAssertEqual(crimsonItem.state, .on)
     }
 }

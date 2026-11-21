@@ -100,14 +100,56 @@ public final class WorkspaceRepository: @unchecked Sendable {
 
     @discardableResult
     public func updateColumns(databaseId: UUID, columns: [KanbanColumn]) throws -> WorkspaceDatabase {
-        try database.inTransaction { conn in
+        try updateColumnsSyncingItems(databaseId: databaseId, columns: columns).database
+    }
+
+    /// Updates a database's Kanban columns and atomically synchronizes `isCompleted` / `completedAt`
+    /// for items whose column completion stage changed (or disagrees with a completed stage).
+    /// Returns both the updated database and every item whose completion state changed.
+    @discardableResult
+    public func updateColumnsSyncingItems(
+        databaseId: UUID,
+        columns: [KanbanColumn]
+    ) throws -> (database: WorkspaceDatabase, updatedItems: [WorkspaceItem]) {
+        let now = Date()
+        return try database.inTransaction { conn in
             guard var db = try Self.fetchDatabase(id: databaseId, on: conn) else {
                 throw WorkspaceRepositoryError.databaseNotFound(databaseId)
             }
+            let oldColumnsById = Dictionary(db.columns.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            let newColumnsById = Dictionary(columns.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+
             db.columns = columns
-            db.updatedAt = Date()
+            db.updatedAt = now
             try Self.upsertDatabase(db, on: conn)
-            return db
+
+            let existingItems = try conn.query(
+                """
+                SELECT \(Self.itemSelectColumns)
+                FROM workspace_items
+                WHERE database_id = ?
+                ORDER BY sort_order ASC, created_at ASC;
+                """,
+                params: [.uuid(databaseId)],
+                map: Self.mapItem
+            )
+
+            var updatedItems: [WorkspaceItem] = []
+            for var item in existingItems {
+                guard let newCol = newColumnsById[item.columnId] else { continue }
+                let oldCol = oldColumnsById[item.columnId]
+                let stageChanged = oldCol == nil || oldCol?.isCompletedStage != newCol.isCompletedStage
+                guard (stageChanged || newCol.isCompletedStage), item.isCompleted != newCol.isCompletedStage else {
+                    continue
+                }
+                item.isCompleted = newCol.isCompletedStage
+                item.completedAt = newCol.isCompletedStage ? (item.completedAt ?? now) : nil
+                item.updatedAt = now
+                try Self.upsertItem(item, on: conn)
+                updatedItems.append(item)
+            }
+
+            return (database: db, updatedItems: updatedItems)
         }
     }
 
@@ -650,7 +692,7 @@ public final class WorkspaceRepository: @unchecked Sendable {
         )
     }
 
-    private static func upsertDatabase(_ db: WorkspaceDatabase, on conn: DatabaseConnection) throws {
+    internal static func upsertDatabase(_ db: WorkspaceDatabase, on conn: DatabaseConnection) throws {
         let encoder = makeEncoder()
         let columnsJSON = try encodeJSONString(db.columns, encoder: encoder)
         let propertiesJSON = try encodeJSONString(db.properties, encoder: encoder)
@@ -689,7 +731,7 @@ public final class WorkspaceRepository: @unchecked Sendable {
         )
     }
 
-    private static func upsertItem(_ item: WorkspaceItem, on conn: DatabaseConnection) throws {
+    internal static func upsertItem(_ item: WorkspaceItem, on conn: DatabaseConnection) throws {
         let encoder = makeEncoder()
         let tagsJSON = try encodeJSONString(item.tags, encoder: encoder)
         let subtasksJSON = try encodeJSONString(item.subtasks, encoder: encoder)

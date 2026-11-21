@@ -9,6 +9,8 @@ public struct BackupNoteRecord: Codable, Sendable {
 
 /// Complete portable archive manifest written inside `.aexusbackup`.
 public struct BackupManifest: Codable, Sendable {
+    public static let currentSchemaVersion = 2
+
     public var schemaVersion: Int
     public var exportedAt: Date
     public var folders: [Folder]
@@ -22,10 +24,48 @@ public struct BackupManifest: Codable, Sendable {
     public var masterPasswordSalt: Data?
     public var masterPasswordVerifier: Data?
     public var masterPasswordHint: String?
+    public var workspaceDatabases: [WorkspaceDatabase]?
+    public var workspaceItems: [WorkspaceItem]?
+
+    public init(
+        schemaVersion: Int = BackupManifest.currentSchemaVersion,
+        exportedAt: Date,
+        folders: [Folder],
+        notes: [BackupNoteRecord],
+        smartFolders: [SmartFolder],
+        attachments: [Attachment],
+        links: [NoteLink],
+        versions: [NoteVersion],
+        templates: [NoteTemplate],
+        settings: AppSettings,
+        masterPasswordSalt: Data? = nil,
+        masterPasswordVerifier: Data? = nil,
+        masterPasswordHint: String? = nil,
+        workspaceDatabases: [WorkspaceDatabase]? = nil,
+        workspaceItems: [WorkspaceItem]? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.exportedAt = exportedAt
+        self.folders = folders
+        self.notes = notes
+        self.smartFolders = smartFolders
+        self.attachments = attachments
+        self.links = links
+        self.versions = versions
+        self.templates = templates
+        self.settings = settings
+        self.masterPasswordSalt = masterPasswordSalt
+        self.masterPasswordVerifier = masterPasswordVerifier
+        self.masterPasswordHint = masterPasswordHint
+        self.workspaceDatabases = workspaceDatabases
+        self.workspaceItems = workspaceItems
+    }
 }
 
 /// Exports and restores complete `.aexusbackup` directory bundles.
 public final class BackupManager: Sendable {
+    public static let currentSchemaVersion = BackupManifest.currentSchemaVersion
+
     public init() {}
 
     /// Exports the full database state and attachment files into a `.aexusbackup` bundle at `destinationURL`.
@@ -73,8 +113,12 @@ public final class BackupManager: Sendable {
             return BackupNoteRecord(note: note, encryptedPayload: cryptoData.0, salt: cryptoData.1)
         }
 
+        let workspaceRepository = WorkspaceRepository(database: repository.database)
+        let workspaceDatabases = try workspaceRepository.fetchDatabases()
+        let workspaceItems = try workspaceRepository.fetchAllItems()
+
         let manifest = BackupManifest(
-            schemaVersion: 1,
+            schemaVersion: Self.currentSchemaVersion,
             exportedAt: Date(),
             folders: folders,
             notes: noteRecords,
@@ -86,7 +130,9 @@ public final class BackupManager: Sendable {
             settings: settings,
             masterPasswordSalt: masterSalt,
             masterPasswordVerifier: masterVerifier,
-            masterPasswordHint: masterHint
+            masterPasswordHint: masterHint,
+            workspaceDatabases: workspaceDatabases,
+            workspaceItems: workspaceItems
         )
 
         let encoder = JSONEncoder()
@@ -219,6 +265,8 @@ public final class BackupManager: Sendable {
 
         // 4. Perform the entire DB restore inside ONE atomic transaction.
         try repository.database.inTransaction { conn in
+            try conn.run("DELETE FROM workspace_items;")
+            try conn.run("DELETE FROM workspace_databases;")
             try conn.run("DELETE FROM notes_fts;")
             try conn.run("DELETE FROM note_links;")
             try conn.run("DELETE FROM note_versions;")
@@ -464,6 +512,18 @@ public final class BackupManager: Sendable {
                         "INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
                         params: [.text(NoteCryptoService.MetadataKey.hint), .blob(Data(hint.utf8))]
                     )
+                }
+            }
+
+            // Restore workspace databases & items (schemaVersion >= 2).
+            if let workspaceDatabases = manifest.workspaceDatabases {
+                for workspaceDB in workspaceDatabases {
+                    try WorkspaceRepository.upsertDatabase(workspaceDB, on: conn)
+                }
+            }
+            if let workspaceItems = manifest.workspaceItems {
+                for item in workspaceItems {
+                    try WorkspaceRepository.upsertItem(item, on: conn)
                 }
             }
         }

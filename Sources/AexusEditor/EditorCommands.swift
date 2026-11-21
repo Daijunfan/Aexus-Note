@@ -170,6 +170,8 @@ public struct ActiveFormattingState: Equatable, Sendable {
 public final class EditorCommandController: ObservableObject {
     @Published public var activeFormatting: ActiveFormattingState
     @Published public var scrollToParagraphId: UUID?
+    public var activeSegmentId: UUID? = nil
+    public var activeParagraphIndex: Int? = nil
     public var commandHandler: ((EditorCommand) -> Void)?
     internal var handlerOwnerToken: UUID?
 

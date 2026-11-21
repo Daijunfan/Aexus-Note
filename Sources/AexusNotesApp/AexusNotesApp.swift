@@ -3,6 +3,7 @@ import AppKit
 import AexusCore
 import AexusEditor
 import AexusGraph
+import AexusWorkspace
 
 /// Native macOS application delegate ensuring regular Dock/Menu Bar activation and safe autosave flush on exit.
 @MainActor
@@ -103,6 +104,46 @@ struct AexusNotesApp: App {
                 },
                 onAttachmentDeleted: { attachmentId in
                     appState.deleteAttachment(id: attachmentId)
+                },
+                onChecklistToggled: { noteId, checklistId, checked in
+                    appState.handleEditorChecklistToggled(
+                        noteId: noteId,
+                        checklistItemId: checklistId,
+                        isCompleted: checked
+                    )
+                },
+                onSendChecklistToReminders: { noteId, checklistId, title, checked in
+                    appState.handleSendChecklistToReminders(
+                        noteId: noteId,
+                        checklistItemId: checklistId,
+                        title: title,
+                        isCompleted: checked
+                    )
+                },
+                databaseBlockBuilder: { dbId, preferredView, onDelete, onUpdate in
+                    let isReadOnly = activeQuickNote?.isDeleted == true
+                    return AnyView(
+                        InlineDatabaseBlockView(
+                            store: appState.workspaceStore,
+                            databaseId: dbId,
+                            preferredViewType: preferredView,
+                            availableNotes: appState.availableNoteTuples,
+                            accentColor: appState.sidebarStore.accessibleAccentColor,
+                            onOpenFullStudio: { targetDbId, viewType in
+                                appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
+                                WindowManager.shared.bringMainWindowToFront()
+                            },
+                            onDeleteBlock: isReadOnly ? nil : onDelete,
+                            onUpdateBlock: isReadOnly ? nil : onUpdate
+                        )
+                    )
+                },
+                onRequestInsertDatabase: { noteId, viewType, controller in
+                    appState.insertInlineDatabaseBlock(
+                        into: noteId,
+                        preferredViewType: viewType,
+                        commandController: controller
+                    )
                 }
             )
             .preferredColorScheme(appState.preferredColorScheme)
@@ -151,6 +192,45 @@ struct AexusNotesApp: App {
                         },
                         onAttachmentDeleted: { attachmentId in
                             appState.deleteAttachment(id: attachmentId)
+                        },
+                        onChecklistToggled: { targetNoteId, checklistId, checked in
+                            appState.handleEditorChecklistToggled(
+                                noteId: targetNoteId,
+                                checklistItemId: checklistId,
+                                isCompleted: checked
+                            )
+                        },
+                        onSendChecklistToReminders: { targetNoteId, checklistId, title, checked in
+                            appState.handleSendChecklistToReminders(
+                                noteId: targetNoteId,
+                                checklistItemId: checklistId,
+                                title: title,
+                                isCompleted: checked
+                            )
+                        },
+                        databaseBlockBuilder: { dbId, preferredView, onDelete, onUpdate in
+                            AnyView(
+                                InlineDatabaseBlockView(
+                                    store: appState.workspaceStore,
+                                    databaseId: dbId,
+                                    preferredViewType: preferredView,
+                                    availableNotes: appState.availableNoteTuples,
+                                    accentColor: appState.sidebarStore.accessibleAccentColor,
+                                    onOpenFullStudio: { targetDbId, viewType in
+                                        appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
+                                        WindowManager.shared.bringMainWindowToFront()
+                                    },
+                                    onDeleteBlock: current.isDeleted ? nil : onDelete,
+                                    onUpdateBlock: current.isDeleted ? nil : onUpdate
+                                )
+                            )
+                        },
+                        onRequestInsertDatabase: { targetNoteId, viewType, controller in
+                            appState.insertInlineDatabaseBlock(
+                                into: targetNoteId,
+                                preferredViewType: viewType,
+                                commandController: controller
+                            )
                         }
                     )
                 } else {
@@ -215,6 +295,7 @@ private struct AexusMenuCommands: Commands {
     }
 
     private var canEdit: Bool {
+        guard sidebarStore.centerMode == .noteEditor else { return false }
         guard let active = appState.activeNote else { return false }
         return !active.isDeleted && appState.isNoteUnlocked(active.id)
     }
@@ -270,7 +351,7 @@ private struct AexusMenuCommands: Commands {
                     openWindow(id: "detached-note", value: id)
                 }
             }
-            .disabled(sidebarStore.selectedNoteId == nil)
+            .disabled(sidebarStore.centerMode == .databaseStudio || sidebarStore.selectedNoteId == nil)
 
             Divider()
 

@@ -288,7 +288,7 @@ public enum PropertyValue: Codable, Hashable, Sendable {
             return labels.joined(separator: ", ")
         case .date(let date):
             guard let date else { return "" }
-            return ISO8601DateFormatter().string(from: date)
+            return date.formatted(.iso8601)
         case .checkbox(let checked):
             return checked ? "Yes" : "No"
         case .url(let value):

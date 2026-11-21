@@ -26,6 +26,10 @@ public struct QuickNoteWindowView: View {
     public let onSelectTag: ((String) -> Void)?
     public let onQuickLook: ((URL) -> Void)?
     public let onAttachmentDeleted: ((UUID) -> Void)?
+    public let onChecklistToggled: ((UUID, UUID, Bool) -> Void)?
+    public let onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)?
+    public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)?
+    public let onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)?
 
     @State private var isFloatingOnTop: Bool = true
     @State private var showFormattingPopover: Bool = false
@@ -49,7 +53,11 @@ public struct QuickNoteWindowView: View {
         onUnlockWithBiometrics: (() async -> Bool)? = nil,
         onSelectTag: ((String) -> Void)? = nil,
         onQuickLook: ((URL) -> Void)? = nil,
-        onAttachmentDeleted: ((UUID) -> Void)? = nil
+        onAttachmentDeleted: ((UUID) -> Void)? = nil,
+        onChecklistToggled: ((UUID, UUID, Bool) -> Void)? = nil,
+        onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)? = nil,
+        databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)? = nil,
+        onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)? = nil
     ) {
         self._note = note
         self.settings = settings
@@ -69,6 +77,10 @@ public struct QuickNoteWindowView: View {
         self.onSelectTag = onSelectTag
         self.onQuickLook = onQuickLook
         self.onAttachmentDeleted = onAttachmentDeleted
+        self.onChecklistToggled = onChecklistToggled
+        self.onSendChecklistToReminders = onSendChecklistToReminders
+        self.databaseBlockBuilder = databaseBlockBuilder
+        self.onRequestInsertDatabase = onRequestInsertDatabase
     }
 
     public var body: some View {
@@ -235,7 +247,23 @@ public struct QuickNoteWindowView: View {
                             onAttachmentAdded: onAttachmentAdded,
                             isReadOnly: activeNote.isDeleted,
                             onQuickLook: onQuickLook,
-                            onAttachmentDeleted: onAttachmentDeleted
+                            onAttachmentDeleted: onAttachmentDeleted,
+                            onChecklistToggled: onChecklistToggled.map { handler in
+                                { checklistId, checked in
+                                    handler(activeNote.id, checklistId, checked)
+                                }
+                            },
+                            onSendChecklistToReminders: onSendChecklistToReminders.map { handler in
+                                { checklistId, title, checked in
+                                    handler(activeNote.id, checklistId, title, checked)
+                                }
+                            },
+                            databaseBlockBuilder: databaseBlockBuilder,
+                            onRequestInsertDatabase: onRequestInsertDatabase.map { handler in
+                                { viewType in
+                                    handler(activeNote.id, viewType, commandController)
+                                }
+                            }
                         )
                         .id(activeNote.id)
 
@@ -327,6 +355,10 @@ public struct DetachedNoteWindowView: View {
     public let onSelectTag: ((String) -> Void)?
     public let onQuickLook: ((URL) -> Void)?
     public let onAttachmentDeleted: ((UUID) -> Void)?
+    public let onChecklistToggled: ((UUID, UUID, Bool) -> Void)?
+    public let onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)?
+    public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)?
+    public let onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)?
 
     @StateObject private var commandController = EditorCommandController()
     @State private var isFloatingOnTop: Bool = false
@@ -349,7 +381,11 @@ public struct DetachedNoteWindowView: View {
         onUnlockWithBiometrics: (() async -> Bool)? = nil,
         onSelectTag: ((String) -> Void)? = nil,
         onQuickLook: ((URL) -> Void)? = nil,
-        onAttachmentDeleted: ((UUID) -> Void)? = nil
+        onAttachmentDeleted: ((UUID) -> Void)? = nil,
+        onChecklistToggled: ((UUID, UUID, Bool) -> Void)? = nil,
+        onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)? = nil,
+        databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)? = nil,
+        onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)? = nil
     ) {
         self._note = note
         self.settings = settings
@@ -366,6 +402,10 @@ public struct DetachedNoteWindowView: View {
         self.onSelectTag = onSelectTag
         self.onQuickLook = onQuickLook
         self.onAttachmentDeleted = onAttachmentDeleted
+        self.onChecklistToggled = onChecklistToggled
+        self.onSendChecklistToReminders = onSendChecklistToReminders
+        self.databaseBlockBuilder = databaseBlockBuilder
+        self.onRequestInsertDatabase = onRequestInsertDatabase
     }
 
     public var body: some View {
@@ -529,7 +569,23 @@ public struct DetachedNoteWindowView: View {
                         onAttachmentAdded: onAttachmentAdded,
                         isReadOnly: activeNote.isDeleted,
                         onQuickLook: onQuickLook,
-                        onAttachmentDeleted: onAttachmentDeleted
+                        onAttachmentDeleted: onAttachmentDeleted,
+                        onChecklistToggled: onChecklistToggled.map { handler in
+                            { checklistId, checked in
+                                handler(activeNote.id, checklistId, checked)
+                            }
+                        },
+                        onSendChecklistToReminders: onSendChecklistToReminders.map { handler in
+                            { checklistId, title, checked in
+                                handler(activeNote.id, checklistId, title, checked)
+                            }
+                        },
+                        databaseBlockBuilder: databaseBlockBuilder,
+                        onRequestInsertDatabase: onRequestInsertDatabase.map { handler in
+                            { viewType in
+                                handler(activeNote.id, viewType, commandController)
+                            }
+                        }
                     )
                     .id(activeNote.id)
 

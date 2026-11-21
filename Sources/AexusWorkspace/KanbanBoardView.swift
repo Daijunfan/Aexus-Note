@@ -2,6 +2,9 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 import AexusCore
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Trello-style Light Paper Kanban Board synced in real time with `WorkspaceStore`.
 /// Supports native cross-column drag-and-drop, 1-click stage transitions, WIP limit alerts,
@@ -14,6 +17,7 @@ public struct KanbanBoardView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var draggingItemId: UUID? = nil
+    @State private var activeDropTargetCount: Int = 0
     @State private var isAddingColumn: Bool = false
     @State private var newColumnName: String = ""
     @State private var newColumnColorHex: String = "#007AFF"
@@ -61,6 +65,7 @@ public struct KanbanBoardView: View {
                         compact: compact,
                         accentColor: accentColor,
                         draggingItemId: $draggingItemId,
+                        activeDropTargetCount: $activeDropTargetCount,
                         onMoveColumn: { delta in
                             moveColumn(at: index, delta: delta)
                         }
@@ -73,6 +78,26 @@ public struct KanbanBoardView: View {
             .padding(.vertical, compact ? 10 : 16)
         }
         .background(WorkspaceSurfacePalette.canvas(colorScheme))
+        .onDrop(
+            of: [.plainText],
+            delegate: KanbanBoardResetDropDelegate(
+                draggingItemId: $draggingItemId,
+                activeDropTargetCount: $activeDropTargetCount
+            )
+        )
+        .onContinuousHover { phase in
+            if case .active = phase, draggingItemId != nil {
+                #if canImport(AppKit)
+                guard NSEvent.pressedMouseButtons == 0 else { return }
+                #endif
+                draggingItemId = nil
+                activeDropTargetCount = 0
+            }
+        }
+        .onDisappear {
+            draggingItemId = nil
+            activeDropTargetCount = 0
+        }
     }
 
     // MARK: - Add Column Slot
@@ -234,6 +259,7 @@ private struct KanbanColumnView: View {
     let compact: Bool
     let accentColor: Color
     @Binding var draggingItemId: UUID?
+    @Binding var activeDropTargetCount: Int
     let onMoveColumn: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -280,7 +306,8 @@ private struct KanbanColumnView: View {
                             item: item,
                             compact: compact,
                             accentColor: accentColor,
-                            draggingItemId: $draggingItemId
+                            draggingItemId: $draggingItemId,
+                            activeDropTargetCount: $activeDropTargetCount
                         )
                     }
                 }
@@ -294,10 +321,12 @@ private struct KanbanColumnView: View {
                 delegate: KanbanItemDropDelegate(
                     isTargeted: $isDropTargeted,
                     draggingItemId: $draggingItemId,
+                    activeDropTargetCount: $activeDropTargetCount,
                     store: store,
                     databaseId: database.id,
                     columnId: column.id,
-                    insertBeforeItemId: nil
+                    insertBeforeItemId: nil,
+                    compact: compact
                 )
             )
 
@@ -621,6 +650,7 @@ private struct KanbanCardView: View {
     let compact: Bool
     let accentColor: Color
     @Binding var draggingItemId: UUID?
+    @Binding var activeDropTargetCount: Int
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering: Bool = false
@@ -797,10 +827,12 @@ private struct KanbanCardView: View {
                 delegate: KanbanItemDropDelegate(
                     isTargeted: $isDropTargeted,
                     draggingItemId: $draggingItemId,
+                    activeDropTargetCount: $activeDropTargetCount,
                     store: store,
                     databaseId: database.id,
                     columnId: columnId,
-                    insertBeforeItemId: item.id
+                    insertBeforeItemId: item.id,
+                    compact: compact
                 )
             )
             .contextMenu {
@@ -1054,24 +1086,61 @@ private struct KanbanFlowPillsView: View {
 
 // MARK: - Drag & Drop Delegate
 
+private struct KanbanBoardResetDropDelegate: DropDelegate {
+    @Binding var draggingItemId: UUID?
+    @Binding var activeDropTargetCount: Int
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.plainText])
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        let activeCountBinding = _activeDropTargetCount
+        let draggingBinding = _draggingItemId
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            if activeCountBinding.wrappedValue == 0 {
+                draggingBinding.wrappedValue = nil
+            }
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingItemId = nil
+        activeDropTargetCount = 0
+        return false
+    }
+}
+
 private struct KanbanItemDropDelegate: DropDelegate {
     @Binding var isTargeted: Bool
     @Binding var draggingItemId: UUID?
+    @Binding var activeDropTargetCount: Int
     let store: WorkspaceStore
     let databaseId: UUID
     let columnId: UUID
     let insertBeforeItemId: UUID?
+    let compact: Bool
 
     func validateDrop(info: DropInfo) -> Bool {
         info.hasItemsConforming(to: [.plainText])
     }
 
     func dropEntered(info: DropInfo) {
-        isTargeted = true
+        if !isTargeted {
+            isTargeted = true
+            activeDropTargetCount += 1
+        }
     }
 
     func dropExited(info: DropInfo) {
-        isTargeted = false
+        if isTargeted {
+            isTargeted = false
+            activeDropTargetCount = max(0, activeDropTargetCount - 1)
+        }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -1079,7 +1148,10 @@ private struct KanbanItemDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        isTargeted = false
+        if isTargeted {
+            isTargeted = false
+            activeDropTargetCount = max(0, activeDropTargetCount - 1)
+        }
         let fallbackId = draggingItemId
         draggingItemId = nil
 
@@ -1087,6 +1159,7 @@ private struct KanbanItemDropDelegate: DropDelegate {
         let targetDatabaseId = databaseId
         let targetColumnId = columnId
         let targetBeforeItemId = insertBeforeItemId
+        let isCompact = compact
 
         guard let provider = info.itemProviders(for: [.plainText]).first else {
             if let fallbackId {
@@ -1096,7 +1169,8 @@ private struct KanbanItemDropDelegate: DropDelegate {
                         store: targetStore,
                         databaseId: targetDatabaseId,
                         columnId: targetColumnId,
-                        insertBeforeItemId: targetBeforeItemId
+                        insertBeforeItemId: targetBeforeItemId,
+                        compact: isCompact
                     )
                 }
                 return true
@@ -1119,7 +1193,8 @@ private struct KanbanItemDropDelegate: DropDelegate {
                     store: targetStore,
                     databaseId: targetDatabaseId,
                     columnId: targetColumnId,
-                    insertBeforeItemId: targetBeforeItemId
+                    insertBeforeItemId: targetBeforeItemId,
+                    compact: isCompact
                 )
             }
         }
@@ -1132,7 +1207,8 @@ private struct KanbanItemDropDelegate: DropDelegate {
         store: WorkspaceStore,
         databaseId: UUID,
         columnId: UUID,
-        insertBeforeItemId: UUID?
+        insertBeforeItemId: UUID?,
+        compact: Bool
     ) {
         guard store.allItems.contains(where: { $0.id == droppedId && $0.databaseId == databaseId }) else {
             return
@@ -1140,15 +1216,28 @@ private struct KanbanItemDropDelegate: DropDelegate {
 
         if let targetId = insertBeforeItemId {
             guard droppedId != targetId else { return }
-            var orderedIds = store.items(forDatabase: databaseId, applyCurrentFilters: false)
+
+            let visibleColumnIds = store.items(forDatabase: databaseId, applyCurrentFilters: !compact)
                 .filter { $0.columnId == columnId }
                 .map(\.id)
-                .filter { $0 != droppedId }
+            let allColumnIds = store.items(forDatabase: databaseId, applyCurrentFilters: false)
+                .filter { $0.columnId == columnId }
+                .map(\.id)
+
+            var orderedIds = visibleColumnIds.filter { $0 != droppedId }
+            for id in allColumnIds where id != droppedId && !orderedIds.contains(id) {
+                orderedIds.append(id)
+            }
 
             if let targetIndex = orderedIds.firstIndex(of: targetId) {
                 orderedIds.insert(droppedId, at: targetIndex)
             } else {
                 orderedIds.append(droppedId)
+            }
+
+            if store.sortKey != .manual || !store.sortAscending {
+                store.sortKey = .manual
+                store.sortAscending = true
             }
 
             store.reorderItems(databaseId: databaseId, columnId: columnId, orderedItemIds: orderedIds)

@@ -505,27 +505,65 @@ public struct DatabaseTableView: View {
     }
 
     private func sortCompactItems(_ items: [WorkspaceItem]) -> [WorkspaceItem] {
-        guard compactSortKey != .manual else { return items }
+        Self.sortCompactItems(items, by: compactSortKey, ascending: compactSortAscending)
+    }
+
+    internal static func sortCompactItems(
+        _ items: [WorkspaceItem],
+        by key: WorkspaceSortKey,
+        ascending: Bool
+    ) -> [WorkspaceItem] {
+        guard key != .manual else { return items }
         return items.sorted { lhs, rhs in
-            let asc: Bool
-            switch compactSortKey {
+            switch key {
             case .manual:
-                asc = lhs.sortOrder < rhs.sortOrder
+                if lhs.sortOrder != rhs.sortOrder {
+                    return ascending ? (lhs.sortOrder < rhs.sortOrder) : (lhs.sortOrder > rhs.sortOrder)
+                }
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
+
             case .title:
-                asc = lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if cmp != .orderedSame {
+                    return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+                if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+                return lhs.id.uuidString < rhs.id.uuidString
+
             case .priority:
-                asc = lhs.priority < rhs.priority
+                if lhs.priority != rhs.priority {
+                    return ascending ? (lhs.priority < rhs.priority) : (lhs.priority > rhs.priority)
+                }
+                if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+                return lhs.id.uuidString < rhs.id.uuidString
+
             case .dueDate:
                 switch (lhs.dueDate, rhs.dueDate) {
-                case (let l?, let r?): asc = l < r
-                case (_?, nil): return true
-                case (nil, _?): return false
-                case (nil, nil): asc = lhs.sortOrder < rhs.sortOrder
+                case (let l?, let r?) where l != r:
+                    return ascending ? (l < r) : (l > r)
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                default:
+                    if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                    if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                    if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+                    return lhs.id.uuidString < rhs.id.uuidString
                 }
+
             case .createdAt:
-                asc = lhs.createdAt < rhs.createdAt
+                if lhs.createdAt != rhs.createdAt {
+                    return ascending ? (lhs.createdAt < rhs.createdAt) : (lhs.createdAt > rhs.createdAt)
+                }
+                if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                return lhs.id.uuidString < rhs.id.uuidString
             }
-            return compactSortAscending ? asc : !asc
         }
     }
 }
@@ -647,11 +685,14 @@ private struct TableCustomPropertyCell: View {
     let openURL: OpenURLAction
 
     @State private var textDraft: String = ""
+    @State private var didSyncDraft = false
     @State private var showDatePopover = false
     @State private var dateDraft: Date = Date()
     @State private var showMultiSelectPopover = false
     @State private var showURLPopover = false
     @State private var urlDraft: String = ""
+    @FocusState private var isInputFocused: Bool
+    @FocusState private var isURLFieldFocused: Bool
 
     private var currentValue: PropertyValue? {
         item.propertyValues[schema.id]
@@ -676,8 +717,23 @@ private struct TableCustomPropertyCell: View {
                 urlCell
             }
         }
-        .onAppear { syncDrafts() }
-        .onChange(of: currentValue) { _, _ in syncDrafts() }
+        .onAppear {
+            syncDrafts()
+            didSyncDraft = true
+        }
+        .onChange(of: currentValue) { _, _ in
+            if !isInputFocused && !isURLFieldFocused {
+                syncDrafts()
+            }
+        }
+        .onChange(of: isInputFocused) { wasFocused, isFocused in
+            if wasFocused && !isFocused {
+                commitInlineInput()
+            }
+        }
+        .onDisappear {
+            commitInlineInput()
+        }
     }
 
     private var textCell: some View {
@@ -685,20 +741,8 @@ private struct TableCustomPropertyCell: View {
             .textFieldStyle(.plain)
             .font(.system(size: 12))
             .padding(.horizontal, 10)
+            .focused($isInputFocused)
             .onSubmit { commitText() }
-            .onChange(of: textDraft) { _, newValue in
-                let existing: String
-                if case .text(let val) = currentValue { existing = val } else { existing = "" }
-                if newValue != existing {
-                    var updated = item
-                    if newValue.isEmpty {
-                        updated.propertyValues.removeValue(forKey: schema.id)
-                    } else {
-                        updated.propertyValues[schema.id] = .text(newValue)
-                    }
-                    store.saveItem(updated)
-                }
-            }
     }
 
     private var numberCell: some View {
@@ -706,6 +750,7 @@ private struct TableCustomPropertyCell: View {
             .textFieldStyle(.plain)
             .font(.system(size: 12, design: .monospaced))
             .padding(.horizontal, 10)
+            .focused($isInputFocused)
             .onSubmit { commitNumber() }
     }
 
@@ -982,19 +1027,26 @@ private struct TableCustomPropertyCell: View {
                     .foregroundStyle(.secondary)
                 TextField("https://example.com", text: $urlDraft)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit { saveURL() }
+                    .focused($isURLFieldFocused)
+                    .onSubmit { saveURL(closePopover: true) }
+                    .onChange(of: isURLFieldFocused) { wasFocused, isFocused in
+                        if wasFocused && !isFocused && showURLPopover {
+                            saveURL(closePopover: false)
+                        }
+                    }
                 HStack {
                     if !rawURL.isEmpty {
                         Button("Clear", role: .destructive) {
-                            var updated = item
+                            var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
                             updated.propertyValues.removeValue(forKey: schema.id)
+                            urlDraft = ""
                             store.saveItem(updated)
                             showURLPopover = false
                         }
                         .buttonStyle(.borderless)
                     }
                     Spacer()
-                    Button("Save") { saveURL() }
+                    Button("Save") { saveURL(closePopover: true) }
                         .buttonStyle(.borderedProminent)
                         .tint(accentColor)
                 }
@@ -1021,8 +1073,8 @@ private struct TableCustomPropertyCell: View {
             }
         case .url:
             if case .url(let val) = currentValue {
-                urlDraft = val
-            } else {
+                if urlDraft != val { urlDraft = val }
+            } else if !urlDraft.isEmpty {
                 urlDraft = ""
             }
         default:
@@ -1030,8 +1082,23 @@ private struct TableCustomPropertyCell: View {
         }
     }
 
+    private func commitInlineInput() {
+        switch schema.type {
+        case .text:
+            commitText()
+        case .number:
+            commitNumber()
+        default:
+            break
+        }
+    }
+
     private func commitText() {
-        var updated = item
+        guard didSyncDraft else { return }
+        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+        let existing: String
+        if case .text(let val) = updated.propertyValues[schema.id] { existing = val } else { existing = "" }
+        guard textDraft != existing else { return }
         if textDraft.isEmpty {
             updated.propertyValues.removeValue(forKey: schema.id)
         } else {
@@ -1041,26 +1108,44 @@ private struct TableCustomPropertyCell: View {
     }
 
     private func commitNumber() {
+        guard didSyncDraft else { return }
+        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+        let existing: Double?
+        if case .number(let old) = updated.propertyValues[schema.id] { existing = old } else { existing = nil }
         let trimmed = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        var updated = item
         if trimmed.isEmpty {
+            guard existing != nil else { return }
             updated.propertyValues.removeValue(forKey: schema.id)
+            store.saveItem(updated)
         } else if let num = Double(trimmed) {
+            guard existing != num else {
+                let formatted = NotionSurfaceStyle.formatNumber(num)
+                if textDraft != formatted { textDraft = formatted }
+                return
+            }
             updated.propertyValues[schema.id] = .number(num)
+            store.saveItem(updated)
+        } else {
+            syncDrafts()
         }
-        store.saveItem(updated)
     }
 
-    private func saveURL() {
+    private func saveURL(closePopover: Bool = true) {
+        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+        let existing: String
+        if case .url(let val) = updated.propertyValues[schema.id] { existing = val } else { existing = "" }
         let trimmed = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        var updated = item
-        if trimmed.isEmpty {
-            updated.propertyValues.removeValue(forKey: schema.id)
-        } else {
-            updated.propertyValues[schema.id] = .url(trimmed)
+        if trimmed != existing {
+            if trimmed.isEmpty {
+                updated.propertyValues.removeValue(forKey: schema.id)
+            } else {
+                updated.propertyValues[schema.id] = .url(trimmed)
+            }
+            store.saveItem(updated)
         }
-        store.saveItem(updated)
-        showURLPopover = false
+        if closePopover {
+            showURLPopover = false
+        }
     }
 }
 

@@ -391,7 +391,10 @@ public struct MainWorkspaceView: View {
             } label: {
                 Image(systemName: "trash")
             }
-            .disabled(sidebarStore.selectedNoteId == nil && sidebarStore.selectedNoteIds.isEmpty)
+            .disabled(
+                sidebarStore.centerMode == .databaseStudio
+                    || (sidebarStore.selectedNoteId == nil && sidebarStore.selectedNoteIds.isEmpty)
+            )
             .help(appState.activeNote?.isDeleted == true ? "Delete Permanently" : "Delete Note")
 
             Button {
@@ -482,6 +485,7 @@ public struct MainWorkspaceView: View {
             } label: {
                 Image(systemName: "sidebar.trailing")
             }
+            .disabled(sidebarStore.centerMode == .databaseStudio)
             .help("Toggle Inspector (⌥⌘I)")
 
             Button {
@@ -520,7 +524,7 @@ public struct MainWorkspaceView: View {
 
     @ViewBuilder
     private var lockToolbarControl: some View {
-        if let active = appState.activeNote {
+        if sidebarStore.centerMode == .noteEditor, let active = appState.activeNote {
             Menu {
                 if active.isLocked {
                     if appState.isNoteUnlocked(active.id) {
@@ -600,7 +604,7 @@ public struct MainWorkspaceView: View {
         } label: {
             Image(systemName: "square.and.arrow.up")
         }
-        .disabled(appState.activeNote == nil)
+        .disabled(sidebarStore.centerMode == .databaseStudio || appState.activeNote == nil)
         .help("Share & Export")
     }
 }

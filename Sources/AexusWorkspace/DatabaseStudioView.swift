@@ -526,7 +526,7 @@ public struct DatabaseStudioView: View {
                             ForEach(prop.options) { opt in
                                 Button(opt.label) {
                                     store.selectedFilterPropertyId = prop.id
-                                    store.selectedFilterValue = opt.label
+                                    store.selectedFilterValue = opt.id.uuidString
                                 }
                             }
                         }
@@ -570,10 +570,28 @@ public struct DatabaseStudioView: View {
               let prop = database.properties.first(where: { $0.id == propId }) else {
             return store.selectedFilterValue ?? "Filtered"
         }
-        if let val = store.selectedFilterValue, !val.isEmpty {
+        guard let val = store.selectedFilterValue, !val.isEmpty else {
+            return prop.name
+        }
+        switch prop.type {
+        case .select, .multiSelect:
+            if let optionUUID = UUID(uuidString: val),
+               let opt = prop.options.first(where: { $0.id == optionUUID }) {
+                return "\(prop.name): \(opt.label)"
+            }
+            return "\(prop.name): \(val)"
+        case .checkbox:
+            let lower = val.lowercased()
+            if ["yes", "true", "1", "checked"].contains(lower) {
+                return "\(prop.name): Checked"
+            }
+            if ["no", "false", "0", "unchecked"].contains(lower) {
+                return "\(prop.name): Unchecked"
+            }
+            return "\(prop.name): \(val)"
+        default:
             return "\(prop.name): \(val)"
         }
-        return prop.name
     }
 
     @ViewBuilder
@@ -1218,6 +1236,7 @@ public struct InlineDatabaseBlockView: View {
     public let accentColor: Color
     public let onOpenFullStudio: (UUID, DatabaseViewType) -> Void
     public let onDeleteBlock: (() -> Void)?
+    public let onUpdateBlock: ((UUID, DatabaseViewType) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1233,7 +1252,8 @@ public struct InlineDatabaseBlockView: View {
         availableNotes: [(id: UUID, title: String)],
         accentColor: Color,
         onOpenFullStudio: @escaping (UUID, DatabaseViewType) -> Void,
-        onDeleteBlock: (() -> Void)? = nil
+        onDeleteBlock: (() -> Void)? = nil,
+        onUpdateBlock: ((UUID, DatabaseViewType) -> Void)? = nil
     ) {
         self.store = store
         self.databaseId = databaseId
@@ -1242,6 +1262,7 @@ public struct InlineDatabaseBlockView: View {
         self.accentColor = accentColor
         self.onOpenFullStudio = onOpenFullStudio
         self.onDeleteBlock = onDeleteBlock
+        self.onUpdateBlock = onUpdateBlock
         _activeDatabaseId = State(initialValue: databaseId)
         _currentViewType = State(initialValue: preferredViewType ?? .board)
     }
@@ -1271,7 +1292,18 @@ public struct InlineDatabaseBlockView: View {
             }
         }
         .onChange(of: databaseId) { _, newId in
-            activeDatabaseId = newId
+            if activeDatabaseId != newId {
+                activeDatabaseId = newId
+            }
+        }
+        .onChange(of: preferredViewType) { _, newView in
+            if let newView {
+                if currentViewType != newView {
+                    currentViewType = newView
+                }
+            } else if let db = activeDatabase, currentViewType != db.defaultViewType {
+                currentViewType = db.defaultViewType
+            }
         }
         .onChange(of: store.inspectedItem?.id) { _, _ in
             guard let item = store.inspectedItem else {
@@ -1308,7 +1340,10 @@ public struct InlineDatabaseBlockView: View {
             Menu {
                 ForEach(store.databases) { db in
                     Button {
-                        activeDatabaseId = db.id
+                        if activeDatabaseId != db.id {
+                            activeDatabaseId = db.id
+                            onUpdateBlock?(db.id, currentViewType)
+                        }
                     } label: {
                         Label(db.title, systemImage: db.icon)
                     }
@@ -1356,7 +1391,10 @@ public struct InlineDatabaseBlockView: View {
                 ForEach(DatabaseViewType.allCases) { viewType in
                     let isSelected = currentViewType == viewType
                     Button {
-                        currentViewType = viewType
+                        if currentViewType != viewType {
+                            currentViewType = viewType
+                            onUpdateBlock?(activeDatabaseId, viewType)
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: viewType.iconName)
