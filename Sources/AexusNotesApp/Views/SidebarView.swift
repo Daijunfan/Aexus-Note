@@ -31,7 +31,7 @@ public struct SidebarView: View {
     public var body: some View {
         HStack(spacing: 0) {
             ActivityRailView(appState: appState)
-                .frame(width: 48)
+                .frame(width: 54)
 
             HairlineDivider(axis: .vertical)
 

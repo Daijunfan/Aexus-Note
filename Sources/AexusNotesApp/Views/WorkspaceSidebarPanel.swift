@@ -159,9 +159,9 @@ public struct WorkspaceSidebarPanel: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
@@ -170,7 +170,7 @@ public struct WorkspaceSidebarPanel: View {
             .help("Create Reminder List, Kanban Board, or Database")
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(height: 44)
     }
 
     // MARK: - Smart Lists Grid (Apple Reminders Style)

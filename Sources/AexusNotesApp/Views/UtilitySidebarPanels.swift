@@ -37,12 +37,11 @@ public struct AttachmentsSidebarPanel: View {
         let recent = recentVisibleAttachments
 
         VStack(spacing: 0) {
-            panelHeader
+            panelHeader(attSnapshot: attSnapshot)
             HairlineDivider(axis: .horizontal)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    storageSummaryCard(attSnapshot: attSnapshot)
+                VStack(alignment: .leading, spacing: 12) {
                     categoryFilterList(attSnapshot: attSnapshot)
 
                     if !recent.isEmpty {
@@ -51,7 +50,7 @@ public struct AttachmentsSidebarPanel: View {
                         recentAttachmentsSection(recent: recent)
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 10)
             }
         }
@@ -59,11 +58,11 @@ public struct AttachmentsSidebarPanel: View {
         .background(AppleNotesTheme.sidebarBackground)
     }
 
-    private var panelHeader: some View {
+    private func panelHeader(attSnapshot: AttachmentsSidebarSnapshot) -> some View {
         HStack(spacing: 6) {
             Text("ATTACHMENTS")
                 .font(AppleNotesTheme.panelHeaderFont)
-                .tracking(0.8)
+                .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
 
             Spacer()
@@ -73,81 +72,19 @@ public struct AttachmentsSidebarPanel: View {
                     appState.selectedAttachmentKindFilter = nil
                 } label: {
                     Text("Show All")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(sidebarStore.accessibleAccentColor)
                 }
                 .buttonStyle(.plain)
+            } else if attSnapshot.totalCount > 0 {
+                Text(UtilityPanelFormatters.byteSize(attSnapshot.totalBytes))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    .monospacedDigit()
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
-    }
-
-    private func storageSummaryCard(attSnapshot: AttachmentsSidebarSnapshot) -> some View {
-        let totalCount = attSnapshot.totalCount
-        let formattedTotalSize = UtilityPanelFormatters.byteSize(attSnapshot.totalBytes)
-        let accentColor = sidebarStore.accentColor
-
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
-                        .frame(width: 28, height: 28)
-
-                    Image(systemName: "externaldrive.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(accentColor)
-                }
-
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text("Library Media")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppleNotesTheme.primaryText)
-
-                    Text("\(totalCount) \(totalCount == 1 ? "item" : "items") · \(formattedTotalSize)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                        .monospacedDigit()
-                }
-
-                Spacer(minLength: 0)
-            }
-
-            // Proportional storage breakdown bar across kinds
-            if totalCount > 0 {
-                let nonEmptyKinds = Self.typedCategories.filter { attSnapshot.count(for: $0.kind) > 0 }
-                GeometryReader { proxy in
-                    let spacingTotal = CGFloat(max(0, nonEmptyKinds.count - 1)) * 1.5
-                    let availableWidth = max(0, proxy.size.width - spacingTotal)
-                    HStack(spacing: 1.5) {
-                        ForEach(nonEmptyKinds) { category in
-                            let count = attSnapshot.count(for: category.kind)
-                            let ratio = CGFloat(count) / CGFloat(max(1, totalCount))
-                            Capsule()
-                                .fill(category.tint)
-                                .frame(width: max(4, availableWidth * ratio), height: 4.5)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .clipped()
-                }
-                .frame(height: 5)
-            } else {
-                Capsule()
-                    .fill(AppleNotesTheme.hairlineDivider)
-                    .frame(height: 4)
-            }
-        }
-        .padding(11)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(AppleNotesTheme.secondarySurface.opacity(0.75))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
-        )
+        .frame(height: 44)
     }
 
     private func categoryFilterList(attSnapshot: AttachmentsSidebarSnapshot) -> some View {
@@ -155,35 +92,26 @@ public struct AttachmentsSidebarPanel: View {
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
 
-        return VStack(alignment: .leading, spacing: 3) {
-            Text("CATEGORIES")
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
-                .padding(.horizontal, 6)
-                .padding(.bottom, 2)
+        return LazyVStack(spacing: 2) {
+            ForEach(Self.allCategories) { category in
+                let count = attSnapshot.count(for: category.kind)
+                let bytes = attSnapshot.bytes(for: category.kind)
+                let isSelected = selectedKind == category.kind
 
-            LazyVStack(spacing: 3) {
-                ForEach(Self.allCategories) { category in
-                    let count = attSnapshot.count(for: category.kind)
-                    let bytes = attSnapshot.bytes(for: category.kind)
-                    let isSelected = selectedKind == category.kind
-
-                    AttachmentCategoryRow(
-                        category: category,
-                        count: count,
-                        sizeLabel: count > 0 ? UtilityPanelFormatters.byteSize(bytes) : nil,
-                        isSelected: isSelected,
-                        accentColor: accentColor,
-                        accentHex: accentHex
-                    ) {
-                        appState.selectedAttachmentKindFilter = category.kind
-                        if sidebarStore.viewMode != .attachments {
-                            appState.viewMode = .attachments
-                        }
+                AttachmentCategoryRow(
+                    category: category,
+                    count: count,
+                    sizeLabel: count > 0 ? UtilityPanelFormatters.byteSize(bytes) : nil,
+                    isSelected: isSelected,
+                    accentColor: accentColor,
+                    accentHex: accentHex
+                ) {
+                    appState.selectedAttachmentKindFilter = category.kind
+                    if sidebarStore.viewMode != .attachments {
+                        appState.viewMode = .attachments
                     }
-                    .equatable()
                 }
+                .equatable()
             }
         }
     }
@@ -194,14 +122,14 @@ public struct AttachmentsSidebarPanel: View {
         let accentHex = sidebarStore.snapshot.accentHex
 
         return VStack(alignment: .leading, spacing: 4) {
-            Text("RECENT FILES")
+            Text("RECENT")
                 .font(.system(size: 10, weight: .semibold))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.tertiaryText)
                 .padding(.horizontal, 6)
                 .padding(.bottom, 2)
 
-            LazyVStack(spacing: 3) {
+            LazyVStack(spacing: 2) {
                 ForEach(recent) { attachment in
                     let rawTitle = notesLookup[attachment.noteId]?.title ?? "Untitled Note"
                     let noteTitle = rawTitle.isEmpty ? "Untitled Note" : rawTitle
@@ -227,23 +155,17 @@ public struct AttachmentsSidebarPanel: View {
         AttachmentCategoryItem(kind: .audio, title: "Audio Recordings", icon: "waveform", tintHex: "#AF52DE"),
         AttachmentCategoryItem(kind: .file, title: "Other Files", icon: "doc.fill", tintHex: "#00C7BE")
     ]
-
-    private static let typedCategories: [AttachmentCategoryItem] = allCategories.filter { $0.kind != nil }
 }
 
-// MARK: - 2. Knowledge Graph Sidebar Panel
+// MARK: - 2. Minimalist Diagram Notes Sidebar Panel
 
-/// Dedicated VS Code-style Knowledge Graph sidebar panel reading strictly from precomputed
-/// `GraphSidebarSnapshot` (zero O(N+E) graph metrics computation in `body`), with instant section toggles
-/// and zero-delay click / double-click detection via `NSApp.currentEvent?.clickCount`.
+/// Calm, minimalist note navigator for the Flow Diagram canvas — zero KPI cards, zero progress bars,
+/// zero promo banners. Click any note to focus it on the canvas, or double-click to edit.
 public struct GraphSidebarPanel: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
 
-    @State private var isHubsExpanded: Bool = true
-    @State private var isOrphansExpanded: Bool = true
-    @State private var isLegendExpanded: Bool = true
-    @State private var showAllOrphans: Bool = false
+    @State private var showAllUnlinked: Bool = false
 
     public init(appState: AppState) {
         self.appState = appState
@@ -257,20 +179,50 @@ public struct GraphSidebarPanel: View {
             panelHeader
             HairlineDivider(axis: .horizontal)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    statsCardsSection(graph: graph)
-                    hubsSection(graph: graph)
-                    HairlineDivider(axis: .horizontal)
-                        .padding(.horizontal, 4)
-                    orphansSection(graph: graph)
-                    HairlineDivider(axis: .horizontal)
-                        .padding(.horizontal, 4)
-                    folderLegendSection(graph: graph)
-                    mindmapPhaseBadge
+            if graph.totalNotes == 0 {
+                emptyStateView
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        // Quiet single-line summary — zero dashboard cards or progress bars
+                        Text("\(graph.totalNotes) \(graph.totalNotes == 1 ? "note" : "notes") · \(graph.totalLinks) \(graph.totalLinks == 1 ? "link" : "links")")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .monospacedDigit()
+                            .padding(.horizontal, 8)
+                            .padding(.top, 2)
+
+                        if !graph.hubs.isEmpty {
+                            sectionList(
+                                title: "CONNECTED",
+                                items: graph.hubs.map { (id: $0.id, title: $0.title, colorHex: $0.folderColorHex, degree: $0.degree) }
+                            )
+                        }
+
+                        if !graph.orphans.isEmpty {
+                            let visible = showAllUnlinked ? graph.orphans : Array(graph.orphans.prefix(20))
+                            sectionList(
+                                title: graph.hubs.isEmpty ? nil : "UNLINKED",
+                                items: visible.map { (id: $0.id, title: $0.title, colorHex: $0.folderColorHex, degree: 0) }
+                            )
+
+                            if graph.orphans.count > 20 {
+                                Button {
+                                    showAllUnlinked.toggle()
+                                } label: {
+                                    Text(showAllUnlinked ? "Show fewer" : "Show all \(graph.orphans.count)")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(sidebarStore.accessibleAccentColor)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 10)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 10)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -279,285 +231,92 @@ public struct GraphSidebarPanel: View {
 
     private var panelHeader: some View {
         HStack(spacing: 6) {
-            Text("KNOWLEDGE GRAPH")
+            Text("DIAGRAM")
                 .font(AppleNotesTheme.panelHeaderFont)
-                .tracking(0.8)
+                .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
 
             Spacer()
 
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(sidebarStore.accentColor)
+            Button {
+                if let createdId = appState.createNoteForDiagram(title: nil) {
+                    appState.selectedNoteId = createdId
+                    appState.selectedNoteIds = [createdId]
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("New Note on Diagram")
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(height: 44)
     }
 
-    private func statsCardsSection(graph: GraphSidebarSnapshot) -> some View {
-        let accentColor = sidebarStore.accentColor
-        let ratio: Double = graph.totalNotes > 0
-            ? Double(graph.connectedNotes) / Double(graph.totalNotes)
-            : 0
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                GraphStatCard(
-                    title: "Notes",
-                    value: graph.totalNotes,
-                    icon: "doc.text.fill",
-                    tintHex: sidebarStore.snapshot.accentHex
-                )
-                .equatable()
-
-                GraphStatCard(
-                    title: "Links",
-                    value: graph.totalLinks,
-                    icon: "link",
-                    tintHex: "#007AFF"
-                )
-                .equatable()
-
-                GraphStatCard(
-                    title: "Connected",
-                    value: graph.connectedNotes,
-                    icon: "circle.hexagongrid.fill",
-                    tintHex: "#34C759"
-                )
-                .equatable()
-            }
-
-            // Connectivity micro-bar
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Graph Connectivity")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                    Spacer()
-                    Text("\(Int((ratio * 100).rounded()))% linked")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(AppleNotesTheme.primaryText)
-                        .monospacedDigit()
-                }
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(AppleNotesTheme.hairlineDivider)
-                            .frame(height: 4)
-                        Capsule()
-                            .fill(accentColor)
-                            .frame(width: max(ratio > 0 ? 6 : 0, proxy.size.width * CGFloat(ratio)), height: 4)
-                    }
-                }
-                .frame(height: 4)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppleNotesTheme.secondarySurface.opacity(0.65))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
-            )
-        }
-    }
-
-    private func hubsSection(graph: GraphSidebarSnapshot) -> some View {
+    @ViewBuilder
+    private func sectionList(
+        title: String?,
+        items: [(id: UUID, title: String, colorHex: String, degree: Int)]
+    ) -> some View {
         let selectedId = sidebarStore.selectedNoteId
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
 
-        return VStack(alignment: .leading, spacing: 5) {
-            collapsibleHeader(
-                title: "TOP CONNECTED HUBS",
-                count: graph.hubs.count,
-                isExpanded: $isHubsExpanded
-            )
-
-            if isHubsExpanded {
-                if graph.hubs.isEmpty {
-                    Text("Connect notes with [[Note Title]] or ⌘K to grow knowledge hubs.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                } else {
-                    LazyVStack(spacing: 2.5) {
-                        ForEach(graph.hubs) { hub in
-                            GraphNoteHubRow(
-                                noteId: hub.id,
-                                title: hub.title,
-                                folderColorHex: hub.folderColorHex,
-                                badgeText: "\(hub.degree)",
-                                badgeIcon: "link",
-                                isSelected: selectedId == hub.id,
-                                accentColor: accentColor,
-                                accentHex: accentHex,
-                                onSelect: {
-                                    selectInGraphOrOpen(hub.id)
-                                },
-                                onOpenInEditor: {
-                                    appState.navigateToNote(id: hub.id)
-                                }
-                            )
-                            .equatable()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func orphansSection(graph: GraphSidebarSnapshot) -> some View {
-        let visibleOrphans = showAllOrphans
-            ? graph.orphans
-            : Array(graph.orphans.prefix(8))
-        let selectedId = sidebarStore.selectedNoteId
-        let accentColor = sidebarStore.accentColor
-        let accessibleAccent = sidebarStore.accessibleAccentColor
-        let accentHex = sidebarStore.snapshot.accentHex
-
-        return VStack(alignment: .leading, spacing: 5) {
-            collapsibleHeader(
-                title: "UNLINKED NOTES",
-                count: graph.orphans.count,
-                isExpanded: $isOrphansExpanded
-            )
-
-            if isOrphansExpanded {
-                if graph.orphans.isEmpty {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color(hex: "#34C759"))
-                        Text("Every active note is linked!")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-                } else {
-                    LazyVStack(spacing: 2.5) {
-                        ForEach(visibleOrphans) { orphan in
-                            GraphNoteHubRow(
-                                noteId: orphan.id,
-                                title: orphan.title,
-                                folderColorHex: orphan.folderColorHex,
-                                badgeText: nil,
-                                badgeIcon: nil,
-                                isSelected: selectedId == orphan.id,
-                                accentColor: accentColor,
-                                accentHex: accentHex,
-                                onSelect: {
-                                    selectInGraphOrOpen(orphan.id)
-                                },
-                                onOpenInEditor: {
-                                    appState.navigateToNote(id: orphan.id)
-                                }
-                            )
-                            .equatable()
-                        }
-
-                        if graph.orphans.count > 8 {
-                            Button {
-                                showAllOrphans.toggle()
-                            } label: {
-                                Text(showAllOrphans ? "Show fewer" : "Show all \(graph.orphans.count) unlinked notes")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(accessibleAccent)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func folderLegendSection(graph: GraphSidebarSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            collapsibleHeader(
-                title: "FOLDER COLOR LEGEND",
-                count: graph.legend.count,
-                isExpanded: $isLegendExpanded
-            )
-
-            if isLegendExpanded {
-                LazyVStack(spacing: 3) {
-                    ForEach(graph.legend) { item in
-                        GraphFolderLegendRow(item: item)
-                            .equatable()
-                    }
-                }
-            }
-        }
-    }
-
-    private var mindmapPhaseBadge: some View {
-        let accentColor = sidebarStore.accentColor
-
-        return HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(accentColor.opacity(0.20))
-                    .frame(width: 26, height: 26)
-
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(accentColor)
-            }
-
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text("Draw.io Flow Diagram Active")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(AppleNotesTheme.primaryText)
-                Text("Left → Right & Top → Down orthogonal canvas")
-                    .font(.system(size: 10))
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(AppleNotesTheme.sidebarSelectedBorder(accent: accentColor), lineWidth: 1)
-        )
-    }
-
-    private func collapsibleHeader(title: String, count: Int, isExpanded: Binding<Bool>) -> some View {
-        Button {
-            isExpanded.wrappedValue.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
-                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+        VStack(alignment: .leading, spacing: 3) {
+            if let title {
                 Text(title)
                     .font(.system(size: 10, weight: .semibold))
                     .tracking(0.6)
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                Spacer()
-                Text("\(count)")
-                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    .monospacedDigit()
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 2)
             }
-            .padding(.horizontal, 4)
-            .contentShape(Rectangle())
+
+            LazyVStack(spacing: 2) {
+                ForEach(items, id: \.id) { item in
+                    GraphNoteHubRow(
+                        noteId: item.id,
+                        title: item.title,
+                        folderColorHex: item.colorHex,
+                        badgeText: item.degree > 0 ? "\(item.degree)" : nil,
+                        badgeIcon: item.degree > 0 ? "link" : nil,
+                        isSelected: selectedId == item.id,
+                        accentColor: accentColor,
+                        accentHex: accentHex,
+                        onSelect: {
+                            selectInGraphOrOpen(item.id)
+                        },
+                        onOpenInEditor: {
+                            appState.navigateToNote(id: item.id)
+                        }
+                    )
+                    .equatable()
+                }
+            }
         }
-        .buttonStyle(.plain)
+    }
+
+    private var emptyStateView: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            Text("No notes yet")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(AppleNotesTheme.tertiaryText)
+            Button("New Note") {
+                if let createdId = appState.createNoteForDiagram(title: nil) {
+                    appState.selectedNoteId = createdId
+                    appState.selectedNoteIds = [createdId]
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func selectInGraphOrOpen(_ noteId: UUID) {
@@ -573,8 +332,8 @@ public struct GraphSidebarPanel: View {
 // MARK: - 3. Recently Deleted (Trash) Sidebar Panel
 
 /// Dedicated VS Code-style Recently Deleted sidebar panel reading strictly from
-/// `sidebarStore.snapshot.trashNotes` (`[NoteRowModel]`), with a clean 30-day retention banner,
-/// safe confirmation for emptying trash, 1-click Restore buttons, and pure `Equatable` rows.
+/// `sidebarStore.snapshot.trashNotes` (`[NoteRowModel]`), with safe confirmation for emptying trash
+/// and 1-click Restore buttons.
 public struct TrashSidebarPanel: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
@@ -599,52 +358,55 @@ public struct TrashSidebarPanel: View {
             panelHeader(isEmpty: notes.isEmpty)
             HairlineDivider(axis: .horizontal)
 
-            retentionBanner
-                .padding(.horizontal, 10)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
-
             if notes.isEmpty {
                 emptyStateView
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(notes) { note in
-                            TrashDeletedNoteRow(
-                                note: note,
-                                isSelected: selectedId == note.id,
-                                accentColor: accentColor,
-                                accentHex: accentHex,
-                                onSelect: {
-                                    appState.selectedDestination = .recentlyDeleted
-                                    if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
-                                        appState.viewMode = .list
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Automatically removed after 30 days")
+                            .font(.system(size: 11))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 2)
+
+                        LazyVStack(spacing: 3) {
+                            ForEach(notes) { note in
+                                TrashDeletedNoteRow(
+                                    note: note,
+                                    isSelected: selectedId == note.id,
+                                    accentColor: accentColor,
+                                    accentHex: accentHex,
+                                    onSelect: {
+                                        appState.selectedDestination = .recentlyDeleted
+                                        if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
+                                            appState.viewMode = .list
+                                        }
+                                        appState.selectedNoteId = note.id
+                                        appState.selectedNoteIds = [note.id]
+                                    },
+                                    onRestore: {
+                                        restoreDeletedNote(note.id)
                                     }
-                                    appState.selectedNoteId = note.id
-                                    appState.selectedNoteIds = [note.id]
-                                },
-                                onRestore: {
-                                    restoreDeletedNote(note.id)
-                                }
-                            )
-                            .equatable()
-                            .contextMenu {
-                                Button {
-                                    restoreDeletedNote(note.id)
-                                } label: {
-                                    Label("Restore Note", systemImage: "arrow.uturn.backward")
-                                }
-                                Divider()
-                                Button(role: .destructive) {
-                                    appState.deleteNote(noteId: note.id)
-                                } label: {
-                                    Label("Delete Permanently", systemImage: "trash.fill")
+                                )
+                                .equatable()
+                                .contextMenu {
+                                    Button {
+                                        restoreDeletedNote(note.id)
+                                    } label: {
+                                        Label("Restore Note", systemImage: "arrow.uturn.backward")
+                                    }
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        appState.deleteNote(noteId: note.id)
+                                    } label: {
+                                        Label("Delete Permanently", systemImage: "trash.fill")
+                                    }
                                 }
                             }
                         }
                     }
                     .padding(.horizontal, 8)
-                    .padding(.bottom, 12)
+                    .padding(.vertical, 10)
                 }
             }
         }
@@ -697,32 +459,7 @@ public struct TrashSidebarPanel: View {
             .help("Permanently delete all notes in Recently Deleted")
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
-    }
-
-    private var retentionBanner: some View {
-        HStack(alignment: .top, spacing: 7) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(sidebarStore.accentColor)
-                .padding(.top, 1)
-
-            Text("Notes are permanently removed after 30 days.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(AppleNotesTheme.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8.5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(AppleNotesTheme.bannerBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
-        )
+        .frame(height: 44)
     }
 
     private var emptyStateView: some View {
@@ -914,42 +651,6 @@ private struct RecentAttachmentMiniRow: View, Equatable {
 
 // MARK: - Private Pure Equatable Graph Panel Helpers
 
-private struct GraphStatCard: View, Equatable {
-    let title: String
-    let value: Int
-    let icon: String
-    let tintHex: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color(hex: tintHex))
-
-            Text("\(value)")
-                .font(.system(size: 16, weight: .bold, design: .rounded))
-                .foregroundStyle(AppleNotesTheme.primaryText)
-                .monospacedDigit()
-
-            Text(title)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AppleNotesTheme.secondaryText)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .fill(AppleNotesTheme.secondarySurface.opacity(0.75))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
-        )
-    }
-}
-
 private struct GraphNoteHubRow: View, Equatable {
     let noteId: UUID
     let title: String
@@ -1052,32 +753,6 @@ private struct GraphNoteHubRow: View, Equatable {
                 Label("Open Note in Editor", systemImage: "doc.text")
             }
         }
-    }
-}
-
-private struct GraphFolderLegendRow: View, Equatable {
-    let item: GraphFolderLegendItem
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Circle()
-                .fill(Color(hex: item.colorHex))
-                .frame(width: 8, height: 8)
-
-            Text(item.name)
-                .font(.system(size: 12))
-                .foregroundStyle(AppleNotesTheme.primaryText)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            Text("\(item.noteCount)")
-                .font(AppleNotesTheme.compactBadgeFont)
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
-                .monospacedDigit()
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
     }
 }
 

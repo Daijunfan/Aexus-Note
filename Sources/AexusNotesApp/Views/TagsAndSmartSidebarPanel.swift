@@ -137,11 +137,11 @@ public struct TagsAndSmartSidebarPanel: View {
                 appState.openNewSmartFolderSheet()
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 32, height: 32)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(Color.clear)
                     )
                     .contentShape(Rectangle())
@@ -150,7 +150,7 @@ public struct TagsAndSmartSidebarPanel: View {
             .help("New Smart Folder")
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(height: 44)
     }
 
     // MARK: - Section 1: Smart Folders (Collapsible)
@@ -206,31 +206,11 @@ public struct TagsAndSmartSidebarPanel: View {
 
             if isSmartFoldersExpanded {
                 if rows.isEmpty {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("Create dynamic folders powered by tags, dates, checklists, or attachments.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Button {
-                            appState.openNewSmartFolderSheet()
-                        } label: {
-                            Label("New Smart Folder", systemImage: "folder.badge.gearshape")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(accessibleAccent)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(AppleNotesTheme.secondarySurface.opacity(0.65))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
-                    )
+                    Text("No smart folders")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                 } else {
                     LazyVStack(spacing: 4) {
                         ForEach(rows) { row in
