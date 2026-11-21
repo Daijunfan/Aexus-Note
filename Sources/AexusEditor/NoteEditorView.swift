@@ -302,6 +302,7 @@ public struct NoteEditorView: View {
                     }
                 },
                 onOpenAddLinkRequested: {
+                    guard !isReadOnly else { return }
                     showAddLinkSheet = true
                 }
             )
@@ -963,8 +964,10 @@ public struct NoteEditorView: View {
         case .insertAttachment:
             presentAttachmentOpenPanel()
         case .insertInlineLink(let inlineLink):
+            guard !isReadOnly else { return }
             insertInlineLinkIntoActiveEditor(inlineLink)
         case .insertLink(let targetTitle):
+            guard !isReadOnly else { return }
             if targetTitle.isEmpty {
                 showAddLinkSheet = true
             } else {
@@ -1000,7 +1003,7 @@ public struct NoteEditorView: View {
     }
 
     private func insertInlineLinkIntoActiveEditor(_ link: InlineLink) {
-        guard let tv = activeOrFirstTextView() else { return }
+        guard !isReadOnly, let tv = activeOrFirstTextView() else { return }
         tv.insertNoteLink(link)
     }
 

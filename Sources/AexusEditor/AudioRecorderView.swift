@@ -794,8 +794,11 @@ public struct AudioRecorderView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                Button("Done") {
+                Button {
                     finishRecording()
+                } label: {
+                    Text("Done")
+                        .foregroundStyle(Color.black.opacity(0.88))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(accentGold)
@@ -842,7 +845,7 @@ public struct AudioRecorderView: View {
                             .frame(width: 38, height: 38)
                         Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.black.opacity(0.88))
                             .offset(x: controller.isPlaying ? 0 : 1)
                     }
                 }

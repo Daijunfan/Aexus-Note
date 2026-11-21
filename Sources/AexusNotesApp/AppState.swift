@@ -1294,7 +1294,7 @@ public final class AppState: ObservableObject {
 
     public func addTagToNote(noteId: UUID, rawTag: String) {
         let clean = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
-        guard !clean.isEmpty, var target = note(for: noteId), isNoteUnlocked(noteId) else { return }
+        guard !clean.isEmpty, var target = note(for: noteId), !target.isDeleted, isNoteUnlocked(noteId) else { return }
         if target.tags.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
             return
         }
@@ -1322,7 +1322,7 @@ public final class AppState: ObservableObject {
 
     public func removeTagFromNote(noteId: UUID, tag: String) {
         let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
-        guard !clean.isEmpty, var target = note(for: noteId), isNoteUnlocked(noteId) else { return }
+        guard !clean.isEmpty, var target = note(for: noteId), !target.isDeleted, isNoteUnlocked(noteId) else { return }
         let escaped = NSRegularExpression.escapedPattern(for: clean)
         let pattern = "(?<=^|[\\s(\\[{\"'“‘])#\(escaped)(?![A-Za-z0-9_\\-/\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Hangul}])"
         let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
@@ -1432,6 +1432,7 @@ public final class AppState: ObservableObject {
     }
 
     public func saveManualVersionSnapshot(for noteId: UUID) {
+        guard let target = note(for: noteId), !target.isDeleted, !target.isLocked else { return }
         flushPendingSaves()
         do {
             _ = try requireRepository().createVersionSnapshot(for: noteId, reason: "Manual Snapshot")
@@ -1443,6 +1444,7 @@ public final class AppState: ObservableObject {
     }
 
     public func restoreVersion(_ version: NoteVersion) {
+        guard let target = note(for: version.noteId), !target.isDeleted, !target.isLocked else { return }
         flushPendingSaves()
         do {
             _ = try requireRepository().restoreVersion(version)
@@ -1456,33 +1458,47 @@ public final class AppState: ObservableObject {
     // MARK: - Attachments & Async Vision / PDF OCR
 
     public func handleAttachmentAdded(_ attachment: Attachment) {
+        let isOwnerLocked = note(for: attachment.noteId)?.isLocked == true
+        var sanitizedAttachment = attachment
+        if isOwnerLocked {
+            sanitizedAttachment.ocrText = nil
+        }
+
         let repo: NoteRepository
         do {
             repo = try requireRepository()
-            try repo.saveAttachment(attachment)
+            try repo.saveAttachment(sanitizedAttachment)
             reloadAll()
         } catch {
             showToast("Failed to save attachment: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
             return
         }
 
+        // Privacy guard: NEVER run Vision/PDF OCR or persist plaintext ocrText for locked notes.
+        guard !isOwnerLocked else { return }
+
         // Run asynchronous Vision / PDFKit OCR and index extracted text into FTS5.
         let ocr = self.ocrService
         let store = self.attachmentStore
         Task { [weak self] in
-            if let text = await ocr.extractText(for: attachment, store: store),
+            if let text = await ocr.extractText(for: sanitizedAttachment, store: store),
                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                try? repo.updateAttachmentOCR(id: attachment.id, ocrText: text)
+                let lockedNow = await MainActor.run {
+                    self?.note(for: sanitizedAttachment.noteId)?.isLocked == true
+                }
+                guard !lockedNow else { return }
+                try? repo.updateAttachmentOCR(id: sanitizedAttachment.id, ocrText: text)
                 await MainActor.run {
+                    guard self?.note(for: sanitizedAttachment.noteId)?.isLocked != true else { return }
                     self?.reloadAll()
-                    self?.showToast("Indexed OCR text from \(attachment.filename)", icon: "text.viewfinder")
+                    self?.showToast("Indexed OCR text from \(sanitizedAttachment.filename)", icon: "text.viewfinder")
                 }
             }
         }
     }
 
     public func attachFilesFromPanelToActiveNote() {
-        guard let active = activeNote, isNoteUnlocked(active.id) else { return }
+        guard let active = activeNote, !active.isDeleted, isNoteUnlocked(active.id) else { return }
         let urls = WindowManager.shared.chooseAttachmentFiles()
         guard !urls.isEmpty else { return }
 
@@ -1490,7 +1506,10 @@ public final class AppState: ObservableObject {
         var addedAttachments: [Attachment] = []
         for url in urls {
             do {
-                let attachment = try attachmentStore.importFile(from: url, noteId: active.id)
+                var attachment = try attachmentStore.importFile(from: url, noteId: active.id)
+                if active.isLocked {
+                    attachment.ocrText = nil
+                }
                 doc.segments.append(.attachment(id: UUID(), attachmentId: attachment.id, displaySize: .large))
                 addedAttachments.append(attachment)
             } catch {

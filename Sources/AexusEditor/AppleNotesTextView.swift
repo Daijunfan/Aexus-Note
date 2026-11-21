@@ -1176,7 +1176,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             case "]": applyCommand(.indent); return true
             case "[": applyCommand(.outdent); return true
             case "f": onOpenFindRequested?(); return true
-            case "k": onOpenAddLinkRequested?(); return true
+            case "k":
+                if isEditable {
+                    onOpenAddLinkRequested?()
+                }
+                return true
             default: break
             }
         }
@@ -1741,7 +1745,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     // MARK: - Trigger Insertion Helpers
 
     public func insertNoteLink(_ link: InlineLink, replacing triggerRange: NSRange? = nil) {
-        guard let storage = textStorage else { return }
+        guard isEditable, let storage = textStorage else { return }
         let replaceRange = validReplaceRange(triggerRange)
         let displayTitle: String
         switch link {
@@ -1789,7 +1793,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     public func insertTag(_ rawTagName: String, replacing triggerRange: NSRange? = nil) {
-        guard let storage = textStorage else { return }
+        guard isEditable, let storage = textStorage else { return }
         let cleaned = rawTagName.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
         guard !cleaned.isEmpty else { return }
         let replaceRange = validReplaceRange(triggerRange)
@@ -1834,7 +1838,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     public func removeTriggerRange(_ triggerRange: NSRange) {
-        guard let storage = textStorage,
+        guard isEditable,
+              let storage = textStorage,
               triggerRange.location >= 0,
               NSMaxRange(triggerRange) <= storage.length else { return }
         isUpdatingInternally = true

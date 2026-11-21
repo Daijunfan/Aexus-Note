@@ -684,4 +684,33 @@ final class RichEditorTests: XCTestCase {
         )
         let _ = FocusedEditorCommandControllerKey.self
     }
+
+    func testReadOnlyTextViewIgnoresInsertNoteLinkAndInsertInlineLinkCommands() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var createdNoteCount = 0
+        var openSheetCount = 0
+        tv.onCreateNoteLink = { _ in
+            createdNoteCount += 1
+            return UUID()
+        }
+        tv.onOpenAddLinkRequested = {
+            openSheetCount += 1
+        }
+
+        let initial = [RichParagraph(style: .body, runs: [TextRun(text: "Deleted note content")])]
+        tv.loadParagraphs(initial, settings: AppSettings())
+        tv.isEditable = false
+
+        tv.insertNoteLink(.url("https://example.com"))
+        tv.insertNoteLink(.note(noteId: UUID(), title: "Other Note"))
+        tv.applyCommand(.insertInlineLink(.url("https://apple.com")))
+        tv.applyCommand(.insertLink(targetTitle: "Brand New Note"))
+        tv.applyCommand(.insertLink(targetTitle: ""))
+        tv.insertTag("readonly")
+
+        XCTAssertEqual(tv.string, "Deleted note content")
+        XCTAssertEqual(tv.currentParagraphs().map(\.plainText), ["Deleted note content"])
+        XCTAssertEqual(createdNoteCount, 0)
+        XCTAssertEqual(openSheetCount, 0)
+    }
 }

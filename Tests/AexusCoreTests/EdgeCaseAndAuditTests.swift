@@ -628,4 +628,33 @@ final class EdgeCaseAndAuditTests: XCTestCase {
         XCTAssertEqual(try db.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
         XCTAssertGreaterThanOrEqual(try db.currentSchemaVersion(), 1)
     }
+
+    func testSaveAttachmentAndUpdateOCROnLockedNoteNeverLeaksOCRorMetadata() throws {
+        let note = try repo.createNote(document: .fromPlainText("Locked OCR Vault\nSecret body"))
+        _ = try repo.lockNote(id: note.id, password: "VaultPass#99")
+
+        var att = try store.saveData(Data("scan".utf8), noteId: note.id, filename: "locked_scan.png")
+        att.ocrText = "LeakedSaveOCR9988"
+        try repo.saveAttachment(att)
+        try repo.updateAttachmentOCR(id: att.id, ocrText: "LeakedAsyncOCR7766")
+
+        let fetchedAtt = try XCTUnwrap(try repo.fetchAttachments(for: note.id).first)
+        XCTAssertNil(fetchedAtt.ocrText)
+
+        let fetchedNote = try XCTUnwrap(try repo.fetchNote(id: note.id))
+        XCTAssertFalse(fetchedNote.hasAttachments)
+
+        let rawCheck = try db.perform { conn -> (hasAttachments: Int, ocrIsNull: Bool, ftsCount: Int) in
+            let hasAtt = try conn.scalarInt("SELECT has_attachments FROM notes WHERE id = ?;", params: [.uuid(note.id)])
+            let ocrNull = try conn.queryOne(
+                "SELECT ocr_text IS NULL FROM attachments WHERE id = ?;",
+                params: [.uuid(att.id)]
+            ) { $0.bool(0) } ?? false
+            let fts = try conn.scalarInt("SELECT COUNT(*) FROM notes_fts WHERE note_id = ?;", params: [.uuid(note.id)])
+            return (hasAtt, ocrNull, fts)
+        }
+        XCTAssertEqual(rawCheck.hasAttachments, 0)
+        XCTAssertTrue(rawCheck.ocrIsNull)
+        XCTAssertEqual(rawCheck.ftsCount, 0)
+    }
 }

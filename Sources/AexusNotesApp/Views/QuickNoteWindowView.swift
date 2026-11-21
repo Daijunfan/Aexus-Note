@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import AexusCore
 import AexusEditor
 
@@ -284,10 +285,10 @@ public struct QuickNoteWindowView: View {
             }
         }
         .frame(minWidth: 380, minHeight: 340)
-        .focusedSceneValue(\.editorCommandController, commandController)
+        .focusedSceneValue(\.editorCommandController, (note != nil && !isLockedRedacted && note?.isDeleted != true) ? commandController : nil)
         .background(
             QuickWindowFloatingBridge(
-                isFloating: isFloatingOnTop,
+                isFloating: $isFloatingOnTop,
                 windowTitle: note.map { $0.title.isEmpty ? "Quick Note" : "Quick Note — \($0.title)" } ?? "Quick Note"
             )
         )
@@ -570,10 +571,10 @@ public struct DetachedNoteWindowView: View {
             }
         }
         .frame(minWidth: 460, minHeight: 400)
-        .focusedSceneValue(\.editorCommandController, commandController)
+        .focusedSceneValue(\.editorCommandController, (note != nil && !isLockedRedacted && note?.isDeleted != true) ? commandController : nil)
         .background(
             QuickWindowFloatingBridge(
-                isFloating: isFloatingOnTop,
+                isFloating: $isFloatingOnTop,
                 windowTitle: note.map { $0.title.isEmpty ? "Untitled Note" : $0.title } ?? "Note"
             )
         )
@@ -615,33 +616,110 @@ private enum QuickWindowHelpers {
     }
 }
 
+private final class QuickWindowObserverNSView: NSView {
+    var onMoveToWindow: ((NSWindow) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window {
+            onMoveToWindow?(window)
+        }
+    }
+}
+
 private struct QuickWindowFloatingBridge: NSViewRepresentable {
-    let isFloating: Bool
+    @Binding var isFloating: Bool
     let windowTitle: String
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        DispatchQueue.main.async { [weak view] in
-            guard let window = view?.window else { return }
-            apply(to: window)
+    final class Coordinator {
+        var lastAppliedFloating: Bool?
+        var cancellable: AnyCancellable?
+        weak var hostedView: QuickWindowObserverNSView?
+        var syncBinding: ((Bool) -> Void)?
+
+        @MainActor
+        func syncFromExternalWindowChange() {
+            guard let window = hostedView?.window else { return }
+            let actualFloating = (window.level == .floating)
+            if let last = lastAppliedFloating, last != actualFloating {
+                lastAppliedFloating = actualFloating
+                syncBinding?(actualFloating)
+            }
         }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> QuickWindowObserverNSView {
+        let view = QuickWindowObserverNSView(frame: .zero)
+        let coordinator = context.coordinator
+        let floatingBinding = _isFloating
+        coordinator.hostedView = view
+        coordinator.syncBinding = { newValue in
+            if floatingBinding.wrappedValue != newValue {
+                floatingBinding.wrappedValue = newValue
+            }
+        }
+
+        let initialFloating = isFloating
+        let initialTitle = windowTitle
+        view.onMoveToWindow = { [weak coordinator] window in
+            Task { @MainActor in
+                guard let coordinator else { return }
+                if !initialTitle.isEmpty && window.title != initialTitle {
+                    window.title = initialTitle
+                }
+                if coordinator.lastAppliedFloating == nil {
+                    coordinator.lastAppliedFloating = initialFloating
+                    WindowManager.shared.setWindowFloating(window, floating: initialFloating)
+                }
+            }
+        }
+
+        coordinator.cancellable = WindowManager.shared.$isKeyWindowFloating
+            .receive(on: RunLoop.main)
+            .sink { [weak coordinator] _ in
+                Task { @MainActor in
+                    coordinator?.syncFromExternalWindowChange()
+                }
+            }
+
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { [weak nsView] in
-            guard let window = nsView?.window else { return }
-            apply(to: window)
+    func updateNSView(_ nsView: QuickWindowObserverNSView, context: Context) {
+        let coordinator = context.coordinator
+        let floatingBinding = _isFloating
+        coordinator.hostedView = nsView
+        coordinator.syncBinding = { newValue in
+            if floatingBinding.wrappedValue != newValue {
+                floatingBinding.wrappedValue = newValue
+            }
         }
-    }
 
-    private func apply(to window: NSWindow) {
-        let targetLevel: NSWindow.Level = isFloating ? .floating : .normal
-        if window.level != targetLevel {
-            window.level = targetLevel
-        }
-        if !windowTitle.isEmpty && window.title != windowTitle {
-            window.title = windowTitle
+        let desiredFloating = isFloating
+        let desiredTitle = windowTitle
+        Task { @MainActor [weak nsView, weak coordinator] in
+            guard let window = nsView?.window, let coordinator else { return }
+            if !desiredTitle.isEmpty && window.title != desiredTitle {
+                window.title = desiredTitle
+            }
+
+            let actualFloating = (window.level == .floating)
+            if coordinator.lastAppliedFloating == nil {
+                coordinator.lastAppliedFloating = desiredFloating
+                WindowManager.shared.setWindowFloating(window, floating: desiredFloating)
+            } else if coordinator.lastAppliedFloating != desiredFloating {
+                // SwiftUI pin button toggled `isFloating`: apply to NSWindow & WindowManager.
+                coordinator.lastAppliedFloating = desiredFloating
+                WindowManager.shared.setWindowFloating(window, floating: desiredFloating)
+            } else if actualFloating != desiredFloating {
+                // External change (e.g. Menu Bar `Window -> Float on Top`): keep SwiftUI binding in sync.
+                coordinator.lastAppliedFloating = actualFloating
+                coordinator.syncBinding?(actualFloating)
+            }
         }
     }
 }

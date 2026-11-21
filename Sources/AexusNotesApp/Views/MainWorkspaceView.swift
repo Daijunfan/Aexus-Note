@@ -16,7 +16,16 @@ public struct MainWorkspaceView: View {
 
     private var canEditActiveNote: Bool {
         guard let active = appState.activeNote else { return false }
-        return !active.isDeleted && appState.isNoteUnlocked(active.id)
+        return !active.isDeleted && !appState.isNoteRedactedLocked(active)
+    }
+
+    private var focusedEditorControllerForScene: EditorCommandController? {
+        guard let active = appState.activeNote,
+              !active.isDeleted,
+              !appState.isNoteRedactedLocked(active) else {
+            return nil
+        }
+        return appState.editorCommandController
     }
 
     public var body: some View {
@@ -41,7 +50,7 @@ public struct MainWorkspaceView: View {
         }
         .preferredColorScheme(appState.preferredColorScheme)
         .tint(appState.accentColor)
-        .focusedSceneValue(\.editorCommandController, appState.editorCommandController)
+        .focusedSceneValue(\.editorCommandController, focusedEditorControllerForScene)
         .onChange(of: appState.searchFocusToken) { _, _ in
             if appState.viewMode == .gallery && appState.shouldFocusSearchField {
                 isGallerySearchFocused = true
@@ -283,15 +292,19 @@ public struct MainWorkspaceView: View {
                     }
                 },
                 onAddTag: { tag in
+                    guard !active.isDeleted else { return }
                     appState.addTagToNote(noteId: active.id, rawTag: tag)
                 },
                 onRemoveTag: { tag in
+                    guard !active.isDeleted else { return }
                     appState.removeTagFromNote(noteId: active.id, tag: tag)
                 },
                 onSaveVersionSnapshot: {
+                    guard !active.isDeleted else { return }
                     appState.saveManualVersionSnapshot(for: active.id)
                 },
                 onRestoreVersion: { version in
+                    guard !active.isDeleted else { return }
                     appState.restoreVersion(version)
                 },
                 onOpenFullGraph: {

@@ -1052,6 +1052,12 @@ public final class NoteRepository: @unchecked Sendable {
 
     public func saveAttachment(_ attachment: Attachment) throws {
         try database.inTransaction { conn in
+            let isLocked = try conn.scalarInt(
+                "SELECT COALESCE(is_locked, 0) FROM notes WHERE id = ?;",
+                params: [.uuid(attachment.noteId)]
+            ) != 0
+            let persistedOCR: String? = isLocked ? nil : attachment.ocrText
+
             try conn.run(
                 """
                 INSERT INTO attachments (id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at)
@@ -1074,27 +1080,50 @@ public final class NoteRepository: @unchecked Sendable {
                     .optionalText(attachment.utTypeIdentifier),
                     .int(attachment.byteSize),
                     .text(attachment.relativePath),
-                    .optionalText(attachment.ocrText),
+                    .optionalText(persistedOCR),
                     .date(attachment.createdAt)
                 ]
             )
-            try conn.run("UPDATE notes SET has_attachments = 1 WHERE id = ?;", params: [.uuid(attachment.noteId)])
+            try conn.run(
+                "UPDATE notes SET has_attachments = 1 WHERE id = ? AND is_locked = 0;",
+                params: [.uuid(attachment.noteId)]
+            )
         }
     }
 
     public func updateAttachmentOCR(id attachmentId: UUID, ocrText: String) throws {
-        let noteId = try database.perform { conn in
-            try conn.run("UPDATE attachments SET ocr_text = ? WHERE id = ?;", params: [.text(ocrText), .uuid(attachmentId)])
-            return try conn.queryOne("SELECT note_id FROM attachments WHERE id = ?;", params: [.uuid(attachmentId)]) {
-                try $0.uuid(0)
+        try database.inTransaction { conn in
+            let changed = try conn.run(
+                """
+                UPDATE attachments
+                SET ocr_text = ?
+                WHERE id = ?
+                  AND EXISTS (SELECT 1 FROM notes WHERE id = attachments.note_id AND is_locked = 0);
+                """,
+                params: [.text(ocrText), .uuid(attachmentId)]
+            )
+            guard changed > 0 else { return }
+
+            guard let noteId = try conn.queryOne(
+                "SELECT note_id FROM attachments WHERE id = ?;",
+                params: [.uuid(attachmentId)],
+                map: { try $0.uuid(0) }
+            ),
+                  let note = try conn.queryOne(
+                      Self.selectNotesSQL + " WHERE id = ?;",
+                      params: [.uuid(noteId)],
+                      map: Self.mapNote
+                  ),
+                  !note.isLocked,
+                  !note.isDeleted else {
+                return
             }
-        }
-        if let noteId, let note = try fetchNote(id: noteId), !note.isLocked, !note.isDeleted {
-            let attachments = try fetchAttachments(for: noteId)
-            let combinedOCR = attachments.compactMap(\.ocrText).joined(separator: "\n")
-            try database.perform { conn in
-                try Self.syncFTS(on: conn, note: note, ocrText: combinedOCR)
-            }
+
+            let ocrPieces = try conn.query(
+                "SELECT ocr_text FROM attachments WHERE note_id = ? AND ocr_text IS NOT NULL ORDER BY created_at ASC;",
+                params: [.uuid(noteId)]
+            ) { $0.string(0) }
+            try Self.syncFTS(on: conn, note: note, ocrText: ocrPieces.joined(separator: "\n"))
         }
     }
 
