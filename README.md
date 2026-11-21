@@ -28,14 +28,15 @@ This script:
 1. Generates `Resources/AppIcon.icns` via `scripts/generate-icon.swift` if missing.
 2. Lints `Resources/Info.plist` and `Resources/AexusNotes.entitlements` with `plutil -lint`.
 3. Compiles the native `arm64` release binary via `swift build -c release`.
-4. Assembles `build/Aexus Notes.app` with `Contents/PkgInfo`, `Contents/Info.plist`, and `Contents/Resources/AppIcon.icns`.
-5. Ad-hoc signs the bundle with `codesign --force --deep --sign - --entitlements Resources/AexusNotes.entitlements`, verifies with `codesign --verify --deep --strict`, and copies `Aexus Notes.app` to the repository root for direct double-click launch.
+4. Stages the bundle cleanly, removes any older/duplicate `build/` directory and stale `.app` bundles, and installs only the latest `./Aexus Notes.app` at the repository root.
+5. Ad-hoc signs the bundle with `codesign --force --deep --sign - --entitlements Resources/AexusNotes.entitlements` and verifies with `codesign --verify --deep --strict`.
+6. Removes the SwiftPM `.build/` intermediate cache to keep disk usage minimal (pass `--keep-cache` to retain `.build/` for rapid incremental rebuilds).
 
 ### 3. End-to-End Verification Gate
 ```bash
 ./scripts/verify-app.sh
 ```
-Runs `swift test`, invokes `./scripts/build-app.sh`, validates both `build/Aexus Notes.app` and `./Aexus Notes.app` (`plutil -lint`, `codesign --verify --deep --strict`, `lipo -archs` confirming `arm64`, `otool -L` confirming system-only frameworks/libraries with no broken `@rpath`, and `iconutil -c iconset` validating all 10 icon PNG resolutions), performs a 4-second live launch smoke test checking `~/Library/Logs/DiagnosticReports/` for crashes and open windows, and quits cleanly.
+Runs `swift test`, invokes `./scripts/build-app.sh`, validates the single `./Aexus Notes.app` bundle (`plutil -lint`, `codesign --verify --deep --strict`, `lipo -archs` confirming `arm64`, `otool -L` confirming system-only frameworks/libraries with no broken `@rpath`, and `iconutil -c iconset` validating all 10 icon PNG resolutions), verifies no duplicate `.app` bundles or leftover `build/` / `.build/` directories remain, performs a 4-second live launch smoke test checking `~/Library/Logs/DiagnosticReports/` for crashes and open windows, and quits cleanly.
 
 ### 4. Launch the App
 Double-click `./Aexus Notes.app` in Finder, or run:

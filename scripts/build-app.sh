@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+KEEP_CACHE=0
+for arg in "$@"; do
+    case "${arg}" in
+        --keep-cache)
+            KEEP_CACHE=1
+            ;;
+        *)
+            echo "error: unknown argument: ${arg}" >&2
+            echo "usage: $0 [--keep-cache]" >&2
+            exit 1
+            ;;
+    esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
@@ -9,6 +23,12 @@ ICON_SCRIPT="${REPO_ROOT}/scripts/generate-icon.swift"
 ICON_PATH="${REPO_ROOT}/Resources/AppIcon.icns"
 INFO_PLIST="${REPO_ROOT}/Resources/Info.plist"
 ENTITLEMENTS="${REPO_ROOT}/Resources/AexusNotes.entitlements"
+STAGE_DIR="$(mktemp -d -t aexus-notes-stage)"
+
+cleanup() {
+    rm -rf "${STAGE_DIR}"
+}
+trap cleanup EXIT
 
 if [[ ! -f "${ICON_PATH}" ]]; then
     echo "==> Generating Resources/AppIcon.icns..."
@@ -29,31 +49,34 @@ if [[ ! -x "${BINARY_PATH}" ]]; then
     exit 1
 fi
 
-BUILD_DIR="${REPO_ROOT}/build"
-BUILD_APP="${BUILD_DIR}/Aexus Notes.app"
+STAGED_APP="${STAGE_DIR}/Aexus Notes.app"
 ROOT_APP="${REPO_ROOT}/Aexus Notes.app"
 
-echo "==> Assembling app bundle at ${BUILD_APP}..."
-rm -rf "${BUILD_APP}"
-mkdir -p "${BUILD_APP}/Contents/MacOS" "${BUILD_APP}/Contents/Resources"
+echo "==> Assembling app bundle..."
+mkdir -p "${STAGED_APP}/Contents/MacOS" "${STAGED_APP}/Contents/Resources"
+cp "${BINARY_PATH}" "${STAGED_APP}/Contents/MacOS/AexusNotesApp"
+chmod +x "${STAGED_APP}/Contents/MacOS/AexusNotesApp"
+cp "${INFO_PLIST}" "${STAGED_APP}/Contents/Info.plist"
+cp "${ICON_PATH}" "${STAGED_APP}/Contents/Resources/AppIcon.icns"
+printf 'APPL????' > "${STAGED_APP}/Contents/PkgInfo"
 
-cp "${BINARY_PATH}" "${BUILD_APP}/Contents/MacOS/AexusNotesApp"
-chmod +x "${BUILD_APP}/Contents/MacOS/AexusNotesApp"
-cp "${INFO_PLIST}" "${BUILD_APP}/Contents/Info.plist"
-cp "${ICON_PATH}" "${BUILD_APP}/Contents/Resources/AppIcon.icns"
-printf 'APPL????' > "${BUILD_APP}/Contents/PkgInfo"
+echo "==> Cleaning old app bundles and duplicate build directory..."
+rm -rf "${REPO_ROOT}/build"
+find "${REPO_ROOT}" -maxdepth 3 -name "*.app" -prune -exec rm -rf {} +
 
-echo "==> Ad-hoc codesigning ${BUILD_APP}..."
-codesign --force --deep --sign - --entitlements "${ENTITLEMENTS}" "${BUILD_APP}"
+echo "==> Installing latest bundle to ${ROOT_APP}..."
+ditto "${STAGED_APP}" "${ROOT_APP}"
 
-echo "==> Copying bundle to ${ROOT_APP}..."
-rm -rf "${ROOT_APP}"
-ditto "${BUILD_APP}" "${ROOT_APP}"
+echo "==> Ad-hoc codesigning ${ROOT_APP}..."
+codesign --force --deep --sign - --entitlements "${ENTITLEMENTS}" "${ROOT_APP}"
 
-echo "==> Verifying code signatures..."
-codesign --verify --deep --strict "${BUILD_APP}"
+echo "==> Verifying code signature..."
 codesign --verify --deep --strict "${ROOT_APP}"
 
-echo "==> Build succeeded:"
-echo "    - ${BUILD_APP}"
+if [[ "${KEEP_CACHE}" -eq 0 ]]; then
+    echo "==> Cleaning SwiftPM .build intermediate cache to reclaim disk space..."
+    rm -rf "${REPO_ROOT}/.build"
+fi
+
+echo "==> Build succeeded (single clean app bundle):"
 echo "    - ${ROOT_APP}"

@@ -5,7 +5,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
-BUILD_APP="${REPO_ROOT}/build/Aexus Notes.app"
 ROOT_APP="${REPO_ROOT}/Aexus Notes.app"
 DIAG_DIR="${HOME}/Library/Logs/DiagnosticReports"
 MARKER_FILE="$(mktemp -t aexus-notes-verify)"
@@ -60,7 +59,7 @@ EXPECTED_ICON_PNGS=(
     "icon_512x512@2x.png"
 )
 
-for app_bundle in "${BUILD_APP}" "${ROOT_APP}"; do
+for app_bundle in "${ROOT_APP}"; do
     if [[ ! -d "${app_bundle}" ]]; then
         echo "error: missing app bundle at ${app_bundle}" >&2
         exit 1
@@ -115,9 +114,26 @@ for app_bundle in "${BUILD_APP}" "${ROOT_APP}"; do
     echo "Verified all ${#EXPECTED_ICON_PNGS[@]} iconset PNGs via iconutil (${app_bundle})."
 done
 
+echo "==> Checking single-app and clean-cache policy..."
+APP_BUNDLES=()
+while IFS= read -r found_app; do
+    [[ -z "${found_app}" ]] && continue
+    APP_BUNDLES+=("${found_app}")
+done < <(find "${REPO_ROOT}" -maxdepth 3 -name "*.app" -prune)
+
+if [[ "${#APP_BUNDLES[@]}" -ne 1 || "${APP_BUNDLES[0]}" != "${ROOT_APP}" ]]; then
+    echo "error: expected only ${ROOT_APP}, found: ${APP_BUNDLES[*]:-none}" >&2
+    exit 1
+fi
+if [[ -e "${REPO_ROOT}/build" || -e "${REPO_ROOT}/.build" ]]; then
+    echo "error: expected build/ and .build/ to be cleaned after packaging" >&2
+    exit 1
+fi
+echo "Verified single app bundle (${ROOT_APP}) with zero leftover build/ or .build/ directories."
+
 echo "==> Step 4: Launch smoke test..."
 touch "${MARKER_FILE}"
-open -n "${BUILD_APP}"
+open -n "${ROOT_APP}"
 LAUNCHED_BY_SCRIPT=1
 
 sleep 4
