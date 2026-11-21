@@ -26,9 +26,14 @@ public struct ExplorerSidebarPanel: View {
     // Single panel-level folder customization popover
     @State private var customizingFolder: Folder?
 
-    // Drag-and-drop state on root header & trailing root zone
+    // Drag-and-drop state on root header & trailing root zone (plus 0ms 120Hz in-panel direct drag)
     @State private var isDropTargetedOnFoldersRoot: Bool = false
     @State private var isDropTargetedOnEmptyRootSpace: Bool = false
+    @State private var activeDirectDrag: ExplorerDragPayload? = nil
+    @State private var directDragLocation: CGPoint = .zero
+    @State private var activeDirectDropTarget: ExplorerDropTarget? = nil
+    @State private var folderRowFrames: [UUID: CGRect] = [:]
+    @State private var treeBoundsSize: CGSize = .zero
 
     public init(appState: AppState) {
         self.appState = appState
@@ -323,134 +328,193 @@ public struct ExplorerSidebarPanel: View {
         let accentHex = snapshot.accentHex
         let activeFolderId = activeTreeSelectedFolderId
         let activeNoteId = activeTreeSelectedNoteId
+        let isRootDirectTargeted = (activeDirectDropTarget == .workspaceRoot)
 
         let pinnedItems = buildPinnedFlatItems(snapshot: snapshot)
         let workspaceTreeItems = buildFolderTreeFlatItems(snapshot: snapshot)
 
-        return ScrollViewReader { scrollProxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if !snapshot.pinnedNotes.isEmpty {
-                        pinnedSectionHeader(count: snapshot.pinnedNotes.count, accentColor: accentColor)
+        return ZStack(alignment: .topLeading) {
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if !snapshot.pinnedNotes.isEmpty {
+                            pinnedSectionHeader(count: snapshot.pinnedNotes.count, accentColor: accentColor)
 
-                        if isPinnedSectionExpanded {
-                            ForEach(pinnedItems) { item in
-                                flatItemRow(
-                                    item: item,
-                                    accentColor: accentColor,
-                                    accentHex: accentHex,
-                                    activeFolderId: activeFolderId,
-                                    activeNoteId: activeNoteId
-                                )
-                            }
-                        }
-
-                        Spacer()
-                            .frame(height: 10)
-                    }
-
-                    foldersSectionHeader(accentColor: accentColor)
-
-                    if isFoldersSectionExpanded {
-                        if workspaceTreeItems.isEmpty {
-                            VStack(spacing: 8) {
-                                Text("No notes yet")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(AppleNotesTheme.tertiaryText)
-                                HStack(spacing: 8) {
-                                    Button("New Note") {
-                                        clearTreeSelection()
-                                        createNoteInActiveContext()
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-
-                                    Button("New Folder") {
-                                        createAndBeginRenamingFolder(parentId: nil)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                            if isPinnedSectionExpanded {
+                                ForEach(pinnedItems) { item in
+                                    flatItemRow(
+                                        item: item,
+                                        accentColor: accentColor,
+                                        accentHex: accentHex,
+                                        activeFolderId: activeFolderId,
+                                        activeNoteId: activeNoteId
+                                    )
                                 }
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 18)
-                        } else {
-                            ForEach(workspaceTreeItems) { item in
-                                flatItemRow(
-                                    item: item,
-                                    accentColor: accentColor,
-                                    accentHex: accentHex,
-                                    activeFolderId: activeFolderId,
-                                    activeNoteId: activeNoteId
+
+                            Spacer()
+                                .frame(height: 10)
+                        }
+
+                        foldersSectionHeader(accentColor: accentColor, isDirectRootTargeted: isRootDirectTargeted)
+
+                        if isFoldersSectionExpanded {
+                            if workspaceTreeItems.isEmpty {
+                                VStack(spacing: 8) {
+                                    Text("No notes yet")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                                    HStack(spacing: 8) {
+                                        Button("New Note") {
+                                            clearTreeSelection()
+                                            createNoteInActiveContext()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+
+                                        Button("New Folder") {
+                                            createAndBeginRenamingFolder(parentId: nil)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 18)
+                            } else {
+                                ForEach(workspaceTreeItems) { item in
+                                    flatItemRow(
+                                        item: item,
+                                        accentColor: accentColor,
+                                        accentHex: accentHex,
+                                        activeFolderId: activeFolderId,
+                                        activeNoteId: activeNoteId
+                                    )
+                                }
+                            }
+                        }
+
+                        // VS Code-style empty root drop zone: click to deselect, or drop ANY note/folder here to move out to Top Level!
+                        ZStack(alignment: .top) {
+                            Color.clear
+                                .frame(maxWidth: .infinity, minHeight: 180)
+
+                            if isDropTargetedOnEmptyRootSpace || isRootDirectTargeted {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.up.to.line")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Drop to move to Top Level")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                                .foregroundStyle(accentColor)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
                                 )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(accentColor.opacity(0.85), style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
+                                )
+                                .padding(.top, 8)
+                                .padding(.horizontal, 4)
                             }
                         }
-                    }
-
-                    // VS Code-style empty root drop zone: click to deselect, or drop ANY note/folder here to move out to Top Level!
-                    ZStack(alignment: .top) {
-                        Color.clear
-                            .frame(maxWidth: .infinity, minHeight: 180)
-
-                        if isDropTargetedOnEmptyRootSpace {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.up.to.line")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text("Drop to move to Top Level")
-                                    .font(.system(size: 11.5, weight: .medium))
-                            }
-                            .foregroundStyle(accentColor)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(accentColor.opacity(0.85), style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
-                            )
-                            .padding(.top, 8)
-                            .padding(.horizontal, 4)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        clearTreeSelection()
-                    }
-                    .dropDestination(for: String.self) { items, _ in
-                        handleDropOnFoldersRoot(items)
-                    } isTargeted: { targeted in
-                        isDropTargetedOnEmptyRootSpace = targeted
-                    }
-                    .contextMenu {
-                        Button {
+                        .contentShape(Rectangle())
+                        .onTapGesture {
                             clearTreeSelection()
-                            createNoteInActiveContext()
-                        } label: {
-                            Label("New Note", systemImage: "doc.badge.plus")
                         }
-                        Button {
-                            createAndBeginRenamingFolder(parentId: nil)
-                        } label: {
-                            Label("New Top-Level Folder", systemImage: "folder.badge.plus")
+                        .dropDestination(for: String.self) { items, _ in
+                            handleDropOnFoldersRoot(items)
+                        } isTargeted: { targeted in
+                            isDropTargetedOnEmptyRootSpace = targeted
+                        }
+                        .contextMenu {
+                            Button {
+                                clearTreeSelection()
+                                createNoteInActiveContext()
+                            } label: {
+                                Label("New Note", systemImage: "doc.badge.plus")
+                            }
+                            Button {
+                                createAndBeginRenamingFolder(parentId: nil)
+                            } label: {
+                                Label("New Top-Level Folder", systemImage: "folder.badge.plus")
+                            }
                         }
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 8)
+                .onChange(of: sidebarStore.selectedNoteId) { _, newId in
+                    if let newId {
+                        scrollProxy.scrollTo("tree-note-\(newId.uuidString)", anchor: .center)
+                    }
+                }
+                .onChange(of: focusedFolderId) { _, newFolderId in
+                    if let newFolderId, isTreeFocused {
+                        scrollProxy.scrollTo("folder-\(newFolderId.uuidString)", anchor: .center)
+                    }
+                }
             }
-            .onChange(of: sidebarStore.selectedNoteId) { _, newId in
-                if let newId {
-                    scrollProxy.scrollTo("tree-note-\(newId.uuidString)", anchor: .center)
-                }
-            }
-            .onChange(of: focusedFolderId) { _, newFolderId in
-                if let newFolderId, isTreeFocused {
-                    scrollProxy.scrollTo("folder-\(newFolderId.uuidString)", anchor: .center)
-                }
+
+            // 120Hz zero-lag floating drag ghost pill tracking the cursor inside Explorer
+            if let drag = activeDirectDrag {
+                directDragGhostView(for: drag, accentColor: accentColor)
+                    .position(
+                        x: max(56, min(max(56, treeBoundsSize.width - 56), directDragLocation.x)),
+                        y: max(18, min(max(18, treeBoundsSize.height - 18), directDragLocation.y - 16))
+                    )
+                    .allowsHitTesting(false)
+                    .zIndex(100)
             }
         }
+        .coordinateSpace(name: "explorerTreeSpace")
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { treeBoundsSize = geo.size }
+                    .onChange(of: geo.size) { _, newSize in treeBoundsSize = newSize }
+            }
+        )
+        .onPreferenceChange(ExplorerFolderFrameKey.self) { frames in
+            folderRowFrames = frames
+        }
+    }
+
+    private func directDragGhostView(for payload: ExplorerDragPayload, accentColor: Color) -> some View {
+        let icon: String
+        let title: String
+        switch payload {
+        case .note(_, let noteTitle, _):
+            icon = "doc.text"
+            title = noteTitle.isEmpty ? "New Note" : noteTitle
+        case .folder(_, let folderName, _):
+            icon = "folder.fill"
+            title = folderName
+        }
+
+        return HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accentColor)
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppleNotesTheme.primaryText)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AppleNotesTheme.editorBackground.opacity(0.95))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(accentColor.opacity(0.75), lineWidth: 1.2)
+        )
+        .shadow(color: Color.black.opacity(0.16), radius: 8, y: 3)
     }
 
     @ViewBuilder
@@ -465,6 +529,12 @@ public struct ExplorerSidebarPanel: View {
 
         switch item {
         case .folder(let folder, let depth, let isExpanded):
+            let isDirectDropTarget = (activeDirectDropTarget == .folder(folder.id))
+            let isBeingDirectDragged: Bool = {
+                if case .folder(let dragId, _, _) = activeDirectDrag { return dragId == folder.id }
+                return false
+            }()
+
             ExplorerFolderRowView(
                 folder: folder,
                 depth: depth,
@@ -472,6 +542,8 @@ public struct ExplorerSidebarPanel: View {
                 isSelected: activeFolderId == folder.id,
                 isRenaming: renamingFolderId == folder.id,
                 canMoveToTopLevel: folder.parentId != nil && folder.parentId != defaultId,
+                isDirectDropTargeted: isDirectDropTarget,
+                isBeingDragged: isBeingDirectDragged,
                 accentColor: accentColor,
                 accentHex: accentHex,
                 uiZoomScale: sidebarStore.uiZoomScale,
@@ -536,15 +608,39 @@ public struct ExplorerSidebarPanel: View {
                 },
                 onHandleDrop: { items in
                     handleDrop(items, ontoFolderId: folder.id)
+                },
+                onDirectDragChanged: { location in
+                    handleDirectDragChanged(
+                        payload: .folder(id: folder.id, name: folder.name, sourceParentId: folder.parentId),
+                        location: location
+                    )
+                },
+                onDirectDragEnded: { location in
+                    handleDirectDragEnded(
+                        payload: .folder(id: folder.id, name: folder.name, sourceParentId: folder.parentId),
+                        location: location
+                    )
                 }
             )
             .equatable()
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: ExplorerFolderFrameKey.self,
+                        value: [folder.id: geo.frame(in: .named("explorerTreeSpace"))]
+                    )
+                }
+            )
             .id(item.id)
 
         case .note(let note, let depth, let isInPinned):
             let isRowSelected: Bool = (activeNoteId == note.id)
                 && (isInPinned ? selectedNoteInPinnedSection : (!selectedNoteInPinnedSection || !note.isPinned))
             let isTopLevelNote: Bool = (defaultId != nil && note.folderId == defaultId)
+            let isBeingDirectDragged: Bool = {
+                if case .note(let dragId, _, _) = activeDirectDrag { return dragId == note.id }
+                return false
+            }()
 
             ExplorerInlineNoteRow(
                 note: note,
@@ -552,6 +648,7 @@ public struct ExplorerSidebarPanel: View {
                 isSelected: isRowSelected,
                 isInPinnedSection: isInPinned,
                 isTopLevel: isTopLevelNote,
+                isBeingDragged: isBeingDirectDragged,
                 accentColor: accentColor,
                 accentHex: accentHex,
                 uiZoomScale: sidebarStore.uiZoomScale,
@@ -584,6 +681,18 @@ public struct ExplorerSidebarPanel: View {
                 onHandleDropToTopLevel: isTopLevelNote && !isInPinned ? { items in
                     handleDropOnFoldersRoot(items)
                 } : nil,
+                onDirectDragChanged: isInPinned ? nil : { location in
+                    handleDirectDragChanged(
+                        payload: .note(id: note.id, title: note.title, sourceFolderId: note.folderId),
+                        location: location
+                    )
+                },
+                onDirectDragEnded: isInPinned ? nil : { location in
+                    handleDirectDragEnded(
+                        payload: .note(id: note.id, title: note.title, sourceFolderId: note.folderId),
+                        location: location
+                    )
+                },
                 onCopyDeepLink: {
                     appState.copyDeepLink(for: note.id)
                 },
@@ -639,8 +748,9 @@ public struct ExplorerSidebarPanel: View {
         .padding(.vertical, 4.5)
     }
 
-    private func foldersSectionHeader(accentColor: Color) -> some View {
-        HStack(spacing: 5) {
+    private func foldersSectionHeader(accentColor: Color, isDirectRootTargeted: Bool) -> some View {
+        let isTargeted = isDropTargetedOnFoldersRoot || isDirectRootTargeted
+        return HStack(spacing: 5) {
             Button {
                 isFoldersSectionExpanded.toggle()
             } label: {
@@ -662,7 +772,7 @@ public struct ExplorerSidebarPanel: View {
 
             Spacer(minLength: 4)
 
-            if isDropTargetedOnFoldersRoot {
+            if isTargeted {
                 Text("Top Level")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(accentColor)
@@ -672,11 +782,11 @@ public struct ExplorerSidebarPanel: View {
         .padding(.vertical, 4.5)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isDropTargetedOnFoldersRoot ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor) : Color.clear)
+                .fill(isTargeted ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor) : Color.clear)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(isDropTargetedOnFoldersRoot ? accentColor : Color.clear, lineWidth: 1.25)
+                .stroke(isTargeted ? accentColor : Color.clear, lineWidth: 1.25)
         )
         .dropDestination(for: String.self) { items, _ in
             handleDropOnFoldersRoot(items)
@@ -1000,6 +1110,111 @@ public struct ExplorerSidebarPanel: View {
         return handled
     }
 
+    private func handleDirectDragChanged(payload: ExplorerDragPayload, location: CGPoint) {
+        if activeDirectDrag == nil {
+            NSCursor.closedHand.set()
+        }
+        activeDirectDrag = payload
+        directDragLocation = location
+        let target = resolveDirectDropTarget(at: location, for: payload)
+        if activeDirectDropTarget != target {
+            activeDirectDropTarget = target
+        }
+    }
+
+    private func handleDirectDragEnded(payload: ExplorerDragPayload, location: CGPoint) {
+        let target = resolveDirectDropTarget(at: location, for: payload)
+        activeDirectDrag = nil
+        activeDirectDropTarget = nil
+        NSCursor.arrow.set()
+
+        guard let target else { return }
+        let rootFolderId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId
+
+        switch (payload, target) {
+        case (.note(let noteId, _, let sourceFolderId), .folder(let targetFolderId)):
+            guard sourceFolderId != targetFolderId else { return }
+            let selectedIds = sidebarStore.selectedNoteIds
+            if selectedIds.contains(noteId) && selectedIds.count > 1 {
+                for multiId in selectedIds {
+                    appState.moveNote(noteId: multiId, toFolder: targetFolderId)
+                }
+            } else {
+                appState.moveNote(noteId: noteId, toFolder: targetFolderId)
+            }
+            expandedFolderIds.insert(targetFolderId)
+
+        case (.note(let noteId, _, let sourceFolderId), .workspaceRoot):
+            guard let rootFolderId, sourceFolderId != rootFolderId else { return }
+            let selectedIds = sidebarStore.selectedNoteIds
+            if selectedIds.contains(noteId) && selectedIds.count > 1 {
+                for multiId in selectedIds {
+                    if appState.notesById[multiId]?.folderId != rootFolderId {
+                        appState.moveNote(noteId: multiId, toFolder: rootFolderId)
+                    }
+                }
+            } else {
+                appState.moveNote(noteId: noteId, toFolder: rootFolderId)
+            }
+
+        case (.folder(let draggedId, _, let sourceParentId), .folder(let targetFolderId)):
+            guard draggedId != targetFolderId,
+                  sourceParentId != targetFolderId,
+                  !isFolder(targetFolderId, descendantOf: draggedId) else { return }
+            appState.moveFolder(id: draggedId, newParentId: targetFolderId)
+            expandedFolderIds.insert(targetFolderId)
+
+        case (.folder(let draggedId, _, let sourceParentId), .workspaceRoot):
+            guard sourceParentId != nil && sourceParentId != rootFolderId else { return }
+            appState.moveFolder(id: draggedId, newParentId: nil)
+        }
+    }
+
+    private func resolveDirectDropTarget(at location: CGPoint, for payload: ExplorerDragPayload) -> ExplorerDropTarget? {
+        // Must stay inside Explorer sidebar horizontal bounds (with slight margin)
+        guard location.x >= -12,
+              location.x <= max(treeBoundsSize.width + 12, 420),
+              location.y >= -12,
+              location.y <= max(treeBoundsSize.height + 24, 1200) else {
+            return nil
+        }
+
+        let rootFolderId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId
+
+        // 1. Check direct hit on any visible folder row
+        for (folderId, rect) in folderRowFrames where rect.contains(location) {
+            switch payload {
+            case .note(_, _, let sourceFolderId):
+                return folderId == sourceFolderId ? nil : .folder(folderId)
+            case .folder(let draggedId, _, let sourceParentId):
+                if folderId == draggedId || folderId == sourceParentId || isFolder(folderId, descendantOf: draggedId) {
+                    return nil
+                }
+                return .folder(folderId)
+            }
+        }
+
+        // 2. Anywhere else in the Explorer tree (empty space, FILES header, or loose top-level files) = move to Top Level!
+        switch payload {
+        case .note(_, _, let sourceFolderId):
+            return (rootFolderId != nil && sourceFolderId != rootFolderId) ? .workspaceRoot : nil
+        case .folder(_, _, let sourceParentId):
+            return (sourceParentId != nil && sourceParentId != rootFolderId) ? .workspaceRoot : nil
+        }
+    }
+
+    private func isFolder(_ candidateId: UUID, descendantOf ancestorId: UUID) -> Bool {
+        let rows = sidebarStore.snapshot.folderRowsById
+        var current = rows[candidateId]?.parentId
+        var guardDepth = 0
+        while let id = current, guardDepth < 32 {
+            if id == ancestorId { return true }
+            current = rows[id]?.parentId
+            guardDepth += 1
+        }
+        return false
+    }
+
     private func handleDropOnFoldersRoot(_ items: [String]) -> Bool {
         var handled = false
         let rootFolderId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId
@@ -1030,6 +1245,25 @@ public struct ExplorerSidebarPanel: View {
             }
         }
         return handled
+    }
+}
+
+// MARK: - 120Hz Direct In-Panel Drag Types & Frame PreferenceKey
+
+private enum ExplorerDragPayload: Equatable {
+    case note(id: UUID, title: String, sourceFolderId: UUID)
+    case folder(id: UUID, name: String, sourceParentId: UUID?)
+}
+
+private enum ExplorerDropTarget: Equatable {
+    case folder(UUID)
+    case workspaceRoot
+}
+
+private struct ExplorerFolderFrameKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
 
@@ -1130,6 +1364,8 @@ private struct ExplorerFolderRowView: View, Equatable {
     let isSelected: Bool
     let isRenaming: Bool
     let canMoveToTopLevel: Bool
+    let isDirectDropTargeted: Bool
+    let isBeingDragged: Bool
     let accentColor: Color
     let accentHex: String
     let uiZoomScale: CGFloat
@@ -1145,6 +1381,8 @@ private struct ExplorerFolderRowView: View, Equatable {
     let onExportMarkdown: () -> Void
     let onDelete: () -> Void
     let onHandleDrop: ([String]) -> Bool
+    let onDirectDragChanged: (CGPoint) -> Void
+    let onDirectDragEnded: (CGPoint) -> Void
 
     @State private var isHovered: Bool = false
     @State private var isDropTargeted: Bool = false
@@ -1156,6 +1394,8 @@ private struct ExplorerFolderRowView: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.isRenaming == rhs.isRenaming
             && lhs.canMoveToTopLevel == rhs.canMoveToTopLevel
+            && lhs.isDirectDropTargeted == rhs.isDirectDropTargeted
+            && lhs.isBeingDragged == rhs.isBeingDragged
             && lhs.accentHex == rhs.accentHex
             && lhs.uiZoomScale == rhs.uiZoomScale
     }
@@ -1168,8 +1408,12 @@ private struct ExplorerFolderRowView: View, Equatable {
         Color.fromHex(folder.colorHex) ?? accentColor
     }
 
+    private var effectiveDropTargeted: Bool {
+        isDropTargeted || isDirectDropTargeted
+    }
+
     private var rowBackgroundFill: Color {
-        if isDropTargeted {
+        if effectiveDropTargeted {
             return accentColor.opacity(0.22)
         }
         if isSelected || isRenaming {
@@ -1182,7 +1426,7 @@ private struct ExplorerFolderRowView: View, Equatable {
     }
 
     private var rowBorderStroke: Color {
-        if isDropTargeted {
+        if effectiveDropTargeted {
             return accentColor
         }
         if isSelected && !isRenaming {
@@ -1255,19 +1499,30 @@ private struct ExplorerFolderRowView: View, Equatable {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                .stroke(rowBorderStroke, lineWidth: isDropTargeted ? 1.5 : 1.0)
+                .stroke(rowBorderStroke, lineWidth: effectiveDropTargeted ? 1.5 : 1.0)
                 .padding(.vertical, 1)
         )
         .overlay(alignment: .leading) {
             TreeIndentGuidesOverlay(depth: depth)
         }
+        .opacity(isBeingDragged ? 0.45 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture {
             guard !isRenaming else { return }
             onSelect()
         }
+        .gesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .named("explorerTreeSpace"))
+                .onChanged { value in
+                    guard !isRenaming else { return }
+                    onDirectDragChanged(value.location)
+                }
+                .onEnded { value in
+                    guard !isRenaming else { return }
+                    onDirectDragEnded(value.location)
+                }
+        )
         .onHover { isHovered = $0 }
-        .draggable("folder:\(folder.id.uuidString)")
         .dropDestination(for: String.self) { items, _ in
             onHandleDrop(items)
         } isTargeted: { targeted in
@@ -1322,6 +1577,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let isSelected: Bool
     let isInPinnedSection: Bool
     let isTopLevel: Bool
+    let isBeingDragged: Bool
     let accentColor: Color
     let accentHex: String
     let uiZoomScale: CGFloat
@@ -1335,6 +1591,8 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let onMoveToFolder: (UUID) -> Void
     let onMoveToTopLevel: () -> Void
     let onHandleDropToTopLevel: (([String]) -> Bool)?
+    let onDirectDragChanged: ((CGPoint) -> Void)?
+    let onDirectDragEnded: ((CGPoint) -> Void)?
     let onCopyDeepLink: () -> Void
     let onExportMarkdown: () -> Void
     let onDelete: () -> Void
@@ -1348,6 +1606,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.isInPinnedSection == rhs.isInPinnedSection
             && lhs.isTopLevel == rhs.isTopLevel
+            && lhs.isBeingDragged == rhs.isBeingDragged
             && lhs.accentHex == rhs.accentHex
             && lhs.uiZoomScale == rhs.uiZoomScale
     }
@@ -1434,6 +1693,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         .overlay(alignment: .leading) {
             TreeIndentGuidesOverlay(depth: depth)
         }
+        .opacity(isBeingDragged ? 0.45 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture {
             if NSApp.currentEvent?.clickCount == 2 {
@@ -1443,8 +1703,16 @@ private struct ExplorerInlineNoteRow: View, Equatable {
                 onSelect()
             }
         }
+        .gesture(
+            DragGesture(minimumDistance: 6, coordinateSpace: .named("explorerTreeSpace"))
+                .onChanged { value in
+                    onDirectDragChanged?(value.location)
+                }
+                .onEnded { value in
+                    onDirectDragEnded?(value.location)
+                }
+        )
         .onHover { isHovered = $0 }
-        .draggable("note:\(note.id.uuidString)")
         .dropDestination(for: String.self) { items, _ in
             onHandleDropToTopLevel?(items) ?? false
         } isTargeted: { targeted in

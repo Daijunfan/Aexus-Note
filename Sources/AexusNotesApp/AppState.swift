@@ -1751,11 +1751,22 @@ public final class AppState: ObservableObject {
     }
 
     public func moveNote(noteId: UUID, toFolder folderId: UUID) {
+        if let idx = notes.firstIndex(where: { $0.id == noteId }), notes[idx].folderId == folderId {
+            return
+        }
         do {
             try requireRepository().moveNote(id: noteId, toFolder: folderId)
+            let now = Date()
+            if let idx = notes.firstIndex(where: { $0.id == noteId }) {
+                notes[idx].folderId = folderId
+                notes[idx].updatedAt = now
+                cachedNotesById[noteId] = notes[idx]
+                rebuildSidebarSnapshot()
+            } else {
+                reloadAll()
+            }
             let isRoot = (folderId == defaultFolderId)
             let folderName = isRoot ? "Top Level" : (foldersById[folderId]?.name ?? "Folder")
-            reloadAll()
             showToast("Moved note to \(folderName)", icon: isRoot ? "arrow.up.to.line" : "folder")
         } catch {
             showToast("Move failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
@@ -1767,13 +1778,32 @@ public final class AppState: ObservableObject {
         guard !targets.isEmpty else { return }
         do {
             let repo = try requireRepository()
+            let now = Date()
+            var movedCount = 0
+            var hadMissingInMemory = false
             for id in targets {
-                try repo.moveNote(id: id, toFolder: folderId)
+                if let idx = notes.firstIndex(where: { $0.id == id }) {
+                    guard notes[idx].folderId != folderId else { continue }
+                    try repo.moveNote(id: id, toFolder: folderId)
+                    notes[idx].folderId = folderId
+                    notes[idx].updatedAt = now
+                    cachedNotesById[id] = notes[idx]
+                    movedCount += 1
+                } else {
+                    try repo.moveNote(id: id, toFolder: folderId)
+                    hadMissingInMemory = true
+                    movedCount += 1
+                }
+            }
+            guard movedCount > 0 else { return }
+            if hadMissingInMemory {
+                reloadAll()
+            } else {
+                rebuildSidebarSnapshot()
             }
             let isRoot = (folderId == defaultFolderId)
             let folderName = isRoot ? "Top Level" : (foldersById[folderId]?.name ?? "Folder")
-            reloadAll()
-            showToast("Moved \(targets.count) note\(targets.count == 1 ? "" : "s") to \(folderName)", icon: isRoot ? "arrow.up.to.line" : "folder")
+            showToast("Moved \(movedCount) note\(movedCount == 1 ? "" : "s") to \(folderName)", icon: isRoot ? "arrow.up.to.line" : "folder")
         } catch {
             showToast("Move failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }
@@ -1965,10 +1995,20 @@ public final class AppState: ObservableObject {
     }
 
     public func moveFolder(id: UUID, newParentId: UUID?) {
+        if let idx = folders.firstIndex(where: { $0.id == id }), folders[idx].parentId == newParentId {
+            return
+        }
         do {
             try requireRepository().moveFolder(id: id, newParentId: newParentId)
-            reloadAll()
-            showToast("Moved folder", icon: "folder")
+            let now = Date()
+            if let idx = folders.firstIndex(where: { $0.id == id }) {
+                folders[idx].parentId = newParentId
+                folders[idx].updatedAt = now
+                rebuildSidebarSnapshot()
+            } else {
+                reloadAll()
+            }
+            showToast(newParentId == nil ? "Moved folder to Top Level" : "Moved folder", icon: newParentId == nil ? "arrow.up.to.line" : "folder")
         } catch {
             showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
         }
