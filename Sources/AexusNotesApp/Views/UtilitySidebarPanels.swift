@@ -512,10 +512,10 @@ public struct GraphSidebarPanel: View {
             }
 
             VStack(alignment: .leading, spacing: 1.5) {
-                Text("Phase 2 Mindmap Engine Ready")
+                Text("Draw.io Flow Diagram Active")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(AppleNotesTheme.primaryText)
-                Text("Force · Radial · Mindmap layout protocols active")
+                Text("Left → Right & Top → Down orthogonal canvas")
                     .font(.system(size: 10))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
                     .lineLimit(1)

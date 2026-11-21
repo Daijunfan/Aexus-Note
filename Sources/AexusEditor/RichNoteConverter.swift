@@ -202,18 +202,21 @@ public enum RichNoteConverter {
     // MARK: - Typography & Paragraph Attributes
 
     public static func baseFont(for style: ParagraphStyle, settings: AppSettings) -> NSFont {
-        let bodySize = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 14)
+        let zoom = settings.clampedZoomScale
+        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 14)
+        let bodySize = max(9, (rawBody * zoom * 2.0).rounded() / 2.0)
         switch style {
         case .title:
-            return NSFont.systemFont(ofSize: 26, weight: .bold)
+            return NSFont.systemFont(ofSize: max(16, (26 * zoom).rounded()), weight: .bold)
         case .heading:
-            return NSFont.systemFont(ofSize: 20, weight: .bold)
+            return NSFont.systemFont(ofSize: max(14, (20 * zoom).rounded()), weight: .bold)
         case .subheading:
-            return NSFont.systemFont(ofSize: 16, weight: .semibold)
+            return NSFont.systemFont(ofSize: max(12, (16 * zoom).rounded()), weight: .semibold)
         case .body, .checklist, .bulletList, .dashedList, .numberedList:
             return NSFont.systemFont(ofSize: bodySize, weight: .regular)
         case .monostyled:
-            return NSFont(name: "Menlo", size: 13) ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+            let monoSize = max(9, (13 * zoom).rounded())
+            return NSFont(name: "Menlo", size: monoSize) ?? NSFont.monospacedSystemFont(ofSize: monoSize, weight: .regular)
         case .blockQuote:
             let base = NSFont.systemFont(ofSize: bodySize, weight: .regular)
             return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
@@ -368,7 +371,8 @@ public enum RichNoteConverter {
         settings: AppSettings
     ) -> NSFont {
         let base = baseFont(for: paragraphStyle, settings: settings)
-        let targetSize = max(9, base.pointSize + run.fontSizeDelta)
+        let scaledDelta = run.fontSizeDelta * settings.clampedZoomScale
+        let targetSize = max(9, base.pointSize + scaledDelta)
 
         var workingFont: NSFont
         if run.isInlineCode && paragraphStyle != .monostyled {

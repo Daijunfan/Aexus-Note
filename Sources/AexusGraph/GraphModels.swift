@@ -113,16 +113,38 @@ public enum DeterministicHash {
 
 // MARK: - Visualization Modes & Layout Protocol (Phase 2 Mindmap Foundation)
 
-/// Extensible visualization modes cleanly architected for Phase 2 Obsidian-style Mindmap expansion.
+/// Extensible visualization modes supporting draw.io-style directional flow diagrams (LR & TB) plus legacy layouts.
 public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
+    case flowLeftToRight
+    case flowTopToBottom
     case forceGraph
     case radialLocal
     case mindmapReady
 
     public var id: String { rawValue }
 
+    /// Primary draw.io diagram modes exposed in the Notes Flow Diagram toolbar.
+    public static let diagramModes: [GraphVisualizationMode] = [
+        .flowLeftToRight,
+        .flowTopToBottom
+    ]
+
+    public var isDiagramFlowMode: Bool {
+        self == .flowLeftToRight || self == .flowTopToBottom
+    }
+
+    public var flowDirection: DiagramFlowDirection? {
+        switch self {
+        case .flowLeftToRight: return .leftToRight
+        case .flowTopToBottom: return .topToBottom
+        default: return nil
+        }
+    }
+
     public var displayName: String {
         switch self {
+        case .flowLeftToRight: return "Left → Right"
+        case .flowTopToBottom: return "Top → Down"
         case .forceGraph: return "Force Graph"
         case .radialLocal: return "Radial"
         case .mindmapReady: return "Mindmap"
@@ -131,6 +153,8 @@ public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sen
 
     public var systemImage: String {
         switch self {
+        case .flowLeftToRight: return "arrow.right.square"
+        case .flowTopToBottom: return "arrow.down.square"
         case .forceGraph: return "circle.hexagongrid.fill"
         case .radialLocal: return "target"
         case .mindmapReady: return "point.3.connected.trianglepath.dotted"
@@ -139,6 +163,8 @@ public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sen
 
     public var badgeText: String? {
         switch self {
+        case .flowLeftToRight: return "LR Flow"
+        case .flowTopToBottom: return "TB Flow"
         case .mindmapReady: return "Phase 2 Preview"
         default: return nil
         }
@@ -172,7 +198,7 @@ public enum GraphEdgeKind: String, Codable, Hashable, Sendable {
     case sharedTag
 }
 
-/// Visual and physics representation of a Note inside the Knowledge Graph.
+/// Visual and structural representation of a Note inside the Notes Flow Diagram & Knowledge Graph.
 public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
     public let id: UUID
     public var title: String
@@ -188,8 +214,22 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
     public var position: CGPoint
     public var velocity: CGVector
     public var isFixed: Bool
-    /// Optional hop distance or tree depth populated by local subgraph, radial, and mindmap layouts.
+    /// Optional hop distance or tree depth populated by local subgraph, flow, radial, and mindmap layouts.
     public var hierarchyDepth: Int?
+    /// Rich note preview & structured diagram card metadata (strictly redacted for locked notes).
+    public var snippet: String
+    public var wordCount: Int
+    public var updatedAt: Date
+    public var checklistTotal: Int
+    public var checklistCompleted: Int
+    public var hasTables: Bool
+    public var hasAttachments: Bool
+    public var hasSketches: Bool
+    public var hasMath: Bool
+    public var nodeCode: String
+    public var layerIndex: Int
+    public var orderInLayer: Int
+    public var layerCountInRank: Int
 
     public init(
         id: UUID,
@@ -206,7 +246,20 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         position: CGPoint = .zero,
         velocity: CGVector = .zero,
         isFixed: Bool = false,
-        hierarchyDepth: Int? = nil
+        hierarchyDepth: Int? = nil,
+        snippet: String = "",
+        wordCount: Int = 0,
+        updatedAt: Date = Date(timeIntervalSince1970: 0),
+        checklistTotal: Int = 0,
+        checklistCompleted: Int = 0,
+        hasTables: Bool = false,
+        hasAttachments: Bool = false,
+        hasSketches: Bool = false,
+        hasMath: Bool = false,
+        nodeCode: String = "",
+        layerIndex: Int = 0,
+        orderInLayer: Int = 0,
+        layerCountInRank: Int = 1
     ) {
         self.id = id
         self.title = title
@@ -223,6 +276,19 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         self.velocity = velocity
         self.isFixed = isFixed
         self.hierarchyDepth = hierarchyDepth
+        self.snippet = snippet
+        self.wordCount = wordCount
+        self.updatedAt = updatedAt
+        self.checklistTotal = checklistTotal
+        self.checklistCompleted = checklistCompleted
+        self.hasTables = hasTables
+        self.hasAttachments = hasAttachments
+        self.hasSketches = hasSketches
+        self.hasMath = hasMath
+        self.nodeCode = nodeCode
+        self.layerIndex = layerIndex
+        self.orderInLayer = orderInLayer
+        self.layerCountInRank = layerCountInRank
     }
 
     /// Display-friendly title falling back when a note title is blank.
@@ -255,7 +321,20 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         lhs.velocity.dx == rhs.velocity.dx &&
         lhs.velocity.dy == rhs.velocity.dy &&
         lhs.isFixed == rhs.isFixed &&
-        lhs.hierarchyDepth == rhs.hierarchyDepth
+        lhs.hierarchyDepth == rhs.hierarchyDepth &&
+        lhs.snippet == rhs.snippet &&
+        lhs.wordCount == rhs.wordCount &&
+        lhs.updatedAt == rhs.updatedAt &&
+        lhs.checklistTotal == rhs.checklistTotal &&
+        lhs.checklistCompleted == rhs.checklistCompleted &&
+        lhs.hasTables == rhs.hasTables &&
+        lhs.hasAttachments == rhs.hasAttachments &&
+        lhs.hasSketches == rhs.hasSketches &&
+        lhs.hasMath == rhs.hasMath &&
+        lhs.nodeCode == rhs.nodeCode &&
+        lhs.layerIndex == rhs.layerIndex &&
+        lhs.orderInLayer == rhs.orderInLayer &&
+        lhs.layerCountInRank == rhs.layerCountInRank
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -270,6 +349,14 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         hasher.combine(position.y)
         hasher.combine(isFixed)
         hasher.combine(hierarchyDepth)
+        hasher.combine(snippet)
+        hasher.combine(wordCount)
+        hasher.combine(checklistTotal)
+        hasher.combine(checklistCompleted)
+        hasher.combine(nodeCode)
+        hasher.combine(layerIndex)
+        hasher.combine(orderInLayer)
+        hasher.combine(layerCountInRank)
     }
 }
 
@@ -512,7 +599,7 @@ public struct KnowledgeGraph: Equatable, Sendable {
             }
         }
 
-        // 5. Build GraphNode instances with resolved folder metadata.
+        // 5. Build GraphNode instances with resolved folder & redacted note metadata.
         let builtNodes: [GraphNode] = filteredNotes.map { note in
             let folder = foldersById[note.folderId]
             let folderName = folder?.name ?? "Notes"
@@ -520,6 +607,18 @@ public struct KnowledgeGraph: Equatable, Sendable {
                 folderId: note.folderId,
                 explicitHex: folder?.colorHex
             )
+            let isLocked = note.isLocked
+            let checklistProgress: ChecklistProgress = (!isLocked && note.hasChecklist)
+                ? OutlineExtractor.checklistProgress(from: note.document)
+                : ChecklistProgress(total: 0, completed: 0)
+            let safeSnippet: String
+            if isLocked {
+                safeSnippet = ""
+            } else {
+                let raw = note.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                safeSnippet = raw.count > 120 ? String(raw.prefix(119)) + "…" : raw
+            }
+
             return GraphNode(
                 id: note.id,
                 title: note.title,
@@ -529,13 +628,22 @@ public struct KnowledgeGraph: Equatable, Sendable {
                 degree: degreeMap[note.id, default: 0],
                 inDegree: inDegreeMap[note.id, default: 0],
                 outDegree: outDegreeMap[note.id, default: 0],
-                isLocked: note.isLocked,
+                isLocked: isLocked,
                 isPinned: note.isPinned,
-                tags: note.tags,
+                tags: isLocked ? [] : note.tags,
                 position: .zero,
                 velocity: .zero,
                 isFixed: false,
-                hierarchyDepth: nil
+                hierarchyDepth: nil,
+                snippet: safeSnippet,
+                wordCount: isLocked ? 0 : max(0, note.wordCount),
+                updatedAt: note.updatedAt,
+                checklistTotal: checklistProgress.total,
+                checklistCompleted: checklistProgress.completed,
+                hasTables: isLocked ? false : note.hasTables,
+                hasAttachments: isLocked ? false : note.hasAttachments,
+                hasSketches: isLocked ? false : note.hasSketches,
+                hasMath: isLocked ? false : note.hasMath
             )
         }
 
@@ -1457,6 +1565,73 @@ public struct GraphViewportTransform: Equatable, Sendable {
         return GraphViewportTransform(panOffset: pan, zoomScale: scale)
     }
 
+    /// Computes a camera transform framing full rectangular diagram cards cleanly inside `viewportSize`.
+    public static func fit(
+        nodes: [GraphNode],
+        in viewportSize: CGSize,
+        padding: CGFloat = 56,
+        cardSize: CGSize
+    ) -> GraphViewportTransform {
+        guard !nodes.isEmpty, viewportSize.width > 20, viewportSize.height > 20 else {
+            return GraphViewportTransform()
+        }
+        let halfW = max(12, cardSize.width * 0.5)
+        let halfH = max(12, cardSize.height * 0.5)
+        var minX = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+
+        for node in nodes {
+            guard node.position.x.isFinite, node.position.y.isFinite else { continue }
+            minX = min(minX, node.position.x - halfW)
+            maxX = max(maxX, node.position.x + halfW)
+            minY = min(minY, node.position.y - halfH)
+            maxY = max(maxY, node.position.y + halfH)
+        }
+        guard minX <= maxX, minY <= maxY else {
+            return GraphViewportTransform()
+        }
+
+        let contentW = max(80, maxX - minX)
+        let contentH = max(60, maxY - minY)
+        let availW = max(40, viewportSize.width - padding * 2)
+        let availH = max(40, viewportSize.height - padding * 2)
+
+        let rawScale = min(availW / contentW, availH / contentH)
+        let scale = clampedZoom(min(1.08, rawScale))
+
+        let contentCenterX = (minX + maxX) * 0.5
+        let contentCenterY = (minY + maxY) * 0.5
+        let viewCenterX = viewportSize.width * 0.5
+        let viewCenterY = viewportSize.height * 0.5
+
+        let pan = CGSize(
+            width: (viewCenterX - contentCenterX) * scale,
+            height: (viewCenterY - contentCenterY) * scale
+        )
+        return GraphViewportTransform(panOffset: pan, zoomScale: scale)
+    }
+
+    /// Finds the topmost rectangular diagram card hit by a screen-space pointer location.
+    public func hitTestCard(
+        at screenPoint: CGPoint,
+        nodes: [GraphNode],
+        viewportSize: CGSize,
+        cardSize: CGSize,
+        extraHitPadding: CGFloat = 4.0
+    ) -> GraphNode? {
+        let halfW = cardSize.width * 0.5 * zoomScale + extraHitPadding
+        let halfH = cardSize.height * 0.5 * zoomScale + extraHitPadding
+        for node in nodes.reversed() {
+            let center = worldToScreen(node.position, viewportSize: viewportSize)
+            if abs(screenPoint.x - center.x) <= halfW && abs(screenPoint.y - center.y) <= halfH {
+                return node
+            }
+        }
+        return nil
+    }
+
     /// Finds the topmost node hit by a screen-space pointer location.
     public func hitTestNode(
         at screenPoint: CGPoint,
@@ -1465,6 +1640,15 @@ public struct GraphViewportTransform: Equatable, Sendable {
         mode: GraphVisualizationMode = .forceGraph,
         extraHitPadding: CGFloat = 6.0
     ) -> GraphNode? {
+        if mode.isDiagramFlowMode {
+            return hitTestCard(
+                at: screenPoint,
+                nodes: nodes,
+                viewportSize: viewportSize,
+                cardSize: DiagramCardMetrics.full.cardSize,
+                extraHitPadding: extraHitPadding
+            )
+        }
         for node in nodes.reversed() {
             let center = worldToScreen(node.position, viewportSize: viewportSize)
             if mode == .mindmapReady {

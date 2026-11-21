@@ -5,14 +5,16 @@ import AexusEditor
 import AexusGraph
 import AexusWorkspace
 
-/// Native macOS application delegate ensuring regular Dock/Menu Bar activation and safe autosave flush on exit.
+/// Native macOS application delegate ensuring regular Dock/Menu Bar activation, global ⌘+/⌘-/⌘0 zoom keys, and safe autosave flush on exit.
 @MainActor
 public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
+    private var zoomKeyMonitor: Any?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        installZoomKeyMonitor()
     }
 
     public func applicationWillResignActive(_ notification: Notification) {
@@ -20,7 +22,40 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = zoomKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            zoomKeyMonitor = nil
+        }
         appState?.flushPendingSaves()
+    }
+
+    private func installZoomKeyMonitor() {
+        guard zoomKeyMonitor == nil else { return }
+        zoomKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            guard flags.contains(.command),
+                  !flags.contains(.option),
+                  !flags.contains(.control) else {
+                return event
+            }
+            // Catch Shift+Command+= (⌘+) and Numpad ⌘+/⌘-/⌘0 variants; plain ⌘=/⌘-/⌘0 route through View menu commands.
+            switch event.keyCode {
+            case 24 where flags.contains(.shift): // ⇧⌘= (⌘+)
+                self?.appState?.zoomIn()
+                return nil
+            case 69: // Numpad +
+                self?.appState?.zoomIn()
+                return nil
+            case 78: // Numpad -
+                self?.appState?.zoomOut()
+                return nil
+            case 82: // Numpad 0
+                self?.appState?.resetZoom()
+                return nil
+            default:
+                return event
+            }
+        }
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -629,6 +664,23 @@ private struct AexusMenuCommands: Commands {
                 appState.openWorkspaceStudio()
             }
             .keyboardShortcut("5", modifiers: [.command, .option])
+
+            Divider()
+
+            Button("Zoom In") {
+                appState.zoomIn()
+            }
+            .keyboardShortcut("=", modifiers: .command)
+
+            Button("Zoom Out") {
+                appState.zoomOut()
+            }
+            .keyboardShortcut("-", modifiers: .command)
+
+            Button("Actual Size") {
+                appState.resetZoom()
+            }
+            .keyboardShortcut("0", modifiers: .command)
 
             Divider()
 

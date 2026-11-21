@@ -376,6 +376,7 @@ public struct NoteEditorView: View {
             TableEditorView(
                 data: tableBinding(for: segId),
                 isReadOnly: isReadOnly,
+                zoomScale: settings.clampedZoomScale,
                 onDeleteBlock: {
                     deleteSegment(id: segId)
                 },

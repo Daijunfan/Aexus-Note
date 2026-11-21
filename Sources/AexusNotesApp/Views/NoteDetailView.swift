@@ -114,13 +114,23 @@ public struct NoteDetailView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if appState.settings.showWordCountBar || appState.isFocusMode {
+                        if appState.settings.showWordCountBar || appState.isFocusMode || appState.settings.zoomPercentage != 100 {
                             HairlineDivider(axis: .horizontal)
                             BottomStatsStripView(
                                 statsStore: appState.editorStatsStore,
                                 isFocusMode: appState.isFocusMode,
                                 accentColor: sidebarStore.accentColor,
                                 accentColorHex: sidebarStore.snapshot.accentHex,
+                                zoomPercentage: appState.settings.zoomPercentage,
+                                onZoomOut: {
+                                    appState.zoomOut()
+                                },
+                                onResetZoom: {
+                                    appState.resetZoom()
+                                },
+                                onZoomIn: {
+                                    appState.zoomIn()
+                                },
                                 onSelectTag: { tag in
                                     appState.selectSingleTag(tag)
                                 },
@@ -295,6 +305,10 @@ private struct BottomStatsStripView: View {
     let isFocusMode: Bool
     let accentColor: Color
     let accentColorHex: String
+    let zoomPercentage: Int
+    let onZoomOut: () -> Void
+    let onResetZoom: () -> Void
+    let onZoomIn: () -> Void
     let onSelectTag: (String) -> Void
     let onShowInspector: () -> Void
     let onToggleFocusMode: () -> Void
@@ -345,6 +359,42 @@ private struct BottomStatsStripView: View {
             }
 
             Spacer()
+
+            // Compact live zoom indicator when zoomed (⌘+ / ⌘- / ⌘0)
+            if zoomPercentage != 100 {
+                HStack(spacing: 3) {
+                    Button(action: onZoomOut) {
+                        Image(systemName: "minus")
+                            .font(.system(size: 9, weight: .bold))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Zoom Out (⌘-)")
+
+                    Button(action: onResetZoom) {
+                        Text("\(zoomPercentage)%")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(accessibleAccent)
+                            .padding(.horizontal, 2)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset Zoom to 100% (⌘0)")
+
+                    Button(action: onZoomIn) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .bold))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Zoom In (⌘+)")
+                }
+                .foregroundStyle(AppleNotesTheme.secondaryText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(accentColor.opacity(0.14)))
+            }
 
             // Backlinks & outgoing links indicator (opens Inspector)
             Button {

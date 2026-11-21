@@ -412,6 +412,12 @@ public final class SidebarStore: ObservableObject {
     @Published public var selectedAttachmentKindFilter: AttachmentKind? = nil
     @Published public var isTemplatePickerPresented: Bool = false
     @Published public var viewMode: WorkspaceViewMode = .list
+    @Published public var zoomScale: CGFloat = 1.0
+
+    /// Clamped UI chrome scale for sidebar & list typography so rows stay crisp without clipping.
+    public var uiZoomScale: CGFloat {
+        min(1.35, max(0.85, AppSettings.clampedZoomScale(zoomScale)))
+    }
 
     public init() {}
 

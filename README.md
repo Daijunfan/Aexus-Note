@@ -18,7 +18,7 @@
 ```bash
 swift test
 ```
-Runs 120 unit tests across `AexusCoreTests` (46), `AexusEditorTests` (46), `AexusGraphTests` (18), and `AexusWorkspaceTests` (10).
+Runs 124 unit tests across `AexusCoreTests` (46), `AexusEditorTests` (47), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
 
 ### 2. Build & Package `Aexus Notes.app`
 ```bash
@@ -141,7 +141,8 @@ Aexus-Notes/
   4. **Links & Backlinks** — outgoing links and backlinks with context snippets
   5. **Local Graph** — embedded 1-hop neighborhood preview with one-click **Open Full Graph**
   6. **Version History** — manual/automatic snapshots, expandable LCS line diffs, and 1-click Restore
-- **Interactive Knowledge Graph (`⌘4`)**: Deterministic **Force Graph**, **Radial**, and **Mindmap (Phase 2 Preview)** modes with Global / Local (1-Hop, 2-Hop) scope, optional dashed shared-`#tag` edges, folder/search filtering, pan/zoom, Option-drag node pinning, and physics Re-heat.
+- **Draw.io-Style Notes Flow Diagram (`⌘4`)**: Structured multi-zone note cards on an infinite dot-grid canvas supporting both **Left → Right (`LR`)** and **Top → Down (`TB`)** Sugiyama layered layouts, Manhattan orthogonal rounded-elbow connectors with glowing edge ports and pill labels, spotlight focus dimming on selection, drag-and-drop card positioning with Snap-to-Grid, optional dashed `#tag` connectors, Light Paper / Dark Blueprint canvas theme switch, and 1-click Auto Layout.
+- **Global & Context-Aware Zoom (`⌘+` / `⌘-` / `⌘0`)**: Smoothly scales typography across the Note Editor (including Quick Note & Detached windows), checklists, inline tables, and sidebar/list chrome (75%–180%, persisted in Settings), and directly zooms the Draw.io Flow Diagram canvas when viewing `⌘4`.
 - **Built-in & Custom Templates**: Ships with 6 built-in templates (*Meeting Notes*, *Daily Journal*, *Project Brief*, *Cornell Notes*, *Bug Report*, *Weekly Review*) plus saving any note as a custom template.
 
 ---
@@ -204,8 +205,9 @@ When **Markdown Shortcuts** are enabled in Settings:
 | | `⌘K` / `⌥⌘T` | Add Link (Note or Web URL) / Insert Table |
 | **Outline & Lines** | `⌘]` / `⌘[` | Indent / Outdent |
 | | `⌃⌘↑` / `⌃⌘↓` | Move Line Up / Move Line Down |
-| **Views & Panes** | `⌘1` / `⌘2` / `⌘3` / `⌘4` | List / Gallery / Attachments Browser / Knowledge Graph |
+| **Views & Panes** | `⌘1` / `⌘2` / `⌘3` / `⌘4` | List / Gallery / Attachments Browser / Draw.io Flow Diagram |
 | | `⌥⌘5` | Tasks & Databases Studio (Reminders, Kanban, Multi-View Databases) |
+| | `⌘+` / `⌘-` / `⌘0` | Zoom In / Zoom Out / Actual Size (Editor, UI & Diagram Canvas) |
 | | `⌥⌘S` / `⌥⌘I` / `⌥⌘D` | Toggle Sidebar / Toggle Inspector / Focus Mode |
 
 ---

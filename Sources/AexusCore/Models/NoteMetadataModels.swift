@@ -97,6 +97,10 @@ public enum AppAppearance: String, Codable, CaseIterable, Hashable, Sendable {
 
 /// Global user preferences persisted in SQLite metadata.
 public struct AppSettings: Codable, Hashable, Sendable {
+    public static let minZoomScale: CGFloat = 0.75
+    public static let maxZoomScale: CGFloat = 1.80
+    public static let zoomStep: CGFloat = 0.10
+
     public var appearance: AppAppearance
     public var accentColorHex: String
     public var defaultSort: NoteSortOption
@@ -104,6 +108,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var groupByDate: Bool
     public var newNoteStartsWith: ParagraphStyle
     public var defaultFontSize: CGFloat
+    public var zoomScale: CGFloat
     public var sortCheckedItemsToBottom: Bool
     public var enableMarkdownShortcuts: Bool
     public var enableMathNotes: Bool
@@ -119,6 +124,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         groupByDate: Bool = true,
         newNoteStartsWith: ParagraphStyle = .title,
         defaultFontSize: CGFloat = 15,
+        zoomScale: CGFloat = 1.0,
         sortCheckedItemsToBottom: Bool = false,
         enableMarkdownShortcuts: Bool = true,
         enableMathNotes: Bool = true,
@@ -133,11 +139,62 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.groupByDate = groupByDate
         self.newNoteStartsWith = newNoteStartsWith
         self.defaultFontSize = defaultFontSize
+        self.zoomScale = Self.clampedZoomScale(zoomScale)
         self.sortCheckedItemsToBottom = sortCheckedItemsToBottom
         self.enableMarkdownShortcuts = enableMarkdownShortcuts
         self.enableMathNotes = enableMathNotes
         self.showWordCountBar = showWordCountBar
         self.useBiometricsForLockedNotes = useBiometricsForLockedNotes
         self.autoLockMinutes = autoLockMinutes
+    }
+
+    public static func clampedZoomScale(_ raw: CGFloat) -> CGFloat {
+        guard raw.isFinite else { return 1.0 }
+        let clamped = min(maxZoomScale, max(minZoomScale, raw))
+        return (clamped * 100.0).rounded() / 100.0
+    }
+
+    public var clampedZoomScale: CGFloat {
+        Self.clampedZoomScale(zoomScale)
+    }
+
+    public var zoomPercentage: Int {
+        Int((clampedZoomScale * 100.0).rounded())
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case appearance
+        case accentColorHex
+        case defaultSort
+        case sortDirection
+        case groupByDate
+        case newNoteStartsWith
+        case defaultFontSize
+        case zoomScale
+        case sortCheckedItemsToBottom
+        case enableMarkdownShortcuts
+        case enableMathNotes
+        case showWordCountBar
+        case useBiometricsForLockedNotes
+        case autoLockMinutes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.appearance = try container.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .light
+        self.accentColorHex = try container.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#E5A900"
+        self.defaultSort = try container.decodeIfPresent(NoteSortOption.self, forKey: .defaultSort) ?? .dateEdited
+        self.sortDirection = try container.decodeIfPresent(SortDirection.self, forKey: .sortDirection) ?? .descending
+        self.groupByDate = try container.decodeIfPresent(Bool.self, forKey: .groupByDate) ?? true
+        self.newNoteStartsWith = try container.decodeIfPresent(ParagraphStyle.self, forKey: .newNoteStartsWith) ?? .title
+        self.defaultFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .defaultFontSize) ?? 15
+        let rawZoom = try container.decodeIfPresent(CGFloat.self, forKey: .zoomScale) ?? 1.0
+        self.zoomScale = Self.clampedZoomScale(rawZoom)
+        self.sortCheckedItemsToBottom = try container.decodeIfPresent(Bool.self, forKey: .sortCheckedItemsToBottom) ?? false
+        self.enableMarkdownShortcuts = try container.decodeIfPresent(Bool.self, forKey: .enableMarkdownShortcuts) ?? true
+        self.enableMathNotes = try container.decodeIfPresent(Bool.self, forKey: .enableMathNotes) ?? true
+        self.showWordCountBar = try container.decodeIfPresent(Bool.self, forKey: .showWordCountBar) ?? true
+        self.useBiometricsForLockedNotes = try container.decodeIfPresent(Bool.self, forKey: .useBiometricsForLockedNotes) ?? true
+        self.autoLockMinutes = try container.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 5
     }
 }

@@ -272,6 +272,7 @@ public extension TableData {
 public struct TableEditorView: View {
     @Binding public var data: TableData
     public let isReadOnly: Bool
+    public let zoomScale: CGFloat
     public let onDeleteBlock: (() -> Void)?
     public let onConvertToText: ((String) -> Void)?
 
@@ -291,11 +292,13 @@ public struct TableEditorView: View {
     public init(
         data: Binding<TableData>,
         isReadOnly: Bool = false,
+        zoomScale: CGFloat = 1.0,
         onDeleteBlock: (() -> Void)? = nil,
         onConvertToText: ((String) -> Void)? = nil
     ) {
         self._data = data
         self.isReadOnly = isReadOnly
+        self.zoomScale = AppSettings.clampedZoomScale(zoomScale)
         self.onDeleteBlock = onDeleteBlock
         self.onConvertToText = onConvertToText
     }
@@ -642,9 +645,10 @@ public struct TableEditorView: View {
         let isHeader = row == 0 && data.hasHeaderRow
 
         ZStack(alignment: .topLeading) {
+            let cellFontSize = max(10, (13.5 * zoomScale * 2.0).rounded() / 2.0)
             if isReadOnly {
                 Text(normalizedGrid.cellValue(row: row, column: column))
-                    .font(.system(size: 13.5, weight: isHeader ? .semibold : .regular))
+                    .font(.system(size: cellFontSize, weight: isHeader ? .semibold : .regular))
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
@@ -662,6 +666,7 @@ public struct TableEditorView: View {
                     ),
                     isHeader: isHeader,
                     isFocused: isFocused,
+                    fontSize: cellFontSize,
                     onFocusChanged: { focused in
                         if focused {
                             focusedCell = coord
@@ -959,6 +964,7 @@ private struct TableCellTextField: NSViewRepresentable {
     @Binding var text: String
     let isHeader: Bool
     let isFocused: Bool
+    let fontSize: CGFloat
     let onFocusChanged: (Bool) -> Void
     let onTab: (Bool) -> Void
     let onReturn: () -> Void
@@ -978,7 +984,7 @@ private struct TableCellTextField: NSViewRepresentable {
         field.lineBreakMode = .byWordWrapping
         field.cell?.wraps = true
         field.cell?.isScrollable = false
-        field.font = NSFont.systemFont(ofSize: 13.5, weight: isHeader ? .semibold : .regular)
+        field.font = NSFont.systemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular)
         field.textColor = .labelColor
         field.delegate = context.coordinator
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -989,9 +995,10 @@ private struct TableCellTextField: NSViewRepresentable {
     func updateNSView(_ nsView: AutoGrowingTableNSTextField, context: Context) {
         context.coordinator.parent = self
 
-        let targetFont = NSFont.systemFont(ofSize: 13.5, weight: isHeader ? .semibold : .regular)
+        let targetFont = NSFont.systemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular)
         if nsView.font != targetFont {
             nsView.font = targetFont
+            nsView.invalidateIntrinsicContentSize()
         }
 
         if nsView.stringValue != text {

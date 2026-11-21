@@ -778,4 +778,165 @@ final class GraphAndInspectorTests: XCTestCase {
         XCTAssertTrue(mindmap.isSettled(energy: reconvergedMindmapEnergy))
         XCTAssertTrue(mindmapGraph.nodes.allSatisfy { $0.position.x.isFinite && $0.position.y.isFinite })
     }
+
+    // MARK: - 8. Draw.io Flow Diagram Layout (LR & TB), Orthogonal Router & Privacy Redaction
+
+    func testDiagramFlowLayoutLeftToRightAndTopToBottomProduceOrderedNonOverlappingCards() throws {
+        let folder = Folder(id: makeUUID(600), name: "Architecture", colorHex: "#007AFF")
+        let n1 = Note(id: makeUUID(1), folderId: folder.id, title: "Stage 1", plainText: "Root spec", wordCount: 20)
+        let n2 = Note(id: makeUUID(2), folderId: folder.id, title: "Stage 2A", plainText: "Branch A", wordCount: 30)
+        let n3 = Note(id: makeUUID(3), folderId: folder.id, title: "Stage 2B", plainText: "Branch B", wordCount: 40)
+        let n4 = Note(id: makeUUID(4), folderId: folder.id, title: "Stage 3", plainText: "Merge node", wordCount: 50)
+        let links = [
+            NoteLink(sourceNoteId: n1.id, targetNoteId: n2.id, targetTitle: "Stage 2A", contextSnippet: "spec -> A"),
+            NoteLink(sourceNoteId: n1.id, targetNoteId: n3.id, targetTitle: "Stage 2B", contextSnippet: "spec -> B"),
+            NoteLink(sourceNoteId: n2.id, targetNoteId: n4.id, targetTitle: "Stage 3", contextSnippet: "A -> merge"),
+            NoteLink(sourceNoteId: n3.id, targetNoteId: n4.id, targetTitle: "Stage 3", contextSnippet: "B -> merge")
+        ]
+
+        // 1. Left-to-Right (LR)
+        var lrGraph = KnowledgeGraph.build(notes: [n1, n2, n3, n4], folders: [folder], links: links)
+        var lrLayout = DiagramFlowLayout(direction: .leftToRight, bounds: CGSize(width: 1200, height: 800))
+        lrLayout.prepare(graph: &lrGraph, centerNoteId: n1.id, in: CGSize(width: 1200, height: 800))
+        _ = lrLayout.step(graph: &lrGraph, iterations: 1)
+
+        let lr1 = try XCTUnwrap(lrGraph.node(for: n1.id))
+        let lr2 = try XCTUnwrap(lrGraph.node(for: n2.id))
+        let lr3 = try XCTUnwrap(lrGraph.node(for: n3.id))
+        let lr4 = try XCTUnwrap(lrGraph.node(for: n4.id))
+
+        XCTAssertLessThan(lr1.position.x, lr2.position.x)
+        XCTAssertLessThan(lr2.position.x, lr4.position.x)
+        XCTAssertEqual(lr2.position.x, lr3.position.x, accuracy: 0.01)
+        XCTAssertEqual(lr1.layerIndex, 0)
+        XCTAssertEqual(lr2.layerIndex, 1)
+        XCTAssertEqual(lr4.layerIndex, 2)
+        XCTAssertTrue(lrGraph.nodes.allSatisfy { $0.nodeCode.hasPrefix("N") })
+        assertNoCardOverlap(nodes: lrGraph.nodes, cardSize: DiagramCardMetrics.full.cardSize)
+
+        // 2. Top-to-Bottom (TB)
+        var tbGraph = KnowledgeGraph.build(notes: [n1, n2, n3, n4], folders: [folder], links: links)
+        var tbLayout = DiagramFlowLayout(direction: .topToBottom, bounds: CGSize(width: 1200, height: 800))
+        tbLayout.prepare(graph: &tbGraph, centerNoteId: n1.id, in: CGSize(width: 1200, height: 800))
+        _ = tbLayout.step(graph: &tbGraph, iterations: 1)
+
+        let tb1 = try XCTUnwrap(tbGraph.node(for: n1.id))
+        let tb2 = try XCTUnwrap(tbGraph.node(for: n2.id))
+        let tb3 = try XCTUnwrap(tbGraph.node(for: n3.id))
+        let tb4 = try XCTUnwrap(tbGraph.node(for: n4.id))
+
+        XCTAssertLessThan(tb1.position.y, tb2.position.y)
+        XCTAssertLessThan(tb2.position.y, tb4.position.y)
+        XCTAssertEqual(tb2.position.y, tb3.position.y, accuracy: 0.01)
+        assertNoCardOverlap(nodes: tbGraph.nodes, cardSize: DiagramCardMetrics.full.cardSize)
+    }
+
+    func testDiagramFlowLayoutHandlesCyclesAndOrphansAndRoutesOrthogonalEdges() {
+        let folderA = Folder(id: makeUUID(610), name: "Alpha", colorHex: "#34C759")
+        let folderB = Folder(id: makeUUID(611), name: "Beta", colorHex: "#AF52DE")
+        let notes = (1...9).map { i in
+            Note(
+                id: makeUUID(i),
+                folderId: i <= 5 ? folderA.id : folderB.id,
+                title: "Note \(i)",
+                tags: i <= 3 ? ["core"] : []
+            )
+        }
+        // Cycle: 1 -> 2 -> 3 -> 1, plus 6 isolated orphans (4..9)
+        let links = [
+            NoteLink(sourceNoteId: makeUUID(1), targetNoteId: makeUUID(2), targetTitle: "Note 2", contextSnippet: "audit"),
+            NoteLink(sourceNoteId: makeUUID(2), targetNoteId: makeUUID(3), targetTitle: "Note 3", contextSnippet: "sec"),
+            NoteLink(sourceNoteId: makeUUID(3), targetNoteId: makeUUID(1), targetTitle: "Note 1", contextSnippet: "loop")
+        ]
+
+        for direction in DiagramFlowDirection.allCases {
+            var graph = KnowledgeGraph.build(
+                notes: notes,
+                folders: [folderA, folderB],
+                links: links,
+                includeSharedTagEdges: true
+            )
+            var layout = DiagramFlowLayout(direction: direction, bounds: CGSize(width: 1200, height: 800))
+            layout.prepare(graph: &graph, centerNoteId: makeUUID(1), in: CGSize(width: 1200, height: 800))
+            _ = layout.step(graph: &graph, iterations: 1)
+
+            XCTAssertFalse(layout.backEdgeIds.isEmpty, "Cycle back-edge must be detected")
+            assertNoCardOverlap(nodes: graph.nodes, cardSize: DiagramCardMetrics.full.cardSize)
+
+            let routed = DiagramEdgeRouter.routeEdges(
+                graph: graph,
+                direction: direction,
+                cardSize: DiagramCardMetrics.full.cardSize,
+                backEdgeIds: layout.backEdgeIds
+            )
+            XCTAssertEqual(routed.count, graph.edges.count)
+            for item in routed {
+                XCTAssertGreaterThanOrEqual(item.waypoints.count, 2)
+                for idx in 1..<item.waypoints.count {
+                    let prev = item.waypoints[idx - 1]
+                    let curr = item.waypoints[idx]
+                    let isHorizontal = abs(prev.y - curr.y) < 0.01
+                    let isVertical = abs(prev.x - curr.x) < 0.01
+                    XCTAssertTrue(isHorizontal || isVertical, "Every routed segment must be strictly orthogonal")
+                }
+                let cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: item.waypoints, cornerRadius: 10)
+                XCTAssertFalse(cgPath.isEmpty)
+            }
+        }
+    }
+
+    func testDiagramNodePrivacyRedactsLockedNoteMetadataAndSnapsGrid() throws {
+        let folder = Folder(id: makeUUID(620), name: "Private")
+        let secretDoc = NoteDocument(segments: [
+            .richText(id: UUID(), paragraphs: [
+                RichParagraph(style: .checklist, runs: [TextRun(text: "Top secret passcode")], isChecked: false)
+            ])
+        ])
+        let locked = Note(
+            id: makeUUID(1),
+            folderId: folder.id,
+            title: "Secret Vault",
+            snippet: "Top secret passcode",
+            document: secretDoc,
+            plainText: "Top secret passcode",
+            isLocked: true,
+            tags: ["secret"],
+            hasChecklist: true,
+            wordCount: 42
+        )
+        let graph = KnowledgeGraph.build(notes: [locked], folders: [folder], links: [])
+        let node = try XCTUnwrap(graph.node(for: locked.id))
+        XCTAssertEqual(node.snippet, "")
+        XCTAssertEqual(node.tags, [])
+        XCTAssertEqual(node.wordCount, 0)
+        XCTAssertEqual(node.checklistTotal, 0)
+        XCTAssertEqual(node.checklistCompleted, 0)
+
+        let snapped = DiagramFlowLayout.snapPoint(CGPoint(x: 23.4, y: -39.8), step: 16)
+        XCTAssertEqual(snapped.x, 16, accuracy: 1e-6)
+        XCTAssertEqual(snapped.y, -32, accuracy: 1e-6)
+    }
+
+    private func assertNoCardOverlap(nodes: [GraphNode], cardSize: CGSize) {
+        let halfW = cardSize.width * 0.5
+        let halfH = cardSize.height * 0.5
+        for i in 0..<nodes.count {
+            XCTAssertTrue(nodes[i].position.x.isFinite && nodes[i].position.y.isFinite)
+            let rectA = CGRect(
+                x: nodes[i].position.x - halfW + 1,
+                y: nodes[i].position.y - halfH + 1,
+                width: cardSize.width - 2,
+                height: cardSize.height - 2
+            )
+            for j in (i + 1)..<nodes.count {
+                let rectB = CGRect(
+                    x: nodes[j].position.x - halfW + 1,
+                    y: nodes[j].position.y - halfH + 1,
+                    width: cardSize.width - 2,
+                    height: cardSize.height - 2
+                )
+                XCTAssertFalse(rectA.intersects(rectB), "Diagram cards \(nodes[i].title) and \(nodes[j].title) must not overlap")
+            }
+        }
+    }
 }

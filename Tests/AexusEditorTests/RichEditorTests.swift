@@ -1330,4 +1330,53 @@ final class RichEditorTests: XCTestCase {
         let crimsonItem = try XCTUnwrap(textColorMenu.items.first(where: { $0.title == "Crimson Red" }))
         XCTAssertEqual(crimsonItem.state, .on)
     }
+
+    func testAppSettingsZoomScaleClampingLegacyDecodeAndTypographyScaling() throws {
+        // 1. Clamping & percentage helpers
+        XCTAssertEqual(AppSettings.clampedZoomScale(0.2), AppSettings.minZoomScale)
+        XCTAssertEqual(AppSettings.clampedZoomScale(4.5), AppSettings.maxZoomScale)
+        XCTAssertEqual(AppSettings.clampedZoomScale(.nan), 1.0)
+
+        // 2. Legacy JSON without zoomScale decodes safely to 1.0
+        let legacyJSON = """
+        {
+            "appearance": "light",
+            "accentColorHex": "#E5A900",
+            "defaultSort": "dateEdited",
+            "sortDirection": "descending",
+            "groupByDate": true,
+            "newNoteStartsWith": "title",
+            "defaultFontSize": 15,
+            "sortCheckedItemsToBottom": false,
+            "enableMarkdownShortcuts": true,
+            "enableMathNotes": true,
+            "showWordCountBar": true,
+            "useBiometricsForLockedNotes": true,
+            "autoLockMinutes": 5
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: legacyJSON)
+        XCTAssertEqual(decoded.zoomScale, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(decoded.zoomPercentage, 100)
+
+        // 3. RichNoteConverter scales all paragraph styles and inline deltas smoothly
+        let normalSettings = AppSettings(defaultFontSize: 15, zoomScale: 1.0)
+        let zoomedInSettings = AppSettings(defaultFontSize: 15, zoomScale: 1.4)
+        let zoomedOutSettings = AppSettings(defaultFontSize: 15, zoomScale: 0.8)
+
+        let normalBody = RichNoteConverter.baseFont(for: .body, settings: normalSettings).pointSize
+        let bigBody = RichNoteConverter.baseFont(for: .body, settings: zoomedInSettings).pointSize
+        let smallBody = RichNoteConverter.baseFont(for: .body, settings: zoomedOutSettings).pointSize
+        XCTAssertGreaterThan(bigBody, normalBody)
+        XCTAssertLessThan(smallBody, normalBody)
+
+        let normalTitle = RichNoteConverter.baseFont(for: .title, settings: normalSettings).pointSize
+        let bigTitle = RichNoteConverter.baseFont(for: .title, settings: zoomedInSettings).pointSize
+        XCTAssertGreaterThan(bigTitle, normalTitle)
+
+        let run = TextRun(text: "Custom", fontSizeDelta: 4)
+        let normalRunFont = RichNoteConverter.font(for: run, paragraphStyle: .body, settings: normalSettings).pointSize
+        let bigRunFont = RichNoteConverter.font(for: run, paragraphStyle: .body, settings: zoomedInSettings).pointSize
+        XCTAssertGreaterThan(bigRunFont, normalRunFont)
+    }
 }

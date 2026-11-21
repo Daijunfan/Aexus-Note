@@ -456,7 +456,8 @@ public struct NotesListView: View {
             searchResult: searchHit,
             thumbnailURL: thumbnailURL,
             sortOption: appState.activeSortOption,
-            isCompact: isEmbeddedInSidebar
+            isCompact: isEmbeddedInSidebar,
+            uiZoomScale: sidebarStore.uiZoomScale
         )
         .padding(.horizontal, isEmbeddedInSidebar ? 6 : 8)
         .padding(.vertical, isEmbeddedInSidebar ? 1.5 : 2)
@@ -729,8 +730,17 @@ private struct NoteListRowCard: View {
     let thumbnailURL: URL?
     let sortOption: NoteSortOption
     var isCompact: Bool = false
+    var uiZoomScale: CGFloat = 1.0
 
     @State private var isHovered: Bool = false
+
+    private var titleFontSize: CGFloat {
+        (isCompact ? 12.5 : 13.5) * uiZoomScale
+    }
+
+    private var metaFontSize: CGFloat {
+        (isCompact ? 11.0 : 12.0) * uiZoomScale
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: isCompact ? 8 : 10) {
@@ -743,7 +753,7 @@ private struct NoteListRowCard: View {
                             .foregroundStyle(accentColor)
                     }
                     Text(note.title.isEmpty ? "New Note" : note.title)
-                        .font(isCompact ? .system(size: 12.5, weight: .semibold) : AppleNotesTheme.listTitleFont)
+                        .font(.system(size: titleFontSize, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
@@ -759,23 +769,23 @@ private struct NoteListRowCard: View {
                 // Date + Snippet / Highlighted Search Snippet
                 HStack(spacing: 5) {
                     Text(compactDateString(for: sortOption == .dateCreated ? note.createdAt : note.updatedAt))
-                        .font(isCompact ? .system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont)
+                        .font(.system(size: metaFontSize, weight: .regular))
                         .foregroundStyle(AppleNotesTheme.primaryText.opacity(0.75))
                         .fixedSize()
 
                     if note.isLocked {
                         Text("Locked")
-                            .font((isCompact ? Font.system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont).italic())
+                            .font(.system(size: metaFontSize, weight: .regular).italic())
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     } else if let hit = searchResult, !hit.highlightedSnippet.isEmpty {
                         Text(attributedHighlight(hit.highlightedSnippet, accent: accentColor))
-                            .font(isCompact ? .system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont)
+                            .font(.system(size: metaFontSize, weight: .regular))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     } else {
                         Text(note.snippet.isEmpty ? "No additional text" : note.snippet)
-                            .font(isCompact ? .system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont)
+                            .font(.system(size: metaFontSize, weight: .regular))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     }

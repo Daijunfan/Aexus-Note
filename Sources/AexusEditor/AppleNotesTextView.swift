@@ -233,7 +233,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public var noteId: UUID = UUID()
     public var settings: AppSettings = AppSettings() {
         didSet {
-            if oldValue.accentColorHex != settings.accentColorHex || oldValue.defaultFontSize != settings.defaultFontSize {
+            if oldValue.accentColorHex != settings.accentColorHex
+                || oldValue.defaultFontSize != settings.defaultFontSize
+                || oldValue.zoomScale != settings.zoomScale {
                 needsDisplay = true
             }
         }
@@ -917,8 +919,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 case 1: bulletChar = "◦"
                 default: bulletChar = "▪"
                 }
+                let scaledMarkerSize = max(10, settings.defaultFontSize * settings.clampedZoomScale)
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: max(13, settings.defaultFontSize), weight: .semibold),
+                    .font: NSFont.systemFont(ofSize: scaledMarkerSize, weight: .semibold),
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]
                 let size = (bulletChar as NSString).size(withAttributes: attrs)
@@ -930,8 +933,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             case .dashedList:
                 let indentX = origin.x + CGFloat(info.indentLevel) * 22 + 7
                 let dash = "–" as NSString
+                let scaledMarkerSize = max(10, settings.defaultFontSize * settings.clampedZoomScale)
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: max(13, settings.defaultFontSize), weight: .medium),
+                    .font: NSFont.systemFont(ofSize: scaledMarkerSize, weight: .medium),
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]
                 let size = dash.size(withAttributes: attrs)
@@ -943,8 +947,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 numberedCounters = numberedCounters.filter { $0.key <= info.indentLevel }
 
                 let label = "\(nextNum)." as NSString
+                let scaledNumSize = max(9.5, (settings.defaultFontSize - 0.5) * settings.clampedZoomScale)
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: max(12, settings.defaultFontSize - 0.5), weight: .regular),
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: scaledNumSize, weight: .regular),
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]
                 let size = label.size(withAttributes: attrs)
@@ -961,7 +966,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     private func checkboxRect(for info: ParagraphLayoutInfo, lineRect: NSRect) -> NSRect {
-        let size: CGFloat = 16
+        let size: CGFloat = (16.0 * min(1.45, max(0.80, settings.clampedZoomScale))).rounded()
         let x = textContainerOrigin.x + CGFloat(info.indentLevel) * 22 + 4
         let y = lineRect.midY - size / 2
         return NSRect(x: x, y: y, width: size, height: size)

@@ -190,13 +190,39 @@ public struct SettingsView: View {
                     }
 
                     Text("The quick brown fox jumps over the lazy dog.")
-                        .font(.system(size: settings.defaultFontSize))
+                        .font(.system(size: settings.defaultFontSize * settings.clampedZoomScale))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Display Zoom (⌘+ / ⌘− / ⌘0)")
+                        Spacer()
+                        Text("\(settings.zoomPercentage)%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if settings.zoomPercentage != 100 {
+                            Button("Reset") {
+                                settings.zoomScale = 1.0
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+
+                    Slider(
+                        value: Binding<Double>(
+                            get: { Double(settings.clampedZoomScale) },
+                            set: { settings.zoomScale = AppSettings.clampedZoomScale(CGFloat($0)) }
+                        ),
+                        in: Double(AppSettings.minZoomScale)...Double(AppSettings.maxZoomScale),
+                        step: 0.05
+                    )
                 }
             }
 

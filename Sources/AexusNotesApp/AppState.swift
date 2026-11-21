@@ -483,6 +483,8 @@ public final class AppState: ObservableObject {
     private var cachedNotesById: [UUID: Note] = [:]
     private var lastObservedSelectedNoteId: UUID?
     private var isBatchingSidebarUpdates: Bool = false
+    private var lastAppliedSortOption: NoteSortOption = .dateEdited
+    private var lastAppliedSortDirection: SortDirection = .descending
     private var activeContextTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var lastAutoSnapshotDate: [UUID: Date] = [:]
@@ -583,6 +585,9 @@ public final class AppState: ObservableObject {
             _ = try repository.purgeDeletedNotes(olderThanDays: 30)
             defaultFolderId = try repository.defaultNotesFolder().id
             settings = try repository.loadSettings()
+            lastAppliedSortOption = settings.defaultSort
+            lastAppliedSortDirection = settings.sortDirection
+            sidebarStore.zoomScale = settings.clampedZoomScale
             hasMasterPassword = cryptoService.hasMasterPassword()
             reloadAll()
             if selectedNoteId == nil {
@@ -604,16 +609,27 @@ public final class AppState: ObservableObject {
     }
 
     private func setupObservers() {
-        // Persist AppSettings changes automatically and keep sidebar sort/accent snapshot in sync.
+        // Persist AppSettings changes automatically and keep sidebar sort/accent/zoom in sync.
         $settings
             .dropFirst()
             .sink { [weak self] newSettings in
                 guard let self else { return }
-                self.rebuildSidebarSnapshot(
-                    defaultSortOverride: newSettings.defaultSort,
-                    sortDirectionOverride: newSettings.sortDirection,
-                    accentHexOverride: newSettings.accentColorHex
-                )
+                let clampedZoom = newSettings.clampedZoomScale
+                if self.sidebarStore.zoomScale != clampedZoom {
+                    self.sidebarStore.zoomScale = clampedZoom
+                }
+                let sortOrAccentChanged = self.sidebarStore.snapshot.accentHex != newSettings.accentColorHex
+                    || self.lastAppliedSortOption != newSettings.defaultSort
+                    || self.lastAppliedSortDirection != newSettings.sortDirection
+                if sortOrAccentChanged {
+                    self.lastAppliedSortOption = newSettings.defaultSort
+                    self.lastAppliedSortDirection = newSettings.sortDirection
+                    self.rebuildSidebarSnapshot(
+                        defaultSortOverride: newSettings.defaultSort,
+                        sortDirectionOverride: newSettings.sortDirection,
+                        accentHexOverride: newSettings.accentColorHex
+                    )
+                }
             }
             .store(in: &cancellables)
 
@@ -3035,6 +3051,7 @@ public final class AppState: ObservableObject {
             unlockedNoteCache.removeAll()
             sessionMasterPassword = nil
             settings = (try? repo.loadSettings()) ?? AppSettings()
+            sidebarStore.zoomScale = settings.clampedZoomScale
             reloadAll()
             workspaceStore.reloadAll()
             selectedDestination = .allNotes
@@ -3043,6 +3060,77 @@ public final class AppState: ObservableObject {
         } catch {
             showToast("Restore failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }
+    }
+
+    // MARK: - Display & Diagram Zoom (⌘+ / ⌘- / ⌘0)
+
+    private var shouldRouteZoomToDiagramCanvas: Bool {
+        guard sidebarStore.centerMode == .noteEditor && sidebarStore.viewMode == .graph else {
+            return false
+        }
+        // Only route to the main window's diagram when a Quick/Detached note window isn't key.
+        if let keyTitle = NSApp.keyWindow?.title,
+           keyTitle == "Quick Note" || keyTitle == "Note" {
+            return false
+        }
+        return true
+    }
+
+    public func zoomIn() {
+        if shouldRouteZoomToDiagramCanvas {
+            NotificationCenter.default.post(
+                name: .aexusDiagramZoomCommand,
+                object: DiagramZoomCommand.zoomIn.rawValue
+            )
+            return
+        }
+        let current = settings.clampedZoomScale
+        var proposed = AppSettings.clampedZoomScale(current + AppSettings.zoomStep)
+        if current < 1.0 && proposed > 1.0 {
+            proposed = 1.0
+        }
+        guard proposed != current else {
+            showToast("Maximum Zoom (\(settings.zoomPercentage)%)", icon: "plus.magnifyingglass")
+            return
+        }
+        settings.zoomScale = proposed
+        sidebarStore.zoomScale = proposed
+        showToast("Zoom \(settings.zoomPercentage)% (⌘0 to reset)", icon: "plus.magnifyingglass")
+    }
+
+    public func zoomOut() {
+        if shouldRouteZoomToDiagramCanvas {
+            NotificationCenter.default.post(
+                name: .aexusDiagramZoomCommand,
+                object: DiagramZoomCommand.zoomOut.rawValue
+            )
+            return
+        }
+        let current = settings.clampedZoomScale
+        var proposed = AppSettings.clampedZoomScale(current - AppSettings.zoomStep)
+        if current > 1.0 && proposed < 1.0 {
+            proposed = 1.0
+        }
+        guard proposed != current else {
+            showToast("Minimum Zoom (\(settings.zoomPercentage)%)", icon: "minus.magnifyingglass")
+            return
+        }
+        settings.zoomScale = proposed
+        sidebarStore.zoomScale = proposed
+        showToast("Zoom \(settings.zoomPercentage)% (⌘0 to reset)", icon: "minus.magnifyingglass")
+    }
+
+    public func resetZoom() {
+        if shouldRouteZoomToDiagramCanvas {
+            NotificationCenter.default.post(
+                name: .aexusDiagramZoomCommand,
+                object: DiagramZoomCommand.reset.rawValue
+            )
+            return
+        }
+        settings.zoomScale = 1.0
+        sidebarStore.zoomScale = 1.0
+        showToast("Actual Size (100%)", icon: "magnifyingglass")
     }
 
     // MARK: - Toast HUD

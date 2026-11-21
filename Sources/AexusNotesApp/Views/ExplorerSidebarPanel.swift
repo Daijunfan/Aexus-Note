@@ -372,6 +372,7 @@ public struct ExplorerSidebarPanel: View {
                 isRenaming: renamingFolderId == folder.id,
                 accentColor: accentColor,
                 accentHex: accentHex,
+                uiZoomScale: sidebarStore.uiZoomScale,
                 onSelect: {
                     selectFolderRow(folder)
                 },
@@ -444,6 +445,7 @@ public struct ExplorerSidebarPanel: View {
                 isInPinnedSection: isInPinned,
                 accentColor: accentColor,
                 accentHex: accentHex,
+                uiZoomScale: sidebarStore.uiZoomScale,
                 onSelect: {
                     selectNoteRow(note)
                 },
@@ -958,6 +960,7 @@ private struct ExplorerFolderRowView: View, Equatable {
     let isRenaming: Bool
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
 
     let onSelect: () -> Void
     let onBeginRename: () -> Void
@@ -984,6 +987,7 @@ private struct ExplorerFolderRowView: View, Equatable {
             && lhs.isSplitNotesListVisible == rhs.isSplitNotesListVisible
             && lhs.isRenaming == rhs.isRenaming
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     private var hasExpandableContent: Bool {
@@ -1063,8 +1067,7 @@ private struct ExplorerFolderRowView: View, Equatable {
                 )
             } else {
                 Text(folder.name)
-                    .font(AppleNotesTheme.sidebarRowFont)
-                    .fontWeight(isSelected || isFocusedFolder ? .semibold : .medium)
+                    .font(.system(size: 13 * uiZoomScale, weight: isSelected || isFocusedFolder ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1192,6 +1195,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let isInPinnedSection: Bool
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
 
     let onSelect: () -> Void
     let onOpenDetached: () -> Void
@@ -1212,6 +1216,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.isInPinnedSection == rhs.isInPinnedSection
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     private var leadingIconName: String {
@@ -1271,7 +1276,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
                 .frame(width: 15, height: 15)
 
             Text(note.title.isEmpty ? "New Note" : note.title)
-                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 12.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
