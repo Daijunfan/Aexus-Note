@@ -30,7 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ ! -f "${ICON_PATH}" ]]; then
+if [[ ! -f "${ICON_PATH}" || "${ICON_SCRIPT}" -nt "${ICON_PATH}" ]]; then
     echo "==> Generating Resources/AppIcon.icns..."
     swift "${ICON_SCRIPT}"
 fi

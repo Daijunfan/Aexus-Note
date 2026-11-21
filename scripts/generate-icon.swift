@@ -97,15 +97,15 @@ func renderIcon(pixelSize: Int) -> Data? {
     let iconRect = CGRect(x: 100, y: 100, width: 824, height: 824)
     let squirclePath = makeSquirclePath(in: iconRect)
 
-    // 1. Soft Ambient + Contact Drop Shadow behind squircle
+    // 1. Soft Neutral Ambient + Contact Drop Shadow behind squircle
     ctx.saveGState()
     ctx.setShadow(
         offset: CGSize(width: 0, height: -14 * scale),
         blur: max(1.5, 28.0 * scale),
-        color: rgba(0x1E1605, alpha: 0.28)
+        color: rgba(0x000000, alpha: 0.24)
     )
     ctx.addPath(squirclePath)
-    ctx.setFillColor(rgba(0xFFFDF7))
+    ctx.setFillColor(rgba(0xFFFFFF))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -113,10 +113,10 @@ func renderIcon(pixelSize: Int) -> Data? {
     ctx.setShadow(
         offset: CGSize(width: 0, height: -4 * scale),
         blur: max(0.8, 8.0 * scale),
-        color: rgba(0x1E1605, alpha: 0.14)
+        color: rgba(0x000000, alpha: 0.12)
     )
     ctx.addPath(squirclePath)
-    ctx.setFillColor(rgba(0xFFFDF7))
+    ctx.setFillColor(rgba(0xFFFFFF))
     ctx.fillPath()
     ctx.restoreGState()
 
@@ -125,20 +125,20 @@ func renderIcon(pixelSize: Int) -> Data? {
     ctx.addPath(squirclePath)
     ctx.clip()
 
-    // Warm ivory paper background (#FFFDF7 -> #F8F3E6)
+    // Pure monochrome crisp white paper background (#FFFFFF -> #F3F3F5)
     drawLinearGradient(
         in: ctx,
-        colors: [rgba(0xFFFDF7), rgba(0xFBF7EC), rgba(0xF6F0DF)],
+        colors: [rgba(0xFFFFFF), rgba(0xFAFAFB), rgba(0xF2F2F4)],
         locations: [0.0, 0.55, 1.0],
         start: CGPoint(x: 512, y: iconRect.maxY),
         end: CGPoint(x: 512, y: iconRect.minY)
     )
 
-    // 3. Soft Ruled Lines across paper body
+    // 3. Clean Monochrome Ruled Lines across paper body
     let ruleYPositions: [CGFloat] = [612, 522, 432, 342, 252]
     let ruleWidth: CGFloat = pixelSize <= 32 ? 8.0 : 3.2
     ctx.saveGState()
-    ctx.setStrokeColor(rgba(0xC9BFA8, alpha: 0.45))
+    ctx.setStrokeColor(rgba(0xB4B4BA, alpha: 0.44))
     ctx.setLineWidth(ruleWidth)
     for y in ruleYPositions {
         ctx.move(to: CGPoint(x: iconRect.minX, y: y))
@@ -147,25 +147,7 @@ func renderIcon(pixelSize: Int) -> Data? {
     ctx.strokePath()
     ctx.restoreGState()
 
-    // Subtle folded corner sheen at bottom-right
-    ctx.saveGState()
-    let sheenPath = CGMutablePath()
-    sheenPath.move(to: CGPoint(x: iconRect.maxX - 185, y: iconRect.minY))
-    sheenPath.addLine(to: CGPoint(x: iconRect.maxX, y: iconRect.minY + 185))
-    sheenPath.addLine(to: CGPoint(x: iconRect.maxX, y: iconRect.minY))
-    sheenPath.closeSubpath()
-    ctx.addPath(sheenPath)
-    ctx.clip()
-    drawLinearGradient(
-        in: ctx,
-        colors: [rgba(0xFFFFFF, alpha: 0.0), rgba(0xE8DEC2, alpha: 0.48)],
-        locations: [0.0, 1.0],
-        start: CGPoint(x: iconRect.maxX - 165, y: iconRect.minY + 165),
-        end: CGPoint(x: iconRect.maxX, y: iconRect.minY)
-    )
-    ctx.restoreGState()
-
-    // 4. Golden-Yellow Top Header Cap (#F5C211 -> #E5A900)
+    // 4. Pure Monochrome Deep Black Top Header Cap (#2C2C2E -> #111113)
     let headerBottomY: CGFloat = 716.0
     let headerRect = CGRect(
         x: iconRect.minX,
@@ -177,32 +159,32 @@ func renderIcon(pixelSize: Int) -> Data? {
     ctx.clip(to: headerRect)
     drawLinearGradient(
         in: ctx,
-        colors: [rgba(0xF9CE26), rgba(0xF5C211), rgba(0xE5A900)],
+        colors: [rgba(0x2E2E30), rgba(0x1B1B1D), rgba(0x101012)],
         locations: [0.0, 0.45, 1.0],
         start: CGPoint(x: 512, y: iconRect.maxY),
         end: CGPoint(x: 512, y: headerBottomY)
     )
 
-    // Subtle top specular highlight inside yellow cap
+    // Subtle pure-white top specular edge inside black header cap
     drawLinearGradient(
         in: ctx,
-        colors: [rgba(0xFFFFFF, alpha: 0.34), rgba(0xFFFFFF, alpha: 0.0)],
+        colors: [rgba(0xFFFFFF, alpha: 0.16), rgba(0xFFFFFF, alpha: 0.0)],
         locations: [0.0, 1.0],
         start: CGPoint(x: 512, y: iconRect.maxY),
         end: CGPoint(x: 512, y: iconRect.maxY - 26)
     )
     ctx.restoreGState()
 
-    // Crisp bottom seam under header cap
+    // Crisp bottom seam under black header cap
     ctx.saveGState()
-    ctx.setFillColor(rgba(0xB88200, alpha: 0.25))
-    ctx.fill(CGRect(x: iconRect.minX, y: headerBottomY - 4, width: iconRect.width, height: 4))
+    ctx.setFillColor(rgba(0x000000, alpha: 0.20))
+    ctx.fill(CGRect(x: iconRect.minX, y: headerBottomY - 3, width: iconRect.width, height: 3))
     ctx.restoreGState()
 
-    // 5. Subtle Stitched / Dashed Divider Line beneath yellow cap
+    // 5. Minimalist Dashed Divider Line beneath black header cap
     let stitchY = headerBottomY - 22.0
     ctx.saveGState()
-    ctx.setStrokeColor(rgba(0xC2B496, alpha: 0.72))
+    ctx.setStrokeColor(rgba(0xAEAEB2, alpha: 0.72))
     ctx.setLineWidth(pixelSize <= 32 ? 7.0 : 3.5)
     ctx.setLineCap(.round)
     ctx.setLineDash(phase: 0, lengths: pixelSize <= 32 ? [24, 20] : [14, 12])
@@ -211,86 +193,30 @@ func renderIcon(pixelSize: Int) -> Data? {
     ctx.strokePath()
     ctx.restoreGState()
 
-    // 6. Subtle Note Preview Accent Lines + Golden Knowledge Badge / Monogram
+    // 6. Clean Balanced Monochrome Note Lines (no bottom-right badge or corner)
     if pixelSize >= 32 {
-        // Subtle abstract note content bars on left side for crisp Apple Notes personality
-        let barAlpha: CGFloat = 0.22
         ctx.saveGState()
-        ctx.setFillColor(rgba(0x7A705C, alpha: barAlpha))
-        let titleBar = CGPath(roundedRect: CGRect(x: 196, y: 634, width: 340, height: 18), cornerWidth: 9, cornerHeight: 9, transform: nil)
+        // Bold dark title stroke on first line
+        ctx.setFillColor(rgba(0x1C1C1E, alpha: 0.78))
+        let titleBar = CGPath(roundedRect: CGRect(x: 196, y: 634, width: 380, height: 19), cornerWidth: 9.5, cornerHeight: 9.5, transform: nil)
         ctx.addPath(titleBar)
         ctx.fillPath()
 
-        ctx.setFillColor(rgba(0x9A907C, alpha: barAlpha * 0.85))
-        for (idx, w) in [(0, 440.0), (1, 370.0), (2, 290.0)] {
+        // Balanced monochrome body lines
+        ctx.setFillColor(rgba(0x6E6E73, alpha: 0.34))
+        for (idx, w) in [(0, 560.0), (1, 490.0), (2, 530.0), (3, 360.0)] {
             let y = 544.0 - CGFloat(idx) * 90.0
-            let bar = CGPath(roundedRect: CGRect(x: 196, y: y, width: w, height: 13), cornerWidth: 6.5, cornerHeight: 6.5, transform: nil)
+            let bar = CGPath(roundedRect: CGRect(x: 196, y: y, width: w, height: 13.5), cornerWidth: 6.75, cornerHeight: 6.75, transform: nil)
             ctx.addPath(bar)
             ctx.fillPath()
         }
         ctx.restoreGState()
     }
 
-    // Golden Accent Badge with Aexus Linked-"A" Monogram in lower-right
-    let badgeCenter = CGPoint(x: 742, y: 276)
-    let badgeRadius: CGFloat = 78.0
-    let badgeRect = CGRect(
-        x: badgeCenter.x - badgeRadius,
-        y: badgeCenter.y - badgeRadius,
-        width: badgeRadius * 2,
-        height: badgeRadius * 2
-    )
-
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -5 * scale),
-        blur: max(1.0, 12.0 * scale),
-        color: rgba(0x8A6300, alpha: 0.26)
-    )
-    ctx.setFillColor(rgba(0xE8AD00))
-    ctx.fillEllipse(in: badgeRect)
-    ctx.restoreGState()
-
-    ctx.saveGState()
-    ctx.addEllipse(in: badgeRect)
-    ctx.clip()
-    drawLinearGradient(
-        in: ctx,
-        colors: [rgba(0xF7CA18), rgba(0xE3A400)],
-        locations: [0.0, 1.0],
-        start: CGPoint(x: badgeCenter.x, y: badgeRect.maxY),
-        end: CGPoint(x: badgeCenter.x, y: badgeRect.minY)
-    )
-    ctx.restoreGState()
-
-    // Crisp white stylized "A" monogram inside badge (two diagonal strokes + crossbar)
-    ctx.saveGState()
-    ctx.setStrokeColor(rgba(0xFFFDF7, alpha: 0.96))
-    ctx.setLineWidth(pixelSize <= 32 ? 20.0 : 14.0)
-    ctx.setLineCap(.round)
-    ctx.setLineJoin(.round)
-
-    let apex = CGPoint(x: badgeCenter.x, y: badgeCenter.y + 38)
-    let leftFoot = CGPoint(x: badgeCenter.x - 32, y: badgeCenter.y - 34)
-    let rightFoot = CGPoint(x: badgeCenter.x + 32, y: badgeCenter.y - 34)
-    ctx.move(to: leftFoot)
-    ctx.addLine(to: apex)
-    ctx.addLine(to: rightFoot)
-    ctx.strokePath()
-
-    ctx.move(to: CGPoint(x: badgeCenter.x - 19, y: badgeCenter.y - 9))
-    ctx.addLine(to: CGPoint(x: badgeCenter.x + 19, y: badgeCenter.y - 9))
-    ctx.strokePath()
-
-    // Node dot at apex to hint at Aexus Knowledge Graph
-    ctx.setFillColor(rgba(0xFFFDF7, alpha: 1.0))
-    ctx.fillEllipse(in: CGRect(x: apex.x - 9, y: apex.y - 9, width: 18, height: 18))
-    ctx.restoreGState()
-
-    // 7. Subtle Inner Squircle Edge Rim for Light/Dark Finder contrast
+    // 7. Subtle Neutral Inner Squircle Edge Rim for Light/Dark Finder contrast
     ctx.saveGState()
     ctx.addPath(squirclePath)
-    ctx.setStrokeColor(rgba(0x6E5D38, alpha: 0.14))
+    ctx.setStrokeColor(rgba(0x000000, alpha: 0.12))
     ctx.setLineWidth(pixelSize <= 32 ? 12.0 : 3.0)
     ctx.strokePath()
     ctx.restoreGState()
