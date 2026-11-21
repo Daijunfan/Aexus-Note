@@ -1,0 +1,1876 @@
+import Foundation
+import SwiftUI
+import Combine
+import AppKit
+import UniformTypeIdentifiers
+import AexusCore
+import AexusEditor
+import AexusGraph
+
+// MARK: - Navigation & Workspace Enums
+
+public enum SidebarDestination: Hashable, Identifiable {
+    case allNotes
+    case quickNotes
+    case locked
+    case folder(UUID)
+    case smartFolder(UUID)
+    case recentlyDeleted
+
+    public var id: String {
+        switch self {
+        case .allNotes: return "allNotes"
+        case .quickNotes: return "quickNotes"
+        case .locked: return "locked"
+        case .folder(let id): return "folder:\(id.uuidString)"
+        case .smartFolder(let id): return "smartFolder:\(id.uuidString)"
+        case .recentlyDeleted: return "recentlyDeleted"
+        }
+    }
+}
+
+public enum WorkspaceViewMode: String, CaseIterable, Identifiable {
+    case list
+    case gallery
+    case attachments
+    case graph
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .list: return "List"
+        case .gallery: return "Gallery"
+        case .attachments: return "Attachments"
+        case .graph: return "Knowledge Graph"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .list: return "list.bullet"
+        case .gallery: return "square.grid.2x2"
+        case .attachments: return "paperclip"
+        case .graph: return "point.3.connected.trianglepath.dotted"
+        }
+    }
+}
+
+public enum NoteExportFormat: String, CaseIterable, Identifiable {
+    case markdown
+    case html
+    case pdf
+    case rtf
+    case plainText
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .markdown: return "Markdown (.md)"
+        case .html: return "HTML (.html)"
+        case .pdf: return "PDF (.pdf)"
+        case .rtf: return "Rich Text (.rtf)"
+        case .plainText: return "Plain Text (.txt)"
+        }
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .markdown: return "md"
+        case .html: return "html"
+        case .pdf: return "pdf"
+        case .rtf: return "rtf"
+        case .plainText: return "txt"
+        }
+    }
+
+    public var utType: UTType {
+        switch self {
+        case .markdown: return UTType(filenameExtension: "md") ?? .plainText
+        case .html: return .html
+        case .pdf: return .pdf
+        case .rtf: return .rtf
+        case .plainText: return .plainText
+        }
+    }
+}
+
+public struct ToastItem: Identifiable, Equatable {
+    public let id = UUID()
+    public let message: String
+    public let icon: String
+    public let isError: Bool
+
+    public init(message: String, icon: String = "checkmark.circle.fill", isError: Bool = false) {
+        self.message = message
+        self.icon = icon
+        self.isError = isError
+    }
+}
+
+public struct PasswordPromptRequest: Identifiable {
+    public enum Action {
+        case lockNote(UUID)
+        case removeLock(UUID)
+    }
+
+    public let id = UUID()
+    public let action: Action
+    public let title: String
+    public let subtitle: String
+}
+
+// MARK: - AppState
+
+/// Main observable state container wiring all `AexusCore` services to the native macOS SwiftUI shell.
+@MainActor
+public final class AppState: ObservableObject {
+    // MARK: Core Services
+    public let database: DatabaseManager
+    public let attachmentStore: AttachmentStore
+    public let cryptoService: NoteCryptoService
+    public let repository: NoteRepository
+    public let searchEngine: SearchEngine
+    public let ocrService: OCRService
+    public let importExportService: ImportExportService
+    public let backupManager: BackupManager
+    public let editorCommandController: EditorCommandController
+    public let quickNoteCommandController: EditorCommandController
+
+    // MARK: Persisted Domain Collections
+    @Published public var folders: [Folder] = []
+    @Published public var defaultFolderId: UUID?
+    @Published public var notes: [Note] = []
+    @Published public var recentlyDeletedNotes: [Note] = []
+    @Published public var smartFolders: [SmartFolder] = []
+    @Published public var allAttachments: [Attachment] = []
+    @Published public var allLinks: [NoteLink] = []
+    @Published public var tagCounts: [(tag: String, count: Int)] = []
+    @Published public var templates: [NoteTemplate] = []
+    @Published public var settings: AppSettings = AppSettings()
+    @Published public var hasMasterPassword: Bool = false
+
+    // MARK: Navigation, View Modes & Filtering
+    @Published public var selectedDestination: SidebarDestination = .allNotes
+    @Published public var viewMode: WorkspaceViewMode = .list
+    @Published public var selectedTags: Set<String> = []
+    @Published public var searchQuery: String = ""
+    @Published public var activeSearchFilters: Set<SearchFilter> = []
+    @Published public var searchInCurrentFolderOnly: Bool = false
+    @Published public var searchResults: [SearchResult] = []
+    @Published public var searchFocusToken: UUID = UUID()
+    @Published public var shouldFocusSearchField: Bool = false
+
+    // MARK: Selection & Active Note Context
+    @Published public var selectedNoteId: UUID? {
+        didSet {
+            if selectedNoteId != oldValue {
+                refreshActiveNoteContext()
+                recordUserActivity()
+            }
+        }
+    }
+    @Published public var selectedNoteIds: Set<UUID> = []
+    @Published public var quickNoteId: UUID?
+    @Published public var unlockedNoteCache: [UUID: Note] = [:]
+    @Published public var activeBacklinks: [NoteLink] = []
+    @Published public var activeOutgoingLinks: [NoteLink] = []
+    @Published public var activeVersions: [NoteVersion] = []
+
+    // MARK: Layout & UI Modals
+    @Published public var columnVisibility: NavigationSplitViewVisibility = .all
+    @Published public var isFocusMode: Bool = false
+    @Published public var isInspectorVisible: Bool = false
+    @Published public var isFormattingPopoverPresented: Bool = false
+    @Published public var isAddLinkSheetPresented: Bool = false
+    @Published public var isTemplatePickerPresented: Bool = false
+    @Published public var editingSmartFolder: SmartFolder? = nil
+    @Published public var isSmartFolderEditorPresented: Bool = false
+    @Published public var isSetMasterPasswordPresented: Bool = false
+    @Published public var isChangeMasterPasswordPresented: Bool = false
+    @Published public var passwordPromptRequest: PasswordPromptRequest? = nil
+    @Published public var toastItem: ToastItem? = nil
+    @Published public var isMainWindowFloating: Bool = false
+    @Published public var startupError: String? = nil
+
+    // MARK: Private Session & Autosave Tracking
+    private var sessionMasterPassword: String?
+    private var pendingLockAfterPasswordSetupNoteId: UUID?
+    private var pendingSaveTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingSaveDocuments: [UUID: NoteDocument] = [:]
+    private var lastAutoSnapshotDate: [UUID: Date] = [:]
+    private var lastAutoSnapshotCharCount: [UUID: Int] = [:]
+    private var lastActivityDate: Date = Date()
+    private var autoLockTask: Task<Void, Never>?
+    private var toastDismissTask: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
+
+    // MARK: Initialization
+
+    public init() {
+        let store = AttachmentStore()
+        self.attachmentStore = store
+        self.ocrService = OCRService()
+        self.importExportService = ImportExportService()
+        self.backupManager = BackupManager()
+        self.editorCommandController = EditorCommandController()
+        self.quickNoteCommandController = EditorCommandController()
+
+        do {
+            let db = try DatabaseManager()
+            self.database = db
+            let crypto = NoteCryptoService(database: db)
+            self.cryptoService = crypto
+            let repo = NoteRepository(database: db, attachmentStore: store, cryptoService: crypto)
+            self.repository = repo
+            self.searchEngine = SearchEngine(repository: repo, database: db)
+        } catch {
+            // Emergency in-memory fallback so the UI can still launch and show an error toast.
+            let memURL = URL(fileURLWithPath: ":memory:")
+            let fallbackDB = try! DatabaseManager(databaseURL: memURL)
+            self.database = fallbackDB
+            let crypto = NoteCryptoService(database: fallbackDB)
+            self.cryptoService = crypto
+            let repo = NoteRepository(database: fallbackDB, attachmentStore: store, cryptoService: crypto)
+            self.repository = repo
+            self.searchEngine = SearchEngine(repository: repo, database: fallbackDB)
+            self.startupError = error.localizedDescription
+        }
+
+        bootstrap()
+        setupObservers()
+        startAutoLockMonitor()
+    }
+
+    deinit {
+        autoLockTask?.cancel()
+        toastDismissTask?.cancel()
+        for task in pendingSaveTasks.values {
+            task.cancel()
+        }
+    }
+
+    private func bootstrap() {
+        do {
+            _ = try SampleDataSeeder.seedIfNeeded(repository: repository)
+            _ = try repository.purgeDeletedNotes(olderThanDays: 30)
+            defaultFolderId = try repository.defaultNotesFolder().id
+            settings = try repository.loadSettings()
+            hasMasterPassword = cryptoService.hasMasterPassword()
+            reloadAll()
+            if selectedNoteId == nil {
+                selectedNoteId = displayedNotes.first?.id
+                if let first = selectedNoteId {
+                    selectedNoteIds = [first]
+                }
+            }
+            if let firstQuick = notes.first(where: \.isQuickNote) {
+                quickNoteId = firstQuick.id
+            }
+        } catch {
+            showToast("Failed to initialize workspace: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    private func setupObservers() {
+        // Persist AppSettings changes automatically.
+        $settings
+            .dropFirst()
+            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
+            .sink { [weak self] newSettings in
+                guard let self else { return }
+                try? self.repository.saveSettings(newSettings)
+            }
+            .store(in: &cancellables)
+
+        // Re-run search whenever query, filters, scope, or destination changes.
+        Publishers.CombineLatest4(
+            $searchQuery.debounce(for: .milliseconds(140), scheduler: RunLoop.main),
+            $activeSearchFilters,
+            $searchInCurrentFolderOnly,
+            $selectedDestination
+        )
+        .sink { [weak self] _, _, _, _ in
+            self?.runSearchIfNeeded()
+        }
+        .store(in: &cancellables)
+    }
+
+    private func startAutoLockMonitor() {
+        autoLockTask?.cancel()
+        autoLockTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000) // Check every 20s
+                guard !Task.isCancelled, let self else { break }
+                self.checkAutoLockTimeout()
+            }
+        }
+    }
+
+    private func checkAutoLockTimeout() {
+        guard !unlockedNoteCache.isEmpty, settings.autoLockMinutes > 0 else { return }
+        let elapsed = Date().timeIntervalSince(lastActivityDate)
+        if elapsed >= TimeInterval(settings.autoLockMinutes * 60) {
+            lockAllNotes(showToast: true, reason: "Locked notes closed after inactivity")
+        }
+    }
+
+    public func recordUserActivity() {
+        lastActivityDate = Date()
+    }
+
+    // MARK: - Computed Properties
+
+    public var accentColor: Color {
+        Color(hex: settings.accentColorHex)
+    }
+
+    public var preferredColorScheme: ColorScheme? {
+        switch settings.appearance {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    public var foldersById: [UUID: Folder] {
+        Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+    }
+
+    public var notesById: [UUID: Note] {
+        var map: [UUID: Note] = [:]
+        for note in notes {
+            map[note.id] = unlockedNoteCache[note.id] ?? note
+        }
+        for note in recentlyDeletedNotes {
+            map[note.id] = unlockedNoteCache[note.id] ?? note
+        }
+        return map
+    }
+
+    public var isSearchActive: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !activeSearchFilters.isEmpty
+    }
+
+    public var searchResultsByNoteId: [UUID: SearchResult] {
+        Dictionary(uniqueKeysWithValues: searchResults.map { ($0.note.id, $0) })
+    }
+
+    public var availableNoteSummaries: [NoteSummary] {
+        let folderLookup = foldersById
+        return notes
+            .filter { !$0.isDeleted }
+            .map { note in
+                NoteSummary(
+                    id: note.id,
+                    title: note.title.isEmpty ? "New Note" : note.title,
+                    folderName: folderLookup[note.folderId]?.name ?? "Notes"
+                )
+            }
+    }
+
+    public var availableTagNames: [String] {
+        tagCounts.map(\.tag)
+    }
+
+    public var currentDestinationTitle: String {
+        if isSearchActive {
+            return "Search Results"
+        }
+        switch selectedDestination {
+        case .allNotes:
+            return "All Notes"
+        case .quickNotes:
+            return "Quick Notes"
+        case .locked:
+            return "Locked"
+        case .folder(let id):
+            return foldersById[id]?.name ?? "Folder"
+        case .smartFolder(let id):
+            return smartFolders.first(where: { $0.id == id })?.name ?? "Smart Folder"
+        case .recentlyDeleted:
+            return "Recently Deleted"
+        }
+    }
+
+    public var activeSortOption: NoteSortOption {
+        if case .folder(let folderId) = selectedDestination,
+           let pref = foldersById[folderId]?.sortPreference {
+            return pref
+        }
+        return settings.defaultSort
+    }
+
+    public var displayedNotes: [Note] {
+        var base: [Note]
+
+        if isSearchActive {
+            base = searchResults.map(\.note)
+        } else {
+            switch selectedDestination {
+            case .allNotes:
+                base = notes
+            case .quickNotes:
+                base = notes.filter(\.isQuickNote)
+            case .locked:
+                base = notes.filter(\.isLocked)
+            case .folder(let folderId):
+                base = notes.filter { $0.folderId == folderId }
+            case .smartFolder(let smartFolderId):
+                if let sf = smartFolders.first(where: { $0.id == smartFolderId }) {
+                    base = SmartFolderEvaluator.evaluate(sf, notes: notes, attachments: allAttachments)
+                } else {
+                    base = []
+                }
+            case .recentlyDeleted:
+                base = recentlyDeletedNotes
+            }
+        }
+
+        // Apply sidebar multi-tag filter (AND semantics across selected tags).
+        if !selectedTags.isEmpty {
+            let needles = selectedTags.map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: "#")).lowercased()
+            }
+            base = base.filter { note in
+                guard !note.isLocked else { return false }
+                return needles.allSatisfy { needle in
+                    note.tags.contains { tag in
+                        let lower = tag.lowercased()
+                        return lower == needle || lower.hasPrefix(needle + "/")
+                    }
+                }
+            }
+        }
+
+        if isSearchActive {
+            // Preserve relevance ranking from FTS5 search engine.
+            return base
+        }
+
+        let sortOpt = activeSortOption
+        let ascending = settings.sortDirection == .ascending
+        let isDeletedView = selectedDestination == .recentlyDeleted
+
+        return base.sorted { lhs, rhs in
+            if !isDeletedView && lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
+            }
+            switch sortOpt {
+            case .dateEdited:
+                return ascending ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
+            case .dateCreated:
+                return ascending ? lhs.createdAt < rhs.createdAt : lhs.createdAt > rhs.createdAt
+            case .title:
+                let cmp = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if cmp == .orderedSame {
+                    return lhs.updatedAt > rhs.updatedAt
+                }
+                return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+            }
+        }
+    }
+
+    /// Returns the selected note (decrypted if unlocked in session, otherwise metadata note).
+    public var activeNote: Note? {
+        guard let selectedNoteId else { return nil }
+        return note(for: selectedNoteId)
+    }
+
+    public func note(for id: UUID) -> Note? {
+        if let unlocked = unlockedNoteCache[id] {
+            return unlocked
+        }
+        return notes.first(where: { $0.id == id }) ?? recentlyDeletedNotes.first(where: { $0.id == id })
+    }
+
+    public func isNoteUnlocked(_ noteId: UUID) -> Bool {
+        guard let target = note(for: noteId) else { return false }
+        if !target.isLocked { return true }
+        return unlockedNoteCache[noteId] != nil
+    }
+
+    public var unlockedActiveNotes: [Note] {
+        notes.filter { !$0.isLocked && !$0.isDeleted }
+    }
+
+    public var lockedNotesCount: Int {
+        notes.filter(\.isLocked).count
+    }
+
+    public var quickNotesCount: Int {
+        notes.filter(\.isQuickNote).count
+    }
+
+    public func childFolders(of parentId: UUID?) -> [Folder] {
+        folders
+            .filter { $0.parentId == parentId }
+            .sorted { lhs, rhs in
+                if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                return lhs.createdAt < rhs.createdAt
+            }
+    }
+
+    public func noteCount(inFolder folderId: UUID) -> Int {
+        notes.filter { $0.folderId == folderId }.count
+    }
+
+    public func matchCount(for smartFolder: SmartFolder) -> Int {
+        SmartFolderEvaluator.evaluate(smartFolder, notes: notes, attachments: allAttachments).count
+    }
+
+    public var passwordHint: String? {
+        cryptoService.passwordHint()
+    }
+
+    // MARK: - Reload & Synchronization
+
+    public func reloadAll() {
+        do {
+            folders = try repository.fetchAllFolders()
+            defaultFolderId = try repository.defaultNotesFolder().id
+            notes = try repository.fetchAllNotes(includeDeleted: false)
+            recentlyDeletedNotes = try repository.fetchRecentlyDeletedNotes()
+            smartFolders = try repository.fetchAllSmartFolders()
+            allAttachments = try repository.fetchAllAttachments()
+            allLinks = try repository.fetchAllLinks()
+            tagCounts = try repository.fetchAllTags()
+            templates = try repository.fetchAllTemplates()
+            hasMasterPassword = cryptoService.hasMasterPassword()
+
+            // Remove stale entries from unlockedNoteCache if notes were deleted/unlocked.
+            let validLockedIds = Set((notes + recentlyDeletedNotes).filter(\.isLocked).map(\.id))
+            unlockedNoteCache = unlockedNoteCache.filter { validLockedIds.contains($0.key) }
+
+            runSearchIfNeeded()
+            refreshActiveNoteContext()
+        } catch {
+            showToast("Refresh failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func refreshActiveNoteContext() {
+        guard let noteId = selectedNoteId else {
+            activeBacklinks = []
+            activeOutgoingLinks = []
+            activeVersions = []
+            return
+        }
+        activeBacklinks = (try? repository.fetchBacklinks(for: noteId)) ?? []
+        activeOutgoingLinks = (try? repository.fetchOutgoingLinks(for: noteId)) ?? []
+        activeVersions = (try? repository.fetchVersions(for: noteId)) ?? []
+    }
+
+    private func runSearchIfNeeded() {
+        guard isSearchActive else {
+            searchResults = []
+            return
+        }
+        let folderScope: UUID?
+        if searchInCurrentFolderOnly, case .folder(let id) = selectedDestination {
+            folderScope = id
+        } else {
+            folderScope = nil
+        }
+        do {
+            searchResults = try searchEngine.search(
+                query: searchQuery,
+                filters: activeSearchFilters,
+                folderId: folderScope
+            )
+        } catch {
+            searchResults = []
+        }
+    }
+
+    // MARK: - Document Editing, Debounced 300ms Autosave & Auto-Versions
+
+    public func documentBinding(for noteId: UUID) -> Binding<NoteDocument> {
+        Binding(
+            get: { [weak self] in
+                self?.note(for: noteId)?.document ?? .empty()
+            },
+            set: { [weak self] newDocument in
+                self?.updateNoteDocument(noteId: noteId, document: newDocument)
+            }
+        )
+    }
+
+    public var quickNoteBinding: Binding<Note?> {
+        Binding(
+            get: { [weak self] in
+                guard let self, let id = self.quickNoteId else { return nil }
+                return self.note(for: id)
+            },
+            set: { [weak self] updatedNote in
+                guard let self, let updatedNote else { return }
+                self.updateNoteDocument(noteId: updatedNote.id, document: updatedNote.document)
+            }
+        )
+    }
+
+    public func detachedNoteBinding(for noteId: UUID) -> Binding<Note?> {
+        Binding(
+            get: { [weak self] in
+                self?.note(for: noteId)
+            },
+            set: { [weak self] updatedNote in
+                guard let self, let updatedNote else { return }
+                self.updateNoteDocument(noteId: updatedNote.id, document: updatedNote.document)
+            }
+        )
+    }
+
+    public func updateNoteDocument(noteId: UUID, document: NoteDocument) {
+        if pendingSaveDocuments[noteId] == document, note(for: noteId)?.document == document {
+            return
+        }
+        recordUserActivity()
+
+        let noteAttachments = allAttachments.filter { $0.noteId == noteId }
+        let metrics = LinkAndTagParser.analyze(document: document, attachments: noteAttachments)
+        let now = Date()
+
+        func applyOptimistic(_ note: inout Note) {
+            note.document = document
+            note.title = metrics.title
+            note.snippet = note.isLocked ? "" : metrics.snippet
+            note.plainText = note.isLocked ? "" : metrics.plainText
+            note.tags = note.isLocked ? [] : metrics.tags
+            note.hasChecklist = metrics.hasChecklist
+            note.hasAttachments = metrics.hasAttachments
+            note.hasTables = metrics.hasTables
+            note.hasSketches = metrics.hasSketches
+            note.hasLinks = metrics.hasLinks
+            note.hasMath = metrics.hasMath
+            note.wordCount = metrics.wordCount
+            note.characterCount = metrics.characterCount
+            if note.thumbnailAttachmentId == nil {
+                note.thumbnailAttachmentId = metrics.thumbnailAttachmentId
+            }
+            note.updatedAt = now
+        }
+
+        if var cached = unlockedNoteCache[noteId] {
+            applyOptimistic(&cached)
+            cached.snippet = metrics.snippet
+            cached.plainText = metrics.plainText
+            cached.tags = metrics.tags
+            unlockedNoteCache[noteId] = cached
+        }
+
+        if let idx = notes.firstIndex(where: { $0.id == noteId }) {
+            var copy = notes[idx]
+            applyOptimistic(&copy)
+            if copy.isLocked {
+                copy.document = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
+            }
+            notes[idx] = copy
+        } else if let idx = recentlyDeletedNotes.firstIndex(where: { $0.id == noteId }) {
+            var copy = recentlyDeletedNotes[idx]
+            applyOptimistic(&copy)
+            if copy.isLocked {
+                copy.document = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
+            }
+            recentlyDeletedNotes[idx] = copy
+        }
+
+        pendingSaveDocuments[noteId] = document
+        pendingSaveTasks[noteId]?.cancel()
+        pendingSaveTasks[noteId] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000) // 300ms debounce
+            guard !Task.isCancelled, let self else { return }
+            self.commitDocumentSave(noteId: noteId)
+        }
+    }
+
+    private func commitDocumentSave(noteId: UUID) {
+        pendingSaveTasks[noteId]?.cancel()
+        pendingSaveTasks.removeValue(forKey: noteId)
+        guard let document = pendingSaveDocuments.removeValue(forKey: noteId) else { return }
+        guard var target = note(for: noteId) else { return }
+        target.document = document
+
+        do {
+            if target.isLocked {
+                guard let password = sessionMasterPassword else {
+                    return
+                }
+                let savedLocked = try repository.saveLockedNote(target, password: password)
+                if let idx = notes.firstIndex(where: { $0.id == noteId }) {
+                    notes[idx] = savedLocked
+                }
+                var updatedUnlocked = target
+                updatedUnlocked.title = savedLocked.title
+                updatedUnlocked.updatedAt = savedLocked.updatedAt
+                unlockedNoteCache[noteId] = updatedUnlocked
+            } else {
+                let saved = try repository.saveNote(target)
+                if let idx = notes.firstIndex(where: { $0.id == noteId }) {
+                    notes[idx] = saved
+                } else if let idx = recentlyDeletedNotes.firstIndex(where: { $0.id == noteId }) {
+                    recentlyDeletedNotes[idx] = saved
+                }
+
+                maybeCreateAutoVersionSnapshot(for: saved)
+                allLinks = (try? repository.fetchAllLinks()) ?? allLinks
+                tagCounts = (try? repository.fetchAllTags()) ?? tagCounts
+                if noteId == selectedNoteId {
+                    refreshActiveNoteContext()
+                }
+                if isSearchActive {
+                    runSearchIfNeeded()
+                }
+            }
+        } catch {
+            showToast("Autosave failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func flushPendingSaves() {
+        let pendingIds = Array(pendingSaveDocuments.keys)
+        for id in pendingIds {
+            commitDocumentSave(noteId: id)
+        }
+    }
+
+    private func maybeCreateAutoVersionSnapshot(for note: Note) {
+        guard !note.isLocked, !note.isDeleted, note.characterCount > 0 else { return }
+        let now = Date()
+        let lastDate = lastAutoSnapshotDate[note.id]
+        let lastChars = lastAutoSnapshotCharCount[note.id] ?? 0
+        let timeElapsed = lastDate.map { now.timeIntervalSince($0) >= 600 } ?? true
+        let charDelta = abs(note.characterCount - lastChars) >= 250
+
+        if (lastDate == nil && note.characterCount >= 40) || timeElapsed || charDelta {
+            if (try? repository.createVersionSnapshot(for: note.id, reason: "Auto Snapshot")) != nil {
+                lastAutoSnapshotDate[note.id] = now
+                lastAutoSnapshotCharCount[note.id] = note.characterCount
+            }
+        }
+    }
+
+    // MARK: - Note CRUD & Organization
+
+    @discardableResult
+    public func createNewNote(inFolder explicitFolderId: UUID? = nil, isQuickNote: Bool = false) -> Note? {
+        flushPendingSaves()
+        let targetFolderId: UUID?
+        if let explicitFolderId {
+            targetFolderId = explicitFolderId
+        } else if case .folder(let folderId) = selectedDestination {
+            targetFolderId = folderId
+        } else {
+            targetFolderId = defaultFolderId
+        }
+
+        var initialDoc = NoteDocument.empty(defaultParagraphStyle: settings.newNoteStartsWith)
+        if !selectedTags.isEmpty, case .richText(let segId, var paragraphs)? = initialDoc.segments.first {
+            let tagLine = selectedTags.sorted().map { "#\($0)" }.joined(separator: " ")
+            paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: tagLine)]))
+            initialDoc.segments[0] = .richText(id: segId, paragraphs: paragraphs)
+        }
+
+        do {
+            let created = try repository.createNote(
+                inFolder: targetFolderId,
+                document: initialDoc,
+                isPinned: false,
+                isQuickNote: isQuickNote
+            )
+            reloadAll()
+            if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
+                selectedDestination = isQuickNote ? .quickNotes : .allNotes
+            }
+            if isQuickNote {
+                quickNoteId = created.id
+            } else {
+                selectedNoteId = created.id
+                selectedNoteIds = [created.id]
+                if viewMode == .attachments || viewMode == .graph {
+                    viewMode = .list
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.editorCommandController.send(.focusEditor)
+                }
+            }
+            return created
+        } catch {
+            showToast("Could not create note: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            return nil
+        }
+    }
+
+    public func ensureQuickNoteReady() {
+        if let existingId = quickNoteId, note(for: existingId) != nil {
+            return
+        }
+        if let firstQuick = notes.first(where: { $0.isQuickNote && !$0.isLocked }) {
+            quickNoteId = firstQuick.id
+            return
+        }
+        createNewQuickNote()
+    }
+
+    public func createNewQuickNote() {
+        _ = createNewNote(inFolder: defaultFolderId, isQuickNote: true)
+        DispatchQueue.main.async { [weak self] in
+            self?.quickNoteCommandController.send(.focusEditor)
+        }
+    }
+
+    public func createNoteFromTemplate(_ template: NoteTemplate) {
+        flushPendingSaves()
+        let targetFolderId: UUID? = {
+            if case .folder(let id) = selectedDestination { return id }
+            return defaultFolderId
+        }()
+        do {
+            let created = try repository.createNote(fromTemplate: template, inFolder: targetFolderId)
+            isTemplatePickerPresented = false
+            reloadAll()
+            if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
+                selectedDestination = .allNotes
+            }
+            selectedNoteId = created.id
+            selectedNoteIds = [created.id]
+            viewMode = .list
+            showToast("Created note from \"\(template.name)\"")
+        } catch {
+            showToast("Template error: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func createCustomTemplate(arg1: String, arg2: String, arg3: String) {
+        let trimmedName = arg1.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmedName.isEmpty ? "Custom Template" : trimmedName
+
+        // Gracefully tolerate either (name, icon, description) or (name, description, icon).
+        let arg2IsSymbol = !arg2.isEmpty && NSImage(systemSymbolName: arg2, accessibilityDescription: nil) != nil
+        let arg3IsSymbol = !arg3.isEmpty && NSImage(systemSymbolName: arg3, accessibilityDescription: nil) != nil
+        let icon: String
+        let description: String
+        if arg3IsSymbol && !arg2IsSymbol {
+            icon = arg3
+            description = arg2
+        } else {
+            icon = arg2.isEmpty ? "doc.text" : arg2
+            description = arg3
+        }
+
+        let sourceDoc: NoteDocument
+        if let active = activeNote, isNoteUnlocked(active.id) {
+            sourceDoc = active.document
+        } else {
+            sourceDoc = NoteDocument(segments: [
+                .richText(id: UUID(), paragraphs: [
+                    RichParagraph(style: .title, runs: [TextRun(text: name)]),
+                    RichParagraph(style: .body, runs: [TextRun(text: "")])
+                ])
+            ])
+        }
+
+        let template = NoteTemplate(
+            name: name,
+            icon: icon,
+            description: description,
+            document: sourceDoc,
+            isBuiltIn: false
+        )
+        do {
+            try repository.saveTemplate(template)
+            reloadAll()
+            showToast("Saved template \"\(name)\"")
+        } catch {
+            showToast("Could not save template: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func togglePin(noteId: UUID) {
+        do {
+            let updated = try repository.togglePin(id: noteId)
+            reloadAll()
+            showToast(updated.isPinned ? "Note pinned" : "Note unpinned", icon: updated.isPinned ? "pin.fill" : "pin.slash")
+        } catch {
+            showToast("Pin failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func duplicateNote(noteId: UUID) {
+        flushPendingSaves()
+        do {
+            let copy = try repository.duplicateNote(id: noteId)
+            reloadAll()
+            selectedNoteId = copy.id
+            selectedNoteIds = [copy.id]
+            showToast("Duplicated note", icon: "doc.on.doc")
+        } catch {
+            showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func moveNote(noteId: UUID, toFolder folderId: UUID) {
+        do {
+            try repository.moveNote(id: noteId, toFolder: folderId)
+            let folderName = foldersById[folderId]?.name ?? "Folder"
+            reloadAll()
+            showToast("Moved note to \(folderName)", icon: "folder")
+        } catch {
+            showToast("Move failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func moveSelectedNotes(toFolder folderId: UUID) {
+        let targets = effectiveActionNoteIds()
+        guard !targets.isEmpty else { return }
+        do {
+            for id in targets {
+                try repository.moveNote(id: id, toFolder: folderId)
+            }
+            let folderName = foldersById[folderId]?.name ?? "Folder"
+            reloadAll()
+            showToast("Moved \(targets.count) note\(targets.count == 1 ? "" : "s") to \(folderName)", icon: "folder")
+        } catch {
+            showToast("Move failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deleteNote(noteId: UUID) {
+        flushPendingSaves()
+        let isAlreadyDeleted = recentlyDeletedNotes.contains(where: { $0.id == noteId })
+        do {
+            if isAlreadyDeleted {
+                try repository.permanentlyDeleteNote(id: noteId)
+                unlockedNoteCache.removeValue(forKey: noteId)
+                showToast("Permanently deleted note", icon: "trash.fill")
+            } else {
+                try repository.softDeleteNote(id: noteId)
+                unlockedNoteCache.removeValue(forKey: noteId)
+                showToast("Moved to Recently Deleted", icon: "trash")
+            }
+            if selectedNoteId == noteId {
+                selectedNoteId = nil
+            }
+            selectedNoteIds.remove(noteId)
+            reloadAll()
+            if selectedNoteId == nil {
+                selectedNoteId = displayedNotes.first?.id
+                if let first = selectedNoteId { selectedNoteIds = [first] }
+            }
+        } catch {
+            showToast("Delete failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deleteSelectedNotes() {
+        let targets = effectiveActionNoteIds()
+        guard !targets.isEmpty else { return }
+        flushPendingSaves()
+        let isDeletedScope = selectedDestination == .recentlyDeleted
+        do {
+            for id in targets {
+                if isDeletedScope {
+                    try repository.permanentlyDeleteNote(id: id)
+                } else {
+                    try repository.softDeleteNote(id: id)
+                }
+                unlockedNoteCache.removeValue(forKey: id)
+            }
+            selectedNoteIds.removeAll()
+            selectedNoteId = nil
+            reloadAll()
+            selectedNoteId = displayedNotes.first?.id
+            if let first = selectedNoteId { selectedNoteIds = [first] }
+            showToast(
+                isDeletedScope
+                    ? "Permanently deleted \(targets.count) note\(targets.count == 1 ? "" : "s")"
+                    : "Moved \(targets.count) note\(targets.count == 1 ? "" : "s") to Recently Deleted",
+                icon: "trash"
+            )
+        } catch {
+            showToast("Delete failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func restoreNote(noteId: UUID) {
+        do {
+            try repository.restoreNote(id: noteId)
+            reloadAll()
+            showToast("Note restored", icon: "arrow.uturn.backward.circle.fill")
+        } catch {
+            showToast("Restore failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func restoreSelectedNotes() {
+        let targets = effectiveActionNoteIds()
+        guard !targets.isEmpty else { return }
+        do {
+            for id in targets {
+                try repository.restoreNote(id: id)
+            }
+            selectedNoteIds.removeAll()
+            selectedNoteId = nil
+            reloadAll()
+            selectedNoteId = displayedNotes.first?.id
+            showToast("Restored \(targets.count) note\(targets.count == 1 ? "" : "s")", icon: "arrow.uturn.backward.circle.fill")
+        } catch {
+            showToast("Restore failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func emptyRecentlyDeleted() {
+        do {
+            let count = recentlyDeletedNotes.count
+            for note in recentlyDeletedNotes {
+                try repository.permanentlyDeleteNote(id: note.id)
+                unlockedNoteCache.removeValue(forKey: note.id)
+            }
+            if selectedDestination == .recentlyDeleted {
+                selectedNoteId = nil
+                selectedNoteIds.removeAll()
+            }
+            reloadAll()
+            showToast("Permanently deleted \(count) note\(count == 1 ? "" : "s")", icon: "trash.fill")
+        } catch {
+            showToast("Failed to empty Recently Deleted: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func batchTogglePinSelected() {
+        let targets = effectiveActionNoteIds()
+        guard !targets.isEmpty else { return }
+        let selectedObjects = targets.compactMap { note(for: $0) }
+        let shouldPin = selectedObjects.contains { !$0.isPinned }
+        do {
+            for item in selectedObjects where item.isPinned != shouldPin {
+                _ = try repository.togglePin(id: item.id)
+            }
+            reloadAll()
+            showToast(shouldPin ? "Pinned \(targets.count) notes" : "Unpinned \(targets.count) notes", icon: "pin.fill")
+        } catch {
+            showToast("Pin failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    private func effectiveActionNoteIds() -> [UUID] {
+        if !selectedNoteIds.isEmpty {
+            return Array(selectedNoteIds)
+        }
+        if let selectedNoteId {
+            return [selectedNoteId]
+        }
+        return []
+    }
+
+    // MARK: - Folders & Smart Folders
+
+    @discardableResult
+    public func createFolder(name: String = "New Folder", parentId: UUID? = nil, icon: String = "folder", colorHex: String? = nil) -> Folder? {
+        do {
+            let folder = try repository.createFolder(name: name, parentId: parentId, icon: icon, colorHex: colorHex)
+            reloadAll()
+            selectedDestination = .folder(folder.id)
+            showToast("Created folder \"\(folder.name)\"", icon: "folder.badge.plus")
+            return folder
+        } catch {
+            showToast("Create folder failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            return nil
+        }
+    }
+
+    public func updateFolder(_ folder: Folder) {
+        do {
+            try repository.updateFolder(folder)
+            reloadAll()
+        } catch {
+            showToast("Update folder failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func renameFolder(id: UUID, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var folder = foldersById[id] else { return }
+        folder.name = trimmed
+        updateFolder(folder)
+    }
+
+    public func setFolderSortPreference(folderId: UUID, sort: NoteSortOption?) {
+        guard var folder = foldersById[folderId] else { return }
+        folder.sortPreference = sort
+        updateFolder(folder)
+    }
+
+    public func moveFolder(id: UUID, newParentId: UUID?) {
+        do {
+            try repository.moveFolder(id: id, newParentId: newParentId)
+            reloadAll()
+            showToast("Moved folder", icon: "folder")
+        } catch {
+            showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deleteFolder(id: UUID) {
+        do {
+            try repository.deleteFolder(id: id)
+            if case .folder(let currentId) = selectedDestination, currentId == id {
+                selectedDestination = .allNotes
+            }
+            reloadAll()
+            showToast("Deleted folder (notes moved to Recently Deleted)", icon: "trash")
+        } catch {
+            showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func openNewSmartFolderSheet() {
+        editingSmartFolder = nil
+        isSmartFolderEditorPresented = true
+    }
+
+    public func openEditSmartFolderSheet(_ folder: SmartFolder) {
+        editingSmartFolder = folder
+        isSmartFolderEditorPresented = true
+    }
+
+    public func saveSmartFolder(_ folder: SmartFolder) {
+        do {
+            try repository.saveSmartFolder(folder)
+            isSmartFolderEditorPresented = false
+            editingSmartFolder = nil
+            reloadAll()
+            selectedDestination = .smartFolder(folder.id)
+            showToast("Saved Smart Folder \"\(folder.name)\"", icon: "folder.badge.gearshape")
+        } catch {
+            showToast("Save Smart Folder failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deleteSmartFolder(id: UUID) {
+        do {
+            try repository.deleteSmartFolder(id: id)
+            if case .smartFolder(let currentId) = selectedDestination, currentId == id {
+                selectedDestination = .allNotes
+            }
+            reloadAll()
+            showToast("Deleted Smart Folder", icon: "trash")
+        } catch {
+            showToast("Delete Smart Folder failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func createSmartFolderFromTag(_ tag: String) {
+        let folder = SmartFolder(
+            name: "#\(tag)",
+            icon: "number",
+            matchMode: .all,
+            rules: [.tag(tag)]
+        )
+        saveSmartFolder(folder)
+    }
+
+    // MARK: - Tags
+
+    public func toggleTagFilter(_ tag: String) {
+        if selectedTags.contains(tag) {
+            selectedTags.remove(tag)
+        } else {
+            selectedTags.insert(tag)
+        }
+        if viewMode == .attachments || viewMode == .graph {
+            viewMode = .list
+        }
+    }
+
+    public func selectSingleTag(_ tag: String) {
+        let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
+        guard !clean.isEmpty else { return }
+        selectedTags = [clean]
+        selectedDestination = .allNotes
+        viewMode = .list
+    }
+
+    public func clearTagFilters() {
+        selectedTags.removeAll()
+    }
+
+    public func renameTag(from oldTag: String, to newTag: String) {
+        flushPendingSaves()
+        do {
+            let count = try repository.renameTag(from: oldTag, to: newTag)
+            if selectedTags.remove(oldTag) != nil {
+                selectedTags.insert(newTag.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
+            }
+            reloadAll()
+            showToast("Renamed #\(oldTag) in \(count) note\(count == 1 ? "" : "s")", icon: "tag.fill")
+        } catch {
+            showToast("Rename tag failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deleteTag(_ tag: String) {
+        flushPendingSaves()
+        do {
+            let count = try repository.deleteTag(tag)
+            selectedTags.remove(tag)
+            reloadAll()
+            showToast("Removed #\(tag) from \(count) note\(count == 1 ? "" : "s")", icon: "tag.slash")
+        } catch {
+            showToast("Delete tag failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func addTagToNote(noteId: UUID, rawTag: String) {
+        let clean = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
+        guard !clean.isEmpty, var target = note(for: noteId), isNoteUnlocked(noteId) else { return }
+        if target.tags.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
+            return
+        }
+        let token = "#\(clean)"
+        if let lastRichIdx = target.document.segments.lastIndex(where: {
+            if case .richText = $0 { return true }
+            return false
+        }), case .richText(let segId, var paragraphs) = target.document.segments[lastRichIdx] {
+            if var lastPara = paragraphs.last {
+                let prefix = lastPara.plainText.isEmpty || lastPara.plainText.hasSuffix(" ") ? "" : " "
+                lastPara.runs.append(TextRun(text: prefix + token, tagName: clean))
+                paragraphs[paragraphs.count - 1] = lastPara
+            } else {
+                paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: token, tagName: clean)]))
+            }
+            target.document.segments[lastRichIdx] = .richText(id: segId, paragraphs: paragraphs)
+        } else {
+            target.document.segments.append(
+                .richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: token, tagName: clean)])])
+            )
+        }
+        updateNoteDocument(noteId: noteId, document: target.document)
+        commitDocumentSave(noteId: noteId)
+    }
+
+    public func removeTagFromNote(noteId: UUID, tag: String) {
+        let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
+        guard !clean.isEmpty, var target = note(for: noteId), isNoteUnlocked(noteId) else { return }
+        let escaped = NSRegularExpression.escapedPattern(for: clean)
+        let pattern = "(?<=^|[\\s(\\[{\"'“‘])#\(escaped)(?![A-Za-z0-9_\\-/\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Hangul}])"
+        let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+
+        target.document.segments = target.document.segments.map { segment in
+            guard case .richText(let segId, let paragraphs) = segment else { return segment }
+            let updated = paragraphs.map { paragraph -> RichParagraph in
+                var p = paragraph
+                p.runs = paragraph.runs.map { run in
+                    var r = run
+                    if let tn = r.tagName, tn.caseInsensitiveCompare(clean) == .orderedSame {
+                        r.tagName = nil
+                    }
+                    if let regex {
+                        let ns = r.text as NSString
+                        r.text = regex.stringByReplacingMatches(
+                            in: r.text,
+                            options: [],
+                            range: NSRange(location: 0, length: ns.length),
+                            withTemplate: ""
+                        ).replacingOccurrences(of: "  ", with: " ")
+                    }
+                    return r
+                }
+                return p
+            }
+            return .richText(id: segId, paragraphs: updated)
+        }
+        updateNoteDocument(noteId: noteId, document: target.document)
+        commitDocumentSave(noteId: noteId)
+    }
+
+    // MARK: - Links, Navigation, Deep Links & Versions
+
+    public func navigateToNote(id: UUID) {
+        guard let target = note(for: id) else {
+            showToast("Linked note not found", icon: "exclamationmark.triangle.fill", isError: true)
+            return
+        }
+        if target.isDeleted {
+            selectedDestination = .recentlyDeleted
+        } else if !displayedNotes.contains(where: { $0.id == id }) {
+            selectedTags.removeAll()
+            clearSearch()
+            selectedDestination = .allNotes
+        }
+        if viewMode == .attachments || viewMode == .graph {
+            viewMode = .list
+        }
+        selectedNoteId = id
+        selectedNoteIds = [id]
+    }
+
+    public func openNoteInMainWindow(id: UUID) {
+        navigateToNote(id: id)
+        WindowManager.shared.bringMainWindowToFront()
+    }
+
+    public func openOrCreateNoteLink(title: String) -> UUID? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let existing = notes.first(where: { $0.title.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return existing.id
+        }
+        let folderId: UUID? = {
+            if case .folder(let id) = selectedDestination { return id }
+            return defaultFolderId
+        }()
+        if let created = try? repository.createNote(inFolder: folderId, title: trimmed) {
+            reloadAll()
+            return created.id
+        }
+        return nil
+    }
+
+    public func copyDeepLink(for noteId: UUID) {
+        let urlString = "aexus-notes://note/\(noteId.uuidString)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(urlString, forType: .string)
+        showToast("Copied link to clipboard", icon: "link")
+    }
+
+    public func handleOpenURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "aexus-notes" else { return }
+        let host = url.host?.lowercased() ?? ""
+        switch host {
+        case "note":
+            let candidate = url.pathComponents.last ?? ""
+            if let uuid = UUID(uuidString: candidate) {
+                navigateToNote(id: uuid)
+                WindowManager.shared.bringMainWindowToFront()
+            }
+        case "new":
+            _ = createNewNote()
+            WindowManager.shared.bringMainWindowToFront()
+        case "quick-note":
+            ensureQuickNoteReady()
+            selectedDestination = .quickNotes
+            if let qid = quickNoteId {
+                selectedNoteId = qid
+                selectedNoteIds = [qid]
+            }
+            WindowManager.shared.bringMainWindowToFront()
+        default:
+            break
+        }
+    }
+
+    public func saveManualVersionSnapshot(for noteId: UUID) {
+        flushPendingSaves()
+        do {
+            _ = try repository.createVersionSnapshot(for: noteId, reason: "Manual Snapshot")
+            refreshActiveNoteContext()
+            showToast("Saved version snapshot", icon: "clock.arrow.circlepath")
+        } catch {
+            showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func restoreVersion(_ version: NoteVersion) {
+        flushPendingSaves()
+        do {
+            _ = try repository.restoreVersion(version)
+            reloadAll()
+            showToast("Restored version from \(version.createdAt.formatted(date: .abbreviated, time: .shortened))", icon: "clock.arrow.circlepath")
+        } catch {
+            showToast("Restore version failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    // MARK: - Attachments & Async Vision / PDF OCR
+
+    public func handleAttachmentAdded(_ attachment: Attachment) {
+        do {
+            try repository.saveAttachment(attachment)
+            reloadAll()
+        } catch {
+            showToast("Failed to save attachment: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            return
+        }
+
+        // Run asynchronous Vision / PDFKit OCR and index extracted text into FTS5.
+        let ocr = self.ocrService
+        let store = self.attachmentStore
+        let repo = self.repository
+        Task { [weak self] in
+            if let text = await ocr.extractText(for: attachment, store: store),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                try? repo.updateAttachmentOCR(id: attachment.id, ocrText: text)
+                await MainActor.run {
+                    self?.reloadAll()
+                    self?.showToast("Indexed OCR text from \(attachment.filename)", icon: "text.viewfinder")
+                }
+            }
+        }
+    }
+
+    public func attachFilesFromPanelToActiveNote() {
+        guard let active = activeNote, isNoteUnlocked(active.id) else { return }
+        let urls = WindowManager.shared.chooseAttachmentFiles()
+        guard !urls.isEmpty else { return }
+
+        var doc = active.document
+        var addedAttachments: [Attachment] = []
+        for url in urls {
+            do {
+                let attachment = try attachmentStore.importFile(from: url, noteId: active.id)
+                doc.segments.append(.attachment(id: UUID(), attachmentId: attachment.id, displaySize: .large))
+                addedAttachments.append(attachment)
+            } catch {
+                showToast("Could not attach \(url.lastPathComponent)", icon: "exclamationmark.triangle.fill", isError: true)
+            }
+        }
+
+        if !addedAttachments.isEmpty {
+            updateNoteDocument(noteId: active.id, document: doc)
+            commitDocumentSave(noteId: active.id)
+            for attachment in addedAttachments {
+                handleAttachmentAdded(attachment)
+            }
+            showToast("Attached \(addedAttachments.count) file\(addedAttachments.count == 1 ? "" : "s")", icon: "paperclip")
+        }
+    }
+
+    public func deleteAttachment(_ attachment: Attachment) {
+        do {
+            try repository.deleteAttachment(id: attachment.id)
+            // Also strip any matching attachment segment from unlocked notes so no broken references remain.
+            if var owner = note(for: attachment.noteId), isNoteUnlocked(owner.id) {
+                owner.document.segments.removeAll { seg in
+                    if case .attachment(_, let attId, _) = seg { return attId == attachment.id }
+                    return false
+                }
+                updateNoteDocument(noteId: owner.id, document: owner.document)
+                commitDocumentSave(noteId: owner.id)
+            }
+            reloadAll()
+            showToast("Deleted attachment", icon: "trash")
+        } catch {
+            showToast("Delete attachment failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    // MARK: - Encryption, Locking & Touch ID
+
+    public func toggleLock(noteId: UUID) {
+        guard let target = note(for: noteId) else { return }
+        if target.isLocked {
+            requestRemoveLock(noteId: noteId)
+        } else {
+            requestLockNote(noteId: noteId)
+        }
+    }
+
+    public func requestLockNote(noteId: UUID) {
+        flushPendingSaves()
+        guard hasMasterPassword else {
+            pendingLockAfterPasswordSetupNoteId = noteId
+            isSetMasterPasswordPresented = true
+            return
+        }
+        if let password = sessionMasterPassword {
+            performLockNote(noteId: noteId, password: password)
+        } else {
+            passwordPromptRequest = PasswordPromptRequest(
+                action: .lockNote(noteId),
+                title: "Lock Note",
+                subtitle: "Enter your master password to encrypt this note with AES-256."
+            )
+        }
+    }
+
+    public func requestRemoveLock(noteId: UUID) {
+        flushPendingSaves()
+        if let password = sessionMasterPassword {
+            performRemoveLock(noteId: noteId, password: password)
+        } else {
+            passwordPromptRequest = PasswordPromptRequest(
+                action: .removeLock(noteId),
+                title: "Remove Lock",
+                subtitle: "Enter your master password to permanently remove encryption from this note."
+            )
+        }
+    }
+
+    public func submitPasswordPrompt(password: String) -> Bool {
+        guard let request = passwordPromptRequest else { return false }
+        guard cryptoService.verifyMasterPassword(password) else {
+            return false
+        }
+        sessionMasterPassword = password
+        if settings.useBiometricsForLockedNotes {
+            cryptoService.storeKeychainSecret(password)
+        }
+        passwordPromptRequest = nil
+        switch request.action {
+        case .lockNote(let noteId):
+            performLockNote(noteId: noteId, password: password)
+        case .removeLock(let noteId):
+            performRemoveLock(noteId: noteId, password: password)
+        }
+        return true
+    }
+
+    private func performLockNote(noteId: UUID, password: String) {
+        do {
+            _ = try repository.lockNote(id: noteId, password: password)
+            unlockedNoteCache.removeValue(forKey: noteId)
+            reloadAll()
+            showToast("Note locked", icon: "lock.fill")
+        } catch {
+            showToast("Lock failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    private func performRemoveLock(noteId: UUID, password: String) {
+        do {
+            _ = try repository.removeLock(id: noteId, password: password)
+            unlockedNoteCache.removeValue(forKey: noteId)
+            reloadAll()
+            showToast("Removed lock from note", icon: "lock.open.fill")
+        } catch {
+            showToast("Remove lock failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func unlockNote(id: UUID, password: String) -> Bool {
+        do {
+            let decrypted = try repository.unlockNote(id: id, password: password)
+            unlockedNoteCache[id] = decrypted
+            sessionMasterPassword = password
+            recordUserActivity()
+            if settings.useBiometricsForLockedNotes {
+                cryptoService.storeKeychainSecret(password)
+            }
+            refreshActiveNoteContext()
+            showToast("Unlocked note", icon: "lock.open.fill")
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public func unlockNoteWithBiometrics(id: UUID) async -> Bool {
+        guard settings.useBiometricsForLockedNotes else { return false }
+        let authenticated = await cryptoService.authenticateWithBiometrics(
+            reason: "Unlock your encrypted note in Aexus Notes"
+        )
+        guard authenticated else { return false }
+        guard let storedPassword = sessionMasterPassword ?? cryptoService.loadKeychainSecret() else {
+            showToast("Enter password once to enable Touch ID unlock", icon: "touchid", isError: true)
+            return false
+        }
+        return unlockNote(id: id, password: storedPassword)
+    }
+
+    public func lockAllNotes(showToast shouldShowToast: Bool = true, reason: String = "Locked all protected notes") {
+        // Flush edits to locked notes before discarding the session password!
+        flushPendingSaves()
+        let hadUnlocked = !unlockedNoteCache.isEmpty || sessionMasterPassword != nil
+        unlockedNoteCache.removeAll()
+        sessionMasterPassword = nil
+        if shouldShowToast && hadUnlocked {
+            showToast(reason, icon: "lock.fill")
+        }
+    }
+
+    public func setMasterPassword(_ password: String, hint: String?) throws {
+        try cryptoService.setMasterPassword(password, hint: hint)
+        hasMasterPassword = true
+        sessionMasterPassword = password
+        if settings.useBiometricsForLockedNotes {
+            cryptoService.storeKeychainSecret(password)
+        }
+        isSetMasterPasswordPresented = false
+        showToast("Master password configured", icon: "lock.shield.fill")
+
+        if let pendingNoteId = pendingLockAfterPasswordSetupNoteId {
+            pendingLockAfterPasswordSetupNoteId = nil
+            performLockNote(noteId: pendingNoteId, password: password)
+        }
+    }
+
+    public func changeMasterPassword(old: String, new: String, hint: String?) throws {
+        flushPendingSaves()
+        try repository.changeMasterPasswordAndReencryptLockedNotes(old: old, new: new, hint: hint)
+        sessionMasterPassword = new
+        if settings.useBiometricsForLockedNotes {
+            cryptoService.storeKeychainSecret(new)
+        }
+        isChangeMasterPasswordPresented = false
+        reloadAll()
+        showToast("Master password updated & locked notes re-encrypted", icon: "lock.shield.fill")
+    }
+
+    // MARK: - Search, View Chrome & Focus Mode
+
+    public func focusSearch(allNotesScope: Bool = false) {
+        if allNotesScope {
+            searchInCurrentFolderOnly = false
+            selectedDestination = .allNotes
+        }
+        if isFocusMode {
+            isFocusMode = false
+        }
+        if viewMode == .attachments || viewMode == .graph {
+            viewMode = .list
+        }
+        if columnVisibility == .detailOnly {
+            columnVisibility = .all
+        }
+        searchFocusToken = UUID()
+        shouldFocusSearchField = true
+    }
+
+    public func clearSearch() {
+        searchQuery = ""
+        activeSearchFilters.removeAll()
+        searchResults = []
+    }
+
+    public func toggleSearchFilter(_ filter: SearchFilter) {
+        if activeSearchFilters.contains(filter) {
+            activeSearchFilters.remove(filter)
+        } else {
+            activeSearchFilters.insert(filter)
+        }
+    }
+
+    public func toggleSidebar() {
+        if isFocusMode {
+            isFocusMode = false
+            columnVisibility = .all
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            columnVisibility = columnVisibility == .all ? .doubleColumn : .all
+        }
+    }
+
+    public func toggleInspector() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isInspectorVisible.toggle()
+        }
+    }
+
+    public func toggleFocusMode() {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            isFocusMode.toggle()
+        }
+    }
+
+    public func toggleFloatOnTop() {
+        isMainWindowFloating.toggle()
+        showToast(
+            isMainWindowFloating ? "Window floating on top" : "Float on Top disabled",
+            icon: isMainWindowFloating ? "pin.fill" : "pin.slash"
+        )
+    }
+
+    // MARK: - Import, Export & Backup
+
+    public func exportNote(_ note: Note, format: NoteExportFormat) {
+        guard isNoteUnlocked(note.id) else {
+            showToast("Unlock note before exporting", icon: "lock.fill", isError: true)
+            return
+        }
+        let safeTitle = note.title.isEmpty ? "Untitled" : note.title
+        let defaultName = "\(safeTitle).\(format.fileExtension)"
+        guard let url = WindowManager.shared.chooseSaveLocation(
+            title: "Export Note as \(format.displayName)",
+            defaultFilename: defaultName,
+            allowedContentTypes: [format.utType]
+        ) else { return }
+
+        do {
+            switch format {
+            case .markdown:
+                try importExportService.exportMarkdown(note).write(to: url, atomically: true, encoding: .utf8)
+            case .html:
+                try importExportService.exportHTML(note).write(to: url, atomically: true, encoding: .utf8)
+            case .plainText:
+                try importExportService.exportPlainText(note).write(to: url, atomically: true, encoding: .utf8)
+            case .rtf:
+                try importExportService.exportRTF(note).write(to: url, options: .atomic)
+            case .pdf:
+                try importExportService.exportPDF(note).write(to: url, options: .atomic)
+            }
+            showToast("Exported \(url.lastPathComponent)", icon: "square.and.arrow.up")
+        } catch {
+            showToast("Export failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func copyNoteAsMarkdown(_ note: Note) {
+        guard isNoteUnlocked(note.id) else {
+            showToast("Unlock note before copying", icon: "lock.fill", isError: true)
+            return
+        }
+        let md = importExportService.exportMarkdown(note)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        showToast("Copied Markdown to clipboard", icon: "doc.on.clipboard")
+    }
+
+    public func printActiveNote() {
+        guard let active = activeNote else { return }
+        guard isNoteUnlocked(active.id) else {
+            showToast("Unlock note before printing", icon: "lock.fill", isError: true)
+            return
+        }
+        WindowManager.shared.printNote(active, importExportService: importExportService)
+    }
+
+    public func exportFolderAsMarkdown(_ folder: Folder) {
+        guard let destDir = WindowManager.shared.chooseDirectory(
+            title: "Export \"\(folder.name)\" as Markdown",
+            message: "Choose a destination folder.",
+            prompt: "Export"
+        ) else { return }
+
+        let folderNotes = notes.filter { $0.folderId == folder.id && !$0.isLocked }
+        do {
+            let urls = try importExportService.exportFolder(folder, notes: folderNotes, to: destDir)
+            showToast("Exported \(urls.count) note\(urls.count == 1 ? "" : "s") from \(folder.name)", icon: "folder.badge.gearshape")
+        } catch {
+            showToast("Export failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func exportAllMarkdown() {
+        flushPendingSaves()
+        guard let destDir = WindowManager.shared.chooseDirectory(
+            title: "Export All Notes as Markdown",
+            message: "Creates subfolders for each Aexus Notes folder.",
+            prompt: "Export All"
+        ) else { return }
+
+        do {
+            var total = 0
+            for folder in folders {
+                let folderNotes = notes.filter { $0.folderId == folder.id && !$0.isLocked }
+                if !folderNotes.isEmpty {
+                    let exported = try importExportService.exportFolder(folder, notes: folderNotes, to: destDir)
+                    total += exported.count
+                }
+            }
+            showToast("Exported \(total) note\(total == 1 ? "" : "s") to \(destDir.lastPathComponent)", icon: "square.and.arrow.up")
+        } catch {
+            showToast("Bulk export failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func importFiles() {
+        let urls = WindowManager.shared.chooseFilesToImport()
+        guard !urls.isEmpty else { return }
+        let targetFolderId: UUID? = {
+            if case .folder(let id) = selectedDestination { return id }
+            return defaultFolderId
+        }()
+
+        var importedCount = 0
+        var lastCreatedId: UUID?
+        for url in urls {
+            do {
+                let parsed = try importExportService.importFile(at: url)
+                let note = try repository.createNote(inFolder: targetFolderId, title: parsed.title, document: parsed.document)
+                importedCount += 1
+                lastCreatedId = note.id
+            } catch {
+                showToast("Failed to import \(url.lastPathComponent): \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            }
+        }
+        if importedCount > 0 {
+            reloadAll()
+            if let lastCreatedId {
+                selectedNoteId = lastCreatedId
+                selectedNoteIds = [lastCreatedId]
+            }
+            showToast("Imported \(importedCount) note\(importedCount == 1 ? "" : "s")", icon: "square.and.arrow.down")
+        }
+    }
+
+    public func importFolder() {
+        guard let sourceDir = WindowManager.shared.chooseDirectory(
+            title: "Import Folder into Aexus Notes",
+            message: "Subfolders and supported Markdown, Text, RTF, and HTML files will be imported.",
+            prompt: "Import Folder"
+        ) else { return }
+
+        do {
+            let result = try importExportService.importDirectory(at: sourceDir, into: repository)
+            reloadAll()
+            showToast(
+                "Imported \(result.notesImported) note\(result.notesImported == 1 ? "" : "s") in \(result.foldersCreated) folder\(result.foldersCreated == 1 ? "" : "s")",
+                icon: "folder.badge.plus"
+            )
+        } catch {
+            showToast("Folder import failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func createBackup() {
+        flushPendingSaves()
+        guard let destDir = WindowManager.shared.chooseDirectory(
+            title: "Create Aexus Notes Backup",
+            message: "Creates a portable .aexusbackup archive with all notes, folders, and attachments.",
+            prompt: "Create Backup"
+        ) else { return }
+
+        let stamp = Self.backupTimestampFormatter.string(from: Date())
+        let targetURL = destDir.appendingPathComponent("AexusNotes-\(stamp).aexusbackup", isDirectory: true)
+        do {
+            let bundle = try backupManager.exportBackup(from: repository, to: targetURL)
+            showToast("Backup created: \(bundle.lastPathComponent)", icon: "externaldrive.badge.checkmark")
+        } catch {
+            showToast("Backup failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func restoreBackup() {
+        guard let bundleURL = WindowManager.shared.chooseBackupToRestore() else { return }
+        flushPendingSaves()
+        do {
+            try backupManager.restoreBackup(from: bundleURL, into: repository)
+            unlockedNoteCache.removeAll()
+            sessionMasterPassword = nil
+            settings = (try? repository.loadSettings()) ?? AppSettings()
+            reloadAll()
+            selectedDestination = .allNotes
+            selectedNoteId = displayedNotes.first?.id
+            showToast("Restored backup from \(bundleURL.lastPathComponent)", icon: "arrow.clockwise.circle.fill")
+        } catch {
+            showToast("Restore failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    // MARK: - Toast HUD
+
+    public func showToast(_ message: String, icon: String = "checkmark.circle.fill", isError: Bool = false) {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            toastItem = ToastItem(message: message, icon: icon, isError: isError)
+        }
+        toastDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    self?.toastItem = nil
+                }
+            }
+        }
+    }
+
+    private static let backupTimestampFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd-HHmm"
+        return df
+    }()
+}

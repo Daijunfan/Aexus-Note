@@ -1,0 +1,216 @@
+import SwiftUI
+import AppKit
+
+/// Authentic macOS Apple Notes (Sequoia) light & dark surface palette, accent colors, and typography.
+public enum AppleNotesTheme {
+    public static let defaultAccentHex = "#E5A900"
+    public static let goldenYellow = Color(hex: defaultAccentHex)
+
+    /// Curated macOS Apple Notes folder & accent color swatches.
+    public static let folderColorSwatches: [(name: String, hex: String)] = [
+        ("Apple Gold", "#E5A900"),
+        ("Amber", "#FF9500"),
+        ("Coral Red", "#FF3B30"),
+        ("Rose Pink", "#FF2D55"),
+        ("Royal Purple", "#AF52DE"),
+        ("Ocean Blue", "#007AFF"),
+        ("Teal Mint", "#00C7BE"),
+        ("Forest Green", "#34C759"),
+        ("Warm Graphite", "#8E8E93")
+    ]
+
+    /// Curated SF Symbols for customizing folders in the sidebar.
+    public static let folderIconOptions: [String] = [
+        "folder",
+        "folder.fill",
+        "briefcase.fill",
+        "person.fill",
+        "lightbulb.fill",
+        "star.fill",
+        "bookmark.fill",
+        "book.closed.fill",
+        "graduationcap.fill",
+        "hammer.fill",
+        "wrench.and.screwdriver.fill",
+        "terminal.fill",
+        "cpu.fill",
+        "paintbrush.fill",
+        "camera.fill",
+        "music.note",
+        "airplane",
+        "house.fill",
+        "cart.fill",
+        "heart.fill",
+        "dollarsign.circle.fill",
+        "calendar",
+        "checklist",
+        "doc.text.fill"
+    ]
+
+    // MARK: - Dynamic Light / Dark Surfaces
+
+    /// Main note editor paper canvas surface.
+    public static let editorBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.122, alpha: 1.0) // #1E1E1F
+            : NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: 1.0) // #FFFFFF
+    })
+
+    /// Middle notes list column surface.
+    public static let notesListBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(srgbRed: 0.133, green: 0.133, blue: 0.141, alpha: 1.0) // #222224
+            : NSColor(srgbRed: 0.992, green: 0.992, blue: 0.992, alpha: 1.0) // #FDFDFD
+    })
+
+    /// Sidebar backing surface (pairs cleanly with native macOS sidebar material).
+    public static let sidebarBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.118, alpha: 1.0)
+            : NSColor(srgbRed: 0.957, green: 0.957, blue: 0.965, alpha: 1.0)
+    })
+
+    /// Elevated subtle card / chip / search field surface.
+    public static let secondarySurface = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(srgbRed: 0.173, green: 0.173, blue: 0.180, alpha: 1.0) // #2C2C2E
+            : NSColor(srgbRed: 0.949, green: 0.949, blue: 0.961, alpha: 1.0) // #F2F2F5
+    })
+
+    /// Subtle hover surface for list rows and toolbar chips.
+    public static let hoverSurface = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(white: 1.0, alpha: 0.06)
+            : NSColor(white: 0.0, alpha: 0.04)
+    })
+
+    /// Subtle 0.5pt hairline divider matching native macOS Notes chrome.
+    public static let hairlineDivider = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(white: 1.0, alpha: 0.10)
+            : NSColor(white: 0.0, alpha: 0.09)
+    })
+
+    /// Soft warning/banner surface (e.g. Recently Deleted banner).
+    public static let bannerBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(srgbRed: 0.24, green: 0.18, blue: 0.08, alpha: 0.85)
+            : NSColor(srgbRed: 1.0, green: 0.96, blue: 0.85, alpha: 0.95)
+    })
+
+    /// Primary ink color.
+    public static let primaryText = Color(nsColor: .labelColor)
+
+    /// Secondary ink color for timestamps, snippets, and folder badges.
+    public static let secondaryText = Color(nsColor: .secondaryLabelColor)
+
+    /// Tertiary ink color for muted counts and separators.
+    public static let tertiaryText = Color(nsColor: .tertiaryLabelColor)
+
+    /// Apple Notes-style warm selection fill for selected list rows.
+    public static func noteSelectionFill(accent: Color, isFocused: Bool = true) -> Color {
+        if isFocused {
+            return accent.opacity(0.24)
+        }
+        return Color.secondary.opacity(0.14)
+    }
+
+    /// Subtle accent border around selected cards or drop targets.
+    public static func selectionBorder(accent: Color) -> Color {
+        accent.opacity(0.55)
+    }
+
+    // MARK: - Typography
+
+    public static let listTitleFont: Font = .system(size: 13.5, weight: .semibold)
+    public static let listMetaFont: Font = .system(size: 12, weight: .regular)
+    public static let listBadgeFont: Font = .system(size: 11, weight: .medium)
+    public static let sidebarRowFont: Font = .system(size: 13, weight: .regular)
+    public static let sidebarSectionFont: Font = .system(size: 11, weight: .semibold)
+    public static let detailTimestampFont: Font = .system(size: 11.5, weight: .medium)
+    public static let statusStripFont: Font = .system(size: 11, weight: .regular)
+}
+
+// MARK: - Hairline Divider View
+
+/// Crisp 0.5pt hairline divider matching native macOS Apple Notes chrome.
+public struct HairlineDivider: View {
+    public enum Axis {
+        case horizontal
+        case vertical
+    }
+
+    public let axis: Axis
+
+    public init(axis: Axis = .horizontal) {
+        self.axis = axis
+    }
+
+    public var body: some View {
+        switch axis {
+        case .horizontal:
+            Rectangle()
+                .fill(AppleNotesTheme.hairlineDivider)
+                .frame(height: 0.5)
+        case .vertical:
+            Rectangle()
+                .fill(AppleNotesTheme.hairlineDivider)
+                .frame(width: 0.5)
+        }
+    }
+}
+
+// MARK: - Color Hex Helpers
+
+extension Color {
+    /// Parses a `#RGB`, `#RRGGBB`, or `#RRGGBBAA` hex string into a SwiftUI `Color`.
+    /// Falls back to Apple Notes Golden Yellow (`#E5A900`) if the string is malformed.
+    public init(hex: String) {
+        let parsed = Color.parseHexRGBA(hex) ?? (0.898, 0.663, 0.0, 1.0)
+        self.init(.sRGB, red: parsed.red, green: parsed.green, blue: parsed.blue, opacity: parsed.alpha)
+    }
+
+    /// Optional hex color parser returning `nil` for empty or invalid strings.
+    public static func fromHex(_ hex: String?) -> Color? {
+        guard let hex, let parsed = parseHexRGBA(hex) else { return nil }
+        return Color(.sRGB, red: parsed.red, green: parsed.green, blue: parsed.blue, opacity: parsed.alpha)
+    }
+
+    private static func parseHexRGBA(_ raw: String) -> (red: Double, green: Double, blue: Double, alpha: Double)? {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+
+        var value: UInt64 = 0
+        guard !trimmed.isEmpty, Scanner(string: trimmed).scanHexInt64(&value) else {
+            return nil
+        }
+
+        switch trimmed.count {
+        case 3:
+            let r = Double((value >> 8) & 0xF) / 15.0
+            let g = Double((value >> 4) & 0xF) / 15.0
+            let b = Double(value & 0xF) / 15.0
+            return (r, g, b, 1.0)
+        case 6:
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            return (r, g, b, 1.0)
+        case 8:
+            let r = Double((value >> 24) & 0xFF) / 255.0
+            let g = Double((value >> 16) & 0xFF) / 255.0
+            let b = Double((value >> 8) & 0xFF) / 255.0
+            let a = Double(value & 0xFF) / 255.0
+            return (r, g, b, a)
+        default:
+            return nil
+        }
+    }
+}
+
+private extension NSAppearance {
+    var isDarkMode: Bool {
+        bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+}
