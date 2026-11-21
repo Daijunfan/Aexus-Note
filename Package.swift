@@ -1,0 +1,65 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "AexusNotes",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .executable(name: "AexusNotesApp", targets: ["AexusNotesApp"])
+    ],
+    targets: [
+        .target(
+            name: "AexusCore",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ],
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
+            ]
+        ),
+        .target(
+            name: "AexusEditor",
+            dependencies: ["AexusCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .target(
+            name: "AexusGraph",
+            dependencies: ["AexusCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .executableTarget(
+            name: "AexusNotesApp",
+            dependencies: ["AexusCore", "AexusEditor", "AexusGraph"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .testTarget(
+            name: "AexusCoreTests",
+            dependencies: ["AexusCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .testTarget(
+            name: "AexusEditorTests",
+            dependencies: ["AexusEditor", "AexusCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .testTarget(
+            name: "AexusGraphTests",
+            dependencies: ["AexusGraph", "AexusCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        )
+    ]
+)
