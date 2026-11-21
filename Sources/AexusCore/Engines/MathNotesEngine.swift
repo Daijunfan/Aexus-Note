@@ -341,18 +341,21 @@ public final class MathNotesEngine: Sendable {
 
     private func tokenize(_ text: String) throws -> [Token] {
         var tokens: [Token] = []
+        var parenIsFunctionCall: [Bool] = []
         let chars = Array(text)
         var i = 0
 
         while i < chars.count {
             let ch = chars[i]
-            if ch.isWhitespace || ch == "," && isThousandsSeparator(chars: chars, commaIndex: i) {
-                if ch.isWhitespace { i += 1; continue }
+            if ch.isWhitespace {
+                i += 1
+                continue
             }
 
             if ch.isNumber || (ch == "." && i + 1 < chars.count && chars[i + 1].isNumber) {
                 var numStr = ""
                 var seenDot = false
+                let inFunctionArgList = parenIsFunctionCall.last == true
                 while i < chars.count {
                     let c = chars[i]
                     if c.isNumber {
@@ -362,7 +365,7 @@ public final class MathNotesEngine: Sendable {
                         seenDot = true
                         numStr.append(c)
                         i += 1
-                    } else if c == "," && isThousandsSeparator(chars: chars, commaIndex: i) {
+                    } else if c == "," && !inFunctionArgList && isThousandsSeparator(chars: chars, commaIndex: i) {
                         i += 1
                     } else {
                         break
@@ -394,8 +397,16 @@ public final class MathNotesEngine: Sendable {
             case "/", "÷": tokens.append(.divide)
             case "%": tokens.append(.percent)
             case "^": tokens.append(.caret)
-            case "(": tokens.append(.leftParen)
-            case ")": tokens.append(.rightParen)
+            case "(":
+                if case .identifier = tokens.last {
+                    parenIsFunctionCall.append(true)
+                } else {
+                    parenIsFunctionCall.append(false)
+                }
+                tokens.append(.leftParen)
+            case ")":
+                _ = parenIsFunctionCall.popLast()
+                tokens.append(.rightParen)
             case ",": tokens.append(.comma)
             default:
                 throw ParseError.syntaxError
@@ -407,10 +418,12 @@ public final class MathNotesEngine: Sendable {
 
     private func isThousandsSeparator(chars: [Character], commaIndex: Int) -> Bool {
         guard commaIndex > 0, commaIndex + 3 < chars.count else { return false }
+        let afterThreeIsNotDigit = (commaIndex + 4 >= chars.count) || !chars[commaIndex + 4].isNumber
         return chars[commaIndex - 1].isNumber
             && chars[commaIndex + 1].isNumber
             && chars[commaIndex + 2].isNumber
             && chars[commaIndex + 3].isNumber
+            && afterThreeIsNotDigit
     }
 
     private struct Parser {

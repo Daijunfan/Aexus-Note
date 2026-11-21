@@ -45,16 +45,20 @@ public final class SearchEngine: Sendable {
         folderId: UUID? = nil,
         limit: Int = 100
     ) throws -> [SearchResult] {
-        let terms = Self.tokenizeQuery(query)
-        let ftsMatches: [UUID: (snippet: String, rank: Double)]
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasTextQuery = !trimmedQuery.isEmpty
+        let terms = Self.tokenizeQuery(trimmedQuery)
+        let containsNonASCII = trimmedQuery.unicodeScalars.contains { !$0.isASCII }
+        let needsSubstringCheck = hasTextQuery && (terms.isEmpty || containsNonASCII)
 
+        let ftsMatches: [UUID: (snippet: String, rank: Double)]
         if !terms.isEmpty {
             let ftsQuery = terms.map { term in
                 let escaped = term.replacingOccurrences(of: "\"", with: "\"\"")
                 return "\"\(escaped)\"*"
             }.joined(separator: " ")
             ftsMatches = try queryFTS(ftsQuery: ftsQuery, limit: max(limit * 2, 100))
-            if ftsMatches.isEmpty {
+            if ftsMatches.isEmpty && !needsSubstringCheck {
                 return []
             }
         } else {
@@ -68,31 +72,65 @@ public final class SearchEngine: Sendable {
             candidates = try repository.fetchAllNotes(includeDeleted: false)
         }
 
+        let ocrByNote: [UUID: String]
+        if needsSubstringCheck {
+            let allAttachments = try repository.fetchAllAttachments()
+            var grouped: [UUID: [String]] = [:]
+            for att in allAttachments {
+                if let ocr = att.ocrText, !ocr.isEmpty {
+                    grouped[att.noteId, default: []].append(ocr)
+                }
+            }
+            ocrByNote = grouped.mapValues { $0.joined(separator: "\n") }
+        } else {
+            ocrByNote = [:]
+        }
+
+        let displayTerms = !terms.isEmpty ? terms : (hasTextQuery ? [trimmedQuery] : [])
+        let queryChunks = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+
         var results: [SearchResult] = []
         for note in candidates {
-            if !terms.isEmpty && ftsMatches[note.id] == nil {
-                continue
-            }
-            if !terms.isEmpty && note.isLocked {
+            if hasTextQuery && note.isLocked {
                 // Defensive privacy guard: locked notes never match text search queries.
                 continue
             }
+
+            if hasTextQuery {
+                let matchedByFTS = ftsMatches[note.id] != nil
+                if needsSubstringCheck {
+                    let ocrText = ocrByNote[note.id] ?? ""
+                    let haystack = [note.title, note.plainText, note.tags.joined(separator: " "), ocrText].joined(separator: "\n")
+                    let matchedAllChunks = !queryChunks.isEmpty && queryChunks.allSatisfy {
+                        haystack.localizedCaseInsensitiveContains($0)
+                    }
+                    if !matchedAllChunks && !(matchedByFTS && terms.count == queryChunks.count) {
+                        continue
+                    }
+                } else if !matchedByFTS {
+                    continue
+                }
+            }
+
             guard matchesFilters(note, filters: filters) else { continue }
 
             let matchInfo = ftsMatches[note.id]
-            let titleBoost: Double = terms.contains(where: { note.title.localizedCaseInsensitiveContains($0) }) ? 5.0 : 0.0
-            let ftsScore = matchInfo.map { max(0.1, -$0.rank) } ?? 0.0
+            let titleBoost: Double = displayTerms.contains(where: { note.title.localizedCaseInsensitiveContains($0) }) ? 5.0 : 0.0
+            let ftsScore = matchInfo.map { max(0.1, -$0.rank) } ?? (hasTextQuery ? 1.0 : 0.0)
             let recencyBoost = max(0, 1.0 / (1.0 + Date().timeIntervalSince(note.updatedAt) / 86_400.0))
             let totalScore = ftsScore + titleBoost + recencyBoost + (note.isPinned ? 0.5 : 0.0)
 
-            let snippetText = matchInfo?.snippet.isEmpty == false
-                ? matchInfo!.snippet
-                : Self.buildSnippet(for: note, terms: terms)
+            let snippetText: String
+            if let matchSnippet = matchInfo?.snippet, !matchSnippet.isEmpty {
+                snippetText = matchSnippet
+            } else {
+                snippetText = Self.buildSnippet(for: note, terms: displayTerms)
+            }
 
             results.append(SearchResult(
                 note: note,
                 highlightedSnippet: snippetText,
-                matchedTerms: terms,
+                matchedTerms: displayTerms,
                 score: totalScore
             ))
         }
