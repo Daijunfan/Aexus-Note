@@ -1539,6 +1539,7 @@ public final class AppState: ObservableObject {
         for id in pendingIds {
             commitDocumentSave(noteId: id)
         }
+        try? repository?.saveSettings(settings)
     }
 
     private func maybeCreateAutoVersionSnapshot(for note: Note) {
@@ -3335,6 +3336,7 @@ public final class AppState: ObservableObject {
         }
         settings.zoomScale = proposed
         sidebarStore.zoomScale = proposed
+        try? repository?.saveSettings(settings)
         let pct = Int((proposed * 100.0).rounded())
         if pct == 100 {
             showToast("Actual Size (100%)", icon: "magnifyingglass")
@@ -3362,6 +3364,7 @@ public final class AppState: ObservableObject {
         }
         settings.zoomScale = proposed
         sidebarStore.zoomScale = proposed
+        try? repository?.saveSettings(settings)
         let pct = Int((proposed * 100.0).rounded())
         if pct == 100 {
             showToast("Actual Size (100%)", icon: "magnifyingglass")
@@ -3380,6 +3383,7 @@ public final class AppState: ObservableObject {
         }
         settings.zoomScale = 1.0
         sidebarStore.zoomScale = 1.0
+        try? repository?.saveSettings(settings)
         showToast("Actual Size (100%)", icon: "magnifyingglass")
     }
 

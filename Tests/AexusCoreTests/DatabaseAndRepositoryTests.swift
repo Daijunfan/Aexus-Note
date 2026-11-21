@@ -161,11 +161,21 @@ final class DatabaseAndRepositoryTests: XCTestCase {
         var settings = try repo.loadSettings()
         settings.appearance = .dark
         settings.defaultFontSize = 18
+        settings.zoomScale = 1.4
         settings.enableMathNotes = false
         try repo.saveSettings(settings)
 
         let reloaded = try repo.loadSettings()
         XCTAssertEqual(reloaded, settings)
+        XCTAssertEqual(reloaded.zoomScale, 1.4, accuracy: 1e-6)
+        XCTAssertEqual(reloaded.zoomPercentage, 140)
+
+        // Simulate full app quit & relaunch with a fresh DatabaseManager + NoteRepository on the same SQLite file
+        let reopenedDB = try DatabaseManager(databaseURL: db.databaseURL)
+        let reopenedRepo = NoteRepository(database: reopenedDB, attachmentStore: store)
+        let afterRelaunch = try reopenedRepo.loadSettings()
+        XCTAssertEqual(afterRelaunch.zoomScale, 1.4, accuracy: 1e-6)
+        XCTAssertEqual(afterRelaunch.zoomPercentage, 140)
     }
 
     func testAttachmentStoreAndBackupRoundTrip() throws {
