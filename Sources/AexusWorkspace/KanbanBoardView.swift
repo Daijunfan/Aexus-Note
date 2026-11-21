@@ -52,8 +52,8 @@ public struct KanbanBoardView: View {
     }
 
     public var body: some View {
-        ScrollView(compact ? .horizontal : [.horizontal, .vertical], showsIndicators: true) {
-            LazyHStack(alignment: .top, spacing: compact ? 10 : 14) {
+        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            HStack(alignment: .top, spacing: compact ? 10 : 14) {
                 ForEach(Array(sortedColumns.enumerated()), id: \.element.id) { index, column in
                     KanbanColumnView(
                         store: store,
@@ -179,6 +179,7 @@ public struct KanbanBoardView: View {
                 }
                 .padding(12)
                 .frame(width: compact ? 228 : 264)
+                .fixedSize(horizontal: false, vertical: true)
                 .background(WorkspaceSurfacePalette.column(colorScheme), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12)
@@ -268,6 +269,7 @@ private struct KanbanColumnView: View {
     @State private var newCardTitle: String = ""
     @State private var isRenamingColumn: Bool = false
     @State private var renameDraft: String = ""
+    @FocusState private var isAddCardFocused: Bool
 
     private var columnColor: Color {
         Color(wsHex: column.colorHex)
@@ -293,8 +295,8 @@ private struct KanbanColumnView: View {
                 .fill(WorkspaceSurfacePalette.hairline(colorScheme))
                 .frame(height: 1)
 
-            // Cards vertical stream
-            LazyVStack(spacing: compact ? 7 : 9) {
+            // Cards vertical stream (eager VStack avoids nested-lazy stale column heights when adding/expanding cards)
+            VStack(alignment: .leading, spacing: compact ? 7 : 9) {
                 if items.isEmpty {
                     emptyColumnPlaceholder
                 } else {
@@ -314,7 +316,7 @@ private struct KanbanColumnView: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 9)
-            .frame(minHeight: compact ? 84 : 110, alignment: .top)
+            .frame(maxWidth: .infinity, minHeight: compact ? 74 : 96, alignment: .top)
             .contentShape(Rectangle())
             .onDrop(
                 of: [.plainText],
@@ -337,6 +339,7 @@ private struct KanbanColumnView: View {
                 .padding(.top, 2)
         }
         .frame(width: columnWidth)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             isDropTargeted
                 ? accentColor.opacity(colorScheme == .dark ? 0.14 : 0.08)
@@ -576,6 +579,7 @@ private struct KanbanColumnView: View {
                     TextField("Enter a title for this card...", text: $newCardTitle)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
+                        .focused($isAddCardFocused)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 7)
                         .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 8))
@@ -583,8 +587,18 @@ private struct KanbanColumnView: View {
                             RoundedRectangle(cornerRadius: 8)
                                 .stroke(accentColor.opacity(0.55), lineWidth: 1)
                         )
+                        .onAppear {
+                            DispatchQueue.main.async {
+                                isAddCardFocused = true
+                            }
+                        }
                         .onSubmit {
                             commitAddCard()
+                        }
+                        .onExitCommand {
+                            isAddingCard = false
+                            newCardTitle = ""
+                            isAddCardFocused = false
                         }
 
                     HStack(spacing: 8) {
@@ -601,6 +615,7 @@ private struct KanbanColumnView: View {
                         Button("Cancel") {
                             isAddingCard = false
                             newCardTitle = ""
+                            isAddCardFocused = false
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 11.5))
@@ -637,6 +652,9 @@ private struct KanbanColumnView: View {
             columnId: column.id
         )
         newCardTitle = ""
+        DispatchQueue.main.async {
+            isAddCardFocused = true
+        }
     }
 }
 
