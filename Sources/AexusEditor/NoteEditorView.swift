@@ -200,8 +200,9 @@ public struct NoteEditorView: View {
             clearFindHighlights()
         }
         .onChange(of: noteId) { _, newNoteId in
+            let validSegmentIds = Set(document.segments.map(\.id))
             clearFindHighlights()
-            segmentHeights = [:]
+            segmentHeights = segmentHeights.filter { validSegmentIds.contains($0.key) }
             activeSegmentId = nil
             smartTrigger = nil
             triggerSelectedIndex = 0
@@ -213,14 +214,14 @@ public struct NoteEditorView: View {
             ensureAtLeastOneSegment()
             wireCommandHandler()
 
-            let validSegmentIds = Set(document.segments.map(\.id))
+            let refreshedValidIds = Set(document.segments.map(\.id))
             let shouldResetSelection = commandController.scrollToParagraphId == nil
             for (segId, tv) in registry.allTextViews() {
-                if !validSegmentIds.contains(segId) {
+                if !refreshedValidIds.contains(segId) {
                     registry.unregister(segmentId: segId, textView: tv)
                 }
                 tv.undoManager?.removeAllActions()
-                if shouldResetSelection {
+                if shouldResetSelection && tv.noteId == newNoteId {
                     tv.setSelectedRange(NSRange(location: 0, length: 0))
                 }
             }

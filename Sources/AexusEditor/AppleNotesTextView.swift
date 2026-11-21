@@ -264,10 +264,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     // MARK: Internal State
     public private(set) var hiddenCharacterRanges: [NSRange] = []
-    private var lastReportedHeight: CGFloat = 0
+    internal private(set) var lastReportedHeight: CGFloat = 0
     private var lastLayoutWidth: CGFloat = 0
     private var isUpdatingInternally: Bool = false
-    private var hoveredChevronParagraphIndex: Int?
+    internal private(set) var hoveredChevronParagraphIndex: Int?
     private var trackingAreaRef: NSTrackingArea?
 
     // MARK: Factory & Init
@@ -400,7 +400,23 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     // MARK: - Loading & Exporting Structured Content
 
-    public func loadParagraphs(_ paragraphs: [RichParagraph], settings: AppSettings) {
+    /// Clears all note-scoped transient state before reusing this TextKit 1 `NSTextView` for another note.
+    public func resetForReusedNote() {
+        isUpdatingInternally = true
+        unmarkText()
+        isUpdatingInternally = false
+        applyFindHighlights(matches: [], activeMatch: nil)
+        undoManager?.removeAllActions()
+        hoveredChevronParagraphIndex = nil
+        lastReportedHeight = 0
+        hiddenCharacterRanges = []
+    }
+
+    internal func resetLastReportedHeight() {
+        lastReportedHeight = 0
+    }
+
+    public func loadParagraphs(_ paragraphs: [RichParagraph], settings: AppSettings, resetSelection: Bool = false) {
         self.settings = settings
         insertionPointColor = RichNoteConverter.accentNSColor(from: settings)
         linkTextAttributes = [
@@ -418,10 +434,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         textStorage?.endEditing()
         isUpdatingInternally = false
 
-        let maxLoc = textStorage?.length ?? 0
-        let clampedLoc = min(savedSelection.location, maxLoc)
-        let clampedLen = min(savedSelection.length, max(0, maxLoc - clampedLoc))
-        setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
+        if resetSelection {
+            setSelectedRange(NSRange(location: 0, length: 0))
+        } else {
+            let maxLoc = textStorage?.length ?? 0
+            let clampedLoc = min(savedSelection.location, maxLoc)
+            let clampedLen = min(savedSelection.length, max(0, maxLoc - clampedLoc))
+            setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
+        }
 
         if let lastParagraph = paragraphs.last {
             typingAttributes = RichNoteConverter.baseAttributes(
@@ -479,8 +499,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         if abs(newHeight - lastReportedHeight) > 0.5 {
             lastReportedHeight = newHeight
             invalidateIntrinsicContentSize()
+            let expectedSegmentId = self.segmentId
             DispatchQueue.main.async { [weak self] in
-                self?.onHeightChange?(newHeight)
+                guard let self, self.segmentId == expectedSegmentId else { return }
+                self.onHeightChange?(newHeight)
             }
         }
     }
@@ -2626,9 +2648,25 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         return textView
     }
 
+    internal static func syncSegmentRegistration(
+        for textView: AppleNotesTextView,
+        newSegmentId: UUID,
+        in registry: SegmentTextViewRegistry
+    ) {
+        let previousSegmentId = textView.segmentId
+        if previousSegmentId != newSegmentId {
+            registry.unregister(segmentId: previousSegmentId, textView: textView)
+            textView.resetLastReportedHeight()
+            textView.segmentId = newSegmentId
+        }
+        registry.register(textView, for: newSegmentId)
+    }
+
     func updateNSView(_ textView: AppleNotesTextView, context: Context) {
         context.coordinator.parent = self
-        textView.segmentId = segmentId
+        let noteChanged = context.coordinator.lastSyncedNoteId != noteId
+
+        Self.syncSegmentRegistration(for: textView, newSegmentId: segmentId, in: registry)
         textView.noteId = noteId
         textView.attachmentStore = attachmentStore
         textView.availableNotes = availableNotes
@@ -2638,17 +2676,22 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.siblingLinesAfter = siblingLinesAfter
 
         wireCallbacks(on: textView, coordinator: context.coordinator)
-        registry.register(textView, for: segmentId)
 
-        let noteChanged = context.coordinator.lastSyncedNoteId != noteId
         let settingsChanged = context.coordinator.lastSyncedSettings != settings
         let contentChanged = context.coordinator.lastSyncedParagraphs != paragraphs
+
+        if noteChanged {
+            textView.resetForReusedNote()
+        }
 
         if noteChanged || settingsChanged || contentChanged {
             context.coordinator.lastSyncedNoteId = noteId
             context.coordinator.lastSyncedSettings = settings
             context.coordinator.lastSyncedParagraphs = paragraphs
-            textView.loadParagraphs(paragraphs, settings: settings)
+            textView.loadParagraphs(paragraphs, settings: settings, resetSelection: noteChanged)
+            if noteChanged {
+                textView.undoManager?.removeAllActions()
+            }
         }
     }
 

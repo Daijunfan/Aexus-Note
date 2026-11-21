@@ -713,4 +713,90 @@ final class RichEditorTests: XCTestCase {
         XCTAssertEqual(createdNoteCount, 0)
         XCTAssertEqual(openSheetCount, 0)
     }
+
+    // MARK: - 9. Reused TextView Note-Switch & Segment-Swap Regression Test
+
+    private final class TestUndoTextViewDelegate: NSObject, NSTextViewDelegate {
+        let customUndoManager = UndoManager()
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            customUndoManager
+        }
+    }
+
+    func testReusedTextViewResetSegmentSwapAndStaleHeightGuard() {
+        let registry = SegmentTextViewRegistry()
+        let undoDelegate = TestUndoTextViewDelegate()
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.delegate = undoDelegate
+        let noteA = UUID()
+        let noteB = UUID()
+        let segA = UUID()
+        let segB = UUID()
+
+        // 1. Load Note A with non-zero selection, collapsed heading, find highlight, undo action, and height
+        tv.segmentId = segA
+        tv.noteId = noteA
+        registry.register(tv, for: segA)
+
+        let paragraphsA: [RichParagraph] = [
+            RichParagraph(style: .title, runs: [TextRun(text: "Note Alpha Title")]),
+            RichParagraph(style: .heading, runs: [TextRun(text: "Section A")], isCollapsed: true),
+            RichParagraph(style: .body, runs: [TextRun(text: "Hidden body under Section A")])
+        ]
+        tv.loadParagraphs(paragraphsA, settings: AppSettings())
+        tv.setSelectedRange(NSRange(location: 5, length: 5))
+        tv.applyFindHighlights(matches: [NSRange(location: 0, length: 4)], activeMatch: NSRange(location: 0, length: 4))
+        undoDelegate.customUndoManager.groupsByEvent = false
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.undoManager?.registerUndo(withTarget: tv) { _ in }
+        undoDelegate.customUndoManager.endUndoGrouping()
+
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 5, length: 5))
+        XCTAssertTrue(registry.textView(for: segA) === tv)
+        XCTAssertGreaterThan(tv.lastReportedHeight, 0)
+        XCTAssertFalse(tv.hiddenCharacterRanges.isEmpty)
+        XCTAssertNotNil(tv.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: 0, effectiveRange: nil))
+        XCTAssertTrue(tv.undoManager?.canUndo == true)
+
+        // 2. Queue an async height callback for segA, then immediately swap segmentId to segB
+        var deliveredHeightsForSegB: [CGFloat] = []
+        tv.resetLastReportedHeight()
+        tv.onHeightChange = { height in
+            deliveredHeightsForSegB.append(height)
+        }
+        tv.recalculateIntrinsicHeight() // schedules async callback expecting segA
+
+        AppleNotesTextViewRepresentable.syncSegmentRegistration(for: tv, newSegmentId: segB, in: registry)
+        XCTAssertNil(registry.textView(for: segA), "Previous segmentId must be unregistered on reuse")
+        XCTAssertTrue(registry.textView(for: segB) === tv)
+        XCTAssertEqual(registry.allTextViews().count, 1)
+        XCTAssertEqual(tv.lastReportedHeight, 0, "Segment swap must reset lastReportedHeight")
+
+        // Drain main queue: queued segA height callback MUST be dropped because segmentId is now segB
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(deliveredHeightsForSegB.isEmpty, "Stale height callback from previous segment must not fire for new segment")
+
+        // 3. Reset reused textView for Note B and load Note B paragraphs with resetSelection: true
+        tv.noteId = noteB
+        tv.resetForReusedNote()
+        XCTAssertEqual(tv.lastReportedHeight, 0)
+        XCTAssertNil(tv.hoveredChevronParagraphIndex)
+        XCTAssertTrue(tv.hiddenCharacterRanges.isEmpty)
+        XCTAssertNil(tv.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: 0, effectiveRange: nil))
+        XCTAssertFalse(tv.undoManager?.canUndo == true)
+
+        let paragraphsB: [RichParagraph] = [
+            RichParagraph(style: .title, runs: [TextRun(text: "Note Beta Title")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "Fresh body text for Note Beta")])
+        ]
+        tv.loadParagraphs(paragraphsB, settings: AppSettings(), resetSelection: true)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 0, length: 0), "Note switch must reset selection to (0, 0)")
+        XCTAssertGreaterThan(tv.lastReportedHeight, 0, "Reused textView must recompute and record height for Note B")
+
+        // Drain main queue: fresh segB height callback SHOULD now be delivered
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(deliveredHeightsForSegB.count, 1, "New segment height callback must be delivered after note switch")
+        XCTAssertEqual(deliveredHeightsForSegB[0], tv.lastReportedHeight, accuracy: 0.5)
+    }
 }

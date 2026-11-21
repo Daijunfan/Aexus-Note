@@ -240,10 +240,10 @@ public final class AppState: ObservableObject {
         var thumbnailAttachmentId: UUID?
         var updatedAt: Date
 
-        var sidebarSignature: SidebarSignature {
+        func sidebarSignature(isLocked: Bool) -> SidebarSignature {
             SidebarSignature(
                 title: title,
-                tags: tags,
+                tags: isLocked ? [] : tags,
                 hasChecklist: hasChecklist,
                 hasAttachments: hasAttachments,
                 hasTables: hasTables,
@@ -558,8 +558,8 @@ public final class AppState: ObservableObject {
                     sidebarStore.selectedNoteIds = [firstId]
                 }
                 lastObservedSelectedNoteId = firstId
-                syncEditorStatsFromActiveNote(noteId: firstId)
-                refreshActiveNoteContext(for: firstId)
+                syncEditorStats(forTargetNoteId: firstId, preserveLinkCounts: false)
+                refreshActiveNoteContext(forTargetNoteId: firstId)
             }
             if let firstQuick = notes.first(where: { $0.isQuickNote && !$0.isDeleted && !$0.isLocked }) {
                 quickNoteId = firstQuick.id
@@ -603,7 +603,7 @@ public final class AppState: ObservableObject {
                 let previousId = self.lastObservedSelectedNoteId
                 self.lastObservedSelectedNoteId = newId
                 self.objectWillChange.send()
-                self.syncEditorStatsFromActiveNote(noteId: newId)
+                self.syncEditorStats(forTargetNoteId: newId, preserveLinkCounts: false)
                 self.recordUserActivity()
 
                 if let previousId, self.pendingSaveDocuments[previousId] != nil {
@@ -611,7 +611,7 @@ public final class AppState: ObservableObject {
                         self?.commitDocumentSave(noteId: previousId)
                     }
                 }
-                self.refreshActiveNoteContext(for: newId)
+                self.refreshActiveNoteContext(forTargetNoteId: newId)
             }
             .store(in: &cancellables)
 
@@ -701,13 +701,16 @@ public final class AppState: ObservableObject {
         )
         .sink { [weak self] query, filters in
             guard let self else { return }
+            let wasActive = self.sidebarStore.isSearchActive
             let active = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !filters.isEmpty
-            if self.sidebarStore.isSearchActive != active {
+            if wasActive != active {
                 self.sidebarStore.isSearchActive = active
             }
-            if !active && !self.sidebarStore.searchResults.isEmpty {
+            if !active && (wasActive || !self.sidebarStore.searchResults.isEmpty) {
                 self.searchTask?.cancel()
-                self.sidebarStore.searchResults = []
+                if !self.sidebarStore.searchResults.isEmpty {
+                    self.sidebarStore.searchResults = []
+                }
                 self.rebuildSidebarSnapshot(isSearchActiveOverride: false, searchResultsOverride: [])
             }
             if self.sidebarStore.viewMode == .gallery || self.sidebarStore.isSplitNotesListVisible {
@@ -871,8 +874,11 @@ public final class AppState: ObservableObject {
         }
     }
 
-    private func syncEditorStatsFromActiveNote(noteId explicitId: UUID? = nil) {
-        let targetId = explicitId ?? sidebarStore.selectedNoteId
+    private func syncEditorStatsFromActiveNote() {
+        syncEditorStats(forTargetNoteId: sidebarStore.selectedNoteId, preserveLinkCounts: true)
+    }
+
+    private func syncEditorStats(forTargetNoteId targetId: UUID?, preserveLinkCounts: Bool) {
         guard let targetId, let current = note(for: targetId) else {
             editorStatsStore.update(
                 wordCount: 0,
@@ -885,15 +891,15 @@ public final class AppState: ObservableObject {
             )
             return
         }
-        let isSameActiveContext = (targetId == sidebarStore.selectedNoteId)
-        let backlinksCount = isSameActiveContext ? activeBacklinks.count : 0
-        let outgoingCount = isSameActiveContext ? activeOutgoingLinks.count : 0
+        let backlinksCount = preserveLinkCounts ? activeBacklinks.count : 0
+        let outgoingCount = preserveLinkCounts ? activeOutgoingLinks.count : 0
 
         if let draftMeta = liveDraftMetadata[targetId] {
+            let visibleTags = (!current.isLocked || unlockedNoteCache[targetId] != nil) ? draftMeta.tags : []
             editorStatsStore.update(
                 wordCount: draftMeta.wordCount,
                 characterCount: draftMeta.characterCount,
-                tags: draftMeta.tags,
+                tags: visibleTags,
                 backlinksCount: backlinksCount,
                 outgoingLinksCount: outgoingCount,
                 updatedAt: draftMeta.updatedAt,
@@ -1140,9 +1146,12 @@ public final class AppState: ObservableObject {
         }
     }
 
-    public func refreshActiveNoteContext(for explicitNoteId: UUID? = nil) {
+    public func refreshActiveNoteContext() {
+        refreshActiveNoteContext(forTargetNoteId: sidebarStore.selectedNoteId)
+    }
+
+    public func refreshActiveNoteContext(forTargetNoteId targetNoteId: UUID?) {
         activeContextTask?.cancel()
-        let targetNoteId = explicitNoteId ?? sidebarStore.selectedNoteId
         guard let noteId = targetNoteId, let repository else {
             if !activeBacklinks.isEmpty { activeBacklinks = [] }
             if !activeOutgoingLinks.isEmpty { activeOutgoingLinks = [] }
@@ -1182,13 +1191,16 @@ public final class AppState: ObservableObject {
         let inFolderOnly = explicitInFolderOnly ?? sidebarStore.searchInCurrentFolderOnly
         let destination = explicitDestination ?? sidebarStore.selectedDestination
 
+        let wasActive = sidebarStore.isSearchActive
         let active = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !filters.isEmpty
-        if sidebarStore.isSearchActive != active {
+        if wasActive != active {
             sidebarStore.isSearchActive = active
         }
         guard active, let searchEngine else {
-            if !sidebarStore.searchResults.isEmpty {
-                sidebarStore.searchResults = []
+            if wasActive || !sidebarStore.searchResults.isEmpty {
+                if !sidebarStore.searchResults.isEmpty {
+                    sidebarStore.searchResults = []
+                }
                 rebuildSidebarSnapshot(isSearchActiveOverride: false, searchResultsOverride: [])
             }
             return
@@ -1295,12 +1307,12 @@ public final class AppState: ObservableObject {
         let metrics = LinkAndTagParser.analyze(document: document, attachments: noteAttachments)
         let now = Date()
 
-        let previousSig = liveDraftMetadata[noteId]?.sidebarSignature ?? LiveDraftMetadata.sidebarSignature(for: base)
+        let previousSig = liveDraftMetadata[noteId]?.sidebarSignature(isLocked: base.isLocked) ?? LiveDraftMetadata.sidebarSignature(for: base)
         let nextMeta = LiveDraftMetadata(
             title: metrics.title,
             snippet: metrics.snippet,
             plainText: metrics.plainText,
-            tags: base.isLocked ? [] : metrics.tags,
+            tags: metrics.tags,
             hasChecklist: metrics.hasChecklist,
             hasAttachments: metrics.hasAttachments,
             hasTables: metrics.hasTables,
@@ -1327,8 +1339,8 @@ public final class AppState: ObservableObject {
             )
         }
 
-        // Only refresh SidebarStore snapshot if title, tags, or micro-badge flags actually changed.
-        if previousSig != nextMeta.sidebarSignature {
+        // Only refresh SidebarStore snapshot if title, tags (unlocked), or micro-badge flags actually changed.
+        if previousSig != nextMeta.sidebarSignature(isLocked: base.isLocked) {
             rebuildSidebarSnapshot()
         }
     }
@@ -1363,8 +1375,25 @@ public final class AppState: ObservableObject {
                 if let idx = notes.firstIndex(where: { $0.id == noteId }), notes[idx] != savedLocked {
                     notes[idx] = savedLocked
                 }
+                let noteAttachments = allAttachments.filter { $0.noteId == noteId }
+                let metrics = LinkAndTagParser.analyze(document: document, attachments: noteAttachments)
                 var updatedUnlocked = target
+                updatedUnlocked.document = document
                 updatedUnlocked.title = savedLocked.title
+                updatedUnlocked.snippet = metrics.snippet
+                updatedUnlocked.plainText = metrics.plainText
+                updatedUnlocked.tags = metrics.tags
+                updatedUnlocked.hasChecklist = metrics.hasChecklist
+                updatedUnlocked.hasAttachments = metrics.hasAttachments
+                updatedUnlocked.hasTables = metrics.hasTables
+                updatedUnlocked.hasSketches = metrics.hasSketches
+                updatedUnlocked.hasLinks = metrics.hasLinks
+                updatedUnlocked.hasMath = metrics.hasMath
+                updatedUnlocked.wordCount = metrics.wordCount
+                updatedUnlocked.characterCount = metrics.characterCount
+                if updatedUnlocked.thumbnailAttachmentId == nil {
+                    updatedUnlocked.thumbnailAttachmentId = metrics.thumbnailAttachmentId
+                }
                 updatedUnlocked.updatedAt = savedLocked.updatedAt
                 unlockedNoteCache[noteId] = updatedUnlocked
                 if pendingSaveDocuments[noteId] == nil {
