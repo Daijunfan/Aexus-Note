@@ -1753,9 +1753,10 @@ public final class AppState: ObservableObject {
     public func moveNote(noteId: UUID, toFolder folderId: UUID) {
         do {
             try requireRepository().moveNote(id: noteId, toFolder: folderId)
-            let folderName = foldersById[folderId]?.name ?? "Folder"
+            let isRoot = (folderId == defaultFolderId)
+            let folderName = isRoot ? "Top Level" : (foldersById[folderId]?.name ?? "Folder")
             reloadAll()
-            showToast("Moved note to \(folderName)", icon: "folder")
+            showToast("Moved note to \(folderName)", icon: isRoot ? "arrow.up.to.line" : "folder")
         } catch {
             showToast("Move failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }
@@ -1769,9 +1770,10 @@ public final class AppState: ObservableObject {
             for id in targets {
                 try repo.moveNote(id: id, toFolder: folderId)
             }
-            let folderName = foldersById[folderId]?.name ?? "Folder"
+            let isRoot = (folderId == defaultFolderId)
+            let folderName = isRoot ? "Top Level" : (foldersById[folderId]?.name ?? "Folder")
             reloadAll()
-            showToast("Moved \(targets.count) note\(targets.count == 1 ? "" : "s") to \(folderName)", icon: "folder")
+            showToast("Moved \(targets.count) note\(targets.count == 1 ? "" : "s") to \(folderName)", icon: isRoot ? "arrow.up.to.line" : "folder")
         } catch {
             showToast("Move failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }

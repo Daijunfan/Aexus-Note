@@ -26,8 +26,9 @@ public struct ExplorerSidebarPanel: View {
     // Single panel-level folder customization popover
     @State private var customizingFolder: Folder?
 
-    // Drag-and-drop state on root header
+    // Drag-and-drop state on root header & trailing root zone
     @State private var isDropTargetedOnFoldersRoot: Bool = false
+    @State private var isDropTargetedOnEmptyRootSpace: Bool = false
 
     public init(appState: AppState) {
         self.appState = appState
@@ -148,8 +149,11 @@ public struct ExplorerSidebarPanel: View {
     }
 
     /// Resolves the VS Code-style target folder for top-bar Add File / Add Folder actions.
+    /// Returns `nil` for the transparent workspace root (top-level loose notes & top-level folders).
     private func resolveCreationTargetFolderId(snapshot: SidebarSnapshot) -> UUID? {
+        let defaultId = snapshot.defaultFolderId
         if let folderId = activeTreeSelectedFolderId,
+           folderId != defaultId,
            snapshot.folderRowsById[folderId] != nil {
             return folderId
         }
@@ -159,6 +163,7 @@ public struct ExplorerSidebarPanel: View {
         if let activeNoteId = sidebarStore.selectedNoteId,
            let activeNote = appState.notesById[activeNoteId],
            !activeNote.isDeleted,
+           activeNote.folderId != defaultId,
            snapshot.folderRowsById[activeNote.folderId] != nil {
             return activeNote.folderId
         }
@@ -320,8 +325,7 @@ public struct ExplorerSidebarPanel: View {
         let activeNoteId = activeTreeSelectedNoteId
 
         let pinnedItems = buildPinnedFlatItems(snapshot: snapshot)
-        let folderTreeItems = buildFolderTreeFlatItems(snapshot: snapshot)
-        let hasRootFolders = !(snapshot.childFoldersByParent[nil]?.isEmpty ?? true)
+        let workspaceTreeItems = buildFolderTreeFlatItems(snapshot: snapshot)
 
         return ScrollViewReader { scrollProxy in
             ScrollView {
@@ -348,21 +352,30 @@ public struct ExplorerSidebarPanel: View {
                     foldersSectionHeader(accentColor: accentColor)
 
                     if isFoldersSectionExpanded {
-                        if !hasRootFolders {
-                            VStack(spacing: 6) {
-                                Text("No folders yet")
+                        if workspaceTreeItems.isEmpty {
+                            VStack(spacing: 8) {
+                                Text("No notes yet")
                                     .font(.system(size: 12))
                                     .foregroundStyle(AppleNotesTheme.tertiaryText)
-                                Button("Create Folder") {
-                                    createAndBeginRenamingFolder(parentId: nil)
+                                HStack(spacing: 8) {
+                                    Button("New Note") {
+                                        clearTreeSelection()
+                                        createNoteInActiveContext()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+
+                                    Button("New Folder") {
+                                        createAndBeginRenamingFolder(parentId: nil)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
+                            .padding(.vertical, 18)
                         } else {
-                            ForEach(folderTreeItems) { item in
+                            ForEach(workspaceTreeItems) { item in
                                 flatItemRow(
                                     item: item,
                                     accentColor: accentColor,
@@ -374,29 +387,55 @@ public struct ExplorerSidebarPanel: View {
                         }
                     }
 
-                    // VS Code-style empty canvas tap area below tree to deselect folder (for creating root folders)
-                    Color.clear
-                        .frame(maxWidth: .infinity, minHeight: 160)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
+                    // VS Code-style empty root drop zone: click to deselect, or drop ANY note/folder here to move out to Top Level!
+                    ZStack(alignment: .top) {
+                        Color.clear
+                            .frame(maxWidth: .infinity, minHeight: 180)
+
+                        if isDropTargetedOnEmptyRootSpace {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.up.to.line")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("Drop to move to Top Level")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .foregroundStyle(accentColor)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(accentColor.opacity(0.85), style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
+                            )
+                            .padding(.top, 8)
+                            .padding(.horizontal, 4)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        clearTreeSelection()
+                    }
+                    .dropDestination(for: String.self) { items, _ in
+                        handleDropOnFoldersRoot(items)
+                    } isTargeted: { targeted in
+                        isDropTargetedOnEmptyRootSpace = targeted
+                    }
+                    .contextMenu {
+                        Button {
                             clearTreeSelection()
+                            createNoteInActiveContext()
+                        } label: {
+                            Label("New Note", systemImage: "doc.badge.plus")
                         }
-                        .dropDestination(for: String.self) { items, _ in
-                            handleDropOnFoldersRoot(items)
+                        Button {
+                            createAndBeginRenamingFolder(parentId: nil)
+                        } label: {
+                            Label("New Top-Level Folder", systemImage: "folder.badge.plus")
                         }
-                        .contextMenu {
-                            Button {
-                                clearTreeSelection()
-                                createNoteInActiveContext()
-                            } label: {
-                                Label("New Note", systemImage: "doc.badge.plus")
-                            }
-                            Button {
-                                createAndBeginRenamingFolder(parentId: nil)
-                            } label: {
-                                Label("New Top-Level Folder", systemImage: "folder.badge.plus")
-                            }
-                        }
+                    }
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 8)
@@ -422,6 +461,8 @@ public struct ExplorerSidebarPanel: View {
         activeFolderId: UUID?,
         activeNoteId: UUID?
     ) -> some View {
+        let defaultId = sidebarStore.snapshot.defaultFolderId
+
         switch item {
         case .folder(let folder, let depth, let isExpanded):
             ExplorerFolderRowView(
@@ -430,6 +471,7 @@ public struct ExplorerSidebarPanel: View {
                 isExpanded: isExpanded,
                 isSelected: activeFolderId == folder.id,
                 isRenaming: renamingFolderId == folder.id,
+                canMoveToTopLevel: folder.parentId != nil && folder.parentId != defaultId,
                 accentColor: accentColor,
                 accentHex: accentHex,
                 uiZoomScale: sidebarStore.uiZoomScale,
@@ -502,12 +544,14 @@ public struct ExplorerSidebarPanel: View {
         case .note(let note, let depth, let isInPinned):
             let isRowSelected: Bool = (activeNoteId == note.id)
                 && (isInPinned ? selectedNoteInPinnedSection : (!selectedNoteInPinnedSection || !note.isPinned))
+            let isTopLevelNote: Bool = (defaultId != nil && note.folderId == defaultId)
 
             ExplorerInlineNoteRow(
                 note: note,
                 depth: depth,
                 isSelected: isRowSelected,
                 isInPinnedSection: isInPinned,
+                isTopLevel: isTopLevelNote,
                 accentColor: accentColor,
                 accentHex: accentHex,
                 uiZoomScale: sidebarStore.uiZoomScale,
@@ -527,11 +571,19 @@ public struct ExplorerSidebarPanel: View {
                     appState.toggleLock(noteId: note.id)
                 },
                 availableMoveFolders: {
-                    sidebarStore.snapshot.folders
+                    sidebarStore.snapshot.folders.filter { $0.id != defaultId }
                 },
                 onMoveToFolder: { targetFolderId in
                     appState.moveNote(noteId: note.id, toFolder: targetFolderId)
                 },
+                onMoveToTopLevel: {
+                    if let rootId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId {
+                        appState.moveNote(noteId: note.id, toFolder: rootId)
+                    }
+                },
+                onHandleDropToTopLevel: isTopLevelNote && !isInPinned ? { items in
+                    handleDropOnFoldersRoot(items)
+                } : nil,
                 onCopyDeepLink: {
                     appState.copyDeepLink(for: note.id)
                 },
@@ -599,7 +651,7 @@ public struct ExplorerSidebarPanel: View {
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .frame(width: 10)
 
-                    Text("FOLDERS")
+                    Text("FILES")
                         .font(AppleNotesTheme.panelHeaderFont)
                         .tracking(0.6)
                         .foregroundStyle(AppleNotesTheme.secondaryText)
@@ -609,6 +661,12 @@ public struct ExplorerSidebarPanel: View {
             .buttonStyle(.plain)
 
             Spacer(minLength: 4)
+
+            if isDropTargetedOnFoldersRoot {
+                Text("Top Level")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(accentColor)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4.5)
@@ -636,8 +694,19 @@ public struct ExplorerSidebarPanel: View {
 
     private func buildFolderTreeFlatItems(snapshot: SidebarSnapshot) -> [ExplorerFlatItem] {
         guard isFoldersSectionExpanded else { return [] }
-        let rootFolders = snapshot.childFoldersByParent[nil] ?? []
-        guard !rootFolders.isEmpty else { return [] }
+        let defaultId = snapshot.defaultFolderId
+
+        // Treat the system default "Notes" folder as the transparent VS Code / Obsidian workspace root:
+        // top-level user folders (including any legacy children of defaultId) and loose standalone notes
+        // live side-by-side at depth 0!
+        var topLevelFolders: [FolderRowModel] = (snapshot.childFoldersByParent[nil] ?? [])
+            .filter { !$0.isDefault && $0.id != defaultId }
+        if let defaultId, let legacyChildren = snapshot.childFoldersByParent[defaultId] {
+            topLevelFolders.append(contentsOf: legacyChildren)
+        }
+        let looseTopLevelNotes: [NoteRowModel] = defaultId.flatMap { snapshot.directNotesByFolder[$0] } ?? []
+
+        guard !topLevelFolders.isEmpty || !looseTopLevelNotes.isEmpty else { return [] }
 
         var items: [ExplorerFlatItem] = []
         items.reserveCapacity(snapshot.folders.count + snapshot.totalActiveNotesCount)
@@ -661,8 +730,11 @@ public struct ExplorerSidebarPanel: View {
             }
         }
 
-        for root in rootFolders {
-            appendBranch(root, depth: 0)
+        for rootFolder in topLevelFolders {
+            appendBranch(rootFolder, depth: 0)
+        }
+        for looseNote in looseTopLevelNotes {
+            items.append(.note(looseNote, depth: 0, isInPinned: false))
         }
         return items
     }
@@ -744,6 +816,9 @@ public struct ExplorerSidebarPanel: View {
         focusedFolderId = nil
         isTreeFocused = false
         isTreeSelectionCleared = true
+        if case .folder = sidebarStore.selectedDestination {
+            appState.selectedDestination = .allNotes
+        }
         keyResponderBridge.resignIfFocused()
     }
 
@@ -927,11 +1002,31 @@ public struct ExplorerSidebarPanel: View {
 
     private func handleDropOnFoldersRoot(_ items: [String]) -> Bool {
         var handled = false
+        let rootFolderId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId
+
         for item in items {
-            if item.hasPrefix("folder:"),
-               let id = UUID(uuidString: String(item.dropFirst("folder:".count))) {
-                appState.moveFolder(id: id, newParentId: nil)
-                handled = true
+            if item.hasPrefix("note:"),
+               let noteId = UUID(uuidString: String(item.dropFirst("note:".count))),
+               let rootFolderId {
+                let selectedIds = sidebarStore.selectedNoteIds
+                if selectedIds.contains(noteId) && selectedIds.count > 1 {
+                    for multiId in selectedIds {
+                        if appState.notesById[multiId]?.folderId != rootFolderId {
+                            appState.moveNote(noteId: multiId, toFolder: rootFolderId)
+                            handled = true
+                        }
+                    }
+                } else if appState.notesById[noteId]?.folderId != rootFolderId {
+                    appState.moveNote(noteId: noteId, toFolder: rootFolderId)
+                    handled = true
+                }
+            } else if item.hasPrefix("folder:"),
+                      let id = UUID(uuidString: String(item.dropFirst("folder:".count))) {
+                let currentParent = sidebarStore.snapshot.folderRowsById[id]?.parentId
+                if currentParent != nil {
+                    appState.moveFolder(id: id, newParentId: nil)
+                    handled = true
+                }
             }
         }
         return handled
@@ -1034,6 +1129,7 @@ private struct ExplorerFolderRowView: View, Equatable {
     let isExpanded: Bool
     let isSelected: Bool
     let isRenaming: Bool
+    let canMoveToTopLevel: Bool
     let accentColor: Color
     let accentHex: String
     let uiZoomScale: CGFloat
@@ -1059,6 +1155,7 @@ private struct ExplorerFolderRowView: View, Equatable {
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
             && lhs.isRenaming == rhs.isRenaming
+            && lhs.canMoveToTopLevel == rhs.canMoveToTopLevel
             && lhs.accentHex == rhs.accentHex
             && lhs.uiZoomScale == rhs.uiZoomScale
     }
@@ -1195,7 +1292,7 @@ private struct ExplorerFolderRowView: View, Equatable {
                 Label("Customize Icon & Color…", systemImage: "paintbrush")
             }
 
-            if folder.parentId != nil {
+            if canMoveToTopLevel {
                 Button(action: onMoveToTopLevel) {
                     Label("Move to Top Level", systemImage: "arrow.up.to.line")
                 }
@@ -1224,6 +1321,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let depth: Int
     let isSelected: Bool
     let isInPinnedSection: Bool
+    let isTopLevel: Bool
     let accentColor: Color
     let accentHex: String
     let uiZoomScale: CGFloat
@@ -1235,17 +1333,21 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let onToggleLock: () -> Void
     let availableMoveFolders: () -> [Folder]
     let onMoveToFolder: (UUID) -> Void
+    let onMoveToTopLevel: () -> Void
+    let onHandleDropToTopLevel: (([String]) -> Bool)?
     let onCopyDeepLink: () -> Void
     let onExportMarkdown: () -> Void
     let onDelete: () -> Void
 
     @State private var isHovered: Bool = false
+    @State private var isDropTargeted: Bool = false
 
     static func == (lhs: ExplorerInlineNoteRow, rhs: ExplorerInlineNoteRow) -> Bool {
         lhs.note == rhs.note
             && lhs.depth == rhs.depth
             && lhs.isSelected == rhs.isSelected
             && lhs.isInPinnedSection == rhs.isInPinnedSection
+            && lhs.isTopLevel == rhs.isTopLevel
             && lhs.accentHex == rhs.accentHex
             && lhs.uiZoomScale == rhs.uiZoomScale
     }
@@ -1268,7 +1370,31 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         if isInPinnedSection {
             return 10
         }
-        return ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep + 4
+        // Align file icons cleanly with sibling folder icons (chevronWidth + 4pt gap) at every depth
+        return ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep + ExplorerTreeMetrics.chevronWidth + 4
+    }
+
+    private var rowFill: Color {
+        if isDropTargeted {
+            return accentColor.opacity(0.20)
+        }
+        if isSelected {
+            return AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
+        }
+        if isHovered {
+            return AppleNotesTheme.hoverSurface
+        }
+        return Color.clear
+    }
+
+    private var rowStroke: Color {
+        if isDropTargeted {
+            return accentColor
+        }
+        if isSelected {
+            return AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
+        }
+        return Color.clear
     }
 
     var body: some View {
@@ -1297,21 +1423,12 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         .padding(.vertical, 5.5)
         .background(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                .fill(
-                    isSelected
-                        ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
-                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
-                )
+                .fill(rowFill)
                 .padding(.vertical, 1)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                .stroke(
-                    isSelected
-                        ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
-                        : Color.clear,
-                    lineWidth: 1
-                )
+                .stroke(rowStroke, lineWidth: isDropTargeted ? 1.5 : 1.0)
                 .padding(.vertical, 1)
         )
         .overlay(alignment: .leading) {
@@ -1328,6 +1445,11 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         }
         .onHover { isHovered = $0 }
         .draggable("note:\(note.id.uuidString)")
+        .dropDestination(for: String.self) { items, _ in
+            onHandleDropToTopLevel?(items) ?? false
+        } isTargeted: { targeted in
+            isDropTargeted = (onHandleDropToTopLevel != nil) && targeted
+        }
         .contextMenu {
             Button(action: onOpenDetached) {
                 Label("Open in New Window", systemImage: "macwindow.badge.plus")
@@ -1348,14 +1470,29 @@ private struct ExplorerInlineNoteRow: View, Equatable {
                 Label(note.isLocked ? "Remove Lock" : "Lock", systemImage: note.isLocked ? "lock.open" : "lock")
             }
 
+            if !isTopLevel {
+                Button(action: onMoveToTopLevel) {
+                    Label("Move Out of Folder", systemImage: "arrow.up.to.line")
+                }
+            }
+
             Menu {
-                ForEach(availableMoveFolders()) { targetFolder in
-                    Button {
-                        onMoveToFolder(targetFolder.id)
-                    } label: {
-                        Label(targetFolder.name, systemImage: targetFolder.icon.isEmpty ? "folder" : targetFolder.icon)
+                Button(action: onMoveToTopLevel) {
+                    Label("Top Level (No Folder)", systemImage: "arrow.up.to.line")
+                }
+                .disabled(isTopLevel)
+
+                let targetFolders = availableMoveFolders()
+                if !targetFolders.isEmpty {
+                    Divider()
+                    ForEach(targetFolders) { targetFolder in
+                        Button {
+                            onMoveToFolder(targetFolder.id)
+                        } label: {
+                            Label(targetFolder.name, systemImage: targetFolder.icon.isEmpty ? "folder" : targetFolder.icon)
+                        }
+                        .disabled(targetFolder.id == note.folderId)
                     }
-                    .disabled(targetFolder.id == note.folderId)
                 }
             } label: {
                 Label("Move to Folder", systemImage: "folder")
