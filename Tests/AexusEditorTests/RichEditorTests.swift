@@ -1,0 +1,572 @@
+import XCTest
+import AppKit
+import SwiftUI
+import AexusCore
+@testable import AexusEditor
+
+final class RichEditorTests: XCTestCase {
+
+    // MARK: - 1. RichNoteConverter Lossless Bidirectional Round-Trip
+
+    func testRichParagraphLosslessRoundTripAllStylesAndAttributes() {
+        let settings = AppSettings(defaultFontSize: 15)
+        let linkedNoteId = UUID()
+        let p0Id = UUID()
+        let p1Id = UUID()
+        let p2Id = UUID()
+        let p3Id = UUID()
+        let p4Id = UUID()
+        let p5Id = UUID()
+        let p6Id = UUID()
+        let p7Id = UUID()
+        let p8Id = UUID()
+        let p9Id = UUID()
+
+        let original: [RichParagraph] = [
+            RichParagraph(id: p0Id, style: .title, runs: [TextRun(text: "Aexus Notes Title 🎉")], alignment: .leading),
+            RichParagraph(id: p1Id, style: .heading, runs: [TextRun(text: "Collapsible Section")], isCollapsed: true),
+            RichParagraph(id: p2Id, style: .subheading, runs: [TextRun(text: "Subheading Details")], isCollapsed: false),
+            RichParagraph(
+                id: p3Id,
+                style: .body,
+                runs: [
+                    TextRun(text: "Bold", isBold: true),
+                    TextRun(text: " "),
+                    TextRun(text: "Italic", isItalic: true),
+                    TextRun(text: " "),
+                    TextRun(text: "Under", isUnderline: true),
+                    TextRun(text: " "),
+                    TextRun(text: "Strike", isStrikethrough: true),
+                    TextRun(text: " "),
+                    TextRun(text: "code()", isInlineCode: true),
+                    TextRun(text: " "),
+                    TextRun(text: "Purple", highlight: .purple),
+                    TextRun(text: "Pink", highlight: .pink),
+                    TextRun(text: "Orange", highlight: .orange),
+                    TextRun(text: "Mint", highlight: .mint),
+                    TextRun(text: "Blue", highlight: .blue),
+                    TextRun(text: "Custom", textColorHex: "#336699", fontSizeDelta: 2),
+                    TextRun(text: "Apple", link: .url("https://apple.com")),
+                    TextRun(text: "Roadmap", link: .note(noteId: linkedNoteId, title: "Roadmap")),
+                    TextRun(text: "#swift", tagName: "swift")
+                ],
+                indentLevel: 1,
+                alignment: .center
+            ),
+            RichParagraph(
+                id: p4Id,
+                style: .monostyled,
+                runs: [TextRun(text: "let answer = 42 // swift syntax")],
+                codeLanguage: "swift"
+            ),
+            RichParagraph(id: p5Id, style: .blockQuote, runs: [TextRun(text: "Local-first architecture quote")], indentLevel: 1),
+            RichParagraph(id: p6Id, style: .checklist, runs: [TextRun(text: "Completed task")], isChecked: true, indentLevel: 2),
+            RichParagraph(id: p7Id, style: .bulletList, runs: [TextRun(text: "Bullet 中文 item")], indentLevel: 1),
+            RichParagraph(id: p8Id, style: .dashedList, runs: [TextRun(text: "Dashed item")], indentLevel: 0),
+            RichParagraph(id: p9Id, style: .numberedList, runs: [TextRun(text: "Numbered item")], indentLevel: 0, alignment: .trailing)
+        ]
+
+        let attributed = RichNoteConverter.toAttributedString(from: original, settings: settings)
+        let roundTripped = RichNoteConverter.toParagraphs(from: attributed)
+
+        XCTAssertEqual(roundTripped.count, original.count)
+
+        for (lhs, rhs) in zip(original, roundTripped) {
+            XCTAssertEqual(rhs.id, lhs.id)
+            XCTAssertEqual(rhs.style, lhs.style)
+            XCTAssertEqual(rhs.isChecked, lhs.isChecked)
+            XCTAssertEqual(rhs.indentLevel, lhs.indentLevel)
+            XCTAssertEqual(rhs.isCollapsed, lhs.isCollapsed)
+            XCTAssertEqual(rhs.codeLanguage, lhs.codeLanguage)
+            XCTAssertEqual(rhs.alignment, lhs.alignment)
+            XCTAssertEqual(rhs.plainText, lhs.plainText)
+            XCTAssertEqual(rhs.runs.count, lhs.runs.count, "Run count mismatch on paragraph style \(lhs.style)")
+
+            for (lr, rr) in zip(lhs.runs, rhs.runs) {
+                XCTAssertEqual(rr.text, lr.text)
+                XCTAssertEqual(rr.isBold, lr.isBold)
+                XCTAssertEqual(rr.isItalic, lr.isItalic)
+                XCTAssertEqual(rr.isUnderline, lr.isUnderline)
+                XCTAssertEqual(rr.isStrikethrough, lr.isStrikethrough)
+                XCTAssertEqual(rr.isInlineCode, lr.isInlineCode)
+                XCTAssertEqual(rr.highlight, lr.highlight)
+                XCTAssertEqual(rr.textColorHex, lr.textColorHex)
+                XCTAssertEqual(rr.fontSizeDelta, lr.fontSizeDelta, accuracy: 0.01)
+                XCTAssertEqual(rr.link, lr.link)
+                XCTAssertEqual(rr.tagName, lr.tagName)
+                XCTAssertEqual(rr.mathResult, lr.mathResult)
+            }
+        }
+    }
+
+    func testMathResultExpressionRoundTripAndDisplayOverlay() {
+        let settings = AppSettings()
+        let original: [RichParagraph] = [
+            RichParagraph(style: .body, runs: [TextRun(text: "rent = 2400")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "total = rent + 650 =", mathResult: "3050")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "15% of 3050 =", mathResult: "457.5")])
+        ]
+
+        let attributed = RichNoteConverter.toAttributedString(from: original, settings: settings)
+        // Visual attributed string displays the inline golden answers right after `=`
+        XCTAssertTrue(attributed.string.contains("total = rent + 650 = 3050"))
+        XCTAssertTrue(attributed.string.contains("15% of 3050 = 457.5"))
+
+        // Converting back restores exact run.text & run.mathResult without duplicating the answer into run.text
+        let roundTripped = RichNoteConverter.toParagraphs(from: attributed)
+        XCTAssertEqual(roundTripped.count, 3)
+        XCTAssertEqual(roundTripped[1].plainText, "total = rent + 650 =")
+        XCTAssertEqual(roundTripped[1].runs.first?.mathResult, "3050")
+        XCTAssertEqual(roundTripped[2].plainText, "15% of 3050 =")
+        XCTAssertEqual(roundTripped[2].runs.first?.mathResult, "457.5")
+    }
+
+    func testSyntaxHighlightingAllSupportedLanguagesPreservesCleanRuns() {
+        let samples: [(lang: String, code: String)] = [
+            ("swift", "struct Note { let id = 1 // comment }"),
+            ("python", "def compute(x): return x + 2 # comment"),
+            ("js", "const msg = \"hello\"; // js"),
+            ("ts", "interface User { readonly id: number }"),
+            ("json", "{\"title\": \"Aexus\", \"count\": 42, \"active\": true}"),
+            ("sql", "SELECT id, title FROM notes WHERE is_deleted = 0 -- active"),
+            ("rust", "pub fn main() { let mut x = 10; }"),
+            ("shell", "export NAME=\"aexus\" && echo $NAME # shell")
+        ]
+
+        for sample in samples {
+            let paragraph = RichParagraph(
+                style: .monostyled,
+                runs: [TextRun(text: sample.code)],
+                codeLanguage: sample.lang
+            )
+            let attr = RichNoteConverter.toAttributedString(from: [paragraph])
+            XCTAssertEqual(attr.attribute(.aexusSyntaxHighlighted, at: 0, effectiveRange: nil) as? Bool, true)
+            XCTAssertEqual(attr.attribute(.aexusCodeLanguage, at: 0, effectiveRange: nil) as? String, sample.lang)
+
+            let back = RichNoteConverter.toParagraphs(from: attr)
+            XCTAssertEqual(back.count, 1)
+            XCTAssertEqual(back[0].style, .monostyled)
+            XCTAssertEqual(back[0].codeLanguage, sample.lang)
+            XCTAssertEqual(back[0].runs.count, 1, "Syntax highlighting must not split runs for \(sample.lang)")
+            XCTAssertEqual(back[0].runs[0].text, sample.code)
+            XCTAssertNil(back[0].runs[0].textColorHex)
+        }
+    }
+
+    func testEmptyMiddleParagraphPreservesMetadata() {
+        let p0 = RichParagraph(style: .title, runs: [TextRun(text: "Title")])
+        let p1 = RichParagraph(style: .checklist, runs: [TextRun(text: "")], isChecked: true, indentLevel: 1)
+        let p2 = RichParagraph(style: .body, runs: [TextRun(text: "After")])
+
+        let attr = RichNoteConverter.toAttributedString(from: [p0, p1, p2])
+        let back = RichNoteConverter.toParagraphs(from: attr)
+
+        XCTAssertEqual(back.count, 3)
+        XCTAssertEqual(back[1].id, p1.id)
+        XCTAssertEqual(back[1].style, .checklist)
+        XCTAssertEqual(back[1].isChecked, true)
+        XCTAssertEqual(back[1].indentLevel, 1)
+        XCTAssertEqual(back[1].plainText, "")
+    }
+
+    // MARK: - 2. TextKit 1 & Checklist Toggle + Auto-Sort
+
+    func testTextKit1LayoutManagerIsActive() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        XCTAssertNotNil(tv.layoutManager)
+        XCTAssertTrue(tv.layoutManager?.delegate === tv)
+
+        let tv2 = AppleNotesTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 100))
+        XCTAssertNotNil(tv2.layoutManager)
+        XCTAssertTrue(tv2.layoutManager?.delegate === tv2)
+    }
+
+    func testChecklistSortCheckedItemsToBottomPreservesGroupBoundaries() {
+        let paragraphs: [RichParagraph] = [
+            RichParagraph(style: .heading, runs: [TextRun(text: "Group 1")]),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "A")], isChecked: true),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "B")], isChecked: false),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "C")], isChecked: true),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "D")], isChecked: false),
+            RichParagraph(style: .heading, runs: [TextRun(text: "Group 2")]),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "X")], isChecked: true),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "Y")], isChecked: false)
+        ]
+
+        // Sorting around index 1 only sorts Group 1, preserving relative order
+        let sortedGroup1 = RichNoteConverter.sortCheckedItemsToBottom(in: paragraphs, around: 1)
+        XCTAssertEqual(sortedGroup1[1].plainText, "B")
+        XCTAssertEqual(sortedGroup1[2].plainText, "D")
+        XCTAssertEqual(sortedGroup1[3].plainText, "A")
+        XCTAssertEqual(sortedGroup1[4].plainText, "C")
+        // Group 2 untouched
+        XCTAssertEqual(sortedGroup1[6].plainText, "X")
+        XCTAssertEqual(sortedGroup1[7].plainText, "Y")
+    }
+
+    func testAppleNotesTextViewChecklistToggleAndAutoSort() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var settings = AppSettings()
+        settings.sortCheckedItemsToBottom = true
+
+        let initial: [RichParagraph] = [
+            RichParagraph(style: .checklist, runs: [TextRun(text: "First")], isChecked: false),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "Second")], isChecked: false),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "Third")], isChecked: false)
+        ]
+        tv.loadParagraphs(initial, settings: settings)
+
+        // Checking "First" should move it to the bottom of the checklist group
+        let newState = tv.toggleChecklistItem(atParagraphIndex: 0)
+        XCTAssertTrue(newState)
+
+        let updated = tv.currentParagraphs()
+        XCTAssertEqual(updated.map(\.plainText), ["Second", "Third", "First"])
+        XCTAssertEqual(updated.map(\.isChecked), [false, false, true])
+
+        // Check visual strikethrough on the checked item in textStorage
+        let infos = RichNoteConverter.paragraphInfos(in: tv.textStorage!)
+        let checkedRange = infos[2].contentRange
+        let strike = tv.textStorage!.attribute(.strikethroughStyle, at: checkedRange.location, effectiveRange: nil) as? Int
+        XCTAssertEqual(strike, NSUnderlineStyle.single.rawValue)
+
+        // Check all, uncheck all, delete checked
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.applyCommand(.checkAll)
+        XCTAssertEqual(tv.currentParagraphs().map(\.isChecked), [true, true, true])
+
+        tv.applyCommand(.uncheckAll)
+        XCTAssertEqual(tv.currentParagraphs().map(\.isChecked), [false, false, false])
+
+        _ = tv.toggleChecklistItem(atParagraphIndex: 1) // checks "Third" and moves to bottom
+        tv.applyCommand(.deleteChecked)
+        XCTAssertEqual(tv.currentParagraphs().map(\.plainText), ["Second", "First"])
+    }
+
+    // MARK: - 3. Collapsible Headings Range Hiding
+
+    func testCollapsibleHeadingRangeHidingAndHierarchy() {
+        let paragraphs: [RichParagraph] = [
+            RichParagraph(style: .title, runs: [TextRun(text: "Doc Title")]),                  // 0 - visible
+            RichParagraph(style: .heading, runs: [TextRun(text: "Section 1")], isCollapsed: true), // 1 - visible (collapsed)
+            RichParagraph(style: .body, runs: [TextRun(text: "Body under S1")]),              // 2 - hidden
+            RichParagraph(style: .subheading, runs: [TextRun(text: "Sub 1.1")]),              // 3 - hidden (subordinate to heading)
+            RichParagraph(style: .bulletList, runs: [TextRun(text: "Bullet under Sub 1.1")]), // 4 - hidden
+            RichParagraph(style: .heading, runs: [TextRun(text: "Section 2")], isCollapsed: false), // 5 - visible (equal level breaks collapse)
+            RichParagraph(style: .subheading, runs: [TextRun(text: "Sub 2.1")], isCollapsed: true), // 6 - visible (collapsed)
+            RichParagraph(style: .body, runs: [TextRun(text: "Body under Sub 2.1")]),         // 7 - hidden
+            RichParagraph(style: .subheading, runs: [TextRun(text: "Sub 2.2")]),              // 8 - visible (equal subheading breaks collapse)
+            RichParagraph(style: .body, runs: [TextRun(text: "Visible body")])                // 9 - visible
+        ]
+
+        let hiddenIndices = RichNoteConverter.hiddenParagraphIndices(in: paragraphs)
+        XCTAssertEqual(hiddenIndices, Set([2, 3, 4, 7]))
+
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.loadParagraphs(paragraphs, settings: AppSettings())
+        XCTAssertFalse(tv.hiddenCharacterRanges.isEmpty)
+
+        // Expand Section 1 via toggleHeadingCollapse
+        let nowCollapsed = tv.toggleHeadingCollapse(atParagraphIndex: 1)
+        XCTAssertFalse(nowCollapsed)
+        let afterExpand = tv.currentParagraphs()
+        XCTAssertFalse(afterExpand[1].isCollapsed)
+        XCTAssertEqual(RichNoteConverter.hiddenParagraphIndices(in: afterExpand), Set([7]))
+
+        // Collapse all / expand all commands
+        tv.applyCommand(.collapseAllHeadings)
+        let allCollapsed = tv.currentParagraphs()
+        XCTAssertTrue(allCollapsed[1].isCollapsed)
+        XCTAssertTrue(allCollapsed[5].isCollapsed)
+        XCTAssertTrue(allCollapsed[6].isCollapsed)
+        XCTAssertTrue(allCollapsed[8].isCollapsed)
+
+        tv.applyCommand(.expandAllHeadings)
+        XCTAssertTrue(tv.hiddenCharacterRanges.isEmpty)
+        XCTAssertTrue(tv.currentParagraphs().allSatisfy { !$0.isCollapsed })
+    }
+
+    // MARK: - 4. Markdown Smart Input (Block & Inline)
+
+    func testMarkdownParagraphPrefixMatching() {
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("#")?.style, .title)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("##")?.style, .heading)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("###")?.style, .subheading)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("-")?.style, .bulletList)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("--")?.style, .dashedList)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("1.")?.style, .numberedList)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("[]")?.style, .checklist)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("[]")?.isChecked, false)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("[x]")?.style, .checklist)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("[x]")?.isChecked, true)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix(">")?.style, .blockQuote)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("```swift")?.style, .monostyled)
+        XCTAssertEqual(MarkdownSmartInput.matchParagraphPrefix("```swift")?.codeLanguage, "swift")
+    }
+
+    func testAppleNotesTextViewMarkdownSmartInputBlockAndInline() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var settings = AppSettings()
+        settings.enableMarkdownShortcuts = true
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "")])], settings: settings)
+
+        // Type `## ` -> converts paragraph to `.heading` and strips `##`
+        tv.insertText("##", replacementRange: tv.selectedRange())
+        tv.insertText(" ", replacementRange: tv.selectedRange())
+        tv.insertText("My Heading", replacementRange: tv.selectedRange())
+
+        let afterHeading = tv.currentParagraphs()
+        XCTAssertEqual(afterHeading[0].style, .heading)
+        XCTAssertEqual(afterHeading[0].plainText, "My Heading")
+
+        // Newline after heading transitions to `.body`
+        tv.insertNewline(nil)
+        tv.insertText("Hello **bold** and *italic* and `code` and ~~gone~~", replacementRange: tv.selectedRange())
+
+        // Test direct inline conversion character-by-character closing delimiter trigger
+        let tvInline = AppleNotesTextView.makeTextKit1TextView()
+        tvInline.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "")])], settings: settings)
+        for ch in "See **bold** *ital* `fn()` ~~old~~" {
+            tvInline.insertText(String(ch), replacementRange: tvInline.selectedRange())
+        }
+        let runs = tvInline.currentParagraphs()[0].runs
+        XCTAssertTrue(runs.contains(where: { $0.text == "bold" && $0.isBold }))
+        XCTAssertTrue(runs.contains(where: { $0.text == "ital" && $0.isItalic }))
+        XCTAssertTrue(runs.contains(where: { $0.text == "fn()" && $0.isInlineCode }))
+        XCTAssertTrue(runs.contains(where: { $0.text == "old" && $0.isStrikethrough }))
+    }
+
+    // MARK: - 5. Live Math Notes Inline Evaluation
+
+    func testLiveMathNotesMultiLineVariablesAndUnitConversion() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var settings = AppSettings()
+        settings.enableMathNotes = true
+        tv.loadParagraphs([
+            RichParagraph(style: .body, runs: [TextRun(text: "rent = 2400")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "utilities = 185")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "total = rent + utilities + 650 ")])
+        ], settings: settings)
+
+        // Move caret to end of line 2 and type `=`
+        let endLoc = tv.textStorage!.length
+        tv.setSelectedRange(NSRange(location: endLoc, length: 0))
+        tv.insertText("=", replacementRange: tv.selectedRange())
+
+        // Golden answer ` 3235` is displayed in textStorage
+        XCTAssertTrue(tv.string.contains("total = rent + utilities + 650 = 3235"))
+        // Structured model stores clean expression + mathResult metadata
+        let paragraphs = tv.currentParagraphs()
+        XCTAssertEqual(paragraphs[2].plainText, "total = rent + utilities + 650 =")
+        XCTAssertEqual(paragraphs[2].runs.first?.mathResult, "3235")
+
+        // Also verify sibling lines from earlier segments feed variables into this text view
+        let tv2 = AppleNotesTextView.makeTextKit1TextView()
+        tv2.siblingLinesBefore = ["taxRate = 0.2", "price = 500"]
+        tv2.loadParagraphs([
+            RichParagraph(style: .body, runs: [TextRun(text: "price * taxRate ")])
+        ], settings: settings)
+        tv2.setSelectedRange(NSRange(location: tv2.textStorage!.length, length: 0))
+        tv2.insertText("=", replacementRange: tv2.selectedRange())
+
+        XCTAssertTrue(tv2.string.contains("price * taxRate = 100"))
+        XCTAssertEqual(tv2.currentParagraphs()[0].runs.first?.mathResult, "100")
+    }
+
+    // MARK: - 6. Smart Triggers, Commands & Contract Verification
+
+    func testSmartTriggersAndLineMovementCommands() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var lastTrigger: SmartTriggerState?
+        tv.onSmartTriggerChange = { lastTrigger = $0 }
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "")])], settings: AppSettings())
+
+        // Slash command trigger
+        tv.insertText("/head", replacementRange: tv.selectedRange())
+        tv.handleTextDidChange()
+        XCTAssertEqual(lastTrigger?.kind, .slashCommand(query: "head"))
+        XCTAssertTrue(SlashCommandItem.matching(query: "head").contains(where: { $0.slashKey == "heading" }))
+
+        // Clear and test `[[` note link trigger
+        if let trigger = lastTrigger {
+            tv.removeTriggerRange(trigger.triggerRange)
+        }
+        tv.insertText("Open [[Road", replacementRange: tv.selectedRange())
+        tv.handleTextDidChange()
+        XCTAssertEqual(lastTrigger?.kind, .noteLink(prefix: "[[", query: "Road"))
+
+        // Insert note link replacing trigger
+        let targetId = UUID()
+        tv.insertNoteLink(.note(noteId: targetId, title: "Product Roadmap"), replacing: lastTrigger?.triggerRange)
+        XCTAssertTrue(tv.currentParagraphs()[0].runs.contains(where: {
+            $0.link == .note(noteId: targetId, title: "Product Roadmap")
+        }))
+
+        // Test moveLineUp / moveLineDown
+        tv.loadParagraphs([
+            RichParagraph(style: .body, runs: [TextRun(text: "Line 1")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "Line 2")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "Line 3")])
+        ], settings: AppSettings())
+        let infos = RichNoteConverter.paragraphInfos(in: tv.textStorage!)
+        tv.setSelectedRange(NSRange(location: infos[1].contentRange.location, length: 0))
+        tv.applyCommand(.moveLineUp)
+        XCTAssertEqual(tv.currentParagraphs().map(\.plainText), ["Line 2", "Line 1", "Line 3"])
+        tv.applyCommand(.moveLineDown)
+        XCTAssertEqual(tv.currentParagraphs().map(\.plainText), ["Line 1", "Line 2", "Line 3"])
+    }
+
+    func testWave1AndMediaStubPublicContractsCompile() {
+        let controller = EditorCommandController()
+        var received: [EditorCommand] = []
+        controller.commandHandler = { received.append($0) }
+        controller.send(.title)
+        controller.send(.highlight(.mint))
+        XCTAssertEqual(received, [.setParagraphStyle(.title), .highlight(.mint)])
+
+        let doc = NoteDocument.empty()
+        let noteId = UUID()
+        let store = AttachmentStore(baseURL: FileManager.default.temporaryDirectory)
+        let summary = NoteSummary(id: UUID(), title: "Demo", folderName: "Notes")
+
+        let _ = NoteEditorView(
+            document: .constant(doc),
+            noteId: noteId,
+            settings: AppSettings(),
+            commandController: controller,
+            attachmentStore: store,
+            availableNotes: [summary],
+            availableTags: ["swift"],
+            onOpenNoteLink: { _ in },
+            onCreateNoteLink: { _ in nil },
+            onSelectTag: { _ in },
+            onAttachmentAdded: { _ in }
+        )
+        let _ = FormattingPopoverView(controller: controller)
+        let _ = AddLinkSheet(availableNotes: [summary], onInsertLink: { _ in })
+
+        let _ = TableEditorView(data: .constant(TableData()))
+        let _ = SketchCanvasView(sketch: .constant(SketchPayload()), noteId: noteId, attachmentStore: store)
+        let _ = AudioRecorderView(noteId: noteId, attachmentId: .constant(nil), duration: .constant(0), transcript: .constant(nil), attachmentStore: store)
+        let _ = AttachmentCardView(attachmentId: UUID(), noteId: noteId, displaySize: .constant(.large), attachmentStore: store)
+        let _ = WebBookmarkCardView(url: "https://apple.com", title: "Apple", descriptionText: nil)
+    }
+
+    // MARK: - 7. Additional Ergonomics, List Continuation, Formatting & SampleData Round-Trip
+
+    func testListContinuationEmptyEnterExitAndTabIndentation() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        let settings = AppSettings(enableMarkdownShortcuts: true)
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "")])], settings: settings)
+
+        // Start bulleted list via `- `
+        tv.insertText("-", replacementRange: tv.selectedRange())
+        tv.insertText(" ", replacementRange: tv.selectedRange())
+        tv.insertText("First item", replacementRange: tv.selectedRange())
+        XCTAssertEqual(tv.currentParagraphs()[0].style, .bulletList)
+
+        // Indent via Tab, outdent via Shift-Tab
+        tv.insertTab(nil)
+        XCTAssertEqual(tv.currentParagraphs()[0].indentLevel, 1)
+        tv.insertBacktab(nil)
+        XCTAssertEqual(tv.currentParagraphs()[0].indentLevel, 0)
+
+        // Pressing Return continues bullet list
+        tv.insertNewline(nil)
+        tv.insertText("Second item", replacementRange: tv.selectedRange())
+        XCTAssertEqual(tv.currentParagraphs().count, 2)
+        XCTAssertEqual(tv.currentParagraphs()[1].style, .bulletList)
+
+        // Pressing Return then Return on empty list line exits back to `.body`
+        tv.insertNewline(nil)
+        tv.insertNewline(nil)
+        tv.insertText("Back to body", replacementRange: tv.selectedRange())
+        let finalParagraphs = tv.currentParagraphs()
+        XCTAssertEqual(finalParagraphs.count, 3)
+        XCTAssertEqual(finalParagraphs[2].style, .body)
+        XCTAssertEqual(finalParagraphs[2].plainText, "Back to body")
+    }
+
+    func testFormattingCommandsToggleSelectionAndUpdateActiveFormattingState() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var latestState = ActiveFormattingState()
+        tv.onFormattingStateChange = { latestState = $0 }
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "Format this word")])], settings: AppSettings())
+
+        // Select "this" (UTF-16 range 7..<11)
+        tv.setSelectedRange(NSRange(location: 7, length: 4))
+        tv.applyCommand(.bold)
+        tv.applyCommand(.italic)
+        tv.applyCommand(.underline)
+        tv.applyCommand(.strikethrough)
+        tv.applyCommand(.highlight(.purple))
+
+        XCTAssertTrue(latestState.isBold)
+        XCTAssertTrue(latestState.isItalic)
+        XCTAssertTrue(latestState.isUnderline)
+        XCTAssertTrue(latestState.isStrikethrough)
+        XCTAssertEqual(latestState.highlight, .purple)
+
+        let runs = tv.currentParagraphs()[0].runs
+        XCTAssertTrue(runs.contains(where: {
+            $0.text == "this" && $0.isBold && $0.isItalic && $0.isUnderline && $0.isStrikethrough && $0.highlight == .purple
+        }))
+
+        // Clear formatting strips all inline styles cleanly
+        tv.applyCommand(.clearFormatting)
+        XCTAssertFalse(latestState.isBold)
+        XCTAssertNil(latestState.highlight)
+        XCTAssertEqual(tv.currentParagraphs()[0].runs.count, 1)
+        XCTAssertEqual(tv.currentParagraphs()[0].plainText, "Format this word")
+    }
+
+    func testLiveMathNotesReactivityAndUnitConversion() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        let settings = AppSettings(enableMathNotes: true)
+        tv.loadParagraphs([
+            RichParagraph(style: .body, runs: [TextRun(text: "10 km to mi ")])
+        ], settings: settings)
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+        tv.insertText("=", replacementRange: tv.selectedRange())
+
+        let unitResult = tv.currentParagraphs()[0].runs.first?.mathResult
+        XCTAssertNotNil(unitResult)
+        XCTAssertTrue(unitResult?.contains("mi") == true)
+        XCTAssertTrue(tv.string.contains("mi"))
+
+        // Verify disabling Markdown shortcuts leaves literal `## ` intact
+        let tvNoMd = AppleNotesTextView.makeTextKit1TextView()
+        let disabledMd = AppSettings(enableMarkdownShortcuts: false)
+        tvNoMd.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "")])], settings: disabledMd)
+        tvNoMd.insertText("##", replacementRange: tvNoMd.selectedRange())
+        tvNoMd.insertText(" ", replacementRange: tvNoMd.selectedRange())
+        XCTAssertEqual(tvNoMd.currentParagraphs()[0].style, .body)
+        XCTAssertEqual(tvNoMd.currentParagraphs()[0].plainText, "## ")
+    }
+
+    func testSampleDataNotesRoundTripThroughRichNoteConverter() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("aexus-editor-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let db = try DatabaseManager(databaseURL: tmpDir.appendingPathComponent("test.sqlite"))
+        let repo = NoteRepository(database: db)
+        _ = try SampleDataSeeder.seedIfNeeded(repository: repo)
+        let seeded = try repo.fetchAllNotes()
+        XCTAssertGreaterThanOrEqual(seeded.count, 5)
+
+        let settings = AppSettings()
+        for note in seeded {
+            for segment in note.document.segments {
+                guard case .richText(_, let paragraphs) = segment else { continue }
+                let attr = RichNoteConverter.toAttributedString(from: paragraphs, settings: settings)
+                let roundTripped = RichNoteConverter.toParagraphs(from: attr)
+                XCTAssertEqual(roundTripped.count, paragraphs.count, "Paragraph count mismatch in \(note.title)")
+                for (orig, rt) in zip(paragraphs, roundTripped) {
+                    XCTAssertEqual(rt.style, orig.style, "Style mismatch in \(note.title)")
+                    XCTAssertEqual(rt.isChecked, orig.isChecked, "isChecked mismatch in \(note.title)")
+                    XCTAssertEqual(rt.plainText, orig.plainText, "plainText mismatch in \(note.title)")
+                    XCTAssertEqual(rt.codeLanguage, orig.codeLanguage, "codeLanguage mismatch in \(note.title)")
+                }
+            }
+        }
+    }
+}
