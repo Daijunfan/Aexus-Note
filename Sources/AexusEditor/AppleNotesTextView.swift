@@ -261,6 +261,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public var onInsertBlockCommand: ((EditorCommand) -> Void)?
     public var onOpenFindRequested: (() -> Void)?
     public var onOpenAddLinkRequested: (() -> Void)?
+    public var onChecklistToggled: ((UUID, Bool) -> Void)?
+    public var onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
 
     // MARK: Internal State
     public private(set) var hiddenCharacterRanges: [NSRange] = []
@@ -650,6 +652,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return false
         }
 
+        let itemId = paragraphs[paragraphIndex].id
         let newChecked = !paragraphs[paragraphIndex].isChecked
         paragraphs[paragraphIndex].isChecked = newChecked
 
@@ -659,6 +662,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
         emitDocumentChange()
+        onChecklistToggled?(itemId, newChecked)
         return newChecked
     }
 
@@ -668,11 +672,50 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let targetIndices = checklistGroupIndices(in: paragraphs, around: activeIdx)
         guard !targetIndices.isEmpty else { return }
 
+        var changedItems: [(UUID, Bool)] = []
         for i in targetIndices {
-            paragraphs[i].isChecked = allChecked
+            if paragraphs[i].isChecked != allChecked {
+                paragraphs[i].isChecked = allChecked
+                changedItems.append((paragraphs[i].id, allChecked))
+            }
         }
         replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
         emitDocumentChange()
+        for (itemId, checked) in changedItems {
+            onChecklistToggled?(itemId, checked)
+        }
+    }
+
+    /// Fires `onSendChecklistToReminders` for the targeted (or active/selected) checklist item(s).
+    public func sendChecklistToReminders(preferredParagraphIndex: Int? = nil) {
+        let paragraphs = currentParagraphs()
+        if let preferred = preferredParagraphIndex,
+           paragraphs.indices.contains(preferred),
+           paragraphs[preferred].style == .checklist {
+            let p = paragraphs[preferred]
+            onSendChecklistToReminders?(p.id, p.plainText, p.isChecked)
+            return
+        }
+
+        let selected = selectedParagraphIndices()
+        let selectedChecklists = selected.filter { paragraphs.indices.contains($0) && paragraphs[$0].style == .checklist }
+        if !selectedChecklists.isEmpty {
+            for idx in selectedChecklists {
+                let p = paragraphs[idx]
+                onSendChecklistToReminders?(p.id, p.plainText, p.isChecked)
+            }
+            return
+        }
+
+        if let anchor = preferredParagraphIndex ?? selected.first {
+            for candidate in [anchor - 1, anchor + 1] where paragraphs.indices.contains(candidate) {
+                if paragraphs[candidate].style == .checklist {
+                    let p = paragraphs[candidate]
+                    onSendChecklistToReminders?(p.id, p.plainText, p.isChecked)
+                    return
+                }
+            }
+        }
     }
 
     public func deleteCheckedChecklistItems() {
@@ -1908,6 +1951,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             toggleInlineTrait(.inlineCode)
         case .highlight(let color):
             applyHighlightToSelection(color)
+        case .setTextColor(let hex):
+            applyTextColorToSelection(hex, registerUndo: true)
+        case .showCustomColorPanel:
+            openCustomColorPanel()
         case .clearFormatting:
             clearFormattingInSelection()
         case .toggleChecklist:
@@ -1918,6 +1965,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             setChecklistCheckedState(allChecked: false)
         case .deleteChecked:
             deleteCheckedChecklistItems()
+        case .sendChecklistToReminders:
+            sendChecklistToReminders()
         case .moveLineUp:
             moveSelectedLines(direction: -1)
         case .moveLineDown:
@@ -1952,7 +2001,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             window?.makeFirstResponder(self)
         case .openFind:
             onOpenFindRequested?()
-        case .insertTable, .insertSketch, .insertAudio, .insertAttachment, .insertDivider:
+        case .insertTable, .insertSketch, .insertAudio, .insertAttachment, .insertDivider, .insertDatabase:
             onInsertBlockCommand?(command)
         }
     }
@@ -2084,6 +2133,154 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         emitDocumentChange()
     }
 
+    // MARK: - Text Color & NSColorPanel Support
+
+    /// Responds to macOS `NSColorPanel` updates by converting the chosen color to sRGB `#RRGGBB` and applying it in one undoable edit.
+    public override func changeColor(_ sender: Any?) {
+        guard isEditable else { return }
+        let panel = (sender as? NSColorPanel) ?? NSColorPanel.shared
+        guard let hex = RichNoteConverter.hexString(from: panel.color) else { return }
+        applyTextColorToSelection(hex, registerUndo: true)
+    }
+
+    /// Makes this editor first responder and displays the shared macOS `NSColorPanel`.
+    public func openCustomColorPanel() {
+        guard isEditable else { return }
+        window?.makeFirstResponder(self)
+        let panel = NSColorPanel.shared
+        panel.isContinuous = true
+        if let activeHex = currentActiveTextColorHex(), let nsColor = RichNoteConverter.nsColor(fromHex: activeHex) {
+            panel.color = nsColor
+        }
+        panel.orderFront(self)
+    }
+
+    private func applyTextColorToSelection(_ rawHex: String?, registerUndo: Bool = true) {
+        guard let storage = textStorage else { return }
+        let normalizedHex: String?
+        if let rawHex, !rawHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let valid = RichNoteConverter.normalizeHex(rawHex) else { return }
+            normalizedHex = valid
+        } else {
+            normalizedHex = nil
+        }
+
+        let actionName = normalizedHex == nil ? "Reset Text Color" : "Change Text Color"
+        let sel = selectedRange()
+
+        if sel.length == 0 {
+            let previousTypingAttrs = typingAttributes
+            typingAttributes = updatedTextColorAttributes(from: typingAttributes, hex: normalizedHex)
+            if registerUndo, let undoManager = self.undoManager {
+                undoManager.registerUndo(withTarget: self) { target in
+                    target.restoreTypingAttributesForUndo(previousTypingAttrs, actionName: actionName)
+                }
+                if !undoManager.isUndoing && !undoManager.isRedoing {
+                    undoManager.setActionName(actionName)
+                }
+            }
+            publishActiveFormattingState()
+            return
+        }
+
+        guard NSMaxRange(sel) <= storage.length else { return }
+        var previousSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
+        storage.enumerateAttributes(in: sel, options: []) { attrs, spanRange, _ in
+            previousSlices.append((spanRange, attrs))
+        }
+
+        let newSlices: [(NSRange, [NSAttributedString.Key: Any])] = previousSlices.map { spanRange, attrs in
+            (spanRange, updatedTextColorAttributes(from: attrs, hex: normalizedHex))
+        }
+
+        applyAttributeSlices(
+            newSlices,
+            undoSlices: previousSlices,
+            actionName: actionName,
+            registerUndo: registerUndo
+        )
+    }
+
+    private func applyAttributeSlices(
+        _ slices: [(NSRange, [NSAttributedString.Key: Any])],
+        undoSlices: [(NSRange, [NSAttributedString.Key: Any])],
+        actionName: String,
+        registerUndo: Bool
+    ) {
+        guard let storage = textStorage else { return }
+
+        isUpdatingInternally = true
+        storage.beginEditing()
+        for (spanRange, attrs) in slices where spanRange.location >= 0 && NSMaxRange(spanRange) <= storage.length {
+            storage.setAttributes(attrs, range: spanRange)
+        }
+        storage.endEditing()
+        isUpdatingInternally = false
+
+        if registerUndo, let undoManager = self.undoManager {
+            undoManager.registerUndo(withTarget: self) { target in
+                target.applyAttributeSlices(undoSlices, undoSlices: slices, actionName: actionName, registerUndo: true)
+            }
+            if !undoManager.isUndoing && !undoManager.isRedoing {
+                undoManager.setActionName(actionName)
+            }
+        }
+
+        let sel = selectedRange()
+        if sel.length > 0 && sel.location < storage.length {
+            typingAttributes = storage.attributes(at: sel.location, effectiveRange: nil)
+        }
+
+        didChangeText()
+        publishActiveFormattingState()
+        emitDocumentChange()
+        needsDisplay = true
+    }
+
+    private func restoreTypingAttributesForUndo(_ restored: [NSAttributedString.Key: Any], actionName: String) {
+        let current = typingAttributes
+        typingAttributes = restored
+        if let undoManager = self.undoManager {
+            undoManager.registerUndo(withTarget: self) { target in
+                target.restoreTypingAttributesForUndo(current, actionName: actionName)
+            }
+            if !undoManager.isUndoing && !undoManager.isRedoing {
+                undoManager.setActionName(actionName)
+            }
+        }
+        publishActiveFormattingState()
+    }
+
+    private func updatedTextColorAttributes(
+        from attrs: [NSAttributedString.Key: Any],
+        hex: String?
+    ) -> [NSAttributedString.Key: Any] {
+        let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+        let isChecked = (attrs[.aexusIsChecked] as? Bool) ?? false
+        var base = attrs
+        if base[.paragraphStyle] == nil {
+            let defaults = RichNoteConverter.baseAttributes(for: style, settings: settings, isChecked: isChecked)
+            for (k, v) in defaults where base[k] == nil {
+                base[k] = v
+            }
+        }
+        var run = extractRunForFormatting(from: base)
+        run.textColorHex = hex
+        if hex == nil {
+            base.removeValue(forKey: .aexusTextColorHex)
+        }
+        base[.foregroundColor] = (style == .checklist && isChecked) || style == .blockQuote
+            ? NSColor.secondaryLabelColor
+            : NSColor.labelColor
+        return RichNoteConverter.runAttributes(
+            for: run,
+            paragraphStyle: style,
+            paragraphBase: base,
+            isChecked: isChecked,
+            settings: settings
+        )
+    }
+
     private func clearFormattingInSelection() {
         guard let storage = textStorage else { return }
         let sel = selectedRange()
@@ -2161,11 +2358,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let selectedIndices = selectedParagraphIndices()
         guard !selectedIndices.isEmpty else { return }
 
+        var toggledItems: [(UUID, Bool)] = []
         let allAlreadyChecklist = selectedIndices.allSatisfy { paragraphs.indices.contains($0) && paragraphs[$0].style == .checklist }
         if allAlreadyChecklist {
             let allChecked = selectedIndices.allSatisfy { paragraphs[$0].isChecked }
+            let newState = !allChecked
             for i in selectedIndices {
-                paragraphs[i].isChecked = !allChecked
+                paragraphs[i].isChecked = newState
+                toggledItems.append((paragraphs[i].id, newState))
             }
             if settings.sortCheckedItemsToBottom, let first = selectedIndices.first {
                 paragraphs = RichNoteConverter.sortCheckedItemsToBottom(in: paragraphs, around: first)
@@ -2178,6 +2378,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
         replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
         emitDocumentChange()
+        for (itemId, checked) in toggledItems {
+            onChecklistToggled?(itemId, checked)
+        }
     }
 
     private func adjustIndent(delta: Int) {
@@ -2319,6 +2522,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
         storage.addAttribute(.aexusParagraphStyle, value: style.rawValue, range: range)
         if let pid = base[.aexusParagraphId] { storage.addAttribute(.aexusParagraphId, value: pid, range: range) }
+        if style == .checklist, let cid = base[.aexusChecklistItemId] ?? base[.aexusParagraphId] {
+            storage.addAttribute(.aexusChecklistItemId, value: cid, range: range)
+        } else {
+            storage.removeAttribute(.aexusChecklistItemId, range: range)
+        }
         if let pStyle = base[.paragraphStyle] { storage.addAttribute(.paragraphStyle, value: pStyle, range: range) }
         if let checked = base[.aexusIsChecked] { storage.addAttribute(.aexusIsChecked, value: checked, range: range) }
         if let indent = base[.aexusIndentLevel] { storage.addAttribute(.aexusIndentLevel, value: indent, range: range) }
@@ -2329,24 +2537,36 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     // MARK: - Active Formatting State Publishing
 
-    public func publishActiveFormattingState() {
-        let attrs: [NSAttributedString.Key: Any]
+    private func activeFormattingAttributes() -> [NSAttributedString.Key: Any] {
         if let storage = textStorage, storage.length > 0 {
             let sel = selectedRange()
             if sel.length > 0 && sel.location < storage.length {
-                attrs = storage.attributes(at: sel.location, effectiveRange: nil)
+                return storage.attributes(at: sel.location, effectiveRange: nil)
             } else if !typingAttributes.isEmpty {
-                attrs = typingAttributes
+                return typingAttributes
             } else {
                 let idx = max(0, min(sel.location - 1, storage.length - 1))
-                attrs = storage.attributes(at: idx, effectiveRange: nil)
+                return storage.attributes(at: idx, effectiveRange: nil)
             }
-        } else {
-            attrs = typingAttributes
         }
+        return typingAttributes
+    }
 
+    private func currentActiveTextColorHex() -> String? {
+        let raw = activeFormattingAttributes()[.aexusTextColorHex] as? String
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    private func currentActiveHighlight() -> HighlightColor? {
+        (activeFormattingAttributes()[.aexusHighlightColor] as? String).flatMap(HighlightColor.init(rawValue:))
+    }
+
+    public func publishActiveFormattingState() {
+        let attrs = activeFormattingAttributes()
         let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
         let align = (attrs[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
+        let rawTextColorHex = attrs[.aexusTextColorHex] as? String
+        let textColorHex = (rawTextColorHex?.isEmpty == false) ? rawTextColorHex : nil
         let state = ActiveFormattingState(
             paragraphStyle: style,
             isBold: (attrs[.aexusRunIsBold] as? Bool) ?? false,
@@ -2355,7 +2575,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             isStrikethrough: (attrs[.aexusRunIsStrikethrough] as? Bool) ?? false,
             isInlineCode: (attrs[.aexusInlineCode] as? Bool) ?? false,
             highlight: (attrs[.aexusHighlightColor] as? String).flatMap(HighlightColor.init(rawValue:)),
-            alignment: align
+            alignment: align,
+            textColorHex: textColorHex
         )
         onFormattingStateChange?(state)
     }
@@ -2460,8 +2681,75 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let baseMenu = super.menu(for: event) ?? NSMenu()
         guard isEditable else { return baseMenu }
 
-        baseMenu.insertItem(NSMenuItem.separator(), at: 0)
+        let activeHex = currentActiveTextColorHex()
+        let activeHighlight = currentActiveHighlight()
+        let checklistIdx = contextualChecklistParagraphIndex(for: event)
 
+        var customItems: [NSMenuItem] = []
+
+        // 1. Text Color Submenu
+        let textColorItem = NSMenuItem(title: "Text Color", action: nil, keyEquivalent: "")
+        let textColorSubmenu = NSMenu(title: "Text Color")
+        let defaultColorItem = makeActionItem("Default (Reset)", #selector(ctxClearTextColor))
+        defaultColorItem.state = (activeHex == nil) ? .on : .off
+        textColorSubmenu.addItem(defaultColorItem)
+        textColorSubmenu.addItem(NSMenuItem.separator())
+
+        for preset in TextColorPreset.colorPresets {
+            let item = makeActionItem(preset.name, #selector(ctxApplyPresetTextColor(_:)))
+            item.representedObject = preset.lightHex
+            item.image = Self.makeColorSwatchImage(hex: preset.swatchHex)
+            if let activeHex, let presetHex = preset.lightHex,
+               activeHex.caseInsensitiveCompare(presetHex) == .orderedSame {
+                item.state = .on
+            }
+            textColorSubmenu.addItem(item)
+        }
+
+        textColorSubmenu.addItem(NSMenuItem.separator())
+        textColorSubmenu.addItem(makeActionItem("Custom Color…", #selector(ctxOpenCustomColorPanel)))
+        textColorItem.submenu = textColorSubmenu
+        customItems.append(textColorItem)
+
+        // 2. Highlight Submenu
+        let highlightItem = NSMenuItem(title: "Highlight", action: nil, keyEquivalent: "")
+        let highlightSubmenu = NSMenu(title: "Highlight")
+        for color in HighlightColor.allCases {
+            let item = makeActionItem(color.displayName, #selector(ctxApplyHighlight(_:)))
+            item.representedObject = color.rawValue
+            item.image = Self.makeColorSwatchImage(color: color.nsColor)
+            if activeHighlight == color {
+                item.state = .on
+            }
+            highlightSubmenu.addItem(item)
+        }
+        highlightSubmenu.addItem(NSMenuItem.separator())
+        highlightSubmenu.addItem(makeActionItem("Remove Highlight", #selector(ctxRemoveHighlight)))
+        highlightItem.submenu = highlightSubmenu
+        customItems.append(highlightItem)
+
+        // 3. Top-level contextual action when on or near a checklist line
+        if let checklistIdx {
+            let sendTopItem = makeActionItem("Send to Reminders & Board", #selector(ctxSendChecklistToReminders(_:)))
+            sendTopItem.representedObject = checklistIdx
+            customItems.append(sendTopItem)
+        }
+
+        // 4. Checklist Submenu
+        let checklistItem = NSMenuItem(title: "Checklist", action: nil, keyEquivalent: "")
+        let checklistSubmenu = NSMenu(title: "Checklist")
+        checklistSubmenu.addItem(makeActionItem("Toggle Checklist", #selector(ctxToggleChecklist)))
+        checklistSubmenu.addItem(makeActionItem("Check All", #selector(ctxCheckAll)))
+        checklistSubmenu.addItem(makeActionItem("Uncheck All", #selector(ctxUncheckAll)))
+        checklistSubmenu.addItem(makeActionItem("Delete Checked Items", #selector(ctxDeleteChecked)))
+        checklistSubmenu.addItem(NSMenuItem.separator())
+        let sendSubItem = makeActionItem("Send to Reminders & Board", #selector(ctxSendChecklistToReminders(_:)))
+        sendSubItem.representedObject = checklistIdx
+        checklistSubmenu.addItem(sendSubItem)
+        checklistItem.submenu = checklistSubmenu
+        customItems.append(checklistItem)
+
+        // 5. Insert Submenu
         let insertItem = NSMenuItem(title: "Insert", action: nil, keyEquivalent: "")
         let insertSubmenu = NSMenu(title: "Insert")
         insertSubmenu.addItem(makeActionItem("Table", #selector(ctxInsertTable)))
@@ -2470,19 +2758,72 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         insertSubmenu.addItem(makeActionItem("Attachment…", #selector(ctxInsertAttachment)))
         insertSubmenu.addItem(makeActionItem("Divider", #selector(ctxInsertDivider)))
         insertSubmenu.addItem(makeActionItem("Add Link…", #selector(ctxAddLink)))
+        insertSubmenu.addItem(NSMenuItem.separator())
+        insertSubmenu.addItem(makeActionItem("Database", #selector(ctxInsertDatabase)))
+        insertSubmenu.addItem(makeActionItem("Kanban Board", #selector(ctxInsertBoard)))
+        insertSubmenu.addItem(makeActionItem("Reminders List", #selector(ctxInsertReminders)))
         insertItem.submenu = insertSubmenu
-        baseMenu.insertItem(insertItem, at: 0)
+        customItems.append(insertItem)
 
-        let checklistItem = NSMenuItem(title: "Checklist", action: nil, keyEquivalent: "")
-        let checklistSubmenu = NSMenu(title: "Checklist")
-        checklistSubmenu.addItem(makeActionItem("Toggle Checklist", #selector(ctxToggleChecklist)))
-        checklistSubmenu.addItem(makeActionItem("Check All", #selector(ctxCheckAll)))
-        checklistSubmenu.addItem(makeActionItem("Uncheck All", #selector(ctxUncheckAll)))
-        checklistSubmenu.addItem(makeActionItem("Delete Checked Items", #selector(ctxDeleteChecked)))
-        checklistItem.submenu = checklistSubmenu
-        baseMenu.insertItem(checklistItem, at: 0)
+        customItems.append(NSMenuItem.separator())
+
+        for (offset, item) in customItems.enumerated() {
+            baseMenu.insertItem(item, at: offset)
+        }
 
         return baseMenu
+    }
+
+    /// Renders a crisp circular swatch `NSImage` with a subtle hairline border for color menu items.
+    public static func makeColorSwatchImage(color: NSColor, size: CGFloat = 12) -> NSImage {
+        let imageSize = NSSize(width: size, height: size)
+        let image = NSImage(size: imageSize, flipped: false) { rect in
+            let insetRect = rect.insetBy(dx: 1.0, dy: 1.0)
+            let circle = NSBezierPath(ovalIn: insetRect)
+            color.setFill()
+            circle.fill()
+
+            NSColor.black.withAlphaComponent(0.18).setStroke()
+            circle.lineWidth = 0.75
+            circle.stroke()
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
+    /// Renders a circular swatch `NSImage` from a hex color string.
+    public static func makeColorSwatchImage(hex: String, size: CGFloat = 12) -> NSImage {
+        let color = RichNoteConverter.nsColor(fromHex: hex) ?? .labelColor
+        return makeColorSwatchImage(color: color, size: size)
+    }
+
+    private func contextualChecklistParagraphIndex(for event: NSEvent) -> Int? {
+        let paragraphs = currentParagraphs()
+        if let window, event.window === window {
+            let point = convert(event.locationInWindow, from: nil)
+            if bounds.contains(point), let storage = textStorage, storage.length > 0 {
+                let charIdx = characterIndexForInsertion(at: point)
+                let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: typingAttributes)
+                if let hit = infos.first(where: { charIdx >= $0.fullRange.location && charIdx <= NSMaxRange($0.contentRange) }),
+                   paragraphs.indices.contains(hit.index),
+                   paragraphs[hit.index].style == .checklist {
+                    return hit.index
+                }
+            }
+        }
+        let selected = selectedParagraphIndices()
+        if let match = selected.first(where: { paragraphs.indices.contains($0) && paragraphs[$0].style == .checklist }) {
+            return match
+        }
+        if let anchor = selected.first {
+            for candidate in [anchor - 1, anchor + 1] where paragraphs.indices.contains(candidate) {
+                if paragraphs[candidate].style == .checklist {
+                    return candidate
+                }
+            }
+        }
+        return nil
     }
 
     private func makeActionItem(_ title: String, _ selector: Selector) -> NSMenuItem {
@@ -2491,11 +2832,28 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         return item
     }
 
+    @objc private func ctxClearTextColor() { applyCommand(.setTextColor(nil)) }
+    @objc private func ctxApplyPresetTextColor(_ sender: NSMenuItem) {
+        applyCommand(.setTextColor(sender.representedObject as? String))
+    }
+    @objc private func ctxOpenCustomColorPanel() { applyCommand(.showCustomColorPanel) }
+    @objc private func ctxApplyHighlight(_ sender: NSMenuItem) {
+        let color = (sender.representedObject as? String).flatMap(HighlightColor.init(rawValue:))
+        applyCommand(.highlight(color))
+    }
+    @objc private func ctxRemoveHighlight() { applyCommand(.highlight(nil)) }
+    @objc private func ctxSendChecklistToReminders(_ sender: Any?) {
+        let preferredIdx = (sender as? NSMenuItem)?.representedObject as? Int
+        sendChecklistToReminders(preferredParagraphIndex: preferredIdx)
+    }
     @objc private func ctxInsertTable() { applyCommand(.insertTable) }
     @objc private func ctxInsertSketch() { applyCommand(.insertSketch) }
     @objc private func ctxInsertAudio() { applyCommand(.insertAudio) }
     @objc private func ctxInsertAttachment() { applyCommand(.insertAttachment) }
     @objc private func ctxInsertDivider() { applyCommand(.insertDivider) }
+    @objc private func ctxInsertDatabase() { applyCommand(.insertDatabase(nil)) }
+    @objc private func ctxInsertBoard() { applyCommand(.insertDatabase(.board)) }
+    @objc private func ctxInsertReminders() { applyCommand(.insertDatabase(.reminders)) }
     @objc private func ctxAddLink() { onOpenAddLinkRequested?() }
     @objc private func ctxToggleChecklist() { applyCommand(.toggleChecklist) }
     @objc private func ctxCheckAll() { applyCommand(.checkAll) }
@@ -2619,6 +2977,8 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
     let onInsertBlockCommand: (EditorCommand) -> Void
     let onOpenFindRequested: () -> Void
     let onOpenAddLinkRequested: () -> Void
+    let onChecklistToggled: ((UUID, Bool) -> Void)?
+    let onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -2712,6 +3072,8 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.onInsertBlockCommand = nil
         textView.onOpenFindRequested = nil
         textView.onOpenAddLinkRequested = nil
+        textView.onChecklistToggled = nil
+        textView.onSendChecklistToReminders = nil
     }
 
     private func wireCallbacks(on textView: AppleNotesTextView, coordinator: Coordinator) {
@@ -2758,6 +3120,12 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         }
         textView.onOpenAddLinkRequested = { [weak coordinator] in
             coordinator?.parent.onOpenAddLinkRequested()
+        }
+        textView.onChecklistToggled = { [weak coordinator] itemId, isChecked in
+            coordinator?.parent.onChecklistToggled?(itemId, isChecked)
+        }
+        textView.onSendChecklistToReminders = { [weak coordinator] itemId, lineText, isChecked in
+            coordinator?.parent.onSendChecklistToReminders?(itemId, lineText, isChecked)
         }
     }
 

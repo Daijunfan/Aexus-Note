@@ -33,9 +33,16 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ]
         ),
+        .target(
+            name: "AexusWorkspace",
+            dependencies: ["AexusCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
         .executableTarget(
             name: "AexusNotesApp",
-            dependencies: ["AexusCore", "AexusEditor", "AexusGraph"],
+            dependencies: ["AexusCore", "AexusEditor", "AexusGraph", "AexusWorkspace"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
@@ -57,6 +64,13 @@ let package = Package(
         .testTarget(
             name: "AexusGraphTests",
             dependencies: ["AexusGraph", "AexusCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .testTarget(
+            name: "AexusWorkspaceTests",
+            dependencies: ["AexusWorkspace", "AexusCore"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

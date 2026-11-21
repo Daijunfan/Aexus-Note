@@ -28,6 +28,9 @@ public struct SlashCommandItem: Identifiable, Equatable, Sendable {
         SlashCommandItem(id: "code", slashKey: "code", title: "Code Block", subtitle: "Monostyled syntax-highlighted code", icon: "chevron.left.forwardslash.chevron.right", command: .monostyled),
         SlashCommandItem(id: "quote", slashKey: "quote", title: "Block Quote", subtitle: "Indented accented quote", icon: "text.quote", command: .blockQuote),
         SlashCommandItem(id: "divider", slashKey: "divider", title: "Divider", subtitle: "Horizontal visual separator", icon: "minus.rectangle", command: .insertDivider),
+        SlashCommandItem(id: "database", slashKey: "database", title: "Database", subtitle: "Embed a structured database block", icon: "square.grid.2x2", command: .insertDatabase(nil)),
+        SlashCommandItem(id: "board", slashKey: "board", title: "Kanban Board", subtitle: "Embed a board view of tasks", icon: "rectangle.split.3x1", command: .insertDatabase(.board)),
+        SlashCommandItem(id: "reminders", slashKey: "reminders", title: "Reminders List", subtitle: "Embed a synced reminders checklist", icon: "checklist.checked", command: .insertDatabase(.reminders)),
         SlashCommandItem(id: "link", slashKey: "link", title: "Link", subtitle: "Link to a note or webpage", icon: "link", command: .insertLink(targetTitle: ""))
     ]
 
@@ -64,6 +67,10 @@ public struct NoteEditorView: View {
     public let isReadOnly: Bool
     public let onQuickLook: ((URL) -> Void)?
     public let onAttachmentDeleted: ((UUID) -> Void)?
+    public let onChecklistToggled: ((UUID, Bool) -> Void)?
+    public let onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
+    public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void) -> AnyView)?
+    public let onRequestInsertDatabase: ((DatabaseViewType?) -> Void)?
 
     @State private var registry = SegmentTextViewRegistry()
     @State private var handlerToken = UUID()
@@ -99,7 +106,11 @@ public struct NoteEditorView: View {
         onAttachmentAdded: @escaping (Attachment) -> Void,
         isReadOnly: Bool = false,
         onQuickLook: ((URL) -> Void)? = nil,
-        onAttachmentDeleted: ((UUID) -> Void)? = nil
+        onAttachmentDeleted: ((UUID) -> Void)? = nil,
+        onChecklistToggled: ((UUID, Bool) -> Void)? = nil,
+        onSendChecklistToReminders: ((UUID, String, Bool) -> Void)? = nil,
+        databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void) -> AnyView)? = nil,
+        onRequestInsertDatabase: ((DatabaseViewType?) -> Void)? = nil
     ) {
         self._document = document
         self.noteId = noteId
@@ -115,6 +126,10 @@ public struct NoteEditorView: View {
         self.isReadOnly = isReadOnly
         self.onQuickLook = onQuickLook
         self.onAttachmentDeleted = onAttachmentDeleted
+        self.onChecklistToggled = onChecklistToggled
+        self.onSendChecklistToReminders = onSendChecklistToReminders
+        self.databaseBlockBuilder = databaseBlockBuilder
+        self.onRequestInsertDatabase = onRequestInsertDatabase
     }
 
     private var accentColor: Color {
@@ -343,7 +358,9 @@ public struct NoteEditorView: View {
                 onOpenAddLinkRequested: {
                     guard !isReadOnly else { return }
                     showAddLinkSheet = true
-                }
+                },
+                onChecklistToggled: onChecklistToggled,
+                onSendChecklistToReminders: onSendChecklistToReminders
             )
             .frame(minHeight: measuredHeight, idealHeight: measuredHeight)
 
@@ -437,6 +454,26 @@ public struct NoteEditorView: View {
         case .divider(let segId):
             DividerBlockView(isReadOnly: isReadOnly) {
                 deleteSegment(id: segId)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 6)
+
+        case .database(let segId, let databaseId, let preferredViewType):
+            Group {
+                if let builder = databaseBlockBuilder {
+                    builder(databaseId, preferredViewType, {
+                        deleteSegment(id: segId)
+                    })
+                } else {
+                    DatabasePlaceholderBlockView(
+                        databaseId: databaseId,
+                        preferredViewType: preferredViewType,
+                        isReadOnly: isReadOnly,
+                        onDelete: {
+                            deleteSegment(id: segId)
+                        }
+                    )
+                }
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 6)
@@ -1000,8 +1037,13 @@ public struct NoteEditorView: View {
             insertBlockSegment(.audio(id: UUID(), attachmentId: UUID(), duration: 0, transcript: nil))
         case .insertDivider:
             insertBlockSegment(.divider(id: UUID()))
+        case .insertDatabase(let viewType):
+            guard !isReadOnly else { return }
+            onRequestInsertDatabase?(viewType)
         case .insertAttachment:
             presentAttachmentOpenPanel()
+        case .setTextColor, .showCustomColorPanel, .sendChecklistToReminders:
+            activeOrFirstTextView()?.applyCommand(command)
         case .insertInlineLink(let inlineLink):
             guard !isReadOnly else { return }
             insertInlineLinkIntoActiveEditor(inlineLink)
@@ -1161,7 +1203,7 @@ public struct NoteEditorView: View {
             if let previewId = sketchData.previewAttachmentId {
                 deletedIds.append(previewId)
             }
-        case .richText, .table, .bookmark, .divider:
+        case .richText, .table, .bookmark, .divider, .database:
             break
         }
         for attId in deletedIds {
@@ -1382,6 +1424,71 @@ private struct DividerBlockView: View {
     }
 }
 
+// MARK: - Database Placeholder Block View
+
+private struct DatabasePlaceholderBlockView: View {
+    let databaseId: UUID
+    let preferredViewType: DatabaseViewType?
+    let isReadOnly: Bool
+    let onDelete: () -> Void
+    @State private var isHovering = false
+
+    private var viewLabel: String {
+        switch preferredViewType {
+        case .reminders: return "Reminders List"
+        case .board: return "Kanban Board"
+        case .table: return "Table Database"
+        case .calendar: return "Calendar View"
+        case .gallery: return "Gallery View"
+        case nil: return "Embedded Database"
+        }
+    }
+
+    private var iconName: String {
+        switch preferredViewType {
+        case .reminders: return "checklist.checked"
+        case .board: return "rectangle.split.3x1"
+        case .table: return "tablecells"
+        case .calendar: return "calendar"
+        case .gallery: return "square.grid.2x2"
+        case nil: return "cylinder.split.1x2"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewLabel)
+                    .font(.subheadline.weight(.medium))
+                Text(databaseId.uuidString.prefix(8))
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer()
+            if isHovering && !isReadOnly {
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Remove Database Block")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+        )
+        .onHover { isHovering = $0 }
+    }
+}
+
 // MARK: - Indexed Segment Slot (Reuses TextKit 1 NSTextView Across Note Switches)
 
 private struct IndexedSegmentItem: Identifiable {
@@ -1500,7 +1607,87 @@ public struct FormattingPopoverView: View {
 
             Divider()
 
-            // 4. Five Apple Notes Sequoia Highlight Colors + Clear
+            // 4. Text Color Swatches + Reset + Custom Color Picker
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Text("Text Color")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Button("Reset") {
+                        controller.send(.setTextColor(nil))
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(state.textColorHex == nil ? .tertiary : .secondary)
+                    .disabled(state.textColorHex == nil)
+                    .help("Reset to Default Text Color")
+
+                    Button {
+                        controller.send(.showCustomColorPanel)
+                    } label: {
+                        Image(systemName: "paintpalette")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Custom Text Color…")
+                }
+
+                HStack(spacing: 8) {
+                    let isDefaultSelected = state.textColorHex == nil
+                    Button {
+                        controller.send(.setTextColor(nil))
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Color.primary)
+                                .frame(width: 18, height: 18)
+                            Text("A")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color(nsColor: .windowBackgroundColor))
+                        }
+                        .overlay(
+                            Circle()
+                                .stroke(Color.accentColor, lineWidth: isDefaultSelected ? 2 : 0)
+                                .padding(-2.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Default (Reset)")
+
+                    ForEach(TextColorPreset.colorPresets) { preset in
+                        let isSelected = preset.lightHex != nil
+                            && state.textColorHex?.caseInsensitiveCompare(preset.lightHex!) == .orderedSame
+                        let swatchColor: Color = RichNoteConverter.nsColor(fromHex: preset.swatchHex)
+                            .map { Color(nsColor: $0) } ?? Color.primary
+                        Button {
+                            controller.send(.setTextColor(isSelected ? nil : preset.lightHex))
+                        } label: {
+                            Circle()
+                                .fill(swatchColor)
+                                .frame(width: 18, height: 18)
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.primary.opacity(0.18), lineWidth: 0.75)
+                                )
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.primary, lineWidth: isSelected ? 2 : 0)
+                                        .padding(-2.5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.name)
+                    }
+                }
+            }
+
+            Divider()
+
+            // 5. Five Apple Notes Sequoia Highlight Colors + Clear
             HStack(spacing: 10) {
                 Text("Highlight")
                     .font(.caption.weight(.medium))
@@ -1538,7 +1725,7 @@ public struct FormattingPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 348)
     }
 
     @ViewBuilder

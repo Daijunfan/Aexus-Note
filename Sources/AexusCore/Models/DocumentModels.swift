@@ -339,6 +339,7 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
     case audio(id: UUID, attachmentId: UUID, duration: TimeInterval, transcript: String?)
     case bookmark(id: UUID, url: String, title: String?, descriptionText: String?)
     case divider(id: UUID)
+    case database(id: UUID, databaseId: UUID, preferredViewType: DatabaseViewType?)
 
     public var id: UUID {
         switch self {
@@ -349,6 +350,25 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
         case .audio(let id, _, _, _): return id
         case .bookmark(let id, _, _, _): return id
         case .divider(let id): return id
+        case .database(let id, _, _): return id
+        }
+    }
+
+    public var plainText: String {
+        switch self {
+        case .richText(_, let paragraphs):
+            return paragraphs.map(\.plainText).joined(separator: "\n")
+        case .table(_, let data):
+            return data.plainText
+        case .audio(_, _, _, let transcript):
+            return transcript ?? ""
+        case .bookmark(_, let url, let title, let descriptionText):
+            return [title, descriptionText, url]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " — ")
+        case .attachment, .sketch, .divider, .database:
+            return ""
         }
     }
 }

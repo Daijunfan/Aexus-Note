@@ -353,6 +353,13 @@ public struct TemplatePickerSheet: View {
                 .font(.caption2)
                 .foregroundStyle(Self.goldenAccent)
                 .lineLimit(1)
+
+        case .database(_, _, let preferredViewType):
+            let viewType = preferredViewType ?? .board
+            Label("Database (\(viewType.displayName))", systemImage: viewType.iconName)
+                .font(.caption2)
+                .foregroundStyle(Self.goldenAccent)
+                .lineLimit(1)
         }
     }
 

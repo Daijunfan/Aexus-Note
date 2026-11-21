@@ -799,4 +799,309 @@ final class RichEditorTests: XCTestCase {
         XCTAssertEqual(deliveredHeightsForSegB.count, 1, "New segment height callback must be delivered after note switch")
         XCTAssertEqual(deliveredHeightsForSegB[0], tv.lastReportedHeight, accuracy: 0.5)
     }
+
+    // MARK: - 10. Rich Text Color, Context Menu, NSColorPanel, Checklist UUID & Database Hooks
+
+    func testSetTextColorSelectionTypingAttributesUndoRedoAndRoundTrip() {
+        let undoDelegate = TestUndoTextViewDelegate()
+        undoDelegate.customUndoManager.groupsByEvent = false
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.delegate = undoDelegate
+
+        var latestState = ActiveFormattingState()
+        tv.onFormattingStateChange = { latestState = $0 }
+
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "Color this word")])], settings: AppSettings())
+
+        // 1. Apply #DC2626 to selection "this" (UTF-16 range 6..<10)
+        tv.setSelectedRange(NSRange(location: 6, length: 4))
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.applyCommand(.setTextColor("#DC2626"))
+        undoDelegate.customUndoManager.endUndoGrouping()
+
+        XCTAssertEqual(latestState.textColorHex, "#DC2626")
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusTextColorHex, at: 6, effectiveRange: nil) as? String, "#DC2626")
+        XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 0, effectiveRange: nil))
+
+        let paragraphs = tv.currentParagraphs()
+        XCTAssertTrue(paragraphs[0].runs.contains(where: { $0.text == "this" && $0.textColorHex == "#DC2626" }))
+
+        // Round-trip through RichNoteConverter
+        let attr = RichNoteConverter.toAttributedString(from: paragraphs, settings: AppSettings())
+        let roundTripped = RichNoteConverter.toParagraphs(from: attr)
+        XCTAssertEqual(roundTripped[0].runs.count, 3)
+        XCTAssertNil(roundTripped[0].runs[0].textColorHex)
+        XCTAssertEqual(roundTripped[0].runs[1].text, "this")
+        XCTAssertEqual(roundTripped[0].runs[1].textColorHex, "#DC2626")
+        XCTAssertNil(roundTripped[0].runs[2].textColorHex)
+
+        // 2. Undo reverts #DC2626 back to default nil; Redo reapplies #DC2626
+        XCTAssertTrue(undoDelegate.customUndoManager.canUndo)
+        undoDelegate.customUndoManager.undo()
+        XCTAssertNil(latestState.textColorHex)
+        XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 6, effectiveRange: nil))
+        XCTAssertTrue(tv.currentParagraphs()[0].runs.allSatisfy { $0.textColorHex == nil })
+
+        XCTAssertTrue(undoDelegate.customUndoManager.canRedo)
+        undoDelegate.customUndoManager.redo()
+        XCTAssertEqual(latestState.textColorHex, "#DC2626")
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusTextColorHex, at: 6, effectiveRange: nil) as? String, "#DC2626")
+
+        // 3. Reset selection color via .setTextColor(nil) + Undo restores it
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.applyCommand(.setTextColor(nil))
+        undoDelegate.customUndoManager.endUndoGrouping()
+        XCTAssertNil(latestState.textColorHex)
+        XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 6, effectiveRange: nil))
+
+        undoDelegate.customUndoManager.undo()
+        XCTAssertEqual(latestState.textColorHex, "#DC2626")
+
+        // 4. Zero-length caret updates typingAttributes, applies to typed text, and resets cleanly
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.applyCommand(.setTextColor("#2563EB"))
+        undoDelegate.customUndoManager.endUndoGrouping()
+        XCTAssertEqual(tv.typingAttributes[.aexusTextColorHex] as? String, "#2563EB")
+        XCTAssertEqual(latestState.textColorHex, "#2563EB")
+
+        undoDelegate.customUndoManager.undo()
+        XCTAssertNil(tv.typingAttributes[.aexusTextColorHex])
+        XCTAssertNil(latestState.textColorHex)
+
+        undoDelegate.customUndoManager.redo()
+        XCTAssertEqual(tv.typingAttributes[.aexusTextColorHex] as? String, "#2563EB")
+
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.insertText("Blue ", replacementRange: tv.selectedRange())
+        undoDelegate.customUndoManager.endUndoGrouping()
+        XCTAssertEqual(tv.currentParagraphs()[0].runs.first?.textColorHex, "#2563EB")
+
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.applyCommand(.setTextColor(nil))
+        undoDelegate.customUndoManager.endUndoGrouping()
+        XCTAssertNil(tv.typingAttributes[.aexusTextColorHex])
+        XCTAssertNil(latestState.textColorHex)
+
+        // 5. Custom non-preset hex renders faithfully and round-trips
+        let customPara = RichParagraph(style: .body, runs: [TextRun(text: "Tealish", textColorHex: "#12AB34")])
+        let customAttr = RichNoteConverter.toAttributedString(from: [customPara], settings: AppSettings())
+        let renderedColor = customAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertNotNil(renderedColor)
+        XCTAssertEqual(renderedColor.flatMap(RichNoteConverter.hexString(from:)), "#12AB34")
+        XCTAssertEqual(RichNoteConverter.toParagraphs(from: customAttr)[0].runs[0].textColorHex, "#12AB34")
+    }
+
+    func testContextMenuIncludesTextColorHighlightAndSendToReminders() throws {
+        XCTAssertEqual(TextColorPreset.palette.count, 11)
+        XCTAssertEqual(TextColorPreset.colorPresets.count, 10)
+
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        let checklistId = UUID()
+        tv.loadParagraphs([
+            RichParagraph(id: checklistId, style: .checklist, runs: [TextRun(text: "Ship color picker")], isChecked: false)
+        ], settings: AppSettings())
+        tv.setSelectedRange(NSRange(location: 0, length: 4))
+
+        var sentReminders: [(UUID, String, Bool)] = []
+        tv.onSendChecklistToReminders = { id, text, checked in
+            sentReminders.append((id, text, checked))
+        }
+
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: NSPoint(x: 16, y: 16),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+
+        let menu = try XCTUnwrap(tv.menu(for: event))
+
+        // 1. Text Color submenu
+        let textColorItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Text Color" }))
+        let textColorMenu = try XCTUnwrap(textColorItem.submenu)
+        let defaultItem = try XCTUnwrap(textColorMenu.items.first(where: { $0.title == "Default (Reset)" }))
+        let customItem = try XCTUnwrap(textColorMenu.items.first(where: { $0.title == "Custom Color…" }))
+        XCTAssertNotNil(defaultItem.action)
+        XCTAssertNotNil(customItem.action)
+
+        let presetItems = textColorMenu.items.filter { item in
+            !item.isSeparatorItem && item.title != "Default (Reset)" && item.title != "Custom Color…"
+        }
+        XCTAssertEqual(presetItems.count, TextColorPreset.colorPresets.count)
+        for (item, preset) in zip(presetItems, TextColorPreset.colorPresets) {
+            XCTAssertEqual(item.title, preset.name)
+            XCTAssertEqual(item.representedObject as? String, preset.lightHex)
+            XCTAssertNotNil(item.image, "Preset \(preset.name) must render a swatch NSImage")
+            XCTAssertEqual(item.image?.size.width ?? 0, 12, accuracy: 0.5)
+            XCTAssertEqual(item.image?.size.height ?? 0, 12, accuracy: 0.5)
+        }
+
+        // Invoke Crimson Red preset menu item directly
+        let crimsonItem = try XCTUnwrap(presetItems.first(where: { $0.title == "Crimson Red" }))
+        if let action = crimsonItem.action {
+            tv.perform(action, with: crimsonItem)
+        }
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusTextColorHex, at: 0, effectiveRange: nil) as? String, "#DC2626")
+
+        // Invoke Default (Reset) item
+        if let resetAction = defaultItem.action {
+            tv.perform(resetAction)
+        }
+        XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 0, effectiveRange: nil))
+
+        // 2. Highlight submenu
+        let highlightItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Highlight" }))
+        let highlightMenu = try XCTUnwrap(highlightItem.submenu)
+        for color in HighlightColor.allCases {
+            XCTAssertTrue(highlightMenu.items.contains(where: { $0.title == color.displayName && $0.image != nil }))
+        }
+        XCTAssertTrue(highlightMenu.items.contains(where: { $0.title == "Remove Highlight" }))
+
+        // 3. Send to Reminders & Board (top-level contextual + inside Checklist submenu)
+        let topSendItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Send to Reminders & Board" }))
+        let checklistMenu = try XCTUnwrap(menu.items.first(where: { $0.title == "Checklist" })?.submenu)
+        XCTAssertTrue(checklistMenu.items.contains(where: { $0.title == "Send to Reminders & Board" }))
+
+        if let sendAction = topSendItem.action {
+            tv.perform(sendAction, with: topSendItem)
+        }
+        XCTAssertEqual(sentReminders.count, 1)
+        XCTAssertEqual(sentReminders[0].0, checklistId)
+        XCTAssertEqual(sentReminders[0].1, "Ship color picker")
+        XCTAssertEqual(sentReminders[0].2, false)
+    }
+
+    func testChangeColorAppliesColorPanelSRGBHexUndoably() {
+        let undoDelegate = TestUndoTextViewDelegate()
+        undoDelegate.customUndoManager.groupsByEvent = false
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.delegate = undoDelegate
+
+        var latestState = ActiveFormattingState()
+        tv.onFormattingStateChange = { latestState = $0 }
+
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "Custom panel text")])], settings: AppSettings())
+        tv.setSelectedRange(NSRange(location: 7, length: 5)) // "panel"
+
+        let panel = NSColorPanel.shared
+        let originalPanelColor = panel.color
+        defer { panel.color = originalPanelColor }
+
+        panel.color = NSColor(srgbRed: 0x12 / 255.0, green: 0xAB / 255.0, blue: 0x34 / 255.0, alpha: 1.0)
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.changeColor(panel)
+        undoDelegate.customUndoManager.endUndoGrouping()
+
+        XCTAssertEqual(latestState.textColorHex, "#12AB34")
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusTextColorHex, at: 7, effectiveRange: nil) as? String, "#12AB34")
+        XCTAssertTrue(tv.currentParagraphs()[0].runs.contains(where: { $0.text == "panel" && $0.textColorHex == "#12AB34" }))
+
+        undoDelegate.customUndoManager.undo()
+        XCTAssertNil(latestState.textColorHex)
+        XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 7, effectiveRange: nil))
+
+        undoDelegate.customUndoManager.redo()
+        XCTAssertEqual(latestState.textColorHex, "#12AB34")
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusTextColorHex, at: 7, effectiveRange: nil) as? String, "#12AB34")
+    }
+
+    func testChecklistStableUUIDPropagationToggledCallbackAndDatabaseSegmentHooks() {
+        let id1 = UUID()
+        let id2 = UUID()
+        var settings = AppSettings()
+        settings.sortCheckedItemsToBottom = true
+
+        let initial: [RichParagraph] = [
+            RichParagraph(id: id1, style: .checklist, runs: [TextRun(text: "First task")], isChecked: false),
+            RichParagraph(id: id2, style: .checklist, runs: [TextRun(text: "Second task")], isChecked: false)
+        ]
+
+        // 1. RichNoteConverter propagates stable aexusChecklistItemId
+        let attr = RichNoteConverter.toAttributedString(from: initial, settings: settings)
+        let infos = RichNoteConverter.paragraphInfos(in: attr)
+        XCTAssertEqual(attr.attribute(.aexusChecklistItemId, at: infos[0].contentRange.location, effectiveRange: nil) as? String, id1.uuidString)
+        XCTAssertEqual(attr.attribute(.aexusChecklistItemId, at: infos[1].contentRange.location, effectiveRange: nil) as? String, id2.uuidString)
+
+        // 2. Toggling fires onChecklistToggled with exact UUID and preserves UUID across auto-sort
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        var toggledEvents: [(UUID, Bool)] = []
+        tv.onChecklistToggled = { itemId, isChecked in
+            toggledEvents.append((itemId, isChecked))
+        }
+        var sentEvents: [(UUID, String, Bool)] = []
+        tv.onSendChecklistToReminders = { itemId, text, isChecked in
+            sentEvents.append((itemId, text, isChecked))
+        }
+
+        tv.loadParagraphs(initial, settings: settings)
+        let checked = tv.toggleChecklistItem(atParagraphIndex: 0)
+        XCTAssertTrue(checked)
+        XCTAssertEqual(toggledEvents.count, 1)
+        XCTAssertEqual(toggledEvents[0].0, id1)
+        XCTAssertEqual(toggledEvents[0].1, true)
+
+        let afterSort = tv.currentParagraphs()
+        XCTAssertEqual(afterSort.map(\.id), [id2, id1])
+        XCTAssertEqual(afterSort.map(\.isChecked), [false, true])
+
+        // Check aexusChecklistItemId still matches moved item's UUID in textStorage
+        let updatedInfos = RichNoteConverter.paragraphInfos(in: tv.textStorage!)
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusChecklistItemId, at: updatedInfos[1].contentRange.location, effectiveRange: nil) as? String, id1.uuidString)
+
+        // 3. EditorCommand.sendChecklistToReminders fires callback for active checklist line
+        tv.setSelectedRange(NSRange(location: updatedInfos[0].contentRange.location, length: 0))
+        tv.applyCommand(.sendChecklistToReminders)
+        XCTAssertEqual(sentEvents.count, 1)
+        XCTAssertEqual(sentEvents[0].0, id2)
+        XCTAssertEqual(sentEvents[0].1, "Second task")
+        XCTAssertEqual(sentEvents[0].2, false)
+
+        // 4. Slash commands for /database, /board, /reminders
+        XCTAssertTrue(SlashCommandItem.matching(query: "database").contains(where: { $0.command == .insertDatabase(nil) }))
+        XCTAssertTrue(SlashCommandItem.matching(query: "board").contains(where: { $0.command == .insertDatabase(.board) }))
+        XCTAssertTrue(SlashCommandItem.matching(query: "reminders").contains(where: { $0.command == .insertDatabase(.reminders) }))
+
+        // 5. NoteEditorView new trailing optional hooks & DocumentSegment.database removal
+        let dbSegId = UUID()
+        let dbId = UUID()
+        var doc = NoteDocument(segments: [
+            .richText(id: UUID(), paragraphs: [RichParagraph(style: .title, runs: [TextRun(text: "Before")])]),
+            .database(id: dbSegId, databaseId: dbId, preferredViewType: .board),
+            .richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "After")])])
+        ])
+
+        let controller = EditorCommandController()
+        let _ = NoteEditorView(
+            document: .constant(doc),
+            noteId: UUID(),
+            settings: settings,
+            commandController: controller,
+            attachmentStore: AttachmentStore(baseURL: FileManager.default.temporaryDirectory),
+            availableNotes: [],
+            availableTags: [],
+            onOpenNoteLink: { _ in },
+            onCreateNoteLink: { _ in nil },
+            onSelectTag: { _ in },
+            onAttachmentAdded: { _ in },
+            onChecklistToggled: { _, _ in },
+            onSendChecklistToReminders: { _, _, _ in },
+            databaseBlockBuilder: { _, _, _ in AnyView(EmptyView()) },
+            onRequestInsertDatabase: { _ in }
+        )
+
+        let deletedAtts = NoteEditorView.removeSegment(id: dbSegId, from: &doc)
+        XCTAssertTrue(deletedAtts.isEmpty)
+        XCTAssertEqual(doc.segments.count, 1)
+        if case .richText(_, let mergedParagraphs) = doc.segments[0] {
+            XCTAssertEqual(mergedParagraphs.map(\.plainText), ["Before", "After"])
+        } else {
+            XCTFail("Expected adjacent richText segments to merge after removing database block")
+        }
+    }
 }

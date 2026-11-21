@@ -105,6 +105,9 @@ public final class ImportExportService: Sendable {
                 lines.append("[\(title ?? url)](\(url))")
             case .divider:
                 lines.append("---")
+            case .database(_, let databaseId, let preferredViewType):
+                let viewLabel = preferredViewType?.displayName ?? "Default"
+                lines.append("_[Embedded Database (\(viewLabel)): \(databaseId.uuidString)]_")
             }
         }
         return lines.joined(separator: "\n")
@@ -166,6 +169,9 @@ public final class ImportExportService: Sendable {
                 bodyParts.append("<div class=\"bookmark\"><a href=\"\(escapeHTML(url))\">\(escapeHTML(title ?? url))</a>\(descHTML)</div>")
             case .divider:
                 bodyParts.append("<hr>")
+            case .database(_, let databaseId, let preferredViewType):
+                let viewLabel = preferredViewType?.displayName ?? "Default"
+                bodyParts.append("<div class=\"embedded-database\" data-database-id=\"\(escapeHTML(databaseId.uuidString))\">[Embedded Database: \(escapeHTML(viewLabel))]</div>")
             }
         }
 
@@ -575,7 +581,7 @@ public final class ImportExportService: Sendable {
                 result.append(NSAttributedString(string: "\(title ?? url) (\(url))\n", attributes: defaultAttrs))
             case .divider:
                 result.append(NSAttributedString(string: "────────────────────\n", attributes: defaultAttrs))
-            case .attachment, .sketch:
+            case .attachment, .sketch, .database:
                 break
             }
         }

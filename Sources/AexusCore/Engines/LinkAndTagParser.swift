@@ -233,7 +233,7 @@ public enum LinkAndTagParser {
                 if !parts.isEmpty {
                     blocks.append(parts.joined(separator: " — "))
                 }
-            case .attachment, .sketch, .divider:
+            case .attachment, .sketch, .divider, .database:
                 break
             }
         }
@@ -299,7 +299,7 @@ public enum LinkAndTagParser {
                 hasAttachments = true
             case .bookmark:
                 hasLinks = true
-            case .divider:
+            case .divider, .database:
                 break
             }
         }
