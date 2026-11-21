@@ -4,3 +4,4 @@ build/
 Aexus Notes.app/
 .DS_Store
 *.xcuserstate
+.worktrees/
