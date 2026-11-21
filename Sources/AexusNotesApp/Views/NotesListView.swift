@@ -7,14 +7,20 @@ import AexusCore
 /// drag-and-drop, full context menus, and double-click to open in a detached window.
 public struct NotesListView: View {
     @ObservedObject public var appState: AppState
+    public let isEmbeddedInSidebar: Bool
     @Environment(\.openWindow) private var openWindow
 
     @FocusState private var isSearchFieldFocused: Bool
     @State private var isSortPopoverPresented: Bool = false
     @State private var isPinnedSectionExpanded: Bool = true
 
-    public init(appState: AppState) {
+    public init(appState: AppState, isEmbeddedInSidebar: Bool = false) {
         self.appState = appState
+        self.isEmbeddedInSidebar = isEmbeddedInSidebar
+    }
+
+    private var surfaceBackground: Color {
+        isEmbeddedInSidebar ? AppleNotesTheme.sidebarBackground : AppleNotesTheme.notesListBackground
     }
 
     private var notes: [Note] {
@@ -36,16 +42,20 @@ public struct NotesListView: View {
     public var body: some View {
         VStack(spacing: 0) {
             listHeader
-            searchAndFilterBar
+            if !isEmbeddedInSidebar {
+                searchAndFilterBar
+            } else if !appState.selectedTags.isEmpty {
+                embeddedTagFilterStrip
+            }
             if appState.selectedNoteIds.count > 1 {
                 multiSelectBatchBar
             }
             HairlineDivider(axis: .horizontal)
             notesScrollContent
         }
-        .background(AppleNotesTheme.notesListBackground)
+        .background(surfaceBackground)
         .onChange(of: appState.searchFocusToken) { _, _ in
-            if appState.shouldFocusSearchField {
+            if !isEmbeddedInSidebar && appState.shouldFocusSearchField {
                 isSearchFieldFocused = true
                 appState.shouldFocusSearchField = false
             }
@@ -55,35 +65,102 @@ public struct NotesListView: View {
     // MARK: - Header + Sort Popover
 
     private var listHeader: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: isEmbeddedInSidebar ? 6 : 8) {
+            if isEmbeddedInSidebar {
                 Text(appState.currentDestinationTitle)
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
-                Text("\(notes.count) \(notes.count == 1 ? "Note" : "Notes")")
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-            }
 
-            Spacer()
-
-            Button {
-                isSortPopoverPresented.toggle()
-            } label: {
-                Image(systemName: "arrow.up.arrow.down.circle")
-                    .font(.system(size: 15))
+                Text("\(notes.count)")
+                    .font(AppleNotesTheme.compactBadgeFont)
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-            }
-            .buttonStyle(.plain)
-            .help("Sort & Grouping Options")
-            .popover(isPresented: $isSortPopoverPresented, arrowEdge: .bottom) {
-                SortOptionsPopover(appState: appState, folder: activeFolder)
+                    .monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(AppleNotesTheme.secondarySurface))
+
+                Spacer(minLength: 4)
+
+                if appState.isSearchActive {
+                    Button("Clear") {
+                        appState.clearSearch()
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(appState.accentColor)
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    isSortPopoverPresented.toggle()
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Sort & Grouping Options")
+                .popover(isPresented: $isSortPopoverPresented, arrowEdge: .bottom) {
+                    SortOptionsPopover(appState: appState, folder: activeFolder)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(appState.currentDestinationTitle)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.primaryText)
+                        .lineLimit(1)
+                    Text("\(notes.count) \(notes.count == 1 ? "Note" : "Notes")")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                }
+
+                Spacer()
+
+                Button {
+                    isSortPopoverPresented.toggle()
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Sort & Grouping Options")
+                .popover(isPresented: $isSortPopoverPresented, arrowEdge: .bottom) {
+                    SortOptionsPopover(appState: appState, folder: activeFolder)
+                }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.horizontal, isEmbeddedInSidebar ? 12 : 14)
+        .padding(.top, isEmbeddedInSidebar ? 7 : 10)
+        .padding(.bottom, isEmbeddedInSidebar ? 6 : 6)
+    }
+
+    private var embeddedTagFilterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(appState.selectedTags.sorted(), id: \.self) { tag in
+                    HStack(spacing: 3) {
+                        Text("#\(tag)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Button {
+                            appState.toggleTagFilter(tag)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(appState.accentColor.opacity(0.16)))
+                    .foregroundStyle(appState.accentColor)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+        }
     }
 
     // MARK: - Search Bar & Apple Notes Filter Chips
@@ -337,9 +414,9 @@ public struct NotesListView: View {
             }
             Spacer()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(AppleNotesTheme.notesListBackground.opacity(0.95))
+        .padding(.horizontal, isEmbeddedInSidebar ? 12 : 14)
+        .padding(.vertical, isEmbeddedInSidebar ? 4 : 5)
+        .background(surfaceBackground.opacity(0.96))
     }
 
     private func noteRow(for note: Note) -> some View {
@@ -360,10 +437,11 @@ public struct NotesListView: View {
             searchResult: searchHit,
             attachmentStore: appState.attachmentStore,
             allAttachments: appState.allAttachments,
-            sortOption: appState.activeSortOption
+            sortOption: appState.activeSortOption,
+            isCompact: isEmbeddedInSidebar
         )
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2)
+        .padding(.horizontal, isEmbeddedInSidebar ? 6 : 8)
+        .padding(.vertical, isEmbeddedInSidebar ? 1.5 : 2)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
             selectNote(note, handleModifiers: false)
@@ -631,6 +709,7 @@ private struct NoteListRowCard: View {
     let attachmentStore: AttachmentStore
     let allAttachments: [Attachment]
     let sortOption: NoteSortOption
+    var isCompact: Bool = false
 
     @State private var isHovered: Bool = false
 
@@ -640,17 +719,17 @@ private struct NoteListRowCard: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3.5) {
+        HStack(alignment: .top, spacing: isCompact ? 8 : 10) {
+            VStack(alignment: .leading, spacing: isCompact ? 2.5 : 3.5) {
                 // Title line
                 HStack(spacing: 4) {
                     if note.isLocked {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: isCompact ? 9.5 : 10.5, weight: .semibold))
                             .foregroundStyle(accentColor)
                     }
                     Text(note.title.isEmpty ? "New Note" : note.title)
-                        .font(AppleNotesTheme.listTitleFont)
+                        .font(isCompact ? .system(size: 12.5, weight: .semibold) : AppleNotesTheme.listTitleFont)
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
@@ -658,7 +737,7 @@ private struct NoteListRowCard: View {
 
                     if note.isQuickNote {
                         Image(systemName: "bolt.fill")
-                            .font(.system(size: 9.5))
+                            .font(.system(size: isCompact ? 8.5 : 9.5))
                             .foregroundStyle(accentColor.opacity(0.85))
                     }
                 }
@@ -666,23 +745,23 @@ private struct NoteListRowCard: View {
                 // Date + Snippet / Highlighted Search Snippet
                 HStack(spacing: 5) {
                     Text(compactDateString(for: sortOption == .dateCreated ? note.createdAt : note.updatedAt))
-                        .font(AppleNotesTheme.listMetaFont)
+                        .font(isCompact ? .system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont)
                         .foregroundStyle(AppleNotesTheme.primaryText.opacity(0.75))
                         .fixedSize()
 
                     if note.isLocked {
                         Text("Locked")
-                            .font(AppleNotesTheme.listMetaFont.italic())
+                            .font((isCompact ? Font.system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont).italic())
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     } else if let hit = searchResult, !hit.highlightedSnippet.isEmpty {
                         Text(attributedHighlight(hit.highlightedSnippet, accent: accentColor))
-                            .font(AppleNotesTheme.listMetaFont)
+                            .font(isCompact ? .system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont)
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     } else {
                         Text(note.snippet.isEmpty ? "No additional text" : note.snippet)
-                            .font(AppleNotesTheme.listMetaFont)
+                            .font(isCompact ? .system(size: 11, weight: .regular) : AppleNotesTheme.listMetaFont)
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     }
@@ -690,13 +769,13 @@ private struct NoteListRowCard: View {
 
                 // Bottom metadata badges (folder / tags / deleted countdown / feature icons)
                 if shouldShowMetadataRow {
-                    HStack(spacing: 6) {
+                    HStack(spacing: isCompact ? 5 : 6) {
                         if let folderName {
                             HStack(spacing: 3) {
                                 Image(systemName: "folder")
-                                    .font(.system(size: 9.5))
+                                    .font(.system(size: isCompact ? 8.5 : 9.5))
                                 Text(folderName)
-                                    .font(.system(size: 11))
+                                    .font(.system(size: isCompact ? 10 : 11))
                                     .lineLimit(1)
                             }
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
@@ -706,21 +785,21 @@ private struct NoteListRowCard: View {
                             let elapsed = Calendar.current.dateComponents([.day], from: deletedAt, to: Date()).day ?? 0
                             let remaining = max(0, 30 - elapsed)
                             Text("\(remaining)d left")
-                                .font(.system(size: 10.5, weight: .medium))
+                                .font(.system(size: isCompact ? 9.5 : 10.5, weight: .medium))
                                 .foregroundStyle(.orange)
                         }
 
                         if !note.isLocked {
-                            ForEach(note.tags.prefix(2), id: \.self) { tag in
+                            ForEach(note.tags.prefix(isCompact ? 1 : 2), id: \.self) { tag in
                                 Text("#\(tag)")
-                                    .font(.system(size: 10.5, weight: .medium))
+                                    .font(.system(size: isCompact ? 9.5 : 10.5, weight: .medium))
                                     .foregroundStyle(accentColor.opacity(0.9))
                                     .lineLimit(1)
                             }
 
                             Spacer(minLength: 2)
 
-                            HStack(spacing: 4) {
+                            HStack(spacing: isCompact ? 3 : 4) {
                                 if note.hasChecklist {
                                     Image(systemName: "checklist")
                                 }
@@ -737,7 +816,7 @@ private struct NoteListRowCard: View {
                                     Image(systemName: "paperclip")
                                 }
                             }
-                            .font(.system(size: 9.5))
+                            .font(.system(size: isCompact ? 8.5 : 9.5))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                         }
                     }
@@ -746,22 +825,31 @@ private struct NoteListRowCard: View {
             }
 
             if let thumb = thumbnailAttachment {
-                NoteRowThumbnail(url: attachmentStore.fileURL(for: thumb))
+                NoteRowThumbnail(url: attachmentStore.fileURL(for: thumb), size: isCompact ? 34 : 44)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8.5)
+        .padding(.horizontal, isCompact ? 8 : 10)
+        .padding(.vertical, isCompact ? 6 : 8.5)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: isCompact ? 7 : 8, style: .continuous)
                 .fill(
                     isSelected
-                        ? AppleNotesTheme.noteSelectionFill(accent: accentColor, isFocused: true)
+                        ? (isCompact
+                            ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
+                            : AppleNotesTheme.noteSelectionFill(accent: accentColor, isFocused: true))
                         : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(isSelected ? AppleNotesTheme.selectionBorder(accent: accentColor) : Color.clear, lineWidth: 1)
+            RoundedRectangle(cornerRadius: isCompact ? 7 : 8, style: .continuous)
+                .stroke(
+                    isSelected
+                        ? (isCompact
+                            ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
+                            : AppleNotesTheme.selectionBorder(accent: accentColor))
+                        : Color.clear,
+                    lineWidth: 1
+                )
         )
         .onHover { isHovered = $0 }
     }
@@ -834,6 +922,7 @@ private struct NoteListRowCard: View {
 
 private struct NoteRowThumbnail: View {
     let url: URL
+    var size: CGFloat = 44
     @State private var image: NSImage?
 
     var body: some View {
@@ -846,12 +935,12 @@ private struct NoteRowThumbnail: View {
                 ZStack {
                     AppleNotesTheme.secondarySurface
                     Image(systemName: "photo")
-                        .font(.system(size: 14))
+                        .font(.system(size: size < 40 ? 11 : 14))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                 }
             }
         }
-        .frame(width: 44, height: 44)
+        .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)

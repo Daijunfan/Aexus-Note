@@ -13,6 +13,7 @@ public struct AttachmentBrowserView: View {
     public let onJumpToNote: (UUID) -> Void
     public let onQuickLook: (URL) -> Void
     public let onDeleteAttachment: (Attachment) -> Void
+    public let externalCategoryFilter: Binding<AttachmentKind?>?
 
     @State private var activeTab: AttachmentFilterTab = .all
     @State private var searchQuery: String = ""
@@ -32,7 +33,8 @@ public struct AttachmentBrowserView: View {
         accentColor: Color,
         onJumpToNote: @escaping (UUID) -> Void,
         onQuickLook: @escaping (URL) -> Void,
-        onDeleteAttachment: @escaping (Attachment) -> Void
+        onDeleteAttachment: @escaping (Attachment) -> Void,
+        externalCategoryFilter: Binding<AttachmentKind?>? = nil
     ) {
         self.attachments = attachments
         self.notesById = notesById
@@ -41,19 +43,38 @@ public struct AttachmentBrowserView: View {
         self.onJumpToNote = onJumpToNote
         self.onQuickLook = onQuickLook
         self.onDeleteAttachment = onDeleteAttachment
+        self.externalCategoryFilter = externalCategoryFilter
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
-            Divider()
+            HairlineDivider(axis: .horizontal)
             contentArea
             if let selected = selectedAttachment {
-                Divider()
+                HairlineDivider(axis: .horizontal)
                 selectionFooterBar(for: selected)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(AppleNotesTheme.notesListBackground)
+        .onAppear {
+            if let externalKind = externalCategoryFilter?.wrappedValue {
+                syncFromExternalFilter(externalKind)
+            } else if externalCategoryFilter != nil {
+                syncFromExternalFilter(nil)
+            }
+        }
+        .onChange(of: externalCategoryFilter?.wrappedValue) { _, newKind in
+            guard externalCategoryFilter != nil else { return }
+            syncFromExternalFilter(newKind)
+        }
+        .onChange(of: activeTab) { _, newTab in
+            guard let external = externalCategoryFilter else { return }
+            let targetKind = newTab.attachmentKind
+            if external.wrappedValue != targetKind {
+                external.wrappedValue = targetKind
+            }
+        }
         .confirmationDialog(
             "Delete Attachment?",
             isPresented: Binding(
@@ -365,6 +386,13 @@ public struct AttachmentBrowserView: View {
     private func countForTab(_ tab: AttachmentFilterTab) -> Int {
         visibleAttachments.filter { tab.matches($0.kind) }.count
     }
+
+    private func syncFromExternalFilter(_ kind: AttachmentKind?) {
+        let mapped = AttachmentFilterTab.from(kind)
+        if activeTab != mapped {
+            activeTab = mapped
+        }
+    }
 }
 
 // MARK: - Private Filter Tabs & Tile View
@@ -375,6 +403,7 @@ private enum AttachmentFilterTab: String, CaseIterable, Identifiable {
     case sketches
     case pdfsAndDocs
     case audio
+    case otherFiles
 
     var id: String { rawValue }
 
@@ -383,8 +412,9 @@ private enum AttachmentFilterTab: String, CaseIterable, Identifiable {
         case .all: return "All"
         case .photosAndScans: return "Photos & Scans"
         case .sketches: return "Sketches"
-        case .pdfsAndDocs: return "PDFs & Docs"
+        case .pdfsAndDocs: return "PDFs"
         case .audio: return "Audio"
+        case .otherFiles: return "Files"
         }
     }
 
@@ -395,6 +425,29 @@ private enum AttachmentFilterTab: String, CaseIterable, Identifiable {
         case .sketches: return "scribble.variable"
         case .pdfsAndDocs: return "doc.richtext"
         case .audio: return "waveform"
+        case .otherFiles: return "doc"
+        }
+    }
+
+    var attachmentKind: AttachmentKind? {
+        switch self {
+        case .all: return nil
+        case .photosAndScans: return .image
+        case .sketches: return .sketch
+        case .pdfsAndDocs: return .pdf
+        case .audio: return .audio
+        case .otherFiles: return .file
+        }
+    }
+
+    static func from(_ kind: AttachmentKind?) -> AttachmentFilterTab {
+        switch kind {
+        case nil: return .all
+        case .image: return .photosAndScans
+        case .sketch: return .sketches
+        case .pdf: return .pdfsAndDocs
+        case .audio: return .audio
+        case .file: return .otherFiles
         }
     }
 
@@ -403,8 +456,9 @@ private enum AttachmentFilterTab: String, CaseIterable, Identifiable {
         case .all: return true
         case .photosAndScans: return kind == .image
         case .sketches: return kind == .sketch
-        case .pdfsAndDocs: return kind == .pdf || kind == .file
+        case .pdfsAndDocs: return kind == .pdf
         case .audio: return kind == .audio
+        case .otherFiles: return kind == .file
         }
     }
 }

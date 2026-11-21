@@ -465,7 +465,7 @@ private struct AexusMenuCommands: Commands {
             .disabled(!canFormat)
         }
 
-        // View Menu (⌘1/2/3/4, ⌥⌘S, ⌥⌘I, ⌥⌘D)
+        // View Menu (⌘1/2/3/4, ⌥⌘S, ⌥⌘I, ⌥⌘D, ⌃1-6 Sidebar Tabs)
         CommandGroup(after: .sidebar) {
             Divider()
 
@@ -496,9 +496,23 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Button("Toggle Sidebar") {
-                appState.toggleSidebar()
+                appState.toggleSidebarPanel()
             }
             .keyboardShortcut("s", modifiers: [.option, .command])
+
+            Button(appState.isSplitNotesListVisible ? "Hide Split Notes List" : "Show Split Notes List") {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    if !appState.isSplitNotesListVisible {
+                        if appState.isFocusMode {
+                            appState.isFocusMode = false
+                        }
+                        if appState.viewMode != .list {
+                            appState.viewMode = .list
+                        }
+                    }
+                    appState.isSplitNotesListVisible.toggle()
+                }
+            }
 
             Button(appState.isInspectorVisible ? "Hide Inspector" : "Show Inspector") {
                 appState.toggleInspector()
@@ -509,6 +523,38 @@ private struct AexusMenuCommands: Commands {
                 appState.toggleFocusMode()
             }
             .keyboardShortcut("d", modifiers: [.option, .command])
+
+            Divider()
+
+            Button("Explorer") {
+                appState.selectSidebarTab(.explorer)
+            }
+            .keyboardShortcut("1", modifiers: .control)
+
+            Button("Search") {
+                appState.selectSidebarTab(.search)
+            }
+            .keyboardShortcut("2", modifiers: .control)
+
+            Button("Tags & Smart Folders") {
+                appState.selectSidebarTab(.tagsAndSmart)
+            }
+            .keyboardShortcut("3", modifiers: .control)
+
+            Button("Attachments") {
+                appState.selectSidebarTab(.attachments)
+            }
+            .keyboardShortcut("4", modifiers: .control)
+
+            Button("Knowledge Graph") {
+                appState.selectSidebarTab(.graph)
+            }
+            .keyboardShortcut("5", modifiers: .control)
+
+            Button("Recently Deleted") {
+                appState.selectSidebarTab(.trash)
+            }
+            .keyboardShortcut("6", modifiers: .control)
         }
 
         // Window Menu -> Float on Top & Quick Note

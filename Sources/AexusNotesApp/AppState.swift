@@ -29,6 +29,68 @@ public enum SidebarDestination: Hashable, Identifiable {
     }
 }
 
+public enum SidebarActivityTab: String, CaseIterable, Identifiable {
+    case explorer
+    case search
+    case tagsAndSmart
+    case attachments
+    case graph
+    case trash
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .explorer: return "Explorer"
+        case .search: return "Search"
+        case .tagsAndSmart: return "Tags & Smart Folders"
+        case .attachments: return "Attachments"
+        case .graph: return "Knowledge Graph"
+        case .trash: return "Recently Deleted"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .explorer: return "folder"
+        case .search: return "magnifyingglass"
+        case .tagsAndSmart: return "tag"
+        case .attachments: return "paperclip"
+        case .graph: return "point.3.connected.trianglepath.dotted"
+        case .trash: return "trash"
+        }
+    }
+
+    public var shortcutHint: String {
+        switch self {
+        case .explorer: return "⌃1"
+        case .search: return "⌃2"
+        case .tagsAndSmart: return "⌃3"
+        case .attachments: return "⌃4"
+        case .graph: return "⌃5"
+        case .trash: return "⌃6"
+        }
+    }
+}
+
+public enum ExplorerScope: String, CaseIterable, Identifiable {
+    case tree
+    case all
+    case quick
+    case locked
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .tree: return "Tree"
+        case .all: return "All"
+        case .quick: return "Quick"
+        case .locked: return "Locked"
+        }
+    }
+}
+
 public enum WorkspaceViewMode: String, CaseIterable, Identifiable {
     case list
     case gallery
@@ -161,6 +223,12 @@ public final class AppState: ObservableObject {
     @Published public var hasMasterPassword: Bool = false
 
     // MARK: Navigation, View Modes & Filtering
+    @Published public var activeSidebarTab: SidebarActivityTab = .explorer
+    @Published public var isSidebarPanelExpanded: Bool = true
+    @Published public var explorerScope: ExplorerScope = .tree
+    @Published public var isSplitNotesListVisible: Bool = false
+    @Published public var sidebarPanelWidth: CGFloat = 264
+    @Published public var selectedAttachmentKindFilter: AttachmentKind? = nil
     @Published public var selectedDestination: SidebarDestination = .allNotes
     @Published public var viewMode: WorkspaceViewMode = .list
     @Published public var selectedTags: Set<String> = []
@@ -324,6 +392,29 @@ public final class AppState: ObservableObject {
             self?.runSearchIfNeeded()
         }
         .store(in: &cancellables)
+
+        // Keep Activity Rail tab synchronized whenever viewMode changes (⌘1/⌘2/⌘3/⌘4, toolbar, etc.).
+        $viewMode
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] mode in
+                guard let self else { return }
+                switch mode {
+                case .attachments:
+                    if self.activeSidebarTab != .attachments {
+                        self.activeSidebarTab = .attachments
+                    }
+                case .graph:
+                    if self.activeSidebarTab != .graph {
+                        self.activeSidebarTab = .graph
+                    }
+                case .list, .gallery:
+                    if self.activeSidebarTab == .attachments || self.activeSidebarTab == .graph {
+                        self.activeSidebarTab = .explorer
+                    }
+                }
+            }
+            .store(in: &cancellables)
     }
 
     private func startAutoLockMonitor() {
@@ -482,8 +573,12 @@ public final class AppState: ObservableObject {
         let ascending = settings.sortDirection == .ascending
         let isDeletedView = selectedDestination == .recentlyDeleted
 
-        return base.sorted { lhs, rhs in
-            if !isDeletedView && lhs.isPinned != rhs.isPinned {
+        return sortNotes(base, by: sortOpt, ascending: ascending, pinnedFirst: !isDeletedView)
+    }
+
+    private func sortNotes(_ items: [Note], by sortOpt: NoteSortOption, ascending: Bool, pinnedFirst: Bool) -> [Note] {
+        items.sorted { lhs, rhs in
+            if pinnedFirst && lhs.isPinned != rhs.isPinned {
                 return lhs.isPinned && !rhs.isPinned
             }
             switch sortOpt {
@@ -499,6 +594,32 @@ public final class AppState: ObservableObject {
                 return ascending ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
             }
         }
+    }
+
+    /// Returns active notes directly inside `folderId`, sorted by folder/default sort preference (pinned first).
+    public func notes(inFolderDirect folderId: UUID) -> [Note] {
+        let sortOpt = foldersById[folderId]?.sortPreference ?? settings.defaultSort
+        let ascending = settings.sortDirection == .ascending
+        let matching = notes.filter { $0.folderId == folderId && !$0.isDeleted }
+        return sortNotes(matching, by: sortOpt, ascending: ascending, pinnedFirst: true)
+    }
+
+    /// All active pinned notes sorted by default sort preference.
+    public var pinnedActiveNotes: [Note] {
+        let ascending = settings.sortDirection == .ascending
+        let pinned = notes.filter { $0.isPinned && !$0.isDeleted }
+        return sortNotes(pinned, by: settings.defaultSort, ascending: ascending, pinnedFirst: false)
+    }
+
+    /// Total byte size across all stored attachments.
+    public var totalAttachmentsBytes: Int64 {
+        allAttachments.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+    }
+
+    /// Attachment count for a specific category (or total count when `kind == nil`).
+    public func attachmentCount(for kind: AttachmentKind?) -> Int {
+        guard let kind else { return allAttachments.count }
+        return allAttachments.filter { $0.kind == kind }.count
     }
 
     /// Returns the selected note (decrypted if unlocked in session, otherwise metadata note).
@@ -838,6 +959,9 @@ public final class AppState: ObservableObject {
             reloadAll()
             if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
                 selectedDestination = isQuickNote ? .quickNotes : .allNotes
+            }
+            if !isQuickNote && activeSidebarTab == .trash {
+                activeSidebarTab = .explorer
             }
             if isQuickNote {
                 quickNoteId = created.id
@@ -1254,11 +1378,18 @@ public final class AppState: ObservableObject {
         guard !clean.isEmpty else { return }
         selectedTags = [clean]
         selectedDestination = .allNotes
+        if isFocusMode {
+            isFocusMode = false
+        }
         viewMode = .list
+        activeSidebarTab = .tagsAndSmart
+        isSidebarPanelExpanded = true
     }
 
     public func selectTagFromEditor(_ tag: String) {
         selectSingleTag(tag)
+        activeSidebarTab = .tagsAndSmart
+        isSidebarPanelExpanded = true
         WindowManager.shared.bringMainWindowToFront()
     }
 
@@ -1371,6 +1502,9 @@ public final class AppState: ObservableObject {
         }
         if viewMode == .attachments || viewMode == .graph {
             viewMode = .list
+        }
+        if activeSidebarTab == .attachments || activeSidebarTab == .graph {
+            activeSidebarTab = .explorer
         }
         selectedNoteId = id
         selectedNoteIds = [id]
@@ -1718,6 +1852,115 @@ public final class AppState: ObservableObject {
         showToast("Master password updated & locked notes re-encrypted", icon: "lock.shield.fill")
     }
 
+    // MARK: - VS Code Sidebar Activity Rail & Panel State
+
+    public func selectSidebarTab(_ tab: SidebarActivityTab) {
+        if isFocusMode {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                isFocusMode = false
+                activeSidebarTab = tab
+                isSidebarPanelExpanded = true
+            }
+        } else if activeSidebarTab == tab && isSidebarPanelExpanded {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isSidebarPanelExpanded = false
+            }
+            return
+        } else {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                activeSidebarTab = tab
+                isSidebarPanelExpanded = true
+            }
+        }
+
+        switch tab {
+        case .attachments:
+            if viewMode != .attachments {
+                viewMode = .attachments
+            }
+        case .graph:
+            if viewMode != .graph {
+                viewMode = .graph
+            }
+        case .explorer:
+            if viewMode == .attachments || viewMode == .graph {
+                viewMode = .list
+            }
+            if selectedDestination == .recentlyDeleted {
+                switch explorerScope {
+                case .tree, .all:
+                    selectedDestination = .allNotes
+                case .quick:
+                    selectedDestination = .quickNotes
+                case .locked:
+                    selectedDestination = .locked
+                }
+            }
+        case .search:
+            if viewMode == .attachments || viewMode == .graph {
+                viewMode = .list
+            }
+            searchFocusToken = UUID()
+            shouldFocusSearchField = true
+        case .tagsAndSmart:
+            if viewMode == .attachments || viewMode == .graph {
+                viewMode = .list
+            }
+            if selectedDestination == .recentlyDeleted {
+                selectedDestination = .allNotes
+            }
+        case .trash:
+            if viewMode == .attachments || viewMode == .graph {
+                viewMode = .list
+            }
+            selectedTags.removeAll()
+            selectedDestination = .recentlyDeleted
+        }
+    }
+
+    public func setExplorerScope(_ scope: ExplorerScope) {
+        explorerScope = scope
+        if viewMode == .attachments || viewMode == .graph {
+            viewMode = .list
+        }
+        switch scope {
+        case .tree:
+            if selectedDestination == .recentlyDeleted {
+                selectedDestination = .allNotes
+            }
+        case .all:
+            if isSearchActive {
+                clearSearch()
+            }
+            selectedDestination = .allNotes
+        case .quick:
+            if isSearchActive {
+                clearSearch()
+            }
+            selectedDestination = .quickNotes
+        case .locked:
+            if isSearchActive {
+                clearSearch()
+            }
+            selectedTags.removeAll()
+            selectedDestination = .locked
+        }
+    }
+
+    public func toggleSidebarPanel() {
+        columnVisibility = .all
+        if isFocusMode {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isFocusMode = false
+                isSidebarPanelExpanded = true
+            }
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            isSidebarPanelExpanded.toggle()
+        }
+    }
+
     // MARK: - Search, View Chrome & Focus Mode
 
     public func focusSearch(allNotesScope: Bool = false) {
@@ -1734,6 +1977,8 @@ public final class AppState: ObservableObject {
         if columnVisibility == .detailOnly {
             columnVisibility = .all
         }
+        activeSidebarTab = .search
+        isSidebarPanelExpanded = true
         searchFocusToken = UUID()
         shouldFocusSearchField = true
     }
@@ -1753,14 +1998,7 @@ public final class AppState: ObservableObject {
     }
 
     public func toggleSidebar() {
-        if isFocusMode {
-            isFocusMode = false
-            columnVisibility = .all
-            return
-        }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            columnVisibility = columnVisibility == .all ? .doubleColumn : .all
-        }
+        toggleSidebarPanel()
     }
 
     public func toggleInspector() {

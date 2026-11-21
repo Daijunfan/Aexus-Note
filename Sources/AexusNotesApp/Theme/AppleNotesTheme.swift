@@ -59,15 +59,22 @@ public enum AppleNotesTheme {
     /// Middle notes list column surface.
     public static let notesListBackground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDarkMode
-            ? NSColor(srgbRed: 0.133, green: 0.133, blue: 0.141, alpha: 1.0) // #222224
-            : NSColor(srgbRed: 0.992, green: 0.992, blue: 0.992, alpha: 1.0) // #FDFDFD
+            ? NSColor(srgbRed: 0.137, green: 0.137, blue: 0.145, alpha: 1.0) // #232325
+            : NSColor(srgbRed: 0.992, green: 0.992, blue: 0.984, alpha: 1.0) // #FDFDFB
     })
 
-    /// Sidebar backing surface (pairs cleanly with native macOS sidebar material).
+    /// Sidebar backing surface (airy Light Paper elevation).
     public static let sidebarBackground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDarkMode
-            ? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.118, alpha: 1.0)
-            : NSColor(srgbRed: 0.957, green: 0.957, blue: 0.965, alpha: 1.0)
+            ? NSColor(srgbRed: 0.125, green: 0.125, blue: 0.133, alpha: 1.0) // #202022
+            : NSColor(srgbRed: 0.976, green: 0.973, blue: 0.961, alpha: 1.0) // #F9F8F5
+    })
+
+    /// Leading activity rail backing surface.
+    public static let activityRailBackground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(srgbRed: 0.094, green: 0.094, blue: 0.102, alpha: 1.0) // #18181A
+            : NSColor(srgbRed: 0.949, green: 0.945, blue: 0.929, alpha: 1.0) // #F2F1ED
     })
 
     /// Elevated subtle card / chip / search field surface.
@@ -89,6 +96,13 @@ public enum AppleNotesTheme {
         appearance.isDarkMode
             ? NSColor(white: 1.0, alpha: 0.10)
             : NSColor(white: 0.0, alpha: 0.09)
+    })
+
+    /// Subtle vertical guide line for nested hierarchy trees.
+    public static let treeGuideLine = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(white: 1.0, alpha: 0.10)
+            : NSColor(white: 0.0, alpha: 0.08)
     })
 
     /// Soft warning/banner surface (e.g. Recently Deleted banner).
@@ -139,6 +153,21 @@ public enum AppleNotesTheme {
         accent.opacity(0.55)
     }
 
+    /// Subtle accent tint fill for selected sidebar rows.
+    public static func sidebarSelectedFill(accent: Color) -> Color {
+        accent.opacity(0.14)
+    }
+
+    /// Crisp accent border for selected sidebar rows.
+    public static func sidebarSelectedBorder(accent: Color) -> Color {
+        accent.opacity(0.32)
+    }
+
+    /// Soft accent pill fill for the active item in the activity rail.
+    public static func railActivePillFill(accent: Color) -> Color {
+        accent.opacity(0.15)
+    }
+
     // MARK: - Typography
 
     public static let listTitleFont: Font = .system(size: 13.5, weight: .semibold)
@@ -148,6 +177,8 @@ public enum AppleNotesTheme {
     public static let sidebarSectionFont: Font = .system(size: 11, weight: .semibold)
     public static let detailTimestampFont: Font = .system(size: 11.5, weight: .medium)
     public static let statusStripFont: Font = .system(size: 11, weight: .regular)
+    public static let panelHeaderFont: Font = .system(size: 11.5, weight: .semibold)
+    public static let compactBadgeFont: Font = .system(size: 10.5, weight: .medium)
 }
 
 // MARK: - Hairline Divider View

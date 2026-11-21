@@ -30,16 +30,10 @@ public struct MainWorkspaceView: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            Group {
-                if appState.isFocusMode {
-                    focusModeWorkspace
-                } else {
-                    standardWorkspace
+            workspaceLayout
+                .toolbar {
+                    workspaceToolbar
                 }
-            }
-            .toolbar {
-                workspaceToolbar
-            }
 
             if let toast = appState.toastItem {
                 ToastHUDView(toast: toast, accentColor: appState.accentColor)
@@ -139,131 +133,105 @@ public struct MainWorkspaceView: View {
         }
     }
 
-    // MARK: - Standard Multi-Column Workspace
+    // MARK: - VS Code-Ergonomics Luminous Paper Workspace
+
+    private var workspaceLayout: some View {
+        HStack(spacing: 0) {
+            if !appState.isFocusMode {
+                SidebarView(appState: appState)
+            }
+
+            if appState.viewMode == .list && !appState.isFocusMode && appState.isSplitNotesListVisible {
+                NotesListView(appState: appState, isEmbeddedInSidebar: false)
+                    .frame(width: 280)
+                HairlineDivider(axis: .vertical)
+            }
+
+            mainDetailArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if appState.isFocusMode || appState.viewMode != .attachments {
+                optionalInspectorColumn
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppleNotesTheme.editorBackground)
+    }
 
     @ViewBuilder
-    private var standardWorkspace: some View {
-        switch appState.viewMode {
+    private var mainDetailArea: some View {
+        let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : appState.viewMode
+        switch effectiveMode {
         case .list:
-            NavigationSplitView(columnVisibility: $appState.columnVisibility) {
-                SidebarView(appState: appState)
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 320)
-            } content: {
-                NotesListView(appState: appState)
-                    .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 420)
-            } detail: {
-                detailWithOptionalInspector
-            }
+            NoteDetailView(appState: appState)
 
         case .gallery:
-            NavigationSplitView(columnVisibility: $appState.columnVisibility) {
-                SidebarView(appState: appState)
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 320)
-            } detail: {
-                HStack(spacing: 0) {
-                    VStack(spacing: 0) {
-                        galleryHeaderBar
-                        HairlineDivider(axis: .horizontal)
-                        NotesGalleryView(
-                            notes: appState.displayedNotes,
-                            selectedNoteId: $appState.selectedNoteId,
-                            selectedNoteIds: $appState.selectedNoteIds,
-                            foldersById: appState.foldersById,
-                            attachmentStore: appState.attachmentStore,
-                            groupByDate: appState.settings.groupByDate,
-                            accentColor: appState.accentColor,
-                            onSelectNote: { id in
-                                appState.selectedNoteId = id
-                                appState.selectedNoteIds = [id]
-                            },
-                            onOpenInNewWindow: { id in
-                                openWindow(id: "detached-note", value: id)
-                            },
-                            onTogglePin: { id in
-                                appState.togglePin(noteId: id)
-                            },
-                            onToggleLock: { id in
-                                appState.toggleLock(noteId: id)
-                            },
-                            onDuplicate: { id in
-                                appState.duplicateNote(noteId: id)
-                            },
-                            onDelete: { id in
-                                appState.deleteNote(noteId: id)
-                            },
-                            onRestore: { id in
-                                appState.restoreNote(noteId: id)
-                            }
-                        )
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AppleNotesTheme.notesListBackground)
-
-                    optionalInspectorColumn
-                }
-            }
-
-        case .attachments:
-            NavigationSplitView(columnVisibility: $appState.columnVisibility) {
-                SidebarView(appState: appState)
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 320)
-            } detail: {
-                AttachmentBrowserView(
-                    attachments: appState.allAttachments,
-                    notesById: appState.notesById,
+            VStack(spacing: 0) {
+                galleryHeaderBar
+                HairlineDivider(axis: .horizontal)
+                NotesGalleryView(
+                    notes: appState.displayedNotes,
+                    selectedNoteId: $appState.selectedNoteId,
+                    selectedNoteIds: $appState.selectedNoteIds,
+                    foldersById: appState.foldersById,
                     attachmentStore: appState.attachmentStore,
+                    groupByDate: appState.settings.groupByDate,
                     accentColor: appState.accentColor,
-                    onJumpToNote: { noteId in
-                        appState.navigateToNote(id: noteId)
+                    onSelectNote: { id in
+                        appState.selectedNoteId = id
+                        appState.selectedNoteIds = [id]
                     },
-                    onQuickLook: { url in
-                        WindowManager.shared.previewFile(at: url)
+                    onOpenInNewWindow: { id in
+                        openWindow(id: "detached-note", value: id)
                     },
-                    onDeleteAttachment: { attachment in
-                        appState.deleteAttachment(attachment)
+                    onTogglePin: { id in
+                        appState.togglePin(noteId: id)
+                    },
+                    onToggleLock: { id in
+                        appState.toggleLock(noteId: id)
+                    },
+                    onDuplicate: { id in
+                        appState.duplicateNote(noteId: id)
+                    },
+                    onDelete: { id in
+                        appState.deleteNote(noteId: id)
+                    },
+                    onRestore: { id in
+                        appState.restoreNote(noteId: id)
                     }
                 )
             }
+            .background(AppleNotesTheme.notesListBackground)
+
+        case .attachments:
+            AttachmentBrowserView(
+                attachments: appState.allAttachments,
+                notesById: appState.notesById,
+                attachmentStore: appState.attachmentStore,
+                accentColor: appState.accentColor,
+                onJumpToNote: { noteId in
+                    appState.navigateToNote(id: noteId)
+                },
+                onQuickLook: { url in
+                    WindowManager.shared.previewFile(at: url)
+                },
+                onDeleteAttachment: { attachment in
+                    appState.deleteAttachment(attachment)
+                },
+                externalCategoryFilter: $appState.selectedAttachmentKindFilter
+            )
 
         case .graph:
-            NavigationSplitView(columnVisibility: $appState.columnVisibility) {
-                SidebarView(appState: appState)
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 320)
-            } detail: {
-                HStack(spacing: 0) {
-                    KnowledgeGraphView(
-                        notes: appState.unlockedActiveNotes,
-                        folders: appState.folders,
-                        links: appState.allLinks,
-                        selectedNoteId: appState.selectedNoteId,
-                        isMiniMode: false,
-                        onSelectNote: { noteId in
-                            appState.navigateToNote(id: noteId)
-                        }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    optionalInspectorColumn
+            KnowledgeGraphView(
+                notes: appState.unlockedActiveNotes,
+                folders: appState.folders,
+                links: appState.allLinks,
+                selectedNoteId: appState.selectedNoteId,
+                isMiniMode: false,
+                onSelectNote: { noteId in
+                    appState.navigateToNote(id: noteId)
                 }
-            }
-        }
-    }
-
-    // MARK: - Focus Mode Workspace
-
-    private var focusModeWorkspace: some View {
-        detailWithOptionalInspector
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppleNotesTheme.editorBackground)
-    }
-
-    // MARK: - Detail + Right Inspector
-
-    private var detailWithOptionalInspector: some View {
-        HStack(spacing: 0) {
-            NoteDetailView(appState: appState)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            optionalInspectorColumn
+            )
         }
     }
 
@@ -369,22 +337,32 @@ public struct MainWorkspaceView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Authentic Apple Notes Toolbar
+    // MARK: - Decluttered macOS Workspace Toolbar
 
     @ToolbarContentBuilder
     private var workspaceToolbar: some ToolbarContent {
-        // View Mode Switcher (List / Gallery / Attachments / Graph)
+        // Sidebar Panel Toggle + Sleek Editor / Gallery Segmented Switcher
         ToolbarItemGroup(placement: .navigation) {
-            Picker("View Mode", selection: $appState.viewMode) {
-                ForEach(WorkspaceViewMode.allCases) { mode in
-                    Image(systemName: mode.systemImage)
-                        .tag(mode)
-                        .help(mode.title)
-                }
+            Button {
+                appState.toggleSidebarPanel()
+            } label: {
+                Image(systemName: "sidebar.left")
             }
-            .pickerStyle(.segmented)
-            .frame(width: 148)
-            .help("Switch between List (⌘1), Gallery (⌘2), Attachments (⌘3), and Graph (⌘4)")
+            .help(appState.isSidebarPanelExpanded ? "Hide Sidebar (⌥⌘S)" : "Show Sidebar (⌥⌘S)")
+
+            HStack(spacing: 2) {
+                toolbarViewModeButton(mode: .list, icon: "list.bullet", help: "Editor View (⌘1)")
+                toolbarViewModeButton(mode: .gallery, icon: "square.grid.2x2", help: "Gallery View (⌘2)")
+            }
+            .padding(2)
+            .background(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(AppleNotesTheme.secondarySurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.75)
+            )
         }
 
         // Delete & New Note
@@ -494,6 +472,27 @@ public struct MainWorkspaceView: View {
             }
             .help("Toggle Focus Mode (⌥⌘D)")
         }
+    }
+
+    private func toolbarViewModeButton(mode: WorkspaceViewMode, icon: String, help: String) -> some View {
+        let isActive = !appState.isFocusMode && appState.viewMode == mode
+        return Button {
+            appState.isFocusMode = false
+            appState.viewMode = mode
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(isActive ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
+                .frame(width: 28, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(isActive ? AppleNotesTheme.editorBackground : Color.clear)
+                        .shadow(color: isActive ? Color.black.opacity(0.08) : Color.clear, radius: 1.5, x: 0, y: 0.5)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 
     @ViewBuilder

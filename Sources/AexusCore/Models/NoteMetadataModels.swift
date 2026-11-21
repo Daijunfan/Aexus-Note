@@ -112,7 +112,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var autoLockMinutes: Int
 
     public init(
-        appearance: AppAppearance = .system,
+        appearance: AppAppearance = .light,
         accentColorHex: String = "#E5A900",
         defaultSort: NoteSortOption = .dateEdited,
         sortDirection: SortDirection = .descending,
