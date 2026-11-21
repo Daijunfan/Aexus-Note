@@ -198,9 +198,9 @@ public struct ExplorerSidebarPanel: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
@@ -209,7 +209,7 @@ public struct ExplorerSidebarPanel: View {
             .help("Explorer View & Filter Options")
         }
         .padding(.horizontal, 12)
-        .frame(height: 40)
+        .frame(height: 44)
     }
 
     // Shown ONLY when an explicit filter scope (All / Quick / Locked) is active
@@ -867,13 +867,13 @@ private struct ExplorerHeaderIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 14, weight: isActive ? .semibold : .regular))
+                .font(.system(size: 16, weight: isActive ? .semibold : .regular))
                 .foregroundStyle(
                     isDisabled
                         ? AppleNotesTheme.tertiaryText.opacity(0.45)
                         : (isActive ? accentColor : (isHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText))
                 )
-                .frame(width: 28, height: 28)
+                .frame(width: 32, height: 32)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(

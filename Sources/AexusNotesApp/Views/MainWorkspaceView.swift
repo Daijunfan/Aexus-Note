@@ -382,6 +382,10 @@ public struct MainWorkspaceView: View {
                 appState.toggleSidebarPanel()
             } label: {
                 Image(systemName: "sidebar.left")
+                    .font(.system(size: 16.5, weight: .regular))
+                    .imageScale(.large)
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .help(sidebarStore.isSidebarPanelExpanded ? "Hide Sidebar (⌥⌘S)" : "Show Sidebar (⌥⌘S)")
         }
@@ -392,6 +396,10 @@ public struct MainWorkspaceView: View {
                 _ = appState.createNewNote()
             } label: {
                 Image(systemName: "square.and.pencil")
+                    .font(.system(size: 16.5, weight: .regular))
+                    .imageScale(.large)
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .help("New Note (⌘N)")
         }
@@ -402,7 +410,9 @@ public struct MainWorkspaceView: View {
                 appState.isFormattingPopoverPresented.toggle()
             } label: {
                 Text("Aa")
-                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .disabled(!canEditActiveNote)
             .help("Text Style & Color (Aa)")
@@ -414,6 +424,10 @@ public struct MainWorkspaceView: View {
                 appState.editorCommandController.send(.toggleChecklist)
             } label: {
                 Image(systemName: "checklist")
+                    .font(.system(size: 16.5, weight: .regular))
+                    .imageScale(.large)
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .disabled(!canEditActiveNote)
             .help("Make Checklist (⇧⌘L)")
@@ -484,6 +498,10 @@ public struct MainWorkspaceView: View {
                 }
             } label: {
                 Image(systemName: "plus")
+                    .font(.system(size: 16.5, weight: .medium))
+                    .imageScale(.large)
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .disabled(!canEditActiveNote)
             .help("Insert Table, Attachment, LaTeX Equation, Link, Sketch, Audio, or Database")
@@ -495,6 +513,10 @@ public struct MainWorkspaceView: View {
                 appState.toggleInspector()
             } label: {
                 Image(systemName: "sidebar.trailing")
+                    .font(.system(size: 16.5, weight: .regular))
+                    .imageScale(.large)
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
             }
             .disabled(sidebarStore.centerMode == .databaseStudio)
             .help("Toggle Inspector (⌥⌘I)")
@@ -625,6 +647,10 @@ public struct MainWorkspaceView: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
+                .font(.system(size: 16.5, weight: .regular))
+                .imageScale(.large)
+                .frame(minWidth: 32, minHeight: 28)
+                .contentShape(Rectangle())
         }
         .help("More Actions (Templates, Gallery, Focus, Lock, Export, Delete)")
     }

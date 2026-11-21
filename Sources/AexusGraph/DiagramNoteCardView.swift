@@ -172,16 +172,16 @@ struct DiagramConnectionPortHandle: View, Equatable {
     }
 
     private var dotDiameter: CGFloat {
-        if isSnappedTarget { return 15.5 }
-        if isHovered || isOriginPort { return 13.5 }
-        if isValidDropTarget { return 12.5 }
-        return 11.0
+        if isSnappedTarget { return 20.0 }
+        if isHovered || isOriginPort { return 18.0 }
+        if isValidDropTarget { return 16.5 }
+        return 14.5
     }
 
     private var haloDiameter: CGFloat {
-        if isSnappedTarget { return 26 }
-        if isHovered || isOriginPort { return 22 }
-        if isValidDropTarget { return 20 }
+        if isSnappedTarget { return 32 }
+        if isHovered || isOriginPort { return 28 }
+        if isValidDropTarget { return 26 }
         return 0
     }
 
@@ -230,19 +230,19 @@ struct DiagramConnectionPortHandle: View, Equatable {
             // Crisp micro-indicator inside the socket so Output (出口) vs Input (入口) is unmistakable
             if isSnappedTarget || isOriginPort || (isHovered && role == .output) {
                 Image(systemName: role == .output ? "plus" : "checkmark")
-                    .font(.system(size: 6.5, weight: .black))
+                    .font(.system(size: 8.5, weight: .black))
                     .foregroundStyle(.white)
             } else if role == .output {
                 Circle()
                     .fill(isConnected || isCardActive ? accentColor : strokeColor)
-                    .frame(width: 4, height: 4)
+                    .frame(width: 5.5, height: 5.5)
             } else if isConnected || isValidDropTarget {
                 Circle()
                     .fill(isValidDropTarget ? highlightColor : accentColor.opacity(0.75))
-                    .frame(width: 3.5, height: 3.5)
+                    .frame(width: 4.5, height: 4.5)
             }
         }
-        .frame(width: 30, height: 30)
+        .frame(width: 38, height: 38)
         .contentShape(Circle())
         .onHover { hovering in
             isHovered = hovering
@@ -413,26 +413,26 @@ struct DiagramNoteCardView: View, Equatable {
                 spacing: 8
             )
 
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: "folder.fill")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accentColor)
 
                 Text(node.folderName)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.primaryText.opacity(palette.isDark ? 0.90 : 0.80))
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 if node.isPinned {
                     Image(systemName: "pin.fill")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(accentColor)
                 }
 
                 if node.isLocked {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(palette.secondaryText)
                 }
 
@@ -440,31 +440,31 @@ struct DiagramNoteCardView: View, Equatable {
 
                 if showOpenButton {
                     Button(action: onOpenNote) {
-                        HStack(spacing: 2.5) {
+                        HStack(spacing: 3.5) {
                             Text("Open")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                             Image(systemName: "arrow.up.right")
-                                .font(.system(size: 8, weight: .bold))
+                                .font(.system(size: 9.5, weight: .bold))
                         }
                         .foregroundStyle(palette.isDark ? accentColor : palette.primaryText)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
                         .background(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .fill(palette.isDark ? Color.black.opacity(0.36) : Color.white.opacity(0.86))
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(palette.isDark ? Color.black.opacity(0.36) : Color.white.opacity(0.90))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .strokeBorder(accentColor.opacity(0.50), lineWidth: 0.7)
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .strokeBorder(accentColor.opacity(0.55), lineWidth: 0.8)
                         )
                     }
                     .buttonStyle(.plain)
                     .help("Open \"\(node.displayTitle)\" in Editor")
                 }
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
         }
-        .frame(height: 25)
+        .frame(height: 30)
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(accentColor.opacity(palette.isDark ? 0.24 : 0.16))
@@ -475,26 +475,26 @@ struct DiagramNoteCardView: View, Equatable {
     private var insetContentBox: some View {
         let excerpt = snippetDisplay
 
-        return HStack(alignment: .top, spacing: 8) {
+        return HStack(alignment: .top, spacing: 9) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                     .fill(accentColor.opacity(palette.isDark ? 0.18 : 0.13))
-                    .frame(width: 24, height: 24)
+                    .frame(width: 26, height: 26)
                 Image(systemName: contentSymbolName)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(accentColor)
             }
             .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(node.displayTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Text(excerpt.text)
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(excerpt.isPlaceholder ? palette.tertiaryText : palette.secondaryText)
                     .lineLimit(2)
                     .lineSpacing(1.5)
@@ -502,9 +502,9 @@ struct DiagramNoteCardView: View, Equatable {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(palette.insetFill)

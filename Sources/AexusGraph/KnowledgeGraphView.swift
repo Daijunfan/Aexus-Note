@@ -726,20 +726,20 @@ public struct KnowledgeGraphView: View {
                     Button {
                         flowDirection = dir
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Image(systemName: dir.systemImage)
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 13.5, weight: .semibold))
                             Text(dir.displayName)
-                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5.5)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
                         .background(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                                 .fill(isSelected ? Color.accentColor.opacity(palette.isDark ? 0.24 : 0.16) : Color.clear)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                                 .strokeBorder(
                                     isSelected ? Color.accentColor.opacity(0.75) : Color.clear,
                                     lineWidth: 1
@@ -752,45 +752,45 @@ public struct KnowledgeGraphView: View {
                     .help(dir == .leftToRight ? "Horizontal Left-to-Right flow diagram" : "Vertical Top-to-Bottom flow diagram")
                 }
             }
-            .padding(2.5)
+            .padding(3)
             .background(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .fill(palette.chipFill)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .strokeBorder(palette.hudBorder, lineWidth: 0.75)
             )
 
             // 2. Clean Search Filter Input
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(palette.tertiaryText)
                 TextField("Filter cards…", text: $searchQuery)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(palette.primaryText)
                 if !searchQuery.isEmpty {
                     Button {
                         searchQuery = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 13))
                             .foregroundStyle(palette.tertiaryText)
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5.5)
-            .frame(minWidth: 130, maxWidth: 210)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(minWidth: 150, maxWidth: 230)
             .background(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(palette.chipFill)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
                         searchQuery.isEmpty ? palette.hudBorder : Color.accentColor.opacity(0.75),
                         lineWidth: 0.9
@@ -850,17 +850,17 @@ public struct KnowledgeGraphView: View {
                     newNodeTitleDraft = ""
                     isNewNodePopoverPresented = true
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         Image(systemName: "plus")
-                            .font(.system(size: 11.5, weight: .bold))
+                            .font(.system(size: 13.5, weight: .bold))
                         Text("New Note")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5.5)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7.5)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.accentColor)
                     )
                 }
@@ -869,10 +869,10 @@ public struct KnowledgeGraphView: View {
                 .popover(isPresented: $isNewNodePopoverPresented, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("New Note Node")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                         TextField("Note title…", text: $newNodeTitleDraft)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 230)
+                            .frame(width: 240)
                             .focused($isNewNodeTitleFocused)
                             .onAppear {
                                 DispatchQueue.main.async {
@@ -887,17 +887,17 @@ public struct KnowledgeGraphView: View {
                                 isNewNodePopoverPresented = false
                             }
                             .buttonStyle(.plain)
-                            .font(.system(size: 12))
+                            .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                             Spacer()
                             Button("Create Node") {
                                 createDiagramNoteFromDraft()
                             }
                             .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .controlSize(.regular)
                         }
                     }
-                    .padding(14)
+                    .padding(16)
                 }
             }
 
@@ -993,26 +993,26 @@ public struct KnowledgeGraphView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13.5, weight: .medium))
                     Text("Options")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                     if hasActiveDiagramFilterOrOption {
                         Circle()
                             .fill(Color.accentColor)
-                            .frame(width: 6, height: 6)
+                            .frame(width: 6.5, height: 6.5)
                     }
                 }
                 .foregroundStyle(palette.primaryText)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5.5)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(hasActiveDiagramFilterOrOption ? Color.accentColor.opacity(0.14) : palette.chipFill)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(palette.hudBorder, lineWidth: 0.75)
                 )
             }
@@ -1024,29 +1024,29 @@ public struct KnowledgeGraphView: View {
             Button {
                 controller.resetAndReheat(centerNoteId: selectedNoteId)
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: "wand.and.stars")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text("Auto Layout")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(palette.primaryText)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5.5)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(palette.chipFill)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(palette.hudBorder, lineWidth: 0.75)
                 )
             }
             .buttonStyle(.plain)
             .help("Re-align all cards into clean \(flowDirection.displayName) layers and fit view")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .background(palette.toolbarBackground)
     }
 
@@ -1954,13 +1954,13 @@ public struct KnowledgeGraphView: View {
                         }
                         Text("·").foregroundStyle(palette.tertiaryText)
                         Text(flowDirection.displayName)
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(palette.primaryText)
                     }
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
                     .background(palette.hudBackground, in: Capsule())
                     .overlay(Capsule().strokeBorder(palette.hudBorder, lineWidth: 0.85))
                     .shadow(color: .black.opacity(palette.isDark ? 0.25 : 0.06), radius: 6, y: 2)
@@ -1968,55 +1968,57 @@ public struct KnowledgeGraphView: View {
                     Spacer()
 
                     // Zoom & Fit Controls (also controlled by ⌘+ / ⌘- / ⌘0)
-                    HStack(spacing: 2) {
+                    HStack(spacing: 3) {
                         Button {
                             controller.applyKeyboardZoom(.zoomOut)
                         } label: {
                             Image(systemName: "minus")
-                                .frame(width: 24, height: 22)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .frame(width: 32, height: 30)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Zoom Out (⌘-)")
 
                         Text("\(Int((controller.viewport.zoomScale * 100).rounded()))%")
-                            .font(.system(size: 11, weight: .medium).monospacedDigit())
-                            .frame(minWidth: 42)
+                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                            .frame(minWidth: 48)
                             .foregroundStyle(palette.secondaryText)
 
                         Button {
                             controller.applyKeyboardZoom(.zoomIn)
                         } label: {
                             Image(systemName: "plus")
-                                .frame(width: 24, height: 22)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .frame(width: 32, height: 30)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Zoom In (⌘+)")
 
                         Divider()
-                            .frame(height: 14)
+                            .frame(height: 16)
                             .padding(.horizontal, 2)
 
                         Button {
                             controller.fitToViewport(padding: 64)
                         } label: {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 10.5))
-                                .frame(width: 24, height: 22)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .frame(width: 32, height: 30)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Fit Diagram to View (⌘0)")
                     }
                     .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
                     .background(palette.hudBackground, in: Capsule())
                     .overlay(Capsule().strokeBorder(palette.hudBorder, lineWidth: 0.85))
                     .shadow(color: .black.opacity(palette.isDark ? 0.25 : 0.06), radius: 6, y: 2)
                 }
-                .padding(12)
+                .padding(14)
             }
         }
     }
@@ -2027,19 +2029,19 @@ public struct KnowledgeGraphView: View {
 
         return HStack(spacing: 10) {
             Image(systemName: "link")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
 
             HStack(spacing: 5) {
                 Text(srcTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(palette.tertiaryText)
                 Text(dstTitle)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(1)
             }
@@ -2051,16 +2053,16 @@ public struct KnowledgeGraphView: View {
                     selectedEdgeId = nil
                     onDisconnectNotes(src, dst)
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "scissors")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                         Text("Disconnect")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.red.opacity(0.88)))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6.5)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.red.opacity(0.88)))
                 }
                 .buttonStyle(.plain)
                 .help("Remove this connection between notes")
@@ -2070,19 +2072,19 @@ public struct KnowledgeGraphView: View {
                 selectedEdgeId = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(palette.secondaryText)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 28, height: 28)
                     .background(Circle().fill(palette.chipFill))
             }
             .buttonStyle(.plain)
             .help("Deselect connection")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(palette.hudBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(palette.hudBackground, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
         )
         .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.10), radius: 10, y: 4)
@@ -2097,27 +2099,27 @@ public struct KnowledgeGraphView: View {
             return "\(node.inDegree) upstream · \(node.outDegree) downstream · \(node.folderName)"
         }()
 
-        return HStack(spacing: 10) {
+        return HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
                 .fill(accent)
-                .frame(width: 3, height: 28)
+                .frame(width: 3.5, height: 32)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(node.displayTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
                     Text(node.folderName)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(palette.secondaryText)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
                         .background(Capsule().fill(palette.chipFill))
                         .lineLimit(1)
                 }
                 Text(summary)
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
             }
@@ -2125,16 +2127,16 @@ public struct KnowledgeGraphView: View {
             Button {
                 onSelectNote(node.id)
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Text("Open Note")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                     Image(systemName: "arrow.up.right")
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 10.5, weight: .bold))
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accent))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6.5)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(accent))
             }
             .buttonStyle(.plain)
 
@@ -2142,16 +2144,16 @@ public struct KnowledgeGraphView: View {
                 controller.focusedNodeId = nil
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(palette.secondaryText)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 28, height: 28)
                     .background(Circle().fill(palette.chipFill))
             }
             .buttonStyle(.plain)
             .help("Clear spotlight focus")
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 9)
         .background(palette.hudBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)

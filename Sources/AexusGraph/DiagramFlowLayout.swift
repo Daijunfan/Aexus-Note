@@ -68,9 +68,9 @@ public struct DiagramCardMetrics: Equatable, Sendable {
     }
 
     public static let full = DiagramCardMetrics(
-        cardSize: CGSize(width: 260, height: 130),
-        layerGap: 112,
-        siblingGap: 32,
+        cardSize: CGSize(width: 268, height: 138),
+        layerGap: 116,
+        siblingGap: 34,
         gridSnapStep: 16
     )
 
