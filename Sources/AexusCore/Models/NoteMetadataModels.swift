@@ -97,8 +97,8 @@ public enum AppAppearance: String, Codable, CaseIterable, Hashable, Sendable {
 
 /// Global user preferences persisted in SQLite metadata.
 public struct AppSettings: Codable, Hashable, Sendable {
-    public static let minZoomScale: CGFloat = 0.75
-    public static let maxZoomScale: CGFloat = 1.80
+    public static let minZoomScale: CGFloat = 0.70
+    public static let maxZoomScale: CGFloat = 2.00
     public static let zoomStep: CGFloat = 0.10
 
     public var appearance: AppAppearance

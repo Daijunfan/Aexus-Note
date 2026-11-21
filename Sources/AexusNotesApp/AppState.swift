@@ -3335,7 +3335,12 @@ public final class AppState: ObservableObject {
         }
         settings.zoomScale = proposed
         sidebarStore.zoomScale = proposed
-        showToast("Zoom \(settings.zoomPercentage)% (⌘0 to reset)", icon: "plus.magnifyingglass")
+        let pct = Int((proposed * 100.0).rounded())
+        if pct == 100 {
+            showToast("Actual Size (100%)", icon: "magnifyingglass")
+        } else {
+            showToast("Zoom \(pct)% (⌘0 to reset)", icon: "plus.magnifyingglass")
+        }
     }
 
     public func zoomOut() {
@@ -3357,7 +3362,12 @@ public final class AppState: ObservableObject {
         }
         settings.zoomScale = proposed
         sidebarStore.zoomScale = proposed
-        showToast("Zoom \(settings.zoomPercentage)% (⌘0 to reset)", icon: "minus.magnifyingglass")
+        let pct = Int((proposed * 100.0).rounded())
+        if pct == 100 {
+            showToast("Actual Size (100%)", icon: "magnifyingglass")
+        } else {
+            showToast("Zoom \(pct)% (⌘0 to reset)", icon: "minus.magnifyingglass")
+        }
     }
 
     public func resetZoom() {
@@ -3377,16 +3387,12 @@ public final class AppState: ObservableObject {
 
     public func showToast(_ message: String, icon: String = "checkmark.circle.fill", isError: Bool = false) {
         toastDismissTask?.cancel()
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            toastItem = ToastItem(message: message, icon: icon, isError: isError)
-        }
+        toastItem = ToastItem(message: message, icon: icon, isError: isError)
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.22)) {
-                    self?.toastItem = nil
-                }
+                self?.toastItem = nil
             }
         }
     }

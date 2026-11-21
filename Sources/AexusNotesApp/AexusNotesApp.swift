@@ -38,19 +38,23 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                   !flags.contains(.control) else {
                 return event
             }
-            // Catch Shift+Command+= (⌘+) and Numpad ⌘+/⌘-/⌘0 variants; plain ⌘=/⌘-/⌘0 route through View menu commands.
+            // Intercept all ⌘+/⌘=/⌘-/⌘0 (main keyboard + numpad, with or without Shift, independent of IME layout)
+            // so NSTextView/AppKit responder chain never swallows ⌘- and shortcuts never double-fire.
             switch event.keyCode {
-            case 24 where flags.contains(.shift): // ⇧⌘= (⌘+)
-                self?.appState?.zoomIn()
+            case 24, 69: // ⌘= / ⇧⌘= (⌘+) / Numpad +
+                DispatchQueue.main.async { [weak self] in
+                    self?.appState?.zoomIn()
+                }
                 return nil
-            case 69: // Numpad +
-                self?.appState?.zoomIn()
+            case 27, 78: // ⌘- / ⇧⌘- / Numpad -
+                DispatchQueue.main.async { [weak self] in
+                    self?.appState?.zoomOut()
+                }
                 return nil
-            case 78: // Numpad -
-                self?.appState?.zoomOut()
-                return nil
-            case 82: // Numpad 0
-                self?.appState?.resetZoom()
+            case 29 where !flags.contains(.shift), 82: // ⌘0 / Numpad 0
+                DispatchQueue.main.async { [weak self] in
+                    self?.appState?.resetZoom()
+                }
                 return nil
             default:
                 return event

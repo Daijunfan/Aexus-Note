@@ -43,7 +43,7 @@ public struct MainWorkspaceView: View {
             if let toast = appState.toastItem {
                 ToastHUDView(toast: toast, accentColor: appState.accentColor)
                     .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity)
                     .allowsHitTesting(false)
             }
 

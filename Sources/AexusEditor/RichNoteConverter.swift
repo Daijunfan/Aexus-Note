@@ -202,21 +202,71 @@ public enum RichNoteConverter {
 
     // MARK: - Typography & Paragraph Attributes
 
+    /// Unified visual metrics shared by `NSParagraphStyle` indentation and `AppleNotesTextView` gutter drawing,
+    /// guaranteeing list markers, checkboxes, quotes, and indents scale strictly proportionally at every zoom level.
+    public struct ParagraphGutterMetrics: Equatable, Sendable {
+        public let scale: CGFloat
+        public let indentStep: CGFloat
+        public let monostyledIndentStep: CGFloat
+        public let checklistLeading: CGFloat
+        public let checkboxSize: CGFloat
+        public let markerGap: CGFloat
+        public let checklistIndent: CGFloat
+        public let bulletIndent: CGFloat
+        public let numberedIndent: CGFloat
+        public let blockQuoteIndent: CGFloat
+        public let monostyledIndent: CGFloat
+    }
+
+    public static func typographyScale(for settings: AppSettings) -> CGFloat {
+        let zoom = settings.clampedZoomScale
+        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 15)
+        return max(0.55, (rawBody / 15.0) * zoom)
+    }
+
+    public static func gutterMetrics(for settings: AppSettings) -> ParagraphGutterMetrics {
+        let s = typographyScale(for: settings)
+        let indentStep = max(14, (22.0 * s).rounded())
+        let monostyledIndentStep = max(12, (18.0 * s).rounded())
+        let checklistLeading = max(2, (4.0 * s).rounded())
+        let checkboxSize = max(11, (16.0 * s).rounded())
+        let markerGap = max(6, (9.0 * s).rounded())
+        let checklistIndent = checklistLeading + checkboxSize + markerGap
+        let bulletIndent = max(16, (24.0 * s).rounded())
+        let numberedIndent = max(22, (32.0 * s).rounded())
+        let blockQuoteIndent = max(12, (18.0 * s).rounded())
+        let monostyledIndent = max(10, (14.0 * s).rounded())
+        return ParagraphGutterMetrics(
+            scale: s,
+            indentStep: indentStep,
+            monostyledIndentStep: monostyledIndentStep,
+            checklistLeading: checklistLeading,
+            checkboxSize: checkboxSize,
+            markerGap: markerGap,
+            checklistIndent: checklistIndent,
+            bulletIndent: bulletIndent,
+            numberedIndent: numberedIndent,
+            blockQuoteIndent: blockQuoteIndent,
+            monostyledIndent: monostyledIndent
+        )
+    }
+
     public static func baseFont(for style: ParagraphStyle, settings: AppSettings) -> NSFont {
         let zoom = settings.clampedZoomScale
-        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 14)
-        let bodySize = max(9, (rawBody * zoom * 2.0).rounded() / 2.0)
+        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 15)
+        let bodySize = max(9.0, (rawBody * zoom * 2.0).rounded() / 2.0)
+        let scale = (rawBody / 15.0) * zoom
         switch style {
         case .title:
-            return NSFont.systemFont(ofSize: max(16, (26 * zoom).rounded()), weight: .bold)
+            return NSFont.systemFont(ofSize: max(13.0, (26.0 * scale * 2.0).rounded() / 2.0), weight: .bold)
         case .heading:
-            return NSFont.systemFont(ofSize: max(14, (20 * zoom).rounded()), weight: .bold)
+            return NSFont.systemFont(ofSize: max(11.5, (20.0 * scale * 2.0).rounded() / 2.0), weight: .bold)
         case .subheading:
-            return NSFont.systemFont(ofSize: max(12, (16 * zoom).rounded()), weight: .semibold)
+            return NSFont.systemFont(ofSize: max(10.0, (16.5 * scale * 2.0).rounded() / 2.0), weight: .semibold)
         case .body, .checklist, .bulletList, .dashedList, .numberedList:
             return NSFont.systemFont(ofSize: bodySize, weight: .regular)
         case .monostyled:
-            let monoSize = max(9, (13 * zoom).rounded())
+            let monoSize = max(8.5, (13.0 * scale * 2.0).rounded() / 2.0)
             return NSFont(name: "Menlo", size: monoSize) ?? NSFont.monospacedSystemFont(ofSize: monoSize, weight: .regular)
         case .blockQuote:
             let base = NSFont.systemFont(ofSize: bodySize, weight: .regular)
@@ -235,11 +285,14 @@ public enum RichNoteConverter {
     public static func makeNSParagraphStyle(
         for style: ParagraphStyle,
         indentLevel: Int,
-        alignment: ParagraphAlignment
+        alignment: ParagraphAlignment,
+        settings: AppSettings = AppSettings()
     ) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         let clampedIndent = max(0, min(indentLevel, 6))
-        let indentStep: CGFloat = 22
+        let metrics = gutterMetrics(for: settings)
+        let s = metrics.scale
+        let indentStep = metrics.indentStep
 
         switch alignment {
         case .leading: p.alignment = .natural
@@ -249,63 +302,72 @@ public enum RichNoteConverter {
 
         switch style {
         case .title:
-            p.paragraphSpacing = 8
-            p.paragraphSpacingBefore = 2
-            p.lineHeightMultiple = 1.15
+            p.paragraphSpacing = (8.0 * s).rounded()
+            p.paragraphSpacingBefore = (2.0 * s).rounded()
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (3.0 * s).rounded())
             p.firstLineHeadIndent = CGFloat(clampedIndent) * indentStep
             p.headIndent = CGFloat(clampedIndent) * indentStep
         case .heading:
-            p.paragraphSpacing = 5
-            p.paragraphSpacingBefore = 12
-            p.lineHeightMultiple = 1.18
+            p.paragraphSpacing = (5.0 * s).rounded()
+            p.paragraphSpacingBefore = (12.0 * s).rounded()
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (3.0 * s).rounded())
             p.firstLineHeadIndent = CGFloat(clampedIndent) * indentStep
             p.headIndent = CGFloat(clampedIndent) * indentStep
         case .subheading:
-            p.paragraphSpacing = 4
-            p.paragraphSpacingBefore = 8
-            p.lineHeightMultiple = 1.2
+            p.paragraphSpacing = (4.0 * s).rounded()
+            p.paragraphSpacingBefore = (8.0 * s).rounded()
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (3.0 * s).rounded())
             p.firstLineHeadIndent = CGFloat(clampedIndent) * indentStep
             p.headIndent = CGFloat(clampedIndent) * indentStep
         case .body:
-            p.paragraphSpacing = 4
+            p.paragraphSpacing = (4.0 * s).rounded()
             p.paragraphSpacingBefore = 0
-            p.lineHeightMultiple = 1.28
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (4.0 * s).rounded())
             p.firstLineHeadIndent = CGFloat(clampedIndent) * indentStep
             p.headIndent = CGFloat(clampedIndent) * indentStep
         case .monostyled:
-            p.paragraphSpacing = 2
-            p.paragraphSpacingBefore = 2
-            p.lineHeightMultiple = 1.32
-            let baseIndent: CGFloat = 14 + CGFloat(clampedIndent) * 18
+            p.paragraphSpacing = max(1, (2.0 * s).rounded())
+            p.paragraphSpacingBefore = max(1, (2.0 * s).rounded())
+            p.lineHeightMultiple = 1.08
+            p.lineSpacing = max(2, (3.5 * s).rounded())
+            let baseIndent = metrics.monostyledIndent + CGFloat(clampedIndent) * metrics.monostyledIndentStep
             p.firstLineHeadIndent = baseIndent
             p.headIndent = baseIndent
-            p.tailIndent = -14
+            p.tailIndent = -metrics.monostyledIndent
         case .blockQuote:
-            p.paragraphSpacing = 6
-            p.paragraphSpacingBefore = 4
-            p.lineHeightMultiple = 1.28
-            let baseIndent: CGFloat = 18 + CGFloat(clampedIndent) * indentStep
+            p.paragraphSpacing = (6.0 * s).rounded()
+            p.paragraphSpacingBefore = (4.0 * s).rounded()
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (4.0 * s).rounded())
+            let baseIndent = metrics.blockQuoteIndent + CGFloat(clampedIndent) * indentStep
             p.firstLineHeadIndent = baseIndent
             p.headIndent = baseIndent
         case .checklist:
-            p.paragraphSpacing = 5
-            p.paragraphSpacingBefore = 1
-            p.lineHeightMultiple = 1.28
-            let baseIndent: CGFloat = 28 + CGFloat(clampedIndent) * indentStep
+            p.paragraphSpacing = (5.0 * s).rounded()
+            p.paragraphSpacingBefore = max(1, (1.0 * s).rounded())
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (4.0 * s).rounded())
+            let baseIndent = metrics.checklistIndent + CGFloat(clampedIndent) * indentStep
             p.firstLineHeadIndent = baseIndent
             p.headIndent = baseIndent
         case .bulletList, .dashedList:
-            p.paragraphSpacing = 4
-            p.paragraphSpacingBefore = 1
-            p.lineHeightMultiple = 1.28
-            let baseIndent: CGFloat = 24 + CGFloat(clampedIndent) * indentStep
+            p.paragraphSpacing = (4.0 * s).rounded()
+            p.paragraphSpacingBefore = max(1, (1.0 * s).rounded())
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (4.0 * s).rounded())
+            let baseIndent = metrics.bulletIndent + CGFloat(clampedIndent) * indentStep
             p.firstLineHeadIndent = baseIndent
             p.headIndent = baseIndent
         case .numberedList:
-            p.paragraphSpacing = 4
-            p.paragraphSpacingBefore = 1
-            p.lineHeightMultiple = 1.28
-            let baseIndent: CGFloat = 28 + CGFloat(clampedIndent) * indentStep
+            p.paragraphSpacing = (4.0 * s).rounded()
+            p.paragraphSpacingBefore = max(1, (1.0 * s).rounded())
+            p.lineHeightMultiple = 1.06
+            p.lineSpacing = max(2, (4.0 * s).rounded())
+            let baseIndent = metrics.numberedIndent + CGFloat(clampedIndent) * indentStep
             p.firstLineHeadIndent = baseIndent
             p.headIndent = baseIndent
         }
@@ -325,7 +387,12 @@ public enum RichNoteConverter {
     ) -> [NSAttributedString.Key: Any] {
         let clampedIndent = max(0, min(indentLevel, 6))
         let font = baseFont(for: style, settings: settings)
-        let nsParagraphStyle = makeNSParagraphStyle(for: style, indentLevel: clampedIndent, alignment: alignment)
+        let nsParagraphStyle = makeNSParagraphStyle(
+            for: style,
+            indentLevel: clampedIndent,
+            alignment: alignment,
+            settings: settings
+        )
 
         let textColor: NSColor
         if style == .checklist && isChecked {
@@ -377,7 +444,7 @@ public enum RichNoteConverter {
 
         var workingFont: NSFont
         if run.isInlineCode && paragraphStyle != .monostyled {
-            let codeSize = max(10, targetSize - 1)
+            let codeSize = max(8.5, targetSize - max(1.0, settings.clampedZoomScale.rounded()))
             workingFont = NSFont(name: "Menlo", size: codeSize) ?? NSFont.monospacedSystemFont(ofSize: codeSize, weight: .regular)
         } else if run.fontSizeDelta != 0 {
             workingFont = NSFontManager.shared.convert(base, toSize: targetSize)
@@ -536,7 +603,7 @@ public enum RichNoteConverter {
         let isDark = resolvesDarkAppearance(for: settings)
         let attachment = LaTeXInlineAttachment(
             expression: expression,
-            fontSize: max(12, baseFontSize * 1.08),
+            fontSize: max(9.5, baseFontSize * 1.08),
             isDark: isDark
         )
         var attrs = paragraphBase

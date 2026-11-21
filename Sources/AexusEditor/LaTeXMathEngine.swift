@@ -1603,7 +1603,7 @@ public struct LaTeXBlockView: View {
     private var isDark: Bool { colorScheme == .dark }
 
     private var displayFontSize: CGFloat {
-        max(14, (20 * zoomScale).rounded())
+        max(12, (20 * zoomScale).rounded())
     }
 
     public var body: some View {

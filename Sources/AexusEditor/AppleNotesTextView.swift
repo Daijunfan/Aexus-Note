@@ -381,6 +381,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     private var lastColorPanelDragTimestamp: TimeInterval = 0
     internal private(set) var hoveredChevronParagraphIndex: Int?
     private var trackingAreaRef: NSTrackingArea?
+    /// Remembers the intended attributes of a trailing empty paragraph (when text ends with `\n`)
+    /// so navigating up and back down with arrow keys never mutates a trailing `.body` line into `.title`.
+    private var trailingEmptyParagraphAttributes: [NSAttributedString.Key: Any]?
 
     // MARK: Factory & Init
 
@@ -424,6 +427,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let _ = self.layoutManager
         self.layoutManager?.delegate = self
 
+        clipsToBounds = true
         drawsBackground = false
         backgroundColor = .clear
         isRichText = true
@@ -437,13 +441,16 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         isContinuousSpellCheckingEnabled = false
         isAutomaticLinkDetectionEnabled = false
 
-        isVerticallyResizable = true
+        // SwiftUI owns the view's frame height via `sizeThatFits` + `intrinsicContentSize`;
+        // keeping `isVerticallyResizable = false` prevents AppKit from spontaneously resizing
+        // `frame.height` behind SwiftUI's back and painting over sibling segments below.
+        isVerticallyResizable = false
         isHorizontallyResizable = false
         autoresizingMask = [.width]
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         minSize = NSSize(width: 0, height: 36)
 
-        textContainerInset = NSSize(width: 28, height: 10)
+        textContainerInset = NSSize(width: 22, height: 8)
         textContainer?.lineFragmentPadding = 4
         textContainer?.widthTracksTextView = true
         textContainer?.heightTracksTextView = false
@@ -480,7 +487,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             guard let expr = value as? String, !expr.isEmpty else { return }
             let styleRaw = storage.attribute(.aexusParagraphStyle, at: range.location, effectiveRange: nil) as? String
             let style = styleRaw.flatMap(ParagraphStyle.init(rawValue:)) ?? .body
-            let fontSize = max(12, RichNoteConverter.baseFont(for: style, settings: settings).pointSize * 1.08)
+            let fontSize = max(9.5, RichNoteConverter.baseFont(for: style, settings: settings).pointSize * 1.08)
             let updated = LaTeXInlineAttachment(expression: expr, fontSize: fontSize, isDark: isDark)
             replacements.append((range, updated))
         }
@@ -513,6 +520,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = abs(newSize.width - lastLayoutWidth) > 0.5
         super.setFrameSize(newSize)
+        if bounds.origin != .zero {
+            setBoundsOrigin(.zero)
+        }
         if widthChanged {
             lastLayoutWidth = newSize.width
             if let tc = textContainer {
@@ -522,6 +532,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 }
             }
             recalculateIntrinsicHeight()
+        }
+    }
+
+    public override func scrollRangeToVisible(_ range: NSRange) {
+        super.scrollRangeToVisible(range)
+        if bounds.origin != .zero {
+            setBoundsOrigin(.zero)
         }
     }
 
@@ -559,8 +576,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         hoveredChevronParagraphIndex = nil
         isCoalescingColorPanelDrag = false
         colorPanelDragSelectionRange = nil
+        trailingEmptyParagraphAttributes = nil
         lastReportedHeight = 0
         hiddenCharacterRanges = []
+        if bounds.origin != .zero {
+            setBoundsOrigin(.zero)
+        }
     }
 
     internal func resetLastReportedHeight() {
@@ -575,6 +596,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand
         ]
+
+        if let tc = textContainer, bounds.width > 120 {
+            let targetWidth = max(120, bounds.width - textContainerInset.width * 2)
+            if abs(tc.containerSize.width - targetWidth) > 0.5 {
+                tc.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+            }
+        }
 
         let attributed = RichNoteConverter.toAttributedString(from: paragraphs, settings: settings)
         let savedSelection = selectedRange()
@@ -594,8 +622,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
         }
 
-        if let lastParagraph = paragraphs.last {
-            typingAttributes = RichNoteConverter.baseAttributes(
+        if let lastParagraph = paragraphs.last, lastParagraph.plainText.isEmpty {
+            trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
                 for: lastParagraph.style,
                 settings: settings,
                 paragraphId: lastParagraph.id,
@@ -606,7 +634,29 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 alignment: lastParagraph.alignment
             )
         } else {
+            trailingEmptyParagraphAttributes = nil
+        }
+
+        // Sync typingAttributes to the paragraph AT THE CURRENT CARET (never blindly to paragraphs.last!)
+        if paragraphs.isEmpty {
             typingAttributes = RichNoteConverter.baseAttributes(for: settings.newNoteStartsWith, settings: settings)
+        } else {
+            let activeIdx = min(max(0, currentParagraphIndex()), paragraphs.count - 1)
+            let activePara = paragraphs[activeIdx]
+            typingAttributes = RichNoteConverter.baseAttributes(
+                for: activePara.style,
+                settings: settings,
+                paragraphId: activePara.id,
+                isChecked: activePara.isChecked,
+                indentLevel: activePara.indentLevel,
+                isCollapsed: activePara.isCollapsed,
+                codeLanguage: activePara.codeLanguage,
+                alignment: activePara.alignment
+            )
+        }
+
+        if bounds.origin != .zero {
+            setBoundsOrigin(.zero)
         }
 
         refreshFoldingState(notifyLayout: true)
@@ -618,12 +668,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard let storage = textStorage else {
             return [RichParagraph(style: .body, runs: [TextRun(text: "")])]
         }
-        return RichNoteConverter.toParagraphs(from: storage, trailingParagraphAttributes: typingAttributes)
+        return RichNoteConverter.toParagraphs(
+            from: storage,
+            trailingParagraphAttributes: trailingEmptyParagraphAttributes ?? typingAttributes
+        )
     }
 
     public func currentParagraphIndex() -> Int {
         guard let storage = textStorage else { return 0 }
-        let infos = RichNoteConverter.paragraphInfos(in: storage)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: trailingEmptyParagraphAttributes ?? typingAttributes
+        )
         let loc = selectedRange().location
         for info in infos {
             if loc >= info.fullRange.location && loc <= NSMaxRange(info.contentRange) {
@@ -638,15 +694,23 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public func computeContentHeight() -> CGFloat {
         guard let layoutManager, let textContainer else { return 48 }
         layoutManager.ensureLayout(for: textContainer)
-        var used = layoutManager.usedRect(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        var bottomY = used.maxY
         if layoutManager.extraLineFragmentRect.height > 0 {
-            used = used.union(layoutManager.extraLineFragmentRect)
+            bottomY = max(bottomY, layoutManager.extraLineFragmentRect.maxY)
         }
-        return max(44, ceil(used.height + textContainerInset.height * 2 + 8))
+        let isEmpty = (textStorage?.length ?? 0) == 0
+        let fallbackStyle: ParagraphStyle = isEmpty ? settings.newNoteStartsWith : .body
+        let minFontH = RichNoteConverter.baseFont(for: fallbackStyle, settings: settings).pointSize * 1.35
+        let minHeight = max(38, ceil(minFontH + textContainerInset.height * 2 + 2))
+        return max(minHeight, ceil(bottomY + textContainerInset.height * 2 + 2))
     }
 
     public func recalculateIntrinsicHeight() {
         let newHeight = computeContentHeight()
+        if superview == nil && abs(frame.height - newHeight) > 0.5 {
+            setFrameSize(NSSize(width: frame.width, height: newHeight))
+        }
         if abs(newHeight - lastReportedHeight) > 0.5 {
             lastReportedHeight = newHeight
             invalidateIntrinsicContentSize()
@@ -906,6 +970,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let origin = textContainerOrigin
         let accent = RichNoteConverter.accentNSColor(from: settings)
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let metrics = RichNoteConverter.gutterMetrics(for: settings)
 
         // 1. Contiguous `.monostyled` code block cards
         var idx = 0
@@ -921,14 +986,16 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 }
 
                 if let cardRect = boundingBlockRect(from: infos[startIdx], to: infos[endIdx]) {
+                    let vPad = max(4, (6.0 * metrics.scale).rounded())
                     let padded = NSRect(
                         x: origin.x + 2,
-                        y: cardRect.minY - 6,
+                        y: cardRect.minY - vPad,
                         width: max(40, bounds.width - origin.x * 2 - 4),
-                        height: cardRect.height + 12
+                        height: cardRect.height + vPad * 2
                     )
                     if padded.intersects(rect) {
-                        let path = NSBezierPath(roundedRect: padded, xRadius: 8, yRadius: 8)
+                        let radius = max(6, (8.0 * min(1.3, metrics.scale)).rounded())
+                        let path = NSBezierPath(roundedRect: padded, xRadius: radius, yRadius: radius)
                         let fillColor = isDark
                             ? NSColor(white: 1.0, alpha: 0.055)
                             : NSColor(white: 0.0, alpha: 0.038)
@@ -944,8 +1011,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
                         if let lang = infos[startIdx].codeLanguage, !lang.isEmpty {
                             let badgeText = lang.uppercased() as NSString
+                            let badgeFontSize = max(8.5, (9.5 * min(1.4, metrics.scale)).rounded())
                             let badgeAttrs: [NSAttributedString.Key: Any] = [
-                                .font: NSFont.systemFont(ofSize: 9.5, weight: .semibold),
+                                .font: NSFont.systemFont(ofSize: badgeFontSize, weight: .semibold),
                                 .foregroundColor: NSColor.tertiaryLabelColor
                             ]
                             let badgeSize = badgeText.size(withAttributes: badgeAttrs)
@@ -969,7 +1037,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 }
 
                 if let quoteRect = boundingBlockRect(from: infos[startIdx], to: infos[endIdx]) {
-                    let indentX = origin.x + CGFloat(info.indentLevel) * 22
+                    let indentX = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
+                    let barWidth = max(2.5, (3.0 * min(1.5, metrics.scale)).rounded())
                     let bgRect = NSRect(
                         x: indentX + 4,
                         y: quoteRect.minY - 2,
@@ -984,10 +1053,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                         let barRect = NSRect(
                             x: indentX + 4,
                             y: quoteRect.minY + 1,
-                            width: 3,
+                            width: barWidth,
                             height: max(12, quoteRect.height - 2)
                         )
-                        let barPath = NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5)
+                        let barPath = NSBezierPath(roundedRect: barRect, xRadius: barWidth / 2, yRadius: barWidth / 2)
                         accent.withAlphaComponent(0.85).setFill()
                         barPath.fill()
                     }
@@ -1019,24 +1088,114 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
     }
 
+    // MARK: - Crisp Glyph-Tight Caret Drawing (Zero Overlap Across Lines)
+
+    /// Computes a crisp insertion point rect tightly aligned to the active font's ascender/descender
+    /// so `lineHeightMultiple` and `paragraphSpacing` never cause the caret to poke into or cover lines above/below.
+    public func tightCaretRect(forProposedRect rect: NSRect) -> NSRect {
+        let sel = selectedRange()
+        let activeFont: NSFont
+        let pStyle: NSParagraphStyle?
+        if let storage = textStorage, storage.length > 0 {
+            let sampleIdx = min(sel.location, storage.length - 1)
+            if sel.location == storage.length && storage.string.hasSuffix("\n") {
+                activeFont = (typingAttributes[.font] as? NSFont)
+                    ?? (storage.attribute(.font, at: sampleIdx, effectiveRange: nil) as? NSFont)
+                    ?? RichNoteConverter.baseFont(for: .body, settings: settings)
+                pStyle = (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
+                    ?? (storage.attribute(.paragraphStyle, at: sampleIdx, effectiveRange: nil) as? NSParagraphStyle)
+            } else {
+                activeFont = (storage.attribute(.font, at: sampleIdx, effectiveRange: nil) as? NSFont)
+                    ?? (typingAttributes[.font] as? NSFont)
+                    ?? RichNoteConverter.baseFont(for: .body, settings: settings)
+                pStyle = (storage.attribute(.paragraphStyle, at: sampleIdx, effectiveRange: nil) as? NSParagraphStyle)
+                    ?? (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
+            }
+        } else {
+            activeFont = (typingAttributes[.font] as? NSFont)
+                ?? RichNoteConverter.baseFont(for: settings.newNoteStartsWith, settings: settings)
+            pStyle = typingAttributes[.paragraphStyle] as? NSParagraphStyle
+        }
+
+        let ascender = abs(activeFont.ascender)
+        let descender = abs(activeFont.descender)
+        let desiredHeight = min(rect.height, ceil(ascender + descender + 3.0))
+
+        // Determine exact baseline inside the proposed line fragment rect
+        var baselineY: CGFloat? = nil
+        if let layoutManager, let storage = textStorage, storage.length > 0, sel.location < storage.length {
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: sel.location)
+            if glyphIndex < layoutManager.numberOfGlyphs {
+                let loc = layoutManager.location(forGlyphAt: glyphIndex)
+                if loc.y > 0 {
+                    var eff = NSRange(location: 0, length: 0)
+                    let frag = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: &eff)
+                    baselineY = textContainerOrigin.y + frag.minY + loc.y
+                }
+            }
+        }
+
+        let caretY: CGFloat
+        if let baselineY {
+            let rawTop = baselineY - ascender - 1.5
+            caretY = max(rect.minY, min(rawTop, rect.maxY - desiredHeight))
+        } else {
+            let spacingBefore = pStyle?.paragraphSpacingBefore ?? 0
+            let spacingAfter = pStyle?.paragraphSpacing ?? 0
+            let usableHeight = max(desiredHeight, rect.height - spacingBefore - spacingAfter)
+            let centeredTop = rect.minY + spacingBefore + max(0, (usableHeight - desiredHeight) * 0.5)
+            caretY = max(rect.minY, min(centeredTop, rect.maxY - desiredHeight))
+        }
+
+        let caretWidth = max(rect.width, min(2.2, 1.8 * max(1.0, settings.clampedZoomScale * 0.8)))
+        return NSRect(x: rect.minX, y: floor(caretY), width: caretWidth, height: max(10, ceil(desiredHeight)))
+    }
+
+    public override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        let tight = tightCaretRect(forProposedRect: rect)
+        super.drawInsertionPoint(in: tight, color: color, turnedOn: flag)
+    }
+
+    public override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
+        // Expand thin caret blink/move invalidation strips slightly so moving ↑/↓ never leaves
+        // stray caret pixels or fails to erase our 2pt rounded caret cleanly.
+        if rect.width <= 6.0 && rect.height > 0 {
+            super.setNeedsDisplay(rect.insetBy(dx: -4.0, dy: -3.0), avoidAdditionalLayout: flag)
+        } else {
+            super.setNeedsDisplay(rect, avoidAdditionalLayout: flag)
+        }
+    }
+
     // MARK: - Custom Drawing: Foreground (Checkboxes, Chevrons, List Markers)
+
+    private struct FirstLineMetrics {
+        let lineRect: NSRect
+        let baselineY: CGFloat
+        let capMidY: CGFloat
+        let font: NSFont
+    }
 
     public override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: typingAttributes)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: trailingEmptyParagraphAttributes ?? typingAttributes
+        )
         guard !infos.isEmpty else { return }
 
         let accent = RichNoteConverter.accentNSColor(from: settings)
         let origin = textContainerOrigin
+        let metrics = RichNoteConverter.gutterMetrics(for: settings)
+        let gutterPad = max(48, 48 * metrics.scale)
         var numberedCounters: [Int: Int] = [:]
 
         for info in infos {
             if info.style != .numberedList {
                 numberedCounters.removeAll()
             }
-            guard !isParagraphHidden(info), let lineRect = firstLineRect(for: info) else { continue }
-            guard lineRect.insetBy(dx: -32, dy: -8).intersects(dirtyRect) else {
+            guard !isParagraphHidden(info), let line = firstLineMetrics(for: info) else { continue }
+            guard line.lineRect.insetBy(dx: -gutterPad, dy: -10).intersects(dirtyRect) else {
                 if info.style == .numberedList {
                     let next = (numberedCounters[info.indentLevel] ?? 0) + 1
                     numberedCounters[info.indentLevel] = next
@@ -1047,40 +1206,43 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
             switch info.style {
             case .heading, .subheading:
-                drawHeadingChevron(for: info, lineRect: lineRect, accent: accent)
+                drawHeadingChevron(for: info, line: line, accent: accent, metrics: metrics)
 
             case .checklist:
-                drawCheckbox(for: info, lineRect: lineRect, accent: accent)
+                drawCheckbox(for: info, line: line, accent: accent, metrics: metrics)
 
             case .bulletList:
-                let indentX = origin.x + CGFloat(info.indentLevel) * 22 + 8
                 let bulletChar: String
                 switch info.indentLevel % 3 {
                 case 0: bulletChar = "•"
                 case 1: bulletChar = "◦"
                 default: bulletChar = "▪"
                 }
-                let scaledMarkerSize = max(10, settings.defaultFontSize * settings.clampedZoomScale)
+                let scaledMarkerSize = max(9.0, line.font.pointSize)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: scaledMarkerSize, weight: .semibold),
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]
                 let size = (bulletChar as NSString).size(withAttributes: attrs)
-                (bulletChar as NSString).draw(
-                    at: NSPoint(x: indentX, y: lineRect.midY - size.height / 2),
-                    withAttributes: attrs
-                )
+                let gutterLeft = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
+                let gutterRight = gutterLeft + metrics.bulletIndent - metrics.markerGap * 0.5
+                let x = max(gutterLeft, gutterLeft + (gutterRight - gutterLeft - size.width) * 0.5)
+                let y = line.capMidY - size.height * 0.5
+                (bulletChar as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
 
             case .dashedList:
-                let indentX = origin.x + CGFloat(info.indentLevel) * 22 + 7
                 let dash = "–" as NSString
-                let scaledMarkerSize = max(10, settings.defaultFontSize * settings.clampedZoomScale)
+                let scaledMarkerSize = max(9.0, line.font.pointSize)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: scaledMarkerSize, weight: .medium),
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]
                 let size = dash.size(withAttributes: attrs)
-                dash.draw(at: NSPoint(x: indentX, y: lineRect.midY - size.height / 2), withAttributes: attrs)
+                let gutterLeft = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
+                let gutterRight = gutterLeft + metrics.bulletIndent - metrics.markerGap * 0.5
+                let x = max(gutterLeft, gutterLeft + (gutterRight - gutterLeft - size.width) * 0.5)
+                let y = line.capMidY - size.height * 0.5
+                dash.draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
 
             case .numberedList:
                 let nextNum = (numberedCounters[info.indentLevel] ?? 0) + 1
@@ -1088,17 +1250,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 numberedCounters = numberedCounters.filter { $0.key <= info.indentLevel }
 
                 let label = "\(nextNum)." as NSString
-                let scaledNumSize = max(9.5, (settings.defaultFontSize - 0.5) * settings.clampedZoomScale)
+                let scaledNumSize = max(8.5, line.font.pointSize * 0.96)
+                let numFont = NSFont.monospacedDigitSystemFont(ofSize: scaledNumSize, weight: .regular)
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: scaledNumSize, weight: .regular),
+                    .font: numFont,
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]
                 let size = label.size(withAttributes: attrs)
-                let rightX = origin.x + CGFloat(info.indentLevel) * 22 + 22
-                label.draw(
-                    at: NSPoint(x: max(origin.x, rightX - size.width), y: lineRect.midY - size.height / 2),
-                    withAttributes: attrs
-                )
+                let indentStart = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
+                let rightX = indentStart + metrics.numberedIndent - metrics.markerGap
+                let drawX = max(origin.x - 2, rightX - size.width)
+                let drawY = line.baselineY - numFont.ascender
+                label.draw(at: NSPoint(x: drawX, y: drawY), withAttributes: attrs)
 
             default:
                 break
@@ -1106,65 +1269,67 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
     }
 
-    private func checkboxRect(for info: ParagraphLayoutInfo, lineRect: NSRect) -> NSRect {
-        let size: CGFloat = (16.0 * min(1.45, max(0.80, settings.clampedZoomScale))).rounded()
-        let x = textContainerOrigin.x + CGFloat(info.indentLevel) * 22 + 4
-        let y = lineRect.midY - size / 2
+    private func checkboxRect(for info: ParagraphLayoutInfo, line: FirstLineMetrics, metrics: RichNoteConverter.ParagraphGutterMetrics) -> NSRect {
+        let size = metrics.checkboxSize
+        let x = textContainerOrigin.x + CGFloat(info.indentLevel) * metrics.indentStep + metrics.checklistLeading
+        let y = line.capMidY - size * 0.5
         return NSRect(x: x, y: y, width: size, height: size)
     }
 
-    private func chevronRect(for info: ParagraphLayoutInfo, lineRect: NSRect) -> NSRect {
-        let size: CGFloat = 16
-        let x = max(4, textContainerOrigin.x - 20)
-        let y = lineRect.midY - size / 2
+    private func chevronRect(for info: ParagraphLayoutInfo, line: FirstLineMetrics, metrics: RichNoteConverter.ParagraphGutterMetrics) -> NSRect {
+        let size = max(12.0, min(18.0, (15.0 * metrics.scale).rounded()))
+        let x = max(2, textContainerOrigin.x - size - 3)
+        let y = line.capMidY - size * 0.5
         return NSRect(x: x, y: y, width: size, height: size)
     }
 
-    private func drawCheckbox(for info: ParagraphLayoutInfo, lineRect: NSRect, accent: NSColor) {
-        let rect = checkboxRect(for: info, lineRect: lineRect)
+    private func drawCheckbox(for info: ParagraphLayoutInfo, line: FirstLineMetrics, accent: NSColor, metrics: RichNoteConverter.ParagraphGutterMetrics) {
+        let rect = checkboxRect(for: info, line: line, metrics: metrics)
         let circle = NSBezierPath(ovalIn: rect)
         if info.isChecked {
             accent.setFill()
             circle.fill()
 
+            let s = rect.width / 16.0
             let check = NSBezierPath()
-            check.move(to: NSPoint(x: rect.minX + 4.2, y: rect.midY + 0.3))
-            check.line(to: NSPoint(x: rect.minX + 6.9, y: rect.midY + 3.1))
-            check.line(to: NSPoint(x: rect.maxX - 3.8, y: rect.minY + 4.8))
-            check.lineWidth = 1.85
+            check.move(to: NSPoint(x: rect.minX + 4.2 * s, y: rect.midY + 0.3 * s))
+            check.line(to: NSPoint(x: rect.minX + 6.9 * s, y: rect.midY + 3.1 * s))
+            check.line(to: NSPoint(x: rect.maxX - 3.8 * s, y: rect.minY + 4.8 * s))
+            check.lineWidth = max(1.4, 1.85 * s)
             check.lineCapStyle = .round
             check.lineJoinStyle = .round
             NSColor.white.setStroke()
             check.stroke()
         } else {
             NSColor.tertiaryLabelColor.setStroke()
-            circle.lineWidth = 1.5
+            circle.lineWidth = max(1.2, 1.5 * (rect.width / 16.0))
             circle.stroke()
         }
     }
 
-    private func drawHeadingChevron(for info: ParagraphLayoutInfo, lineRect: NSRect, accent: NSColor) {
-        let rect = chevronRect(for: info, lineRect: lineRect)
+    private func drawHeadingChevron(for info: ParagraphLayoutInfo, line: FirstLineMetrics, accent: NSColor, metrics: RichNoteConverter.ParagraphGutterMetrics) {
+        let rect = chevronRect(for: info, line: line, metrics: metrics)
         let isHovered = hoveredChevronParagraphIndex == info.index
         let color: NSColor = info.isCollapsed
             ? accent
             : (isHovered ? NSColor.labelColor : NSColor.tertiaryLabelColor)
 
+        let s = rect.width / 16.0
         let path = NSBezierPath()
         let cx = rect.midX
         let cy = rect.midY
         if info.isCollapsed {
             // Right-pointing chevron `›`
-            path.move(to: NSPoint(x: cx - 2.2, y: cy - 4.0))
-            path.line(to: NSPoint(x: cx + 2.5, y: cy))
-            path.line(to: NSPoint(x: cx - 2.2, y: cy + 4.0))
+            path.move(to: NSPoint(x: cx - 2.2 * s, y: cy - 4.0 * s))
+            path.line(to: NSPoint(x: cx + 2.5 * s, y: cy))
+            path.line(to: NSPoint(x: cx - 2.2 * s, y: cy + 4.0 * s))
         } else {
             // Down-pointing chevron `⌄`
-            path.move(to: NSPoint(x: cx - 4.0, y: cy - 2.0))
-            path.line(to: NSPoint(x: cx, y: cy + 2.5))
-            path.line(to: NSPoint(x: cx + 4.0, y: cy - 2.0))
+            path.move(to: NSPoint(x: cx - 4.0 * s, y: cy - 2.0 * s))
+            path.line(to: NSPoint(x: cx, y: cy + 2.5 * s))
+            path.line(to: NSPoint(x: cx + 4.0 * s, y: cy - 2.0 * s))
         }
-        path.lineWidth = 1.65
+        path.lineWidth = max(1.3, 1.65 * s)
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         color.setStroke()
@@ -1178,13 +1343,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
                 let badge = "•••" as NSString
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 10, weight: .bold),
+                    .font: NSFont.systemFont(ofSize: max(9, 10 * min(1.4, metrics.scale)), weight: .bold),
                     .foregroundColor: accent
                 ]
                 let bSize = badge.size(withAttributes: attrs)
                 let pillRect = NSRect(
                     x: textBounds.maxX + 8,
-                    y: lineRect.midY - (bSize.height + 4) / 2,
+                    y: line.capMidY - (bSize.height + 4) / 2,
                     width: bSize.width + 10,
                     height: bSize.height + 4
                 )
@@ -1196,25 +1361,59 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
     }
 
-    private func firstLineRect(for info: ParagraphLayoutInfo) -> NSRect? {
+    private func firstLineMetrics(for info: ParagraphLayoutInfo) -> FirstLineMetrics? {
         guard let layoutManager, let textContainer, let storage = textStorage else { return nil }
         guard !isParagraphHidden(info) else { return nil }
         let origin = textContainerOrigin
+        let font = RichNoteConverter.baseFont(for: info.style, settings: settings)
+
         if info.fullRange.length == 0 {
             let extra = layoutManager.extraLineFragmentRect
+            let rect: NSRect
             if extra.height > 0 {
-                return extra.offsetBy(dx: origin.x, dy: origin.y)
+                rect = extra.offsetBy(dx: origin.x, dy: origin.y)
+            } else {
+                let h = font.pointSize * 1.35
+                rect = NSRect(x: origin.x, y: origin.y, width: max(100, textContainer.containerSize.width), height: h)
             }
-            let h = RichNoteConverter.baseFont(for: info.style, settings: settings).pointSize * 1.35
-            return NSRect(x: origin.x, y: origin.y, width: max(100, textContainer.containerSize.width), height: h)
+            let pStyle = (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
+            let spacingBefore = pStyle?.paragraphSpacingBefore ?? 0
+            let baselineY = rect.minY + spacingBefore + font.ascender
+            return FirstLineMetrics(
+                lineRect: rect,
+                baselineY: baselineY,
+                capMidY: baselineY - font.capHeight * 0.5,
+                font: font
+            )
         }
+
         guard info.fullRange.location < storage.length else { return nil }
         let glyphIndex = layoutManager.glyphIndexForCharacter(at: info.fullRange.location)
         guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
         var effective = NSRange(location: 0, length: 0)
-        let rect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: &effective)
-        guard rect.height > 0 else { return nil }
-        return rect.offsetBy(dx: origin.x, dy: origin.y)
+        let rawRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: &effective)
+        guard rawRect.height > 0 else { return nil }
+        let rect = rawRect.offsetBy(dx: origin.x, dy: origin.y)
+
+        let glyphLoc = layoutManager.location(forGlyphAt: glyphIndex)
+        let baselineY: CGFloat
+        if glyphLoc.y > 0 {
+            baselineY = rect.minY + glyphLoc.y
+        } else {
+            let pStyle = storage.attribute(.paragraphStyle, at: info.fullRange.location, effectiveRange: nil) as? NSParagraphStyle
+            let spacingBefore = pStyle?.paragraphSpacingBefore ?? 0
+            baselineY = rect.minY + spacingBefore + font.ascender
+        }
+        return FirstLineMetrics(
+            lineRect: rect,
+            baselineY: baselineY,
+            capMidY: baselineY - font.capHeight * 0.5,
+            font: font
+        )
+    }
+
+    private func firstLineRect(for info: ParagraphLayoutInfo) -> NSRect? {
+        firstLineMetrics(for: info)?.lineRect
     }
 
     private func boundingBlockRect(from first: ParagraphLayoutInfo, to last: ParagraphLayoutInfo) -> NSRect? {
@@ -1247,21 +1446,23 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         var newHoveredChevron: Int?
         var hitInteractiveGutter = false
 
-        // Fast-path: heading chevrons and checklist circles live in the left gutter (plus indented checklists up to ~180pt).
-        if point.x <= 200 {
+        // Fast-path: heading chevrons and checklist circles live in the left gutter (plus scaled indented checklists).
+        let metrics = RichNoteConverter.gutterMetrics(for: settings)
+        let maxGutterX = max(220, textContainerOrigin.x + 6 * metrics.indentStep + metrics.checklistIndent + 24)
+        if point.x <= maxGutterX {
             let infos = RichNoteConverter.paragraphInfos(in: storage)
             for info in infos where !isParagraphHidden(info) {
-                guard let lineRect = firstLineRect(for: info) else { continue }
-                if lineRect.minY > point.y + 12 { break }
-                if lineRect.maxY < point.y - 12 { continue }
+                guard let line = firstLineMetrics(for: info) else { continue }
+                if line.lineRect.minY > point.y + 16 { break }
+                if line.lineRect.maxY < point.y - 16 { continue }
                 if info.style == .heading || info.style == .subheading {
-                    if chevronRect(for: info, lineRect: lineRect).insetBy(dx: -4, dy: -4).contains(point) {
+                    if chevronRect(for: info, line: line, metrics: metrics).insetBy(dx: -4, dy: -4).contains(point) {
                         newHoveredChevron = info.index
                         hitInteractiveGutter = true
                         break
                     }
                 } else if info.style == .checklist {
-                    if checkboxRect(for: info, lineRect: lineRect).insetBy(dx: -5, dy: -5).contains(point) {
+                    if checkboxRect(for: info, line: line, metrics: metrics).insetBy(dx: -5, dy: -5).contains(point) {
                         hitInteractiveGutter = true
                         break
                     }
@@ -1303,12 +1504,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let point = convert(event.locationInWindow, from: nil)
         if let storage = textStorage {
             let infos = RichNoteConverter.paragraphInfos(in: storage)
+            let metrics = RichNoteConverter.gutterMetrics(for: settings)
             for info in infos where !isParagraphHidden(info) {
-                guard let lineRect = firstLineRect(for: info) else { continue }
+                guard let line = firstLineMetrics(for: info) else { continue }
 
                 // 1. Heading Collapse Chevron hit-test
                 if info.style == .heading || info.style == .subheading {
-                    let target = chevronRect(for: info, lineRect: lineRect).insetBy(dx: -5, dy: -5)
+                    let target = chevronRect(for: info, line: line, metrics: metrics).insetBy(dx: -5, dy: -5)
                     if target.contains(point) {
                         _ = toggleHeadingCollapse(atParagraphIndex: info.index)
                         return
@@ -1317,7 +1519,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
                 // 2. Checklist Circular Checkbox hit-test
                 if info.style == .checklist {
-                    let target = checkboxRect(for: info, lineRect: lineRect).insetBy(dx: -6, dy: -6)
+                    let target = checkboxRect(for: info, line: line, metrics: metrics).insetBy(dx: -6, dy: -6)
                     if target.contains(point) {
                         if isEditable {
                             _ = toggleChecklistItem(atParagraphIndex: info.index)
@@ -1729,6 +1931,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         isUpdatingInternally = false
 
         typingAttributes = nextBase
+        if selectedRange().location == storage.length && storage.string.hasSuffix("\n") {
+            trailingEmptyParagraphAttributes = nextBase
+        } else {
+            trailingEmptyParagraphAttributes = nil
+        }
         recalculateIntrinsicHeight()
         publishActiveFormattingState()
         needsDisplay = true
@@ -1792,6 +1999,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public func handleTextDidChange() {
         guard !isUpdatingInternally else { return }
+        if let storage = textStorage, !storage.string.hasSuffix("\n") {
+            trailingEmptyParagraphAttributes = nil
+        }
         redecorateActiveParagraph()
         if settings.enableMathNotes {
             evaluateAndApplyMathNotes()
@@ -1808,8 +2018,22 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         isCoalescingColorPanelDrag = false
         colorPanelDragSelectionRange = nil
         clampSelectionOutOfHiddenRanges()
+        // If caret navigated back down onto an empty trailing paragraph after `\n`, keep its intended paragraph attributes
+        if let storage = textStorage,
+           selectedRange().length == 0,
+           selectedRange().location == storage.length,
+           storage.string.hasSuffix("\n"),
+           let trailingAttrs = trailingEmptyParagraphAttributes {
+            typingAttributes = trailingAttrs
+        }
         publishActiveFormattingState()
-        updateSmartTrigger()
+        // Never spontaneously open a floating autocomplete popover on pure ↑/↓ caret navigation
+        // (which would pop over and cover lines below); only update/dismiss an already-open trigger.
+        if isSmartTriggerActive {
+            updateSmartTrigger()
+        } else {
+            onSmartTriggerChange?(nil)
+        }
     }
 
     // MARK: - Markdown Block Prefix Conversion
@@ -3706,6 +3930,17 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
             textView.segmentId = newSegmentId
         }
         registry.register(textView, for: newSegmentId)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AppleNotesTextView, context: Context) -> CGSize? {
+        let proposedWidth = proposal.width ?? nsView.bounds.width
+        let targetWidth = max(160, (proposedWidth.isFinite && proposedWidth > 0) ? proposedWidth : 640)
+        let containerWidth = max(120, targetWidth - nsView.textContainerInset.width * 2)
+        if let tc = nsView.textContainer, abs(tc.containerSize.width - containerWidth) > 0.5 {
+            tc.containerSize = NSSize(width: containerWidth, height: .greatestFiniteMagnitude)
+        }
+        let height = nsView.computeContentHeight()
+        return CGSize(width: targetWidth, height: height)
     }
 
     func updateNSView(_ textView: AppleNotesTextView, context: Context) {

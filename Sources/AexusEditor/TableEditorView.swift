@@ -645,7 +645,7 @@ public struct TableEditorView: View {
         let isHeader = row == 0 && data.hasHeaderRow
 
         ZStack(alignment: .topLeading) {
-            let cellFontSize = max(10, (13.5 * zoomScale * 2.0).rounded() / 2.0)
+            let cellFontSize = max(9.0, (13.5 * zoomScale * 2.0).rounded() / 2.0)
             if isReadOnly {
                 Text(normalizedGrid.cellValue(row: row, column: column))
                     .font(.system(size: cellFontSize, weight: isHeader ? .semibold : .regular))

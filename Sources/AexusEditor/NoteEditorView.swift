@@ -182,10 +182,10 @@ public struct NoteEditorView: View {
                                         focusOrAppendTrailingRichText()
                                     }
                             }
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 16)
-                            .frame(maxWidth: 860, alignment: .leading)
-                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.leading, 6)
+                            .padding(.trailing, 18)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .coordinateSpace(name: "AexusEditorCanvas")
                         .onPreferenceChange(SegmentFramePreferenceKey.self) { frames in
@@ -258,6 +258,12 @@ public struct NoteEditorView: View {
                 }
             }
         }
+        .onChange(of: settings.zoomScale) { _, _ in
+            refreshRegisteredTextViewHeights()
+        }
+        .onChange(of: settings.defaultFontSize) { _, _ in
+            refreshRegisteredTextViewHeights()
+        }
         .onChange(of: findQuery) { _, _ in
             recomputeFindMatches()
         }
@@ -287,7 +293,7 @@ public struct NoteEditorView: View {
         switch segment {
         case .richText(let segId, let paragraphs):
             let siblingLines = computeSiblingLines(forSegmentIndex: index)
-            let measuredHeight = segmentHeights[segId] ?? max(56, CGFloat(paragraphs.count) * 26 + 24)
+            let _ = segmentHeights[segId]
 
             AppleNotesTextViewRepresentable(
                 segmentId: segId,
@@ -377,7 +383,7 @@ public struct NoteEditorView: View {
                     insertBlockSegment(.latex(id: UUID(), expression: expr))
                 }
             )
-            .frame(minHeight: measuredHeight, idealHeight: measuredHeight)
+            .clipped()
 
         case .table(let segId, _):
             TableEditorView(
@@ -391,7 +397,8 @@ public struct NoteEditorView: View {
                     convertTableSegmentToText(id: segId, plainText: plainText)
                 }
             )
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 4)
 
         case .sketch(let segId, _):
@@ -413,7 +420,8 @@ public struct NoteEditorView: View {
                     deleteSegment(id: segId)
                 }
             )
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 4)
 
         case .audio(let segId, _, _, _):
@@ -436,7 +444,8 @@ public struct NoteEditorView: View {
                     deleteSegment(id: segId)
                 }
             )
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 4)
 
         case .attachment(let segId, let attachmentId, _):
@@ -451,7 +460,8 @@ public struct NoteEditorView: View {
                     deleteSegment(id: segId)
                 }
             )
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 4)
 
         case .bookmark(let segId, let url, let title, let descriptionText):
@@ -464,14 +474,16 @@ public struct NoteEditorView: View {
                     deleteSegment(id: segId)
                 }
             )
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 4)
 
         case .divider(let segId):
             DividerBlockView(isReadOnly: isReadOnly) {
                 deleteSegment(id: segId)
             }
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 6)
 
         case .latex(let segId, _):
@@ -484,7 +496,8 @@ public struct NoteEditorView: View {
                     deleteSegment(id: segId)
                 }
             )
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 6)
 
         case .database(let segId, let databaseId, let preferredViewType):
@@ -515,7 +528,8 @@ public struct NoteEditorView: View {
                     )
                 }
             }
-            .padding(.horizontal, 28)
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
             .padding(.vertical, 6)
         }
     }
@@ -1162,6 +1176,18 @@ public struct NoteEditorView: View {
             document.segments = [
                 .richText(id: UUID(), paragraphs: [RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: "")])])
             ]
+        }
+    }
+
+    private func refreshRegisteredTextViewHeights() {
+        DispatchQueue.main.async {
+            for (segId, tv) in registry.allTextViews() {
+                tv.invalidateIntrinsicContentSize()
+                let measured = tv.computeContentHeight()
+                if abs((segmentHeights[segId] ?? 0) - measured) > 0.5 {
+                    segmentHeights[segId] = measured
+                }
+            }
         }
     }
 

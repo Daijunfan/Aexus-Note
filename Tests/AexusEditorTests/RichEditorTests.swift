@@ -1379,4 +1379,128 @@ final class RichEditorTests: XCTestCase {
         let bigRunFont = RichNoteConverter.font(for: run, paragraphStyle: .body, settings: zoomedInSettings).pointSize
         XCTAssertGreaterThan(bigRunFont, normalRunFont)
     }
+
+    func testSymmetricZoomStepsAndProportionalGutterMetricsAcrossRange() {
+        // 1. Exact symmetric step traversal across [minZoomScale, maxZoomScale]
+        var scale: CGFloat = 1.0
+        var downSteps = 0
+        while scale > AppSettings.minZoomScale {
+            scale = AppSettings.clampedZoomScale(scale - AppSettings.zoomStep)
+            downSteps += 1
+        }
+        XCTAssertEqual(scale, AppSettings.minZoomScale, accuracy: 1e-6)
+        for _ in 0..<downSteps {
+            scale = AppSettings.clampedZoomScale(scale + AppSettings.zoomStep)
+        }
+        XCTAssertEqual(scale, 1.0, accuracy: 1e-6, "Zooming out N steps then zooming in N steps must land back at exact 1.0")
+
+        var upSteps = 0
+        while scale < AppSettings.maxZoomScale {
+            scale = AppSettings.clampedZoomScale(scale + AppSettings.zoomStep)
+            upSteps += 1
+        }
+        XCTAssertEqual(scale, AppSettings.maxZoomScale, accuracy: 1e-6)
+        for _ in 0..<upSteps {
+            scale = AppSettings.clampedZoomScale(scale - AppSettings.zoomStep)
+        }
+        XCTAssertEqual(scale, 1.0, accuracy: 1e-6, "Zooming in N steps then zooming out N steps must land back at exact 1.0")
+
+        // 2. Proportional scaling of gutter metrics & paragraph styles at 70%, 100%, 150%, 200%
+        let zoomLevels: [CGFloat] = [0.70, 1.00, 1.50, 2.00]
+        var prevChecklistIndent: CGFloat = 0
+        var prevNumberedIndent: CGFloat = 0
+        var prevTitleFont: CGFloat = 0
+
+        for z in zoomLevels {
+            let s = AppSettings(defaultFontSize: 15, zoomScale: z)
+            let metrics = RichNoteConverter.gutterMetrics(for: s)
+            let checkStyle = RichNoteConverter.makeNSParagraphStyle(for: .checklist, indentLevel: 0, alignment: .leading, settings: s)
+            let numStyle = RichNoteConverter.makeNSParagraphStyle(for: .numberedList, indentLevel: 0, alignment: .leading, settings: s)
+            let titleFont = RichNoteConverter.baseFont(for: .title, settings: s).pointSize
+
+            XCTAssertGreaterThan(checkStyle.headIndent, prevChecklistIndent)
+            XCTAssertGreaterThan(numStyle.headIndent, prevNumberedIndent)
+            XCTAssertGreaterThan(titleFont, prevTitleFont)
+
+            // Guarantee checkbox never collides with checklist text
+            XCTAssertGreaterThanOrEqual(
+                checkStyle.headIndent,
+                metrics.checklistLeading + metrics.checkboxSize + metrics.markerGap
+            )
+
+            // Guarantee numbered label ("10.") never collides with numbered list text
+            let numFont = NSFont.monospacedDigitSystemFont(ofSize: max(8.5, RichNoteConverter.baseFont(for: .numberedList, settings: s).pointSize * 0.96), weight: .regular)
+            let sampleWidth = ("1." as NSString).size(withAttributes: [.font: numFont]).width
+            XCTAssertGreaterThan(numStyle.headIndent, sampleWidth + metrics.markerGap * 0.75)
+
+            prevChecklistIndent = checkStyle.headIndent
+            prevNumberedIndent = numStyle.headIndent
+            prevTitleFont = titleFont
+        }
+    }
+
+    func testCaretNavigationAndZoomNeverOverlapOrMutateContent() throws {
+        let tv = AppleNotesTextView.makeTextKit1TextView(frame: NSRect(x: 0, y: 0, width: 720, height: 200))
+        XCTAssertFalse(tv.isVerticallyResizable, "SwiftUI owns frame height so AppKit cannot overlap sibling segments")
+        XCTAssertTrue(tv.clipsToBounds, "TextView must clip to bounds to guarantee zero painting over sibling views")
+
+        let paragraphs: [RichParagraph] = [
+            RichParagraph(style: .title, runs: [TextRun(text: "标题一")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "1.我会给你创造一个有我的世界")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "列表一")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "列表二")]),
+            RichParagraph(style: .checklist, runs: [TextRun(text: "待办事项一")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "#tag /path/to/file")])
+        ]
+
+        var triggerStates: [SmartTriggerState?] = []
+        tv.onSmartTriggerChange = { triggerStates.append($0) }
+
+        let s100 = AppSettings(defaultFontSize: 15, zoomScale: 1.0)
+        tv.loadParagraphs(paragraphs, settings: s100, resetSelection: true)
+        let originalString = try XCTUnwrap(tv.textStorage?.string)
+        let h100 = tv.computeContentHeight()
+
+        // Zoom in to 180% while caret is on Title (index 0) -> typingAttributes MUST stay .title, NOT paragraphs.last!
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        let s180 = AppSettings(defaultFontSize: 15, zoomScale: 1.8)
+        tv.loadParagraphs(paragraphs, settings: s180, resetSelection: false)
+        XCTAssertEqual(tv.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.title.rawValue)
+
+        let h180 = tv.computeContentHeight()
+        XCTAssertGreaterThan(h180, h100 * 1.4, "Zooming to 180% must expand measured content height proportionally")
+        if let lm = tv.layoutManager, let tc = tv.textContainer {
+            lm.ensureLayout(for: tc)
+            let used = lm.usedRect(for: tc)
+            XCTAssertGreaterThanOrEqual(h180, ceil(used.maxY + tv.textContainerInset.height * 2), "Height must cover used.maxY + insets with zero clipping")
+        }
+
+        // Tight caret rect must stay strictly inside the proposed line fragment rect and never exceed it
+        let proposedLine = NSRect(x: 30, y: 100, width: 1, height: 64)
+        let tight = tv.tightCaretRect(forProposedRect: proposedLine)
+        XCTAssertGreaterThanOrEqual(tight.minY, proposedLine.minY)
+        XCTAssertLessThanOrEqual(tight.maxY, proposedLine.maxY)
+        XCTAssertLessThan(tight.height, proposedLine.height, "Caret must exclude paragraphSpacing/extra leading so it never pokes into adjacent lines")
+
+        // Moving caret across every paragraph including `#tag /path` must NOT open smart triggers or alter textStorage
+        triggerStates.removeAll()
+        let infos = RichNoteConverter.paragraphInfos(in: try XCTUnwrap(tv.textStorage))
+        for info in infos {
+            tv.setSelectedRange(NSRange(location: NSMaxRange(info.contentRange), length: 0))
+            tv.handleSelectionDidChange()
+            XCTAssertEqual(tv.bounds.origin, .zero, "Caret movement must never shift textView bounds.origin")
+        }
+        for info in infos.reversed() {
+            tv.setSelectedRange(NSRange(location: info.contentRange.location, length: 0))
+            tv.handleSelectionDidChange()
+        }
+        XCTAssertEqual(tv.textStorage?.string, originalString, "Repeated up/down caret navigation must never overwrite or mutate content")
+        XCTAssertTrue(triggerStates.allSatisfy { $0 == nil }, "Pure caret navigation must not spontaneously open autocomplete overlays covering lines below")
+
+        // Zoom back out to 70% -> height shrinks cleanly below 100% height
+        let s70 = AppSettings(defaultFontSize: 15, zoomScale: 0.7)
+        tv.loadParagraphs(paragraphs, settings: s70, resetSelection: false)
+        let h70 = tv.computeContentHeight()
+        XCTAssertLessThan(h70, h100, "Zooming out to 70% must shrink content height cleanly")
+    }
 }

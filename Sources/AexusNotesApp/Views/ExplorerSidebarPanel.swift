@@ -1436,23 +1436,27 @@ private struct ExplorerFolderRowView: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        let chevronW = ExplorerTreeMetrics.chevronWidth * uiZoomScale
+        let iconSize = 13 * uiZoomScale
+        let iconBox = 17 * uiZoomScale
+
+        HStack(spacing: 4 * uiZoomScale) {
             // Instant disclosure chevron (plain indicator; whole row toggles expand/collapse like VS Code)
             if hasExpandableContent {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.system(size: 8.5 * uiZoomScale, weight: .bold))
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    .frame(width: ExplorerTreeMetrics.chevronWidth, height: 18)
+                    .frame(width: chevronW, height: 18 * uiZoomScale)
             } else {
                 Spacer()
-                    .frame(width: ExplorerTreeMetrics.chevronWidth)
+                    .frame(width: chevronW)
             }
 
             Image(systemName: folder.icon.isEmpty ? "folder" : folder.icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: iconSize, weight: .medium))
                 .foregroundStyle(folderIconColor)
-                .frame(width: 17, height: 17)
+                .frame(width: iconBox, height: iconBox)
 
             if isRenaming {
                 ExplorerInlineRenameField(
@@ -1460,7 +1464,7 @@ private struct ExplorerFolderRowView: View, Equatable {
                     onCommit: onCommitRename,
                     onCancel: onCancelRename
                 )
-                .frame(height: 18)
+                .frame(height: 18 * uiZoomScale)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
                 .background(
@@ -1482,7 +1486,7 @@ private struct ExplorerFolderRowView: View, Equatable {
 
                 if folder.noteCount > 0 {
                     Text("\(folder.noteCount)")
-                        .font(AppleNotesTheme.compactBadgeFont)
+                        .font(.system(size: 10.5 * uiZoomScale, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
                         .padding(.leading, 2)
@@ -1491,7 +1495,7 @@ private struct ExplorerFolderRowView: View, Equatable {
         }
         .padding(.leading, ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep)
         .padding(.trailing, 8)
-        .padding(.vertical, 5.5)
+        .padding(.vertical, 5.5 * uiZoomScale)
         .background(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(rowBackgroundFill)
@@ -1629,8 +1633,10 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         if isInPinnedSection {
             return 10
         }
-        // Align file icons cleanly with sibling folder icons (chevronWidth + 4pt gap) at every depth
-        return ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep + ExplorerTreeMetrics.chevronWidth + 4
+        // Align file icons cleanly with sibling folder icons (scaled chevronWidth + gap) at every depth & zoom
+        return ExplorerTreeMetrics.baseLeading
+            + CGFloat(depth) * ExplorerTreeMetrics.indentStep
+            + (ExplorerTreeMetrics.chevronWidth + 4) * uiZoomScale
     }
 
     private var rowFill: Color {
@@ -1657,11 +1663,11 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 7 * uiZoomScale) {
             Image(systemName: leadingIconName)
-                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 12.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(leadingIconColor)
-                .frame(width: 16, height: 16)
+                .frame(width: 16 * uiZoomScale, height: 16 * uiZoomScale)
 
             Text(note.title.isEmpty ? "New Note" : note.title)
                 .font(.system(size: 13 * uiZoomScale, weight: isSelected ? .semibold : .regular))
@@ -1673,13 +1679,13 @@ private struct ExplorerInlineNoteRow: View, Equatable {
 
             if !isInPinnedSection && note.isPinned {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: 9.5 * uiZoomScale, weight: .medium))
                     .foregroundStyle(accentColor.opacity(0.8))
             }
         }
         .padding(.leading, noteLeadingPadding)
         .padding(.trailing, 10)
-        .padding(.vertical, 5.5)
+        .padding(.vertical, 5.5 * uiZoomScale)
         .background(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(rowFill)

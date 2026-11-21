@@ -780,7 +780,7 @@ private struct NoteListRowCard: View, Equatable {
                 HStack(spacing: 4) {
                     if note.isLocked {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: isCompact ? 9.5 : 10.5, weight: .semibold))
+                            .font(.system(size: (isCompact ? 9.5 : 10.5) * uiZoomScale, weight: .semibold))
                             .foregroundStyle(accentColor)
                     }
                     Text(note.title.isEmpty ? "New Note" : note.title)
@@ -792,7 +792,7 @@ private struct NoteListRowCard: View, Equatable {
 
                     if note.isQuickNote {
                         Image(systemName: "bolt.fill")
-                            .font(.system(size: isCompact ? 8.5 : 9.5))
+                            .font(.system(size: (isCompact ? 8.5 : 9.5) * uiZoomScale))
                             .foregroundStyle(accentColor.opacity(0.85))
                     }
                 }
