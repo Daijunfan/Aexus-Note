@@ -611,15 +611,25 @@ public final class AppState: ObservableObject {
         return sortNotes(pinned, by: settings.defaultSort, ascending: ascending, pinnedFirst: false)
     }
 
-    /// Total byte size across all stored attachments.
-    public var totalAttachmentsBytes: Int64 {
-        allAttachments.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+    /// Attachments belonging to active, unlocked notes (matching `AttachmentBrowserView`'s privacy filter).
+    public var visibleAttachments: [Attachment] {
+        let lookup = notesById
+        return allAttachments.filter { att in
+            guard let owner = lookup[att.noteId] else { return false }
+            return !owner.isDeleted && !owner.isLocked
+        }
     }
 
-    /// Attachment count for a specific category (or total count when `kind == nil`).
+    /// Total byte size across visible (active, unlocked-note) attachments.
+    public var totalAttachmentsBytes: Int64 {
+        visibleAttachments.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+    }
+
+    /// Visible attachment count for a specific category (or total visible count when `kind == nil`).
     public func attachmentCount(for kind: AttachmentKind?) -> Int {
-        guard let kind else { return allAttachments.count }
-        return allAttachments.filter { $0.kind == kind }.count
+        let visible = visibleAttachments
+        guard let kind else { return visible.count }
+        return visible.filter { $0.kind == kind }.count
     }
 
     /// Returns the selected note (decrypted if unlocked in session, otherwise metadata note).
@@ -949,23 +959,26 @@ public final class AppState: ObservableObject {
             initialDoc.segments[0] = .richText(id: segId, paragraphs: paragraphs)
         }
 
+        let effectiveIsQuickNote = isQuickNote || (explicitFolderId == nil && selectedDestination == .quickNotes)
+
         do {
             let created = try requireRepository().createNote(
                 inFolder: targetFolderId,
                 document: initialDoc,
                 isPinned: false,
-                isQuickNote: isQuickNote
+                isQuickNote: effectiveIsQuickNote
             )
             reloadAll()
             if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
-                selectedDestination = isQuickNote ? .quickNotes : .allNotes
+                selectedDestination = effectiveIsQuickNote ? .quickNotes : .allNotes
             }
             if !isQuickNote && activeSidebarTab == .trash {
                 activeSidebarTab = .explorer
             }
-            if isQuickNote {
+            if effectiveIsQuickNote {
                 quickNoteId = created.id
-            } else {
+            }
+            if !isQuickNote || selectedDestination == .quickNotes {
                 selectedNoteId = created.id
                 selectedNoteIds = [created.id]
                 if viewMode == .attachments || viewMode == .graph {
@@ -1152,14 +1165,18 @@ public final class AppState: ObservableObject {
         let targets = effectiveActionNoteIds()
         guard !targets.isEmpty else { return }
         flushPendingSaves()
-        let isDeletedScope = selectedDestination == .recentlyDeleted
+        let deletedIds = Set(recentlyDeletedNotes.map(\.id))
+        var permanentlyDeletedCount = 0
+        var softDeletedCount = 0
         do {
             let repo = try requireRepository()
             for id in targets {
-                if isDeletedScope {
+                if deletedIds.contains(id) {
                     try repo.permanentlyDeleteNote(id: id)
+                    permanentlyDeletedCount += 1
                 } else {
                     try repo.softDeleteNote(id: id)
+                    softDeletedCount += 1
                 }
                 unlockedNoteCache.removeValue(forKey: id)
             }
@@ -1168,12 +1185,22 @@ public final class AppState: ObservableObject {
             reloadAll()
             selectedNoteId = displayedNotes.first?.id
             if let first = selectedNoteId { selectedNoteIds = [first] }
-            showToast(
-                isDeletedScope
-                    ? "Permanently deleted \(targets.count) note\(targets.count == 1 ? "" : "s")"
-                    : "Moved \(targets.count) note\(targets.count == 1 ? "" : "s") to Recently Deleted",
-                icon: "trash"
-            )
+            if permanentlyDeletedCount > 0 && softDeletedCount == 0 {
+                showToast(
+                    "Permanently deleted \(permanentlyDeletedCount) note\(permanentlyDeletedCount == 1 ? "" : "s")",
+                    icon: "trash.fill"
+                )
+            } else if softDeletedCount > 0 && permanentlyDeletedCount == 0 {
+                showToast(
+                    "Moved \(softDeletedCount) note\(softDeletedCount == 1 ? "" : "s") to Recently Deleted",
+                    icon: "trash"
+                )
+            } else {
+                showToast(
+                    "Deleted \(targets.count) notes (\(permanentlyDeletedCount) permanently)",
+                    icon: "trash"
+                )
+            }
         } catch {
             showToast("Delete failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }
@@ -1368,6 +1395,14 @@ public final class AppState: ObservableObject {
         } else {
             selectedTags.insert(tag)
         }
+        if isSearchActive {
+            clearSearch()
+        }
+        if case .smartFolder = selectedDestination {
+            // Preserve active Smart Folder when refining with tag filters.
+        } else if selectedDestination != .allNotes {
+            selectedDestination = .allNotes
+        }
         if viewMode == .attachments || viewMode == .graph {
             viewMode = .list
         }
@@ -1376,6 +1411,9 @@ public final class AppState: ObservableObject {
     public func selectSingleTag(_ tag: String) {
         let clean = tag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
         guard !clean.isEmpty else { return }
+        if isSearchActive {
+            clearSearch()
+        }
         selectedTags = [clean]
         selectedDestination = .allNotes
         if isFocusMode {
@@ -1906,8 +1944,13 @@ public final class AppState: ObservableObject {
             if viewMode == .attachments || viewMode == .graph {
                 viewMode = .list
             }
-            if selectedDestination == .recentlyDeleted {
+            if case .smartFolder = selectedDestination {
+                // Keep active Smart Folder selected.
+            } else {
                 selectedDestination = .allNotes
+            }
+            if isSearchActive {
+                clearSearch()
             }
         case .trash:
             if viewMode == .attachments || viewMode == .graph {
@@ -1915,6 +1958,9 @@ public final class AppState: ObservableObject {
             }
             selectedTags.removeAll()
             selectedDestination = .recentlyDeleted
+            let firstDeletedId = recentlyDeletedNotes.first?.id
+            selectedNoteId = firstDeletedId
+            selectedNoteIds = firstDeletedId.map { [$0] } ?? []
         }
     }
 

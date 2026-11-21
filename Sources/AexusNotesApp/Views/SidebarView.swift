@@ -68,7 +68,7 @@ public struct SidebarView: View {
             .fill(
                 isDraggingResizeHandle
                     ? appState.accentColor.opacity(0.45)
-                    : (isHoveringResizeHandle ? AppleNotesTheme.hairlineDivider.opacity(1.8) : Color.clear)
+                    : (isHoveringResizeHandle ? AppleNotesTheme.hairlineDivider : Color.clear)
             )
             .frame(width: 4)
             .frame(maxHeight: .infinity)

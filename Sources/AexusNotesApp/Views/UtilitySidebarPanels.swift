@@ -22,13 +22,13 @@ public struct AttachmentsSidebarPanel: View {
         UtilityPanelFormatters.byteSize(appState.totalAttachmentsBytes)
     }
 
+    private var accessibleAccent: Color {
+        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
+    }
+
     private var recentVisibleAttachments: [Attachment] {
-        let notesLookup = appState.notesById
-        return appState.allAttachments
+        appState.visibleAttachments
             .filter { attachment in
-                if let owner = notesLookup[attachment.noteId], owner.isLocked || owner.isDeleted {
-                    return false
-                }
                 if let activeKind = appState.selectedAttachmentKindFilter {
                     return attachment.kind == activeKind
                 }
@@ -78,7 +78,7 @@ public struct AttachmentsSidebarPanel: View {
                 } label: {
                     Text("Show All")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(appState.accentColor)
+                        .foregroundStyle(accessibleAccent)
                 }
                 .buttonStyle(.plain)
             }
@@ -204,7 +204,7 @@ public struct AttachmentsSidebarPanel: View {
 
     private func bytesForKind(_ kind: AttachmentKind?) -> Int64 {
         guard let kind else { return appState.totalAttachmentsBytes }
-        return appState.allAttachments
+        return appState.visibleAttachments
             .filter { $0.kind == kind }
             .reduce(0) { $0 + max(0, $1.byteSize) }
     }
@@ -236,6 +236,10 @@ public struct GraphSidebarPanel: View {
 
     public init(appState: AppState) {
         self.appState = appState
+    }
+
+    private var accessibleAccent: Color {
+        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
     }
 
     private var graphMetrics: GraphSidebarMetrics {
@@ -454,7 +458,7 @@ public struct GraphSidebarPanel: View {
                             } label: {
                                 Text(showAllOrphans ? "Show fewer" : "Show all \(metrics.orphanNotes.count) unlinked notes")
                                     .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(appState.accentColor)
+                                    .foregroundStyle(accessibleAccent)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                             }
@@ -617,12 +621,12 @@ public struct TrashSidebarPanel: View {
                                     appState.selectedNoteIds = [note.id]
                                 },
                                 onRestore: {
-                                    appState.restoreNote(noteId: note.id)
+                                    restoreDeletedNote(note.id)
                                 }
                             )
                             .contextMenu {
                                 Button {
-                                    appState.restoreNote(noteId: note.id)
+                                    restoreDeletedNote(note.id)
                                 } label: {
                                     Label("Restore Note", systemImage: "arrow.uturn.backward")
                                 }
@@ -734,6 +738,16 @@ public struct TrashSidebarPanel: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func restoreDeletedNote(_ noteId: UUID) {
+        let wasSelected = appState.selectedNoteId == noteId
+        appState.restoreNote(noteId: noteId)
+        if wasSelected {
+            let nextId = appState.recentlyDeletedNotes.first?.id
+            appState.selectedNoteId = nextId
+            appState.selectedNoteIds = nextId.map { [$0] } ?? []
+        }
     }
 }
 

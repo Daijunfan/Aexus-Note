@@ -148,6 +148,36 @@ public enum AppleNotesTheme {
         return luminance > 0.52 ? Color.black.opacity(0.68) : Color.white.opacity(0.86)
     }
 
+    /// WCAG-accessible amber/accent ink for small text links, badges, and highlights on light or dark paper.
+    public static func accessibleAccentText(for accentHex: String) -> Color {
+        guard let rgba = Color.parseHexRGBA(accentHex) else {
+            return Color(nsColor: NSColor(name: nil) { appearance in
+                appearance.isDarkMode
+                    ? NSColor(srgbRed: 0.961, green: 0.761, blue: 0.067, alpha: 1.0)
+                    : NSColor(srgbRed: 0.561, green: 0.376, blue: 0.0, alpha: 1.0) // #8F6000 (~5.0:1 on #F9F8F5)
+            })
+        }
+        let luminance = 0.2126 * rgba.red + 0.7152 * rgba.green + 0.0722 * rgba.blue
+        if luminance > 0.45 {
+            return Color(nsColor: NSColor(name: nil) { appearance in
+                appearance.isDarkMode
+                    ? NSColor(
+                        srgbRed: CGFloat(rgba.red),
+                        green: CGFloat(rgba.green),
+                        blue: CGFloat(rgba.blue),
+                        alpha: 1.0
+                    )
+                    : NSColor(
+                        srgbRed: CGFloat(max(0.0, rgba.red * 0.58)),
+                        green: CGFloat(max(0.0, rgba.green * 0.54)),
+                        blue: CGFloat(max(0.0, rgba.blue * 0.45)),
+                        alpha: 1.0
+                    )
+            })
+        }
+        return Color(hex: accentHex)
+    }
+
     /// Subtle accent border around selected cards or drop targets.
     public static func selectionBorder(accent: Color) -> Color {
         accent.opacity(0.55)

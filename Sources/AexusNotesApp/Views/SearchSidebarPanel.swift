@@ -24,6 +24,10 @@ public struct SearchSidebarPanel: View {
         AppleNotesTheme.contrastingForeground(forAccentHex: appState.settings.accentColorHex)
     }
 
+    private var accessibleAccent: Color {
+        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
+    }
+
     private var pinnedSuggestions: [Note] {
         appState.notes
             .filter { $0.isPinned && !$0.isDeleted }
@@ -80,7 +84,7 @@ public struct SearchSidebarPanel: View {
                 } label: {
                     Text("Clear")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(appState.accentColor)
+                        .foregroundStyle(accessibleAccent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
@@ -394,7 +398,7 @@ public struct SearchSidebarPanel: View {
                 if !appState.activeSearchFilters.isEmpty {
                     Text("· \(appState.activeSearchFilters.count) \(appState.activeSearchFilters.count == 1 ? "filter" : "filters")")
                         .font(AppleNotesTheme.compactBadgeFont)
-                        .foregroundStyle(appState.accentColor)
+                        .foregroundStyle(accessibleAccent)
                 }
 
                 Spacer()
@@ -441,7 +445,8 @@ public struct SearchSidebarPanel: View {
                                 result: result,
                                 folder: folder,
                                 isSelected: appState.selectedNoteId == result.note.id,
-                                accentColor: appState.accentColor
+                                accentColor: appState.accentColor,
+                                accessibleAccentColor: accessibleAccent
                             ) {
                                 appState.navigateToNote(id: result.note.id)
                             }
@@ -555,6 +560,7 @@ private struct SearchResultRowCard: View {
     let folder: Folder?
     let isSelected: Bool
     let accentColor: Color
+    let accessibleAccentColor: Color
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
@@ -633,7 +639,7 @@ private struct SearchResultRowCard: View {
                         ForEach(note.tags.prefix(2), id: \.self) { tag in
                             Text("#\(tag)")
                                 .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(accentColor.opacity(0.9))
+                                .foregroundStyle(accessibleAccentColor)
                                 .lineLimit(1)
                         }
                     }
@@ -677,8 +683,8 @@ private struct SearchResultRowCard: View {
                 if let matched = segments.first, !matched.isEmpty {
                     var highlighted = AttributedString(matched)
                     highlighted.font = .system(size: 11.5, weight: .bold)
-                    highlighted.foregroundColor = accent
-                    highlighted.backgroundColor = accent.opacity(0.16)
+                    highlighted.foregroundColor = AppleNotesTheme.primaryText
+                    highlighted.backgroundColor = accent.opacity(0.26)
                     output.append(highlighted)
                 }
                 if segments.count > 1 {
@@ -768,7 +774,7 @@ private struct SearchChipFlowLayout: Layout {
     var verticalSpacing: CGFloat = 5
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? 240
+        let maxWidth = proposal.width ?? 200
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0

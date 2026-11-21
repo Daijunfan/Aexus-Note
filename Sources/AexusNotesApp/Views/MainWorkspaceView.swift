@@ -46,6 +46,7 @@ public struct MainWorkspaceView: View {
         .tint(appState.accentColor)
         .focusedSceneValue(\.editorCommandController, focusedEditorControllerForScene)
         .onChange(of: appState.searchFocusToken) { _, _ in
+            guard !(appState.activeSidebarTab == .search && appState.isSidebarPanelExpanded) else { return }
             if appState.viewMode == .gallery && appState.shouldFocusSearchField {
                 isGallerySearchFocused = true
                 appState.shouldFocusSearchField = false
@@ -373,7 +374,7 @@ public struct MainWorkspaceView: View {
                 Image(systemName: "trash")
             }
             .disabled(appState.selectedNoteId == nil && appState.selectedNoteIds.isEmpty)
-            .help(appState.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Delete Note")
+            .help(appState.activeNote?.isDeleted == true ? "Delete Permanently" : "Delete Note")
 
             Button {
                 _ = appState.createNewNote()

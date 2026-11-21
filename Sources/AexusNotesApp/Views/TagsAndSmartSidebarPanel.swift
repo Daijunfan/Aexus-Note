@@ -13,7 +13,7 @@ public struct TagsAndSmartSidebarPanel: View {
     @State private var tagSearchQuery: String = ""
 
     // Tag rename sheet & delete alert
-    @State private var tagToRename: String?
+    @State private var renameToken: TagsPanelRenameToken?
     @State private var renameTagDraft: String = ""
     @State private var tagToDelete: String?
 
@@ -48,19 +48,24 @@ public struct TagsAndSmartSidebarPanel: View {
         AppleNotesTheme.contrastingForeground(forAccentHex: appState.settings.accentColorHex)
     }
 
+    private var accessibleAccent: Color {
+        AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
+    }
+
     private var activeFilterHeadline: String {
-        if let sf = activeSmartFolder, !appState.selectedTags.isEmpty {
-            let tagLabel = appState.selectedTags.sorted().prefix(2).map { "#\($0)" }.joined(separator: " ")
+        let sorted = appState.selectedTags.sorted()
+        let suffix = sorted.count > 2 ? " +\(sorted.count - 2)" : ""
+        if let sf = activeSmartFolder, !sorted.isEmpty {
+            let tagLabel = sorted.prefix(2).map { "#\($0)" }.joined(separator: " ") + suffix
             return "\(sf.name) · \(tagLabel)"
         }
         if let sf = activeSmartFolder {
             return sf.name
         }
-        let sorted = appState.selectedTags.sorted()
         if sorted.count == 1, let single = sorted.first {
             return "#\(single)"
         }
-        return sorted.prefix(2).map { "#\($0)" }.joined(separator: " + ") + (sorted.count > 2 ? " +\(sorted.count - 2)" : "")
+        return sorted.prefix(2).map { "#\($0)" }.joined(separator: " + ") + suffix
     }
 
     public var body: some View {
@@ -87,22 +92,17 @@ public struct TagsAndSmartSidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppleNotesTheme.sidebarBackground)
-        .sheet(item: Binding(
-            get: { tagToRename.map { TagsPanelRenameToken(tag: $0) } },
-            set: { token in
-                if token == nil { tagToRename = nil }
-            }
-        )) { token in
+        .sheet(item: $renameToken) { token in
             TagsPanelRenameSheet(
                 oldTag: token.tag,
                 draft: $renameTagDraft,
                 accentColor: appState.accentColor,
                 onSave: { updated in
                     appState.renameTag(from: token.tag, to: updated)
-                    tagToRename = nil
+                    renameToken = nil
                 },
                 onCancel: {
-                    tagToRename = nil
+                    renameToken = nil
                 }
             )
         }
@@ -194,10 +194,13 @@ public struct TagsAndSmartSidebarPanel: View {
 
                 if activeSmartFolder != nil {
                     Button("All Notes") {
+                        if appState.isSearchActive {
+                            appState.clearSearch()
+                        }
                         appState.selectedDestination = .allNotes
                     }
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(appState.accentColor)
+                    .foregroundStyle(accessibleAccent)
                     .buttonStyle(.plain)
                 }
             }
@@ -216,7 +219,7 @@ public struct TagsAndSmartSidebarPanel: View {
                         } label: {
                             Label("New Smart Folder", systemImage: "folder.badge.gearshape")
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(appState.accentColor)
+                                .foregroundStyle(accessibleAccent)
                         }
                         .buttonStyle(.plain)
                     }
@@ -304,6 +307,9 @@ public struct TagsAndSmartSidebarPanel: View {
 
                 if !appState.selectedTags.isEmpty {
                     Button {
+                        if appState.isSearchActive {
+                            appState.clearSearch()
+                        }
                         appState.clearTagFilters()
                     } label: {
                         Text("All Tags")
@@ -364,7 +370,7 @@ public struct TagsAndSmartSidebarPanel: View {
                                     Text("#\(selectedTag)")
                                         .font(.system(size: 10.5, weight: .semibold))
                                     Button {
-                                        appState.toggleTagFilter(selectedTag)
+                                        toggleTag(selectedTag)
                                     } label: {
                                         Image(systemName: "xmark")
                                             .font(.system(size: 8, weight: .bold))
@@ -416,12 +422,12 @@ public struct TagsAndSmartSidebarPanel: View {
                                 accentColor: appState.accentColor,
                                 accentForeground: accentForeground
                             ) {
-                                appState.toggleTagFilter(entry.tag)
+                                toggleTag(entry.tag)
                             }
                             .contextMenu {
                                 Button {
                                     renameTagDraft = entry.tag
-                                    tagToRename = entry.tag
+                                    renameToken = TagsPanelRenameToken(tag: entry.tag)
                                 } label: {
                                     Label("Rename Tag…", systemImage: "pencil")
                                 }
@@ -484,6 +490,9 @@ public struct TagsAndSmartSidebarPanel: View {
                 Spacer(minLength: 4)
 
                 Button {
+                    if appState.isSearchActive {
+                        appState.clearSearch()
+                    }
                     appState.clearTagFilters()
                     if case .smartFolder = appState.selectedDestination {
                         appState.selectedDestination = .allNotes
@@ -491,7 +500,7 @@ public struct TagsAndSmartSidebarPanel: View {
                 } label: {
                     Text("Reset")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(appState.accentColor)
+                        .foregroundStyle(accessibleAccent)
                 }
                 .buttonStyle(.plain)
                 .help("Clear Smart Folder and Tag filters")
@@ -540,6 +549,9 @@ public struct TagsAndSmartSidebarPanel: View {
     // MARK: - Helpers
 
     private func selectSmartFolder(_ smartFolder: SmartFolder) {
+        if appState.isSearchActive {
+            appState.clearSearch()
+        }
         if appState.selectedDestination == .smartFolder(smartFolder.id) {
             appState.selectedDestination = .allNotes
         } else {
@@ -554,6 +566,18 @@ public struct TagsAndSmartSidebarPanel: View {
                 appState.selectedNoteIds = first.map { [$0] } ?? []
             }
         }
+    }
+
+    private func toggleTag(_ tag: String) {
+        if appState.isSearchActive {
+            appState.clearSearch()
+        }
+        if case .smartFolder = appState.selectedDestination {
+            // Keep active Smart Folder so tag filters compose within it.
+        } else if appState.selectedDestination != .allNotes {
+            appState.selectedDestination = .allNotes
+        }
+        appState.toggleTagFilter(tag)
     }
 }
 
@@ -813,7 +837,7 @@ private struct FilteredNotePreviewRow: View {
 // MARK: - Private Tag Rename Sheet
 
 private struct TagsPanelRenameToken: Identifiable {
-    let id = UUID()
+    var id: String { tag }
     let tag: String
 }
 

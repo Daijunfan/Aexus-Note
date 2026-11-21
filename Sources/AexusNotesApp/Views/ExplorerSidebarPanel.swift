@@ -101,6 +101,9 @@ public struct ExplorerSidebarPanel: View {
             ) {
                 withAnimation(.easeInOut(duration: 0.16)) {
                     appState.isSplitNotesListVisible.toggle()
+                    if appState.isSplitNotesListVisible && appState.viewMode != .list {
+                        appState.viewMode = .list
+                    }
                 }
             }
 
@@ -145,7 +148,7 @@ public struct ExplorerSidebarPanel: View {
                                 .monospacedDigit()
                                 .foregroundStyle(
                                     isSelected
-                                        ? appState.accentColor
+                                        ? AppleNotesTheme.accessibleAccentText(for: appState.settings.accentColorHex)
                                         : AppleNotesTheme.tertiaryText
                                 )
                         }
@@ -411,6 +414,25 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func createNoteInActiveContext() {
+        if appState.explorerScope == .quick || appState.selectedDestination == .quickNotes {
+            if let created = appState.createNewNote(isQuickNote: true) {
+                appState.selectedNoteId = created.id
+                appState.selectedNoteIds = [created.id]
+                if appState.viewMode == .attachments || appState.viewMode == .graph {
+                    appState.viewMode = .list
+                }
+                expandAncestorChain(for: created.folderId)
+                Task { @MainActor in
+                    appState.editorCommandController.send(.focusEditor)
+                }
+            }
+            return
+        }
+
+        if appState.explorerScope == .locked {
+            appState.setExplorerScope(.all)
+        }
+
         let explicitFolder: UUID? = {
             if case .folder(let id) = appState.selectedDestination {
                 return id
@@ -1045,7 +1067,7 @@ private struct ExplorerInlineNoteRow: View {
             Button {
                 appState.toggleLock(noteId: note.id)
             } label: {
-                Label(note.isLocked ? "Unlock" : "Lock", systemImage: note.isLocked ? "lock.open" : "lock")
+                Label(note.isLocked ? "Remove Lock" : "Lock", systemImage: note.isLocked ? "lock.open" : "lock")
             }
 
             Menu {

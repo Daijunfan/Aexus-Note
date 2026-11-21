@@ -55,6 +55,7 @@ public struct NotesListView: View {
         }
         .background(surfaceBackground)
         .onChange(of: appState.searchFocusToken) { _, _ in
+            guard !(appState.activeSidebarTab == .search && appState.isSidebarPanelExpanded) else { return }
             if !isEmbeddedInSidebar && appState.shouldFocusSearchField {
                 isSearchFieldFocused = true
                 appState.shouldFocusSearchField = false
