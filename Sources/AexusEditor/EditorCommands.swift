@@ -113,6 +113,7 @@ public enum EditorCommand: Equatable, Sendable {
     case insertAudio
     case insertAttachment
     case insertDivider
+    case insertLaTeX(String?)
     case insertDatabase(DatabaseViewType?)
     case insertLink(targetTitle: String)
     case insertInlineLink(InlineLink)

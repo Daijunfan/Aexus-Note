@@ -18,7 +18,7 @@
 ```bash
 swift test
 ```
-Runs 130 unit tests across `AexusCoreTests` (52), `AexusEditorTests` (47), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
+Runs 138 unit tests across `AexusCoreTests` (55), `AexusEditorTests` (52), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
 
 ### 2. Build & Package `Aexus Notes.app`
 ```bash
@@ -72,8 +72,9 @@ Aexus-Notes/
 │   │   └── Seed/                      # SampleDataSeeder (first-launch starter notes, folders, smart folders)
 │   ├── AexusEditor/
 │   │   ├── EditorCommands.swift       # EditorCommand, TextColorPreset, ActiveFormattingState, EditorCommandController, FocusedValues routing
-│   │   ├── RichNoteConverter.swift    # Lossless NoteDocument <-> NSAttributedString converter + syntax highlighting & text color runs
-│   │   ├── AppleNotesTextView.swift   # TextKit 1 NSTextView (checklists + sync hooks, right-click Text Color/Highlight & NSColorPanel, collapsible headings, Markdown, Math Notes, drag-drop)
+│   │   ├── RichNoteConverter.swift    # Lossless NoteDocument <-> NSAttributedString converter + syntax highlighting, text color, & inline LaTeX runs
+│   │   ├── LaTeXMathEngine.swift      # Native offline STIXGeneral LaTeX AST parser, Retina CoreGraphics renderer, inline attachments, & LaTeXBlockView
+│   │   ├── AppleNotesTextView.swift   # TextKit 1 NSTextView (clipboard image/file/Markdown/LaTeX paste, checklists, collapsible headings, Math Notes, drag-drop)
 │   │   ├── NoteEditorView.swift       # Hybrid multi-block canvas (incl. inline database blocks), Find & Replace, slash/wiki autocomplete popovers, FormattingPopoverView, AddLinkSheet
 │   │   ├── TableEditorView.swift      # Editable Apple Notes grid with sort, row/col menus, Markdown/CSV copy, Convert to Text
 │   │   ├── SketchCanvasView.swift     # SwiftUI Canvas drawing studio + Retina PNG snapshot export

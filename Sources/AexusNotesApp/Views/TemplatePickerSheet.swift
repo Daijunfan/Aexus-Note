@@ -360,6 +360,12 @@ public struct TemplatePickerSheet: View {
                 .font(.caption2)
                 .foregroundStyle(Self.goldenAccent)
                 .lineLimit(1)
+
+        case .latex(_, let expression):
+            Label(expression.isEmpty ? "LaTeX Formula" : expression, systemImage: "function")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 

@@ -104,6 +104,7 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
     public var link: InlineLink?
     public var tagName: String?
     public var mathResult: String?
+    public var latexExpression: String?
 
     public init(
         id: UUID = UUID(),
@@ -118,7 +119,8 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
         fontSizeDelta: CGFloat = 0,
         link: InlineLink? = nil,
         tagName: String? = nil,
-        mathResult: String? = nil
+        mathResult: String? = nil,
+        latexExpression: String? = nil
     ) {
         self.id = id
         self.text = text
@@ -133,6 +135,30 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
         self.link = link
         self.tagName = tagName
         self.mathResult = mathResult
+        self.latexExpression = latexExpression
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, isBold, isItalic, isUnderline, isStrikethrough, isInlineCode
+        case highlight, textColorHex, fontSizeDelta, link, tagName, mathResult, latexExpression
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        self.isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? false
+        self.isItalic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false
+        self.isUnderline = try c.decodeIfPresent(Bool.self, forKey: .isUnderline) ?? false
+        self.isStrikethrough = try c.decodeIfPresent(Bool.self, forKey: .isStrikethrough) ?? false
+        self.isInlineCode = try c.decodeIfPresent(Bool.self, forKey: .isInlineCode) ?? false
+        self.highlight = try c.decodeIfPresent(HighlightColor.self, forKey: .highlight)
+        self.textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex)
+        self.fontSizeDelta = try c.decodeIfPresent(CGFloat.self, forKey: .fontSizeDelta) ?? 0
+        self.link = try c.decodeIfPresent(InlineLink.self, forKey: .link)
+        self.tagName = try c.decodeIfPresent(String.self, forKey: .tagName)
+        self.mathResult = try c.decodeIfPresent(String.self, forKey: .mathResult)
+        self.latexExpression = try c.decodeIfPresent(String.self, forKey: .latexExpression)
     }
 }
 
@@ -340,6 +366,7 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
     case bookmark(id: UUID, url: String, title: String?, descriptionText: String?)
     case divider(id: UUID)
     case database(id: UUID, databaseId: UUID, preferredViewType: DatabaseViewType?)
+    case latex(id: UUID, expression: String)
 
     public var id: UUID {
         switch self {
@@ -351,6 +378,7 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
         case .bookmark(let id, _, _, _): return id
         case .divider(let id): return id
         case .database(let id, _, _): return id
+        case .latex(let id, _): return id
         }
     }
 
@@ -367,6 +395,8 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: " — ")
+        case .latex(_, let expression):
+            return expression
         case .attachment, .sketch, .divider, .database:
             return ""
         }

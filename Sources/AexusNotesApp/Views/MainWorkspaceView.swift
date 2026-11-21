@@ -452,6 +452,12 @@ public struct MainWorkspaceView: View {
                 }
 
                 Button {
+                    appState.editorCommandController.send(.insertLaTeX(nil))
+                } label: {
+                    Label("LaTeX Equation", systemImage: "function")
+                }
+
+                Button {
                     appState.editorCommandController.send(.insertDivider)
                 } label: {
                     Label("Divider", systemImage: "minus")
@@ -480,7 +486,7 @@ public struct MainWorkspaceView: View {
                 Image(systemName: "plus")
             }
             .disabled(!canEditActiveNote)
-            .help("Insert Table, Attachment, Link, Sketch, Audio, or Database")
+            .help("Insert Table, Attachment, LaTeX Equation, Link, Sketch, Audio, or Database")
         }
 
         // Right: Inspector Toggle & Unified More Actions Menu

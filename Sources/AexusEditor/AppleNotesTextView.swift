@@ -49,11 +49,13 @@ public struct MarkdownParagraphMatch: Equatable, Sendable {
     public let codeLanguage: String?
 }
 
-/// Stateless parser for Apple Notes-style Markdown smart input (block prefixes & inline formatting).
+/// Stateless parser for Apple Notes-style Markdown smart input (block prefixes, inline formatting, & inline LaTeX).
 public enum MarkdownSmartInput {
     private static let numberedPrefixRegex = try? NSRegularExpression(pattern: #"^\d+\.$"#)
     private static let boldRegex = try? NSRegularExpression(pattern: #"\*\*([^*\n]+)\*\*$"#)
+    private static let boldUnderscoreRegex = try? NSRegularExpression(pattern: #"__([^_\n]+)__$"#)
     private static let strikeRegex = try? NSRegularExpression(pattern: #"~~([^~\n]+)~~$"#)
+    private static let highlightRegex = try? NSRegularExpression(pattern: #"==([^=\n]+)==$"#)
     private static let inlineCodeRegex = try? NSRegularExpression(pattern: #"`([^`\n]+)`$"#)
     private static let italicRegex = try? NSRegularExpression(pattern: #"(?<!\*)\*([^*\n]+)\*$"#)
 
@@ -67,9 +69,9 @@ public enum MarkdownSmartInput {
             return MarkdownParagraphMatch(style: .title, isChecked: false, codeLanguage: nil)
         case "##":
             return MarkdownParagraphMatch(style: .heading, isChecked: false, codeLanguage: nil)
-        case "###":
+        case "###", "####", "#####", "######":
             return MarkdownParagraphMatch(style: .subheading, isChecked: false, codeLanguage: nil)
-        case "-", "*":
+        case "-", "*", "+":
             return MarkdownParagraphMatch(style: .bulletList, isChecked: false, codeLanguage: nil)
         case "--":
             return MarkdownParagraphMatch(style: .dashedList, isChecked: false, codeLanguage: nil)
@@ -99,8 +101,8 @@ public enum MarkdownSmartInput {
         return nil
     }
 
-    /// Detects and converts trailing `**bold**`, `*italic*`, `` `code` ``, or `~~strike~~` ending at `caretLocation`.
-    /// Returns the new caret UTF-16 offset if a conversion occurred, or `nil` otherwise.
+    /// Detects and converts trailing `**bold**`, `__bold__`, `*italic*`, `` `code` ``, `~~strike~~`, or `==highlight==`
+    /// ending at `caretLocation`. Returns the new caret UTF-16 offset if a conversion occurred, or `nil` otherwise.
     @discardableResult
     public static func applyInlineMarkdown(
         in textStorage: NSTextStorage,
@@ -126,10 +128,12 @@ public enum MarkdownSmartInput {
         let fullText = textStorage.string
         let nsText = fullText as NSString
 
-        enum InlineKind { case bold, italic, code, strike }
+        enum InlineKind { case bold, italic, code, strike, highlight }
         let candidates: [(NSRegularExpression?, InlineKind)] = [
             (boldRegex, .bold),
+            (boldUnderscoreRegex, .bold),
             (strikeRegex, .strike),
+            (highlightRegex, .highlight),
             (inlineCodeRegex, .code),
             (italicRegex, .italic)
         ]
@@ -170,6 +174,7 @@ public enum MarkdownSmartInput {
             case .italic: run.isItalic = true
             case .code: run.isInlineCode = true
             case .strike: run.isStrikethrough = true
+            case .highlight: run.highlight = .orange
             }
 
             let newAttrs = RichNoteConverter.runAttributes(
@@ -188,6 +193,103 @@ public enum MarkdownSmartInput {
         }
 
         return nil
+    }
+
+    /// Detects and renders trailing inline LaTeX (`$...$` or `\(...\)`) ending at `caretLocation`,
+    /// replacing the source delimiter span with a crisp baseline-aligned `LaTeXInlineAttachment`.
+    /// Ignores display `$$`, escaped `\$`, and currency amounts such as `$100 and $200`.
+    @discardableResult
+    public static func applyInlineLaTeX(
+        in textStorage: NSTextStorage,
+        paragraphRange: NSRange,
+        caretLocation: Int,
+        settings: AppSettings = AppSettings()
+    ) -> Int? {
+        guard caretLocation > paragraphRange.location,
+              caretLocation <= NSMaxRange(paragraphRange),
+              NSMaxRange(paragraphRange) <= textStorage.length else {
+            return nil
+        }
+
+        if paragraphRange.length > 0 {
+            let styleRaw = textStorage.attribute(.aexusParagraphStyle, at: paragraphRange.location, effectiveRange: nil) as? String
+            if styleRaw == ParagraphStyle.monostyled.rawValue {
+                return nil
+            }
+        }
+
+        let scanRange = NSRange(location: paragraphRange.location, length: caretLocation - paragraphRange.location)
+        let nsText = textStorage.string as NSString
+        let prefix = nsText.substring(with: scanRange)
+
+        var fullMatchRange: NSRange?
+        var expression: String?
+
+        // Pattern A: `\(...\)`
+        if prefix.hasSuffix(#"\)"#), prefix.count >= 5 {
+            let searchArea = String(prefix.dropLast(2))
+            if let openRange = searchArea.range(of: #"\("#, options: .backwards) {
+                let candidate = String(searchArea[openRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !candidate.isEmpty && !candidate.contains("\n") {
+                    let utf16PrefixLen = (String(searchArea[..<openRange.lowerBound]) as NSString).length
+                    let matchLoc = paragraphRange.location + utf16PrefixLen
+                    fullMatchRange = NSRange(location: matchLoc, length: caretLocation - matchLoc)
+                    expression = candidate
+                }
+            }
+        }
+
+        // Pattern B: `$...$` (strict Pandoc/KaTeX rule: no space right after opening `$` or right before closing `$`)
+        if fullMatchRange == nil, prefix.hasSuffix("$"), !prefix.hasSuffix("\\$"), !prefix.hasSuffix("$$") {
+            let bodyBeforeClose = String(prefix.dropLast())
+            guard let lastChar = bodyBeforeClose.last, !lastChar.isWhitespace else { return nil }
+
+            // Walk backward to find an unescaped single `$`
+            var idx = bodyBeforeClose.endIndex
+            while idx > bodyBeforeClose.startIndex {
+                idx = bodyBeforeClose.index(before: idx)
+                if bodyBeforeClose[idx] == "$" {
+                    // Reject escaped `\$` or `$$`
+                    let prevChar: Character? = idx > bodyBeforeClose.startIndex ? bodyBeforeClose[bodyBeforeClose.index(before: idx)] : nil
+                    if prevChar == "\\" || prevChar == "$" {
+                        return nil
+                    }
+                    let nextIdx = bodyBeforeClose.index(after: idx)
+                    guard nextIdx < bodyBeforeClose.endIndex else { return nil }
+                    if bodyBeforeClose[nextIdx].isWhitespace {
+                        return nil
+                    }
+                    let expr = String(bodyBeforeClose[nextIdx...])
+                    if !expr.isEmpty && !expr.contains("\n") && !expr.contains("\u{FFFC}") {
+                        let utf16Offset = (String(bodyBeforeClose[..<idx]) as NSString).length
+                        let matchLoc = paragraphRange.location + utf16Offset
+                        fullMatchRange = NSRange(location: matchLoc, length: caretLocation - matchLoc)
+                        expression = expr
+                    }
+                    break
+                }
+            }
+        }
+
+        guard let matchRange = fullMatchRange, let expr = expression, !expr.isEmpty else {
+            return nil
+        }
+
+        let baseAttrs = textStorage.attributes(at: matchRange.location, effectiveRange: nil)
+        let styleRaw = baseAttrs[.aexusParagraphStyle] as? String
+        let style = styleRaw.flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+        let latexAttr = RichNoteConverter.makeInlineLaTeXAttributedString(
+            expression: expr,
+            paragraphStyle: style,
+            paragraphBase: baseAttrs,
+            settings: settings
+        )
+
+        textStorage.beginEditing()
+        textStorage.replaceCharacters(in: matchRange, with: latexAttr)
+        textStorage.endEditing()
+
+        return matchRange.location + latexAttr.length
     }
 }
 
@@ -265,6 +367,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public var onOpenAddLinkRequested: (() -> Void)?
     public var onChecklistToggled: ((UUID, Bool) -> Void)?
     public var onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
+    public var onPasteParsedDocument: ((NoteDocument) -> Void)?
+    public var onInsertLaTeXBlockRequested: ((String) -> Void)?
 
     // MARK: Internal State
     public private(set) var hiddenCharacterRanges: [NSRange] = []
@@ -351,7 +455,44 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             .cursor: NSCursor.pointingHand
         ]
 
-        registerForDraggedTypes([.fileURL, .URL, .png, .tiff])
+        registerForDraggedTypes([
+            .fileURL,
+            .URL,
+            .png,
+            .tiff,
+            NSPasteboard.PasteboardType("public.jpeg"),
+            NSPasteboard.PasteboardType("public.heic"),
+            NSPasteboard.PasteboardType("org.webmproject.webp"),
+            NSPasteboard.PasteboardType("com.compuserve.gif")
+        ])
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshInlineLaTeXAttachmentsForCurrentAppearance()
+    }
+
+    private func refreshInlineLaTeXAttachmentsForCurrentAppearance() {
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        var replacements: [(NSRange, LaTeXInlineAttachment)] = []
+        storage.enumerateAttribute(.aexusLatexExpression, in: NSRange(location: 0, length: storage.length), options: []) { value, range, _ in
+            guard let expr = value as? String, !expr.isEmpty else { return }
+            let styleRaw = storage.attribute(.aexusParagraphStyle, at: range.location, effectiveRange: nil) as? String
+            let style = styleRaw.flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+            let fontSize = max(12, RichNoteConverter.baseFont(for: style, settings: settings).pointSize * 1.08)
+            let updated = LaTeXInlineAttachment(expression: expr, fontSize: fontSize, isDark: isDark)
+            replacements.append((range, updated))
+        }
+        guard !replacements.isEmpty else { return }
+        isUpdatingInternally = true
+        storage.beginEditing()
+        for (range, attachment) in replacements {
+            storage.addAttribute(.attachment, value: attachment, range: range)
+        }
+        storage.endEditing()
+        isUpdatingInternally = false
+        needsDisplay = true
     }
 
     public override func updateTrackingAreas() {
@@ -1186,7 +1327,52 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 }
             }
 
-            // 3. Command-click (or single-click when read-only) on `#tag` pill
+            // 3. Double-click on an inline LaTeX equation expands it back to `$...$` for direct editing
+            if event.clickCount == 2 && isEditable && storage.length > 0 {
+                let charIdx = characterIndexForInsertion(at: point)
+                let candidates = [charIdx, max(0, charIdx - 1)]
+                for idx in candidates where idx < storage.length {
+                    if let latexExpr = storage.attribute(.aexusLatexExpression, at: idx, effectiveRange: nil) as? String,
+                       !latexExpr.isEmpty {
+                        let styleRaw = storage.attribute(.aexusParagraphStyle, at: idx, effectiveRange: nil) as? String
+                        let style = styleRaw.flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+                        let pId = (storage.attribute(.aexusParagraphId, at: idx, effectiveRange: nil) as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+                        let isChecked = (storage.attribute(.aexusIsChecked, at: idx, effectiveRange: nil) as? Bool) ?? false
+                        let indent = (storage.attribute(.aexusIndentLevel, at: idx, effectiveRange: nil) as? Int) ?? 0
+                        let isCollapsed = (storage.attribute(.aexusIsCollapsed, at: idx, effectiveRange: nil) as? Bool) ?? false
+                        let codeLang = storage.attribute(.aexusCodeLanguage, at: idx, effectiveRange: nil) as? String
+                        let alignRaw = storage.attribute(.aexusParagraphAlignment, at: idx, effectiveRange: nil) as? String
+                        let alignment = alignRaw.flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
+
+                        let base = RichNoteConverter.baseAttributes(
+                            for: style,
+                            settings: settings,
+                            paragraphId: pId,
+                            isChecked: isChecked,
+                            indentLevel: indent,
+                            isCollapsed: isCollapsed,
+                            codeLanguage: codeLang,
+                            alignment: alignment
+                        )
+                        let rawLatex = "$\(latexExpr)$"
+                        let attr = NSAttributedString(string: rawLatex, attributes: base)
+                        let replaceRange = NSRange(location: idx, length: 1)
+                        isUpdatingInternally = true
+                        storage.beginEditing()
+                        storage.replaceCharacters(in: replaceRange, with: attr)
+                        storage.endEditing()
+                        isUpdatingInternally = false
+                        let caretInside = idx + (rawLatex as NSString).length - 1
+                        setSelectedRange(NSRange(location: caretInside, length: 0))
+                        typingAttributes = base
+                        recalculateIntrinsicHeight()
+                        emitDocumentChange()
+                        return
+                    }
+                }
+            }
+
+            // 4. Command-click (or single-click when read-only) on `#tag` pill
             if event.modifierFlags.contains(.command) || !isEditable {
                 let charIdx = characterIndexForInsertion(at: point)
                 if charIdx < storage.length {
@@ -1337,8 +1523,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         super.insertText(string, replacementRange: replacementRange)
 
-        // 2. Inline Markdown conversion on closing delimiter (`*`, `` ` ``, `~`)
-        if settings.enableMarkdownShortcuts && (inserted == "*" || inserted == "`" || inserted == "~") {
+        // 2. Inline Markdown conversion on closing delimiter (`*`, `` ` ``, `~`, `=`, `_`)
+        if settings.enableMarkdownShortcuts && (inserted == "*" || inserted == "`" || inserted == "~" || inserted == "=" || inserted == "_") {
             if let storage = textStorage {
                 let caret = selectedRange().location
                 let infos = RichNoteConverter.paragraphInfos(in: storage)
@@ -1361,6 +1547,30 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             }
         }
 
+        // 2b. Inline LaTeX rendering on closing `$` (`$E = mc^2$`) or `)` (`\(E = mc^2\)`)
+        if settings.enableMarkdownShortcuts && (inserted == "$" || inserted == ")") {
+            if let storage = textStorage {
+                let caret = selectedRange().location
+                let infos = RichNoteConverter.paragraphInfos(in: storage)
+                if let info = infos.first(where: { caret >= $0.contentRange.location && caret <= NSMaxRange($0.contentRange) }) {
+                    isUpdatingInternally = true
+                    let newCaret = MarkdownSmartInput.applyInlineLaTeX(
+                        in: storage,
+                        paragraphRange: info.contentRange,
+                        caretLocation: caret,
+                        settings: settings
+                    )
+                    isUpdatingInternally = false
+                    if let newCaret {
+                        setSelectedRange(NSRange(location: newCaret, length: 0))
+                        resetInlineTypingAttributes(matching: info)
+                        recalculateIntrinsicHeight()
+                        emitDocumentChange()
+                    }
+                }
+            }
+        }
+
         // 3. Live Math Notes evaluation when typing `=` or editing a line
         if settings.enableMathNotes && inserted == "=" {
             evaluateAndApplyMathNotes()
@@ -1373,7 +1583,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return
         }
 
-        // Check Markdown code fence (```lang + Return) or horizontal rule (`---` + Return)
+        // Check Markdown code fence (```lang + Return), display LaTeX ($$ / $$expr$$ / \[expr\] + Return), or horizontal rule (--- / *** / ___ + Return)
         if settings.enableMarkdownShortcuts {
             if let currentInfo = activeParagraphInfo() {
                 let lineText = (storage.string as NSString).substring(with: currentInfo.contentRange)
@@ -1384,7 +1594,46 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     onSmartTriggerChange?(nil)
                     return
                 }
-                if trimmed == "---" || trimmed == "***" {
+                if trimmed == "$$" {
+                    isUpdatingInternally = true
+                    storage.beginEditing()
+                    storage.deleteCharacters(in: currentInfo.contentRange)
+                    storage.endEditing()
+                    isUpdatingInternally = false
+                    onSmartTriggerChange?(nil)
+                    emitDocumentChange()
+                    onInsertLaTeXBlockRequested?("")
+                    return
+                }
+                if trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$") && trimmed.count > 4 {
+                    let expr = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !expr.isEmpty {
+                        isUpdatingInternally = true
+                        storage.beginEditing()
+                        storage.deleteCharacters(in: currentInfo.contentRange)
+                        storage.endEditing()
+                        isUpdatingInternally = false
+                        onSmartTriggerChange?(nil)
+                        emitDocumentChange()
+                        onInsertLaTeXBlockRequested?(expr)
+                        return
+                    }
+                }
+                if trimmed.hasPrefix(#"\["#) && trimmed.hasSuffix(#"\]"#) && trimmed.count > 4 {
+                    let expr = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !expr.isEmpty {
+                        isUpdatingInternally = true
+                        storage.beginEditing()
+                        storage.deleteCharacters(in: currentInfo.contentRange)
+                        storage.endEditing()
+                        isUpdatingInternally = false
+                        onSmartTriggerChange?(nil)
+                        emitDocumentChange()
+                        onInsertLaTeXBlockRequested?(expr)
+                        return
+                    }
+                }
+                if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                     isUpdatingInternally = true
                     storage.beginEditing()
                     storage.deleteCharacters(in: currentInfo.contentRange)
@@ -2032,7 +2281,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             window?.makeFirstResponder(self)
         case .openFind:
             onOpenFindRequested?()
-        case .insertTable, .insertSketch, .insertAudio, .insertAttachment, .insertDivider, .insertDatabase:
+        case .insertTable, .insertSketch, .insertAudio, .insertAttachment, .insertDivider, .insertDatabase, .insertLaTeX:
             onInsertBlockCommand?(command)
         }
     }
@@ -2737,14 +2986,364 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         return true
     }
 
-    // MARK: - Drag & Drop Files / Images / PDFs
+    // MARK: - Clipboard (Images, Files, Markdown, LaTeX, Lossless Rich Copy/Paste) & Drag-and-Drop
+
+    public static let aexusParagraphsPasteboardType = NSPasteboard.PasteboardType("com.aexus.notes.paragraphs")
+    private static let jpegPasteboardType = NSPasteboard.PasteboardType("public.jpeg")
+    private static let heicPasteboardType = NSPasteboard.PasteboardType("public.heic")
+    private static let webpPasteboardType = NSPasteboard.PasteboardType("org.webmproject.webp")
+    private static let gifPasteboardType = NSPasteboard.PasteboardType("com.compuserve.gif")
+
+    public struct ExtractedPasteboardImage: Sendable {
+        public let data: Data
+        public let fileExtension: String
+        public let mimeType: String
+        public let utTypeIdentifier: String
+    }
+
+    public override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)) {
+            return isEditable && Self.pasteboardHasImportableContent(.general)
+        }
+        if item.action == #selector(pasteAsPlainText(_:)) {
+            return isEditable && (NSPasteboard.general.string(forType: .string) != nil)
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    public static func pasteboardHasImportableContent(_ pb: NSPasteboard) -> Bool {
+        if pb.data(forType: aexusParagraphsPasteboardType) != nil { return true }
+        if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) { return true }
+        if extractImageData(from: pb) != nil { return true }
+        if pb.string(forType: .string) != nil { return true }
+        if pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil { return true }
+        return false
+    }
+
+    private static func looksLikeSingleImageReference(_ text: String) -> Bool {
+        guard !text.isEmpty, !text.contains("\n") else { return false }
+        let lower = text.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:image/") || lower.hasPrefix("file://") {
+            return true
+        }
+        let imageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".bmp", ".svg"]
+        return imageExtensions.contains(where: { lower.hasSuffix($0) })
+    }
+
+    /// Extracts raw image bytes from a pasteboard (screenshots, copied browser/WeChat/Preview/Figma images),
+    /// while safely avoiding hijacking rich multi-line text copies that carry incidental preview TIFFs.
+    public static func extractImageData(from pb: NSPasteboard, ignoreTextGuard: Bool = false) -> ExtractedPasteboardImage? {
+        if !ignoreTextGuard {
+            if pb.data(forType: aexusParagraphsPasteboardType) != nil {
+                return nil
+            }
+            let hasExplicitBitmap = pb.data(forType: .png) != nil
+                || pb.data(forType: jpegPasteboardType) != nil
+                || pb.data(forType: heicPasteboardType) != nil
+                || pb.data(forType: webpPasteboardType) != nil
+                || pb.data(forType: gifPasteboardType) != nil
+            let hasTiffOrNSImage = hasExplicitBitmap
+                || pb.data(forType: .tiff) != nil
+                || pb.canReadObject(forClasses: [NSImage.self], options: nil)
+            guard hasTiffOrNSImage else { return nil }
+
+            let plainText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasRTF = pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil
+
+            let treatAsImage: Bool
+            if plainText.isEmpty && !hasRTF {
+                treatAsImage = true
+            } else if !hasRTF && looksLikeSingleImageReference(plainText) {
+                treatAsImage = true
+            } else if hasExplicitBitmap && !hasRTF && !plainText.contains("\n") && plainText.count <= 200 {
+                treatAsImage = true
+            } else {
+                treatAsImage = false
+            }
+            guard treatAsImage else { return nil }
+        }
+
+        if let png = pb.data(forType: .png), !png.isEmpty {
+            return ExtractedPasteboardImage(data: png, fileExtension: "png", mimeType: "image/png", utTypeIdentifier: UTType.png.identifier)
+        }
+        if let jpg = pb.data(forType: jpegPasteboardType), !jpg.isEmpty {
+            return ExtractedPasteboardImage(data: jpg, fileExtension: "jpg", mimeType: "image/jpeg", utTypeIdentifier: UTType.jpeg.identifier)
+        }
+        if let heic = pb.data(forType: heicPasteboardType), !heic.isEmpty {
+            return ExtractedPasteboardImage(data: heic, fileExtension: "heic", mimeType: "image/heic", utTypeIdentifier: "public.heic")
+        }
+        if let webp = pb.data(forType: webpPasteboardType), !webp.isEmpty {
+            return ExtractedPasteboardImage(data: webp, fileExtension: "webp", mimeType: "image/webp", utTypeIdentifier: "org.webmproject.webp")
+        }
+        if let gif = pb.data(forType: gifPasteboardType), !gif.isEmpty {
+            return ExtractedPasteboardImage(data: gif, fileExtension: "gif", mimeType: "image/gif", utTypeIdentifier: UTType.gif.identifier)
+        }
+        if let tiff = pb.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]),
+           !png.isEmpty {
+            return ExtractedPasteboardImage(data: png, fileExtension: "png", mimeType: "image/png", utTypeIdentifier: UTType.png.identifier)
+        }
+        if let image = NSImage(pasteboard: pb),
+           let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]),
+           !png.isEmpty {
+            return ExtractedPasteboardImage(data: png, fileExtension: "png", mimeType: "image/png", utTypeIdentifier: UTType.png.identifier)
+        }
+        return nil
+    }
+
+    public override func copy(_ sender: Any?) {
+        let sel = selectedRange()
+        guard sel.length > 0, let storage = textStorage, NSMaxRange(sel) <= storage.length else {
+            super.copy(sender)
+            return
+        }
+        let sub = storage.attributedSubstring(from: sel)
+        let paragraphs = RichNoteConverter.toParagraphs(from: sub)
+
+        // Build clean plain text with inline LaTeX rendered back as `$...$` so pasting into external apps preserves math
+        let plainText = paragraphs.map { p in
+            p.runs.map { run in
+                if let latex = run.latexExpression, !latex.isEmpty {
+                    return "$\(latex)$"
+                }
+                return run.text
+            }.joined()
+        }.joined(separator: "\n")
+
+        let hasInlineLaTeX = paragraphs.contains { p in
+            p.runs.contains { ($0.latexExpression?.isEmpty == false) }
+        }
+
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(plainText, forType: .string)
+        if let encoded = try? JSONEncoder().encode(paragraphs) {
+            pb.setData(encoded, forType: Self.aexusParagraphsPasteboardType)
+        }
+        if !hasInlineLaTeX,
+           let rtf = try? sub.data(from: NSRange(location: 0, length: sub.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) {
+            pb.setData(rtf, forType: .rtf)
+        }
+    }
+
+    public override func cut(_ sender: Any?) {
+        guard isEditable else { return }
+        let sel = selectedRange()
+        guard sel.length > 0 else { return }
+        copy(sender)
+        delete(sender)
+    }
+
+    public override func paste(_ sender: Any?) {
+        guard isEditable else { return }
+        if !pasteFromPasteboard(.general) {
+            super.paste(sender)
+        }
+    }
+
+    public override func pasteAsPlainText(_ sender: Any?) {
+        guard isEditable else { return }
+        if let raw = NSPasteboard.general.string(forType: .string) {
+            let normalized = raw
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            insertPlainTextMatchingParagraphStyle(normalized)
+            return
+        }
+        super.pasteAsPlainText(sender)
+    }
+
+    /// Processes a pasteboard through the full native media/rich-text/Markdown/LaTeX pipeline.
+    /// Exposed publicly so tests can exercise clipboard paste using an isolated `NSPasteboard`.
+    @discardableResult
+    public func pasteFromPasteboard(_ pb: NSPasteboard) -> Bool {
+        guard isEditable else { return false }
+
+        // 1. Lossless internal Aexus rich paragraphs (preserves bold, colors, highlights, links, inline LaTeX)
+        if let data = pb.data(forType: Self.aexusParagraphsPasteboardType),
+           let paragraphs = try? JSONDecoder().decode([RichParagraph].self, from: data),
+           !paragraphs.isEmpty {
+            if paragraphs.count == 1 && paragraphs[0].style == .body {
+                insertStyledRuns(paragraphs[0].runs)
+            } else {
+                emitDocumentChange()
+                onPasteParsedDocument?(NoteDocument(segments: [.richText(id: UUID(), paragraphs: paragraphs)]))
+            }
+            return true
+        }
+
+        // 2. Finder files (images, PDFs, documents) & raw clipboard images (screenshots, browser/WeChat/Figma images)
+        if importPasteboardMedia(from: pb, ignoreTextGuard: false) {
+            return true
+        }
+
+        // 3. Markdown & LaTeX intelligent paste rendering
+        if let rawText = pb.string(forType: .string) {
+            let normalized = rawText
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+
+            if ImportExportService.looksLikeMarkdownOrLaTeX(normalized) {
+                let parsed = ImportExportService().parseMarkdown(normalized)
+                if parsed.segments.count == 1,
+                   case .richText(_, let paras) = parsed.segments[0],
+                   paras.count == 1,
+                   paras[0].style == .body {
+                    insertStyledRuns(paras[0].runs)
+                    return true
+                } else if !parsed.segments.isEmpty {
+                    emitDocumentChange()
+                    onPasteParsedDocument?(parsed)
+                    return true
+                }
+            }
+
+            // 4. Clean plain text matching active paragraph typography
+            insertPlainTextMatchingParagraphStyle(normalized)
+            return true
+        }
+
+        return false
+    }
+
+    @discardableResult
+    private func importPasteboardMedia(from pb: NSPasteboard, ignoreTextGuard: Bool) -> Bool {
+        guard let store = attachmentStore else { return false }
+
+        // Check Finder file URLs first (Finder puts both fileURL AND an icon TIFF on the pasteboard)
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            let existingURLs = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+            var importedAny = false
+            for url in existingURLs {
+                if let attachment = try? store.importFile(from: url, noteId: noteId) {
+                    onAttachmentAdded?(attachment)
+                    importedAny = true
+                }
+            }
+            if importedAny {
+                return true
+            }
+        }
+
+        // Check raw clipboard image data (PNG, JPEG, HEIC, WebP, GIF, TIFF, NSImage)
+        if let extracted = Self.extractImageData(from: pb, ignoreTextGuard: ignoreTextGuard) {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let filename = "Image-\(stamp).\(extracted.fileExtension)"
+            if let attachment = try? store.saveData(
+                extracted.data,
+                noteId: noteId,
+                filename: filename,
+                kind: .image,
+                mimeType: extracted.mimeType,
+                utTypeIdentifier: extracted.utTypeIdentifier
+            ) {
+                onAttachmentAdded?(attachment)
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private func insertStyledRuns(_ runs: [TextRun]) {
+        guard let storage = textStorage else { return }
+        let replaceRange = validReplaceRange(nil)
+        let info = activeParagraphInfo()
+        let style = info?.style ?? .body
+        let isChecked = info?.isChecked ?? false
+        let base = RichNoteConverter.baseAttributes(
+            for: style,
+            settings: settings,
+            paragraphId: info?.id ?? UUID(),
+            isChecked: isChecked,
+            indentLevel: info?.indentLevel ?? 0,
+            isCollapsed: info?.isCollapsed ?? false,
+            codeLanguage: info?.codeLanguage,
+            alignment: info?.alignment ?? .leading
+        )
+
+        let built = NSMutableAttributedString()
+        for run in runs {
+            if let latex = run.latexExpression, !latex.isEmpty, style != .monostyled {
+                built.append(RichNoteConverter.makeInlineLaTeXAttributedString(
+                    expression: latex,
+                    paragraphStyle: style,
+                    paragraphBase: base,
+                    settings: settings
+                ))
+            } else if !run.text.isEmpty {
+                let attrs = RichNoteConverter.runAttributes(
+                    for: run,
+                    paragraphStyle: style,
+                    paragraphBase: base,
+                    isChecked: isChecked,
+                    settings: settings
+                )
+                built.append(NSAttributedString(string: run.text, attributes: attrs))
+            }
+        }
+
+        guard built.length > 0 else { return }
+        if shouldChangeText(in: replaceRange, replacementString: built.string) {
+            isUpdatingInternally = true
+            storage.beginEditing()
+            storage.replaceCharacters(in: replaceRange, with: built)
+            storage.endEditing()
+            isUpdatingInternally = false
+            didChangeText()
+
+            let newCaret = replaceRange.location + built.length
+            setSelectedRange(NSRange(location: newCaret, length: 0))
+            typingAttributes = base
+            redecorateParagraph(at: newCaret)
+            recalculateIntrinsicHeight()
+            publishActiveFormattingState()
+            emitDocumentChange()
+        }
+    }
+
+    private func insertPlainTextMatchingParagraphStyle(_ text: String) {
+        guard let storage = textStorage else { return }
+        let replaceRange = validReplaceRange(nil)
+        let info = activeParagraphInfo()
+        let style = info?.style ?? .body
+        let base = RichNoteConverter.baseAttributes(
+            for: style,
+            settings: settings,
+            paragraphId: info?.id ?? UUID(),
+            isChecked: info?.isChecked ?? false,
+            indentLevel: info?.indentLevel ?? 0,
+            isCollapsed: info?.isCollapsed ?? false,
+            codeLanguage: info?.codeLanguage,
+            alignment: info?.alignment ?? .leading
+        )
+        let attr = NSAttributedString(string: text, attributes: base)
+        if shouldChangeText(in: replaceRange, replacementString: text) {
+            isUpdatingInternally = true
+            storage.beginEditing()
+            storage.replaceCharacters(in: replaceRange, with: attr)
+            storage.endEditing()
+            isUpdatingInternally = false
+            didChangeText()
+
+            let newCaret = replaceRange.location + attr.length
+            setSelectedRange(NSRange(location: newCaret, length: 0))
+            typingAttributes = base
+            recalculateIntrinsicHeight()
+            publishActiveFormattingState()
+            emitDocumentChange()
+        }
+    }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard isEditable else { return [] }
         let pb = sender.draggingPasteboard
         if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-            || pb.data(forType: .png) != nil
-            || pb.data(forType: .tiff) != nil {
+            || Self.extractImageData(from: pb, ignoreTextGuard: true) != nil {
             return .copy
         }
         return super.draggingEntered(sender)
@@ -2752,36 +3351,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard isEditable else { return false }
-        let pb = sender.draggingPasteboard
-
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty,
-           let store = attachmentStore {
-            var importedAny = false
-            for url in urls {
-                if let attachment = try? store.importFile(from: url, noteId: noteId) {
-                    onAttachmentAdded?(attachment)
-                    importedAny = true
-                }
-            }
-            if importedAny { return true }
+        if importPasteboardMedia(from: sender.draggingPasteboard, ignoreTextGuard: true) {
+            return true
         }
-
-        if let store = attachmentStore {
-            if let pngData = pb.data(forType: .png),
-               let attachment = try? store.saveData(pngData, noteId: noteId, filename: "Image.png", kind: .image) {
-                onAttachmentAdded?(attachment)
-                return true
-            }
-            if let tiffData = pb.data(forType: .tiff),
-               let rep = NSBitmapImageRep(data: tiffData),
-               let pngData = rep.representation(using: .png, properties: [:]),
-               let attachment = try? store.saveData(pngData, noteId: noteId, filename: "Image.png", kind: .image) {
-                onAttachmentAdded?(attachment)
-                return true
-            }
-        }
-
         return super.performDragOperation(sender)
     }
 
@@ -2865,6 +3437,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         insertSubmenu.addItem(makeActionItem("Table", #selector(ctxInsertTable)))
         insertSubmenu.addItem(makeActionItem("Sketch", #selector(ctxInsertSketch)))
         insertSubmenu.addItem(makeActionItem("Audio Recording", #selector(ctxInsertAudio)))
+        insertSubmenu.addItem(makeActionItem("LaTeX Equation", #selector(ctxInsertLaTeX)))
         insertSubmenu.addItem(makeActionItem("Attachment…", #selector(ctxInsertAttachment)))
         insertSubmenu.addItem(makeActionItem("Divider", #selector(ctxInsertDivider)))
         insertSubmenu.addItem(makeActionItem("Add Link…", #selector(ctxAddLink)))
@@ -2959,6 +3532,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     @objc private func ctxInsertTable() { applyCommand(.insertTable) }
     @objc private func ctxInsertSketch() { applyCommand(.insertSketch) }
     @objc private func ctxInsertAudio() { applyCommand(.insertAudio) }
+    @objc private func ctxInsertLaTeX() { applyCommand(.insertLaTeX(nil)) }
     @objc private func ctxInsertAttachment() { applyCommand(.insertAttachment) }
     @objc private func ctxInsertDivider() { applyCommand(.insertDivider) }
     @objc private func ctxInsertDatabase() { applyCommand(.insertDatabase(nil)) }
@@ -3089,6 +3663,8 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
     let onOpenAddLinkRequested: () -> Void
     let onChecklistToggled: ((UUID, Bool) -> Void)?
     let onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
+    let onPasteParsedDocument: ((NoteDocument) -> Void)?
+    let onInsertLaTeXBlockRequested: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -3184,6 +3760,8 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.onOpenAddLinkRequested = nil
         textView.onChecklistToggled = nil
         textView.onSendChecklistToReminders = nil
+        textView.onPasteParsedDocument = nil
+        textView.onInsertLaTeXBlockRequested = nil
     }
 
     private func wireCallbacks(on textView: AppleNotesTextView, coordinator: Coordinator) {
@@ -3236,6 +3814,12 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         }
         textView.onSendChecklistToReminders = { [weak coordinator] itemId, lineText, isChecked in
             coordinator?.parent.onSendChecklistToReminders?(itemId, lineText, isChecked)
+        }
+        textView.onPasteParsedDocument = { [weak coordinator] parsed in
+            coordinator?.parent.onPasteParsedDocument?(parsed)
+        }
+        textView.onInsertLaTeXBlockRequested = { [weak coordinator] expr in
+            coordinator?.parent.onInsertLaTeXBlockRequested?(expr)
         }
     }
 

@@ -26,6 +26,7 @@ public struct SlashCommandItem: Identifiable, Equatable, Sendable {
         SlashCommandItem(id: "sketch", slashKey: "sketch", title: "Sketch", subtitle: "Inline drawing canvas", icon: "scribble.variable", command: .insertSketch),
         SlashCommandItem(id: "audio", slashKey: "audio", title: "Audio", subtitle: "Voice recording & transcript", icon: "waveform", command: .insertAudio),
         SlashCommandItem(id: "code", slashKey: "code", title: "Code Block", subtitle: "Monostyled syntax-highlighted code", icon: "chevron.left.forwardslash.chevron.right", command: .monostyled),
+        SlashCommandItem(id: "latex", slashKey: "latex", title: "LaTeX Equation", subtitle: "Display math formula block ($$...$$)", icon: "function", command: .insertLaTeX(nil)),
         SlashCommandItem(id: "quote", slashKey: "quote", title: "Block Quote", subtitle: "Indented accented quote", icon: "text.quote", command: .blockQuote),
         SlashCommandItem(id: "divider", slashKey: "divider", title: "Divider", subtitle: "Horizontal visual separator", icon: "minus.rectangle", command: .insertDivider),
         SlashCommandItem(id: "database", slashKey: "database", title: "Database", subtitle: "Embed a structured database block", icon: "square.grid.2x2", command: .insertDatabase(nil)),
@@ -368,7 +369,13 @@ public struct NoteEditorView: View {
                     showAddLinkSheet = true
                 },
                 onChecklistToggled: onChecklistToggled,
-                onSendChecklistToReminders: onSendChecklistToReminders
+                onSendChecklistToReminders: onSendChecklistToReminders,
+                onPasteParsedDocument: { parsed in
+                    splicePastedDocument(parsed, intoSegmentId: segId)
+                },
+                onInsertLaTeXBlockRequested: { expr in
+                    insertBlockSegment(.latex(id: UUID(), expression: expr))
+                }
             )
             .frame(minHeight: measuredHeight, idealHeight: measuredHeight)
 
@@ -464,6 +471,19 @@ public struct NoteEditorView: View {
             DividerBlockView(isReadOnly: isReadOnly) {
                 deleteSegment(id: segId)
             }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 6)
+
+        case .latex(let segId, _):
+            LaTeXBlockView(
+                expression: latexBinding(for: segId),
+                zoomScale: settings.clampedZoomScale,
+                isReadOnly: isReadOnly,
+                accentColor: accentColor,
+                onDeleteBlock: {
+                    deleteSegment(id: segId)
+                }
+            )
             .padding(.horizontal, 28)
             .padding(.vertical, 6)
 
@@ -1058,6 +1078,8 @@ public struct NoteEditorView: View {
             insertBlockSegment(.sketch(id: UUID(), sketchData: SketchPayload()))
         case .insertAudio:
             insertBlockSegment(.audio(id: UUID(), attachmentId: UUID(), duration: 0, transcript: nil))
+        case .insertLaTeX(let expr):
+            insertBlockSegment(.latex(id: UUID(), expression: expr ?? ""))
         case .insertDivider:
             insertBlockSegment(.divider(id: UUID()))
         case .insertDatabase(let viewType):
@@ -1231,6 +1253,97 @@ public struct NoteEditorView: View {
         document.segments = segments
     }
 
+    /// Splices a parsed multi-segment `NoteDocument` (e.g. from pasting Markdown/LaTeX) at the target segment & paragraph,
+    /// replacing an empty placeholder paragraph cleanly and merging adjacent `.richText` segments.
+    public static func spliceDocument(
+        _ pasted: NoteDocument,
+        into document: inout NoteDocument,
+        atSegmentId targetSegId: UUID?,
+        paragraphIndex: Int?
+    ) {
+        guard !pasted.segments.isEmpty else { return }
+        var segments = document.segments
+
+        if let segId = targetSegId ?? segments.last(where: {
+            if case .richText = $0 { return true }
+            return false
+        })?.id,
+           let segIdx = segments.firstIndex(where: { $0.id == segId }),
+           case .richText(let existingId, let paragraphs) = segments[segIdx] {
+
+            let splitIndex = paragraphIndex ?? max(0, paragraphs.count - 1)
+            let clamped = min(max(0, splitIndex), max(0, paragraphs.count - 1))
+
+            let currentIsEmpty = paragraphs.indices.contains(clamped)
+                && paragraphs[clamped].plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            let before: [RichParagraph]
+            let after: [RichParagraph]
+            if currentIsEmpty {
+                before = Array(paragraphs.prefix(clamped))
+                after = clamped + 1 < paragraphs.count ? Array(paragraphs.suffix(from: clamped + 1)) : []
+            } else {
+                before = Array(paragraphs.prefix(clamped + 1))
+                after = clamped + 1 < paragraphs.count ? Array(paragraphs.suffix(from: clamped + 1)) : []
+            }
+
+            var replacement: [DocumentSegment] = []
+            if !before.isEmpty {
+                replacement.append(.richText(id: existingId, paragraphs: before))
+            }
+            replacement.append(contentsOf: pasted.segments)
+            if !after.isEmpty {
+                replacement.append(.richText(id: UUID(), paragraphs: after))
+            } else {
+                let endsWithRichText: Bool = {
+                    if case .richText = replacement.last { return true }
+                    return false
+                }()
+                let hasFollowingRichText = (segIdx + 1 < segments.count) && {
+                    if case .richText = segments[segIdx + 1] { return true }
+                    return false
+                }()
+                if !endsWithRichText && !hasFollowingRichText {
+                    replacement.append(.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])]))
+                }
+            }
+
+            // Preserve the active segment ID on the first richText block when `before` was empty so the view updates in-place
+            if before.isEmpty, case .richText(_, let firstParas) = replacement.first {
+                replacement[0] = .richText(id: existingId, paragraphs: firstParas)
+            }
+
+            segments.replaceSubrange(segIdx...segIdx, with: replacement)
+        } else {
+            segments.append(contentsOf: pasted.segments)
+            if case .richText = segments.last {
+                // Already ends with rich text
+            } else {
+                segments.append(.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])]))
+            }
+        }
+
+        // Merge any adjacent `.richText` segments cleanly
+        var merged: [DocumentSegment] = []
+        for seg in segments {
+            if case .richText(let prevId, let prevParagraphs) = merged.last,
+               case .richText(_, let nextParagraphs) = seg {
+                merged[merged.count - 1] = .richText(id: prevId, paragraphs: prevParagraphs + nextParagraphs)
+            } else {
+                merged.append(seg)
+            }
+        }
+        document.segments = merged
+    }
+
+    private func splicePastedDocument(_ pasted: NoteDocument, intoSegmentId targetSegId: UUID) {
+        guard !isReadOnly else { return }
+        let paraIdx = registry.textView(for: targetSegId)?.currentParagraphIndex()
+        var updated = document
+        Self.spliceDocument(pasted, into: &updated, atSegmentId: targetSegId, paragraphIndex: paraIdx)
+        document = updated
+    }
+
     /// Removes a segment by ID, merges adjacent `.richText` blocks, and returns any owned attachment IDs to clean up.
     @discardableResult
     public static func removeSegment(
@@ -1270,7 +1383,7 @@ public struct NoteEditorView: View {
             if let previewId = sketchData.previewAttachmentId {
                 deletedIds.append(previewId)
             }
-        case .richText, .table, .bookmark, .divider, .database:
+        case .richText, .table, .bookmark, .divider, .database, .latex:
             break
         }
         for attId in deletedIds {
@@ -1384,6 +1497,20 @@ public struct NoteEditorView: View {
             set: { newData in
                 guard let idx = document.segments.firstIndex(where: { $0.id == segId }) else { return }
                 document.segments[idx] = .table(id: segId, data: newData)
+            }
+        )
+    }
+
+    private func latexBinding(for segId: UUID) -> Binding<String> {
+        Binding(
+            get: {
+                guard let seg = document.segments.first(where: { $0.id == segId }),
+                      case .latex(_, let expr) = seg else { return "" }
+                return expr
+            },
+            set: { newExpr in
+                guard let idx = document.segments.firstIndex(where: { $0.id == segId }) else { return }
+                document.segments[idx] = .latex(id: segId, expression: newExpr)
             }
         )
     }

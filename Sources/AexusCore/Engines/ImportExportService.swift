@@ -108,6 +108,8 @@ public final class ImportExportService: Sendable {
             case .database(_, let databaseId, let preferredViewType):
                 let viewLabel = preferredViewType?.displayName ?? "Default"
                 lines.append("_[Embedded Database (\(viewLabel)): \(databaseId.uuidString)]_")
+            case .latex(_, let expression):
+                lines.append("$$\n\(expression)\n$$")
             }
         }
         return lines.joined(separator: "\n")
@@ -172,6 +174,8 @@ public final class ImportExportService: Sendable {
             case .database(_, let databaseId, let preferredViewType):
                 let viewLabel = preferredViewType?.displayName ?? "Default"
                 bodyParts.append("<div class=\"embedded-database\" data-database-id=\"\(escapeHTML(databaseId.uuidString))\">[Embedded Database: \(escapeHTML(viewLabel))]</div>")
+            case .latex(_, let expression):
+                bodyParts.append("<div class=\"math-block\">$$\(escapeHTML(expression))$$</div>")
             }
         }
 
@@ -386,15 +390,131 @@ public final class ImportExportService: Sendable {
         return (foldersCount, notesCount)
     }
 
-    /// Parses Markdown into structured `NoteDocument` segments (headings, checklists, lists, code fences, quotes, dividers).
+    /// Heuristic check deciding whether pasted clipboard text contains Markdown structure or LaTeX math
+    /// that should be parsed and rendered into rich blocks/runs on standard `⌘V` paste.
+    public static func looksLikeMarkdownOrLaTeX(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+
+        // Block-level Markdown / LaTeX markers
+        var inTableCandidate = false
+        for (idx, line) in lines.enumerated() {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("```") || t.hasPrefix("~~~") { return true }
+            if t == "$$" || (t.hasPrefix("$$") && t.hasSuffix("$$") && t.count > 4) { return true }
+            if t.hasPrefix(#"\["#) || t.hasPrefix(#"\]"#) { return true }
+            if t == "---" || t == "***" || t == "___" { return true }
+            if t.range(of: #"^#{1,6}\s+\S"#, options: .regularExpression) != nil { return true }
+            if t.range(of: #"^[-*+]\s+\[[ xX]\]\s+"#, options: .regularExpression) != nil { return true }
+            if t.hasPrefix("> ") { return true }
+            if lines.count >= 2 && (t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") || t.range(of: #"^\d+\.\s+\S"#, options: .regularExpression) != nil) {
+                return true
+            }
+            if t.contains("|") && idx + 1 < lines.count {
+                let nextTrim = lines[idx + 1].trimmingCharacters(in: .whitespaces)
+                if Self.isMarkdownTableSeparator(nextTrim) {
+                    inTableCandidate = true
+                }
+            }
+        }
+        if inTableCandidate { return true }
+
+        // Inline Markdown / LaTeX markers
+        if text.range(of: #"\*\*[^*\n]+\*\*"#, options: .regularExpression) != nil { return true }
+        if text.range(of: #"~~[^~\n]+~~"#, options: .regularExpression) != nil { return true }
+        if text.range(of: #"`[^`\n]+`"#, options: .regularExpression) != nil { return true }
+        if text.range(of: #"\[[^\]\n]+\]\(https?://[^\s)\n]+\)"#, options: .regularExpression) != nil { return true }
+        if text.range(of: #"\\\([^\n]+\\\)"#, options: .regularExpression) != nil { return true }
+        if Self.containsInlineLaTeX(text) { return true }
+        if text.range(of: #"(?<!\*)\*[^\s*\n](?:[^*\n]*[^\s*\n])?\*(?!\*)"#, options: .regularExpression) != nil { return true }
+
+        return false
+    }
+
+    private static func containsInlineLaTeX(_ text: String) -> Bool {
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "$" && (i == 0 || chars[i - 1] != "\\") {
+                if i + 1 < chars.count && chars[i + 1] == "$" {
+                    i += 2
+                    continue
+                }
+                if let endIdx = Self.findClosingInlineDollar(in: chars, startAfterOpen: i + 1) {
+                    let inner = String(chars[(i + 1)..<endIdx]).trimmingCharacters(in: .whitespaces)
+                    if !inner.isEmpty {
+                        return true
+                    }
+                    i = endIdx + 1
+                    continue
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func isMarkdownTableSeparator(_ trimmed: String) -> Bool {
+        guard trimmed.contains("-") && trimmed.contains("|") else { return false }
+        let stripped = trimmed
+            .trimmingCharacters(in: CharacterSet(charactersIn: "|").union(.whitespaces))
+        guard !stripped.isEmpty else { return false }
+        let cells = stripped.split(separator: "|", omittingEmptySubsequences: false)
+        guard !cells.isEmpty else { return false }
+        return cells.allSatisfy { cell in
+            let c = cell.trimmingCharacters(in: .whitespaces)
+            guard !c.isEmpty else { return false }
+            let core = c.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            return core.count >= 2 && core.allSatisfy({ $0 == "-" })
+        }
+    }
+
+    private static func parseMarkdownTableRow(_ line: String) -> [String] {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
+        if trimmed.hasSuffix("|") && !trimmed.hasSuffix("\\|") { trimmed.removeLast() }
+        var cells: [String] = []
+        var current = ""
+        var escaped = false
+        for ch in trimmed {
+            if escaped {
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "|" {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+
+    /// Parses full GFM Markdown + inline/block LaTeX into structured `NoteDocument` segments
+    /// (headings, inline styles, links, checklists, lists, code fences, GFM tables, quotes, dividers, and LaTeX math).
     public func parseMarkdown(_ markdown: String) -> NoteDocument {
-        let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+        let normalized = markdown
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         let rawLines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var segments: [DocumentSegment] = []
         var currentParagraphs: [RichParagraph] = []
+
         var inCodeBlock = false
+        var codeFenceMarker = "```"
         var codeLanguage: String?
         var codeLines: [String] = []
+
+        var inLatexBlock = false
+        var latexClosingToken = "$$"
+        var latexLines: [String] = []
 
         func flushParagraphs() {
             if !currentParagraphs.isEmpty {
@@ -403,10 +523,14 @@ public final class ImportExportService: Sendable {
             }
         }
 
-        for line in rawLines {
+        var lineIdx = 0
+        while lineIdx < rawLines.count {
+            let line = rawLines[lineIdx]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCodeBlock {
+
+            // 1. Inside Fenced Code Block
+            if inCodeBlock {
+                if trimmed.hasPrefix(codeFenceMarker) {
                     currentParagraphs.append(RichParagraph(
                         style: .monostyled,
                         runs: [TextRun(text: codeLines.joined(separator: "\n"))],
@@ -416,46 +540,145 @@ public final class ImportExportService: Sendable {
                     codeLanguage = nil
                     codeLines = []
                 } else {
-                    inCodeBlock = true
-                    let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    codeLanguage = lang.isEmpty ? nil : lang
+                    codeLines.append(line)
                 }
+                lineIdx += 1
                 continue
             }
 
-            if inCodeBlock {
-                codeLines.append(line)
+            // 2. Inside Multi-line Display LaTeX Block ($$ ... $$ or \[ ... \])
+            if inLatexBlock {
+                if trimmed == latexClosingToken || trimmed.hasSuffix(latexClosingToken) {
+                    let prefix = trimmed == latexClosingToken
+                        ? ""
+                        : String(trimmed.dropLast(latexClosingToken.count)).trimmingCharacters(in: .whitespaces)
+                    if !prefix.isEmpty {
+                        latexLines.append(prefix)
+                    }
+                    let expr = latexLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !expr.isEmpty {
+                        flushParagraphs()
+                        segments.append(.latex(id: UUID(), expression: expr))
+                    }
+                    inLatexBlock = false
+                    latexLines = []
+                } else {
+                    latexLines.append(line)
+                }
+                lineIdx += 1
                 continue
             }
 
-            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            // 3. Start of Fenced Code Block (``` or ~~~)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCodeBlock = true
+                codeFenceMarker = trimmed.hasPrefix("```") ? "```" : "~~~"
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                codeLanguage = lang.isEmpty ? nil : lang
+                codeLines = []
+                lineIdx += 1
+                continue
+            }
+
+            // 4. Display LaTeX Block: single-line `$$ ... $$`, `\[ ... \]`, or multi-line start
+            if trimmed.hasPrefix("$$") {
+                let afterOpen = String(trimmed.dropFirst(2))
+                if afterOpen.hasSuffix("$$") && afterOpen.count >= 2 {
+                    let expr = String(afterOpen.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !expr.isEmpty {
+                        flushParagraphs()
+                        segments.append(.latex(id: UUID(), expression: expr))
+                        lineIdx += 1
+                        continue
+                    }
+                } else {
+                    inLatexBlock = true
+                    latexClosingToken = "$$"
+                    latexLines = afterOpen.trimmingCharacters(in: .whitespaces).isEmpty ? [] : [afterOpen.trimmingCharacters(in: .whitespaces)]
+                    lineIdx += 1
+                    continue
+                }
+            }
+            if trimmed.hasPrefix(#"\["#) {
+                let afterOpen = String(trimmed.dropFirst(2))
+                if afterOpen.hasSuffix(#"\]"#) && afterOpen.count >= 2 {
+                    let expr = String(afterOpen.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !expr.isEmpty {
+                        flushParagraphs()
+                        segments.append(.latex(id: UUID(), expression: expr))
+                        lineIdx += 1
+                        continue
+                    }
+                } else {
+                    inLatexBlock = true
+                    latexClosingToken = #"\]"#
+                    latexLines = afterOpen.trimmingCharacters(in: .whitespaces).isEmpty ? [] : [afterOpen.trimmingCharacters(in: .whitespaces)]
+                    lineIdx += 1
+                    continue
+                }
+            }
+
+            // 5. GFM Markdown Table (Header + Separator + Rows)
+            if trimmed.contains("|") && lineIdx + 1 < rawLines.count {
+                let nextTrim = rawLines[lineIdx + 1].trimmingCharacters(in: .whitespaces)
+                if Self.isMarkdownTableSeparator(nextTrim) {
+                    var tableRows: [[String]] = [Self.parseMarkdownTableRow(line)]
+                    lineIdx += 2 // skip header + separator
+                    while lineIdx < rawLines.count {
+                        let rowTrim = rawLines[lineIdx].trimmingCharacters(in: .whitespaces)
+                        if rowTrim.isEmpty || !rowTrim.contains("|") { break }
+                        tableRows.append(Self.parseMarkdownTableRow(rawLines[lineIdx]))
+                        lineIdx += 1
+                    }
+                    let maxCols = max(1, tableRows.map(\.count).max() ?? 1)
+                    let normalizedRows = tableRows.map { row in
+                        row + Array(repeating: "", count: max(0, maxCols - row.count))
+                    }
+                    flushParagraphs()
+                    segments.append(.table(id: UUID(), data: TableData(rows: normalizedRows, hasHeaderRow: true)))
+                    continue
+                }
+            }
+
+            // 6. Horizontal Divider (---, ***, ___)
+            if trimmed.count >= 3 && (trimmed.allSatisfy({ $0 == "-" }) || trimmed.allSatisfy({ $0 == "*" }) || trimmed.allSatisfy({ $0 == "_" })) {
                 flushParagraphs()
                 segments.append(.divider(id: UUID()))
+                lineIdx += 1
                 continue
             }
 
-            let indentLevel = line.prefix(while: { $0 == " " || $0 == "\t" }).count / 2
+            // 7. Indentation & Block Paragraph Styles
+            let indentChars = line.prefix(while: { $0 == " " || $0 == "\t" })
+            let indentSpaces = indentChars.reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
+            let indentLevel = min(6, indentSpaces / 2)
 
-            if trimmed.hasPrefix("### ") {
-                currentParagraphs.append(RichParagraph(style: .subheading, runs: parseInlineRuns(String(trimmed.dropFirst(4)))))
-            } else if trimmed.hasPrefix("## ") {
-                currentParagraphs.append(RichParagraph(style: .heading, runs: parseInlineRuns(String(trimmed.dropFirst(3)))))
-            } else if trimmed.hasPrefix("# ") {
-                currentParagraphs.append(RichParagraph(style: .title, runs: parseInlineRuns(String(trimmed.dropFirst(2)))))
-            } else if trimmed.hasPrefix("> ") {
-                currentParagraphs.append(RichParagraph(style: .blockQuote, runs: parseInlineRuns(String(trimmed.dropFirst(2))), indentLevel: indentLevel))
-            } else if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
-                currentParagraphs.append(RichParagraph(style: .checklist, runs: parseInlineRuns(String(trimmed.dropFirst(6))), isChecked: true, indentLevel: indentLevel))
-            } else if trimmed.hasPrefix("- [ ] ") {
-                currentParagraphs.append(RichParagraph(style: .checklist, runs: parseInlineRuns(String(trimmed.dropFirst(6))), isChecked: false, indentLevel: indentLevel))
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+            if let hRange = trimmed.range(of: #"^(#{1,6})\s+"#, options: .regularExpression) {
+                let hashes = trimmed[hRange].prefix(while: { $0 == "#" }).count
+                let body = String(trimmed[hRange.upperBound...])
+                let style: ParagraphStyle = hashes == 1 ? .title : (hashes == 2 ? .heading : .subheading)
+                currentParagraphs.append(RichParagraph(style: style, runs: parseInlineRuns(body)))
+            } else if trimmed.hasPrefix("> ") || trimmed == ">" {
+                let body = trimmed.count > 2 ? String(trimmed.dropFirst(2)) : ""
+                currentParagraphs.append(RichParagraph(style: .blockQuote, runs: parseInlineRuns(body), indentLevel: indentLevel))
+            } else if let checkRange = trimmed.range(of: #"^[-*+]\s+\[([ xX])\]\s*"#, options: .regularExpression) {
+                let prefixStr = String(trimmed[checkRange])
+                let checked = prefixStr.contains("[x]") || prefixStr.contains("[X]")
+                let body = String(trimmed[checkRange.upperBound...])
+                currentParagraphs.append(RichParagraph(style: .checklist, runs: parseInlineRuns(body), isChecked: checked, indentLevel: indentLevel))
+            } else if trimmed.hasPrefix("-- ") {
+                currentParagraphs.append(RichParagraph(style: .dashedList, runs: parseInlineRuns(String(trimmed.dropFirst(3))), indentLevel: indentLevel))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
                 currentParagraphs.append(RichParagraph(style: .bulletList, runs: parseInlineRuns(String(trimmed.dropFirst(2))), indentLevel: indentLevel))
-            } else if let numberedRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
+            } else if let numberedRange = trimmed.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
                 let body = String(trimmed[numberedRange.upperBound...])
                 currentParagraphs.append(RichParagraph(style: .numberedList, runs: parseInlineRuns(body), indentLevel: indentLevel))
             } else {
-                currentParagraphs.append(RichParagraph(style: .body, runs: parseInlineRuns(line), indentLevel: indentLevel))
+                let cleanBody = indentLevel > 0 ? trimmed : line
+                currentParagraphs.append(RichParagraph(style: .body, runs: parseInlineRuns(cleanBody), indentLevel: indentLevel))
             }
+
+            lineIdx += 1
         }
 
         if inCodeBlock && !codeLines.isEmpty {
@@ -465,6 +688,13 @@ public final class ImportExportService: Sendable {
                 codeLanguage: codeLanguage
             ))
         }
+        if inLatexBlock && !latexLines.isEmpty {
+            let expr = latexLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !expr.isEmpty {
+                flushParagraphs()
+                segments.append(.latex(id: UUID(), expression: expr))
+            }
+        }
         flushParagraphs()
 
         if segments.isEmpty {
@@ -473,15 +703,282 @@ public final class ImportExportService: Sendable {
         return NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: segments)
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Private Inline Markdown & LaTeX Parser
 
-    private func parseInlineRuns(_ text: String) -> [TextRun] {
-        // Preserve full text cleanly; handle basic **bold** and `code` tokens simply or keep intact.
-        [TextRun(text: text)]
+    /// Parses inline Markdown (`**bold**`, `*italic*`, `***both***`, `` `code` ``, `~~strike~~`, `==highlight==`,
+    /// `[label](url)`) and inline LaTeX (`$...$`, `\(...\)`) into rich `TextRun` spans.
+    public func parseInlineRuns(_ text: String) -> [TextRun] {
+        guard !text.isEmpty else { return [TextRun(text: "")] }
+        let chars = Array(text)
+        let runs = Self.parseInlineSegment(chars, start: 0, end: chars.count, bold: false, italic: false, strike: false, highlight: nil)
+        return runs.isEmpty ? [TextRun(text: "")] : runs
+    }
+
+    private static func parseInlineSegment(
+        _ chars: [Character],
+        start: Int,
+        end: Int,
+        bold: Bool,
+        italic: Bool,
+        strike: Bool,
+        highlight: HighlightColor?
+    ) -> [TextRun] {
+        var runs: [TextRun] = []
+        var buffer = ""
+
+        func flushBuffer() {
+            guard !buffer.isEmpty else { return }
+            runs.append(TextRun(
+                text: buffer,
+                isBold: bold,
+                isItalic: italic,
+                isStrikethrough: strike,
+                highlight: highlight
+            ))
+            buffer = ""
+        }
+
+        var i = start
+        while i < end {
+            let ch = chars[i]
+
+            // 1. Backslash escape or inline `\(...\)` LaTeX
+            if ch == "\\" && i + 1 < end {
+                if chars[i + 1] == "(" {
+                    if let closeIdx = findSequence(["\\", ")"], in: chars, from: i + 2, end: end) {
+                        let expr = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespaces)
+                        if !expr.isEmpty {
+                            flushBuffer()
+                            runs.append(TextRun(text: expr, latexExpression: expr))
+                            i = closeIdx + 2
+                            continue
+                        }
+                    }
+                }
+                let next = chars[i + 1]
+                if "*_`~[]()\\$#".contains(next) {
+                    buffer.append(next)
+                    i += 2
+                    continue
+                }
+            }
+
+            // 2. Inline code: `` `...` ``
+            if ch == "`" {
+                var tickCount = 1
+                while i + tickCount < end && chars[i + tickCount] == "`" {
+                    tickCount += 1
+                }
+                let needle = Array(repeating: Character("`"), count: tickCount)
+                if let closeIdx = findSequence(needle, in: chars, from: i + tickCount, end: end) {
+                    let codeText = String(chars[(i + tickCount)..<closeIdx])
+                    if !codeText.isEmpty {
+                        flushBuffer()
+                        runs.append(TextRun(text: codeText, isInlineCode: true))
+                        i = closeIdx + tickCount
+                        continue
+                    }
+                }
+            }
+
+            // 3. Inline LaTeX: `$...$` (ignores `$$` and currency like `$100 `)
+            if ch == "$" && (i + 1 >= end || chars[i + 1] != "$") {
+                if let closeIdx = findClosingInlineDollar(in: chars, startAfterOpen: i + 1, end: end) {
+                    let expr = String(chars[(i + 1)..<closeIdx]).trimmingCharacters(in: .whitespaces)
+                    if !expr.isEmpty {
+                        flushBuffer()
+                        runs.append(TextRun(text: expr, latexExpression: expr))
+                        i = closeIdx + 1
+                        continue
+                    }
+                }
+            }
+
+            // 4. Markdown Link `[label](url)` (and image fallback `![alt](url)`)
+            if ch == "[" || (ch == "!" && i + 1 < end && chars[i + 1] == "[") {
+                let bracketStart = ch == "!" ? i + 1 : i
+                // Avoid eating wiki links `[[Title]]`
+                if !(bracketStart + 1 < end && chars[bracketStart + 1] == "[") {
+                    if let closeBracket = findChar("]", in: chars, from: bracketStart + 1, end: end),
+                       closeBracket + 1 < end && chars[closeBracket + 1] == "(",
+                       let closeParen = findChar(")", in: chars, from: closeBracket + 2, end: end) {
+                        let label = String(chars[(bracketStart + 1)..<closeBracket])
+                        let rawURL = String(chars[(closeBracket + 2)..<closeParen]).trimmingCharacters(in: .whitespaces)
+                        if !rawURL.isEmpty {
+                            flushBuffer()
+                            let display = label.isEmpty ? rawURL : label
+                            runs.append(TextRun(
+                                text: display,
+                                isBold: bold,
+                                isItalic: italic,
+                                isStrikethrough: strike,
+                                highlight: highlight,
+                                link: .url(rawURL)
+                            ))
+                            i = closeParen + 1
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // 5. Bold + Italic `***...***` or `___...___`
+            if i + 2 < end && ((ch == "*" && chars[i + 1] == "*" && chars[i + 2] == "*")
+                               || (ch == "_" && chars[i + 1] == "_" && chars[i + 2] == "_")) {
+                let delim = [ch, ch, ch]
+                if let closeIdx = findSequence(delim, in: chars, from: i + 3, end: end), closeIdx > i + 3 {
+                    flushBuffer()
+                    runs.append(contentsOf: parseInlineSegment(chars, start: i + 3, end: closeIdx, bold: true, italic: true, strike: strike, highlight: highlight))
+                    i = closeIdx + 3
+                    continue
+                }
+            }
+
+            // 6. Bold `**...**` or `__...__`
+            if i + 1 < end && ((ch == "*" && chars[i + 1] == "*") || (ch == "_" && chars[i + 1] == "_")) {
+                let delim = [ch, ch]
+                if let closeIdx = findSequence(delim, in: chars, from: i + 2, end: end), closeIdx > i + 2 {
+                    flushBuffer()
+                    runs.append(contentsOf: parseInlineSegment(chars, start: i + 2, end: closeIdx, bold: true, italic: italic, strike: strike, highlight: highlight))
+                    i = closeIdx + 2
+                    continue
+                }
+            }
+
+            // 7. Strikethrough `~~...~~`
+            if i + 1 < end && ch == "~" && chars[i + 1] == "~" {
+                if let closeIdx = findSequence(["~", "~"], in: chars, from: i + 2, end: end), closeIdx > i + 2 {
+                    flushBuffer()
+                    runs.append(contentsOf: parseInlineSegment(chars, start: i + 2, end: closeIdx, bold: bold, italic: italic, strike: true, highlight: highlight))
+                    i = closeIdx + 2
+                    continue
+                }
+            }
+
+            // 8. Highlight `==...==`
+            if i + 1 < end && ch == "=" && chars[i + 1] == "=" {
+                if let closeIdx = findSequence(["=", "="], in: chars, from: i + 2, end: end), closeIdx > i + 2 {
+                    flushBuffer()
+                    runs.append(contentsOf: parseInlineSegment(chars, start: i + 2, end: closeIdx, bold: bold, italic: italic, strike: strike, highlight: .orange))
+                    i = closeIdx + 2
+                    continue
+                }
+            }
+
+            // 9. Italic `*...*` or word-boundary `_..._`
+            if ch == "*" || (ch == "_" && (i == start || !chars[i - 1].isLetter && !chars[i - 1].isNumber)) {
+                if i + 1 < end && !chars[i + 1].isWhitespace && chars[i + 1] != ch {
+                    if let closeIdx = findSingleItalicClose(delim: ch, in: chars, from: i + 1, end: end) {
+                        flushBuffer()
+                        runs.append(contentsOf: parseInlineSegment(chars, start: i + 1, end: closeIdx, bold: bold, italic: true, strike: strike, highlight: highlight))
+                        i = closeIdx + 1
+                        continue
+                    }
+                }
+            }
+
+            buffer.append(ch)
+            i += 1
+        }
+
+        flushBuffer()
+        return runs
+    }
+
+    private static func findClosingInlineDollar(in chars: [Character], startAfterOpen: Int, end: Int? = nil) -> Int? {
+        let limit = end ?? chars.count
+        guard startAfterOpen < limit else { return nil }
+        // Pandoc/KaTeX rule: opening `$` cannot be followed by whitespace
+        if chars[startAfterOpen].isWhitespace || chars[startAfterOpen] == "\n" { return nil }
+        var j = startAfterOpen
+        while j < limit {
+            let c = chars[j]
+            if c == "\n" { return nil }
+            if c == "\\" {
+                j += 2
+                continue
+            }
+            if c == "$" {
+                // Closing `$` cannot be preceded by whitespace and cannot be followed immediately by a digit (currency guard)
+                if j > startAfterOpen && !chars[j - 1].isWhitespace {
+                    let followedByDigit = (j + 1 < limit) && chars[j + 1].isNumber
+                    if !followedByDigit {
+                        return j
+                    }
+                }
+                return nil
+            }
+            j += 1
+        }
+        return nil
+    }
+
+    private static func findSequence(_ needle: [Character], in chars: [Character], from: Int, end: Int) -> Int? {
+        let nCount = needle.count
+        guard nCount > 0, from + nCount <= end else { return nil }
+        var j = from
+        while j + nCount <= end {
+            if needle[0] != "\\" && chars[j] == "\\" {
+                j += 2
+                continue
+            }
+            var matched = true
+            for k in 0..<nCount {
+                if chars[j + k] != needle[k] {
+                    matched = false
+                    break
+                }
+            }
+            if matched { return j }
+            j += 1
+        }
+        return nil
+    }
+
+    private static func findChar(_ target: Character, in chars: [Character], from: Int, end: Int) -> Int? {
+        var j = from
+        while j < end {
+            if chars[j] == "\\" {
+                j += 2
+                continue
+            }
+            if chars[j] == target { return j }
+            j += 1
+        }
+        return nil
+    }
+
+    private static func findSingleItalicClose(delim: Character, in chars: [Character], from: Int, end: Int) -> Int? {
+        var j = from
+        while j < end {
+            if chars[j] == "\\" {
+                j += 2
+                continue
+            }
+            if chars[j] == delim {
+                // Don't match doubled delimiter `**` / `__` as single italic closer
+                if j + 1 < end && chars[j + 1] == delim {
+                    j += 2
+                    continue
+                }
+                if j > from && !chars[j - 1].isWhitespace {
+                    if delim == "_" && j + 1 < end && (chars[j + 1].isLetter || chars[j + 1].isNumber) {
+                        j += 1
+                        continue
+                    }
+                    return j
+                }
+            }
+            j += 1
+        }
+        return nil
     }
 
     private func renderMarkdownRuns(_ runs: [TextRun]) -> String {
         runs.map { run in
+            if let latex = run.latexExpression, !latex.isEmpty {
+                return "$\(latex)$"
+            }
             var value = run.text
             if run.isInlineCode { value = "`\(value)`" }
             if run.isBold { value = "**\(value)**" }
@@ -498,6 +995,9 @@ public final class ImportExportService: Sendable {
 
     private func renderHTMLRuns(_ runs: [TextRun]) -> String {
         runs.map { run in
+            if let latex = run.latexExpression, !latex.isEmpty {
+                return "<span class=\"math-inline\">$\(escapeHTML(latex))$</span>"
+            }
             var value = escapeHTML(run.text)
             if run.isInlineCode { value = "<code>\(value)</code>" }
             if run.isBold { value = "<strong>\(value)</strong>" }
@@ -581,6 +1081,8 @@ public final class ImportExportService: Sendable {
                 result.append(NSAttributedString(string: "\(title ?? url) (\(url))\n", attributes: defaultAttrs))
             case .divider:
                 result.append(NSAttributedString(string: "────────────────────\n", attributes: defaultAttrs))
+            case .latex(_, let expression):
+                result.append(NSAttributedString(string: "\(expression)\n", attributes: defaultAttrs))
             case .attachment, .sketch, .database:
                 break
             }

@@ -398,6 +398,11 @@ public enum LinkAndTagParser {
                 if !parts.isEmpty {
                     blocks.append(parts.joined(separator: " — "))
                 }
+            case .latex(_, let expression):
+                let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    blocks.append(trimmed)
+                }
             case .attachment, .sketch, .divider, .database:
                 break
             }
@@ -414,7 +419,7 @@ public enum LinkAndTagParser {
             .filter { !$0.isEmpty }
 
         let title = lines.first ?? "New Note"
-        let snippet = lines.dropFirst().joined(separator: " ")
+        var snippet = lines.dropFirst().joined(separator: " ")
         let tags = extractTags(from: document)
 
         var hasChecklist = false
@@ -440,7 +445,7 @@ public enum LinkAndTagParser {
                         if run.link != nil {
                             hasLinks = true
                         }
-                        if run.mathResult != nil {
+                        if run.mathResult != nil || run.latexExpression != nil {
                             hasMath = true
                         }
                     }
@@ -464,6 +469,12 @@ public enum LinkAndTagParser {
                 hasAttachments = true
             case .bookmark:
                 hasLinks = true
+            case .latex(_, let expression):
+                hasMath = true
+                let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+                if snippet.isEmpty && !trimmed.isEmpty {
+                    snippet = trimmed
+                }
             case .divider, .database:
                 break
             }

@@ -585,6 +585,9 @@ private struct AexusMenuCommands: Commands {
                 Button("Audio Recording") { activeEditorController.send(.insertAudio) }
                     .disabled(!canFormat)
 
+                Button("LaTeX Equation") { activeEditorController.send(.insertLaTeX(nil)) }
+                    .disabled(!canFormat)
+
                 Button("Horizontal Divider") { activeEditorController.send(.insertDivider) }
                     .disabled(!canFormat)
 

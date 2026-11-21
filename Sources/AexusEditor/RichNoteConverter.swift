@@ -30,6 +30,7 @@ public extension NSAttributedString.Key {
     static let aexusDetectedTagName = NSAttributedString.Key("com.aexus.notes.detectedTagName")
     static let aexusWikiLinkTitle = NSAttributedString.Key("com.aexus.notes.wikiLinkTitle")
     static let aexusSyntaxHighlighted = NSAttributedString.Key("com.aexus.notes.syntaxHighlighted")
+    static let aexusLatexExpression = NSAttributedString.Key("com.aexus.notes.latexExpression")
 }
 
 /// Structural descriptor for one paragraph inside an `NSAttributedString`.
@@ -514,6 +515,40 @@ public enum RichNoteConverter {
         return attrs
     }
 
+    /// Resolves whether dark ink polarity should be used for rasterized inline math attachments.
+    public static func resolvesDarkAppearance(for settings: AppSettings) -> Bool {
+        switch settings.appearance {
+        case .dark: return true
+        case .light: return false
+        case .system:
+            return NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        }
+    }
+
+    /// Creates a styled baseline-aligned inline LaTeX `NSAttributedString` attachment run.
+    public static func makeInlineLaTeXAttributedString(
+        expression: String,
+        paragraphStyle: ParagraphStyle,
+        paragraphBase: [NSAttributedString.Key: Any],
+        settings: AppSettings
+    ) -> NSAttributedString {
+        let baseFontSize = baseFont(for: paragraphStyle, settings: settings).pointSize
+        let isDark = resolvesDarkAppearance(for: settings)
+        let attachment = LaTeXInlineAttachment(
+            expression: expression,
+            fontSize: max(12, baseFontSize * 1.08),
+            isDark: isDark
+        )
+        var attrs = paragraphBase
+        attrs[.attachment] = attachment
+        attrs[.aexusLatexExpression] = expression
+        attrs[.cursor] = NSCursor.pointingHand
+        attrs.removeValue(forKey: .link)
+        attrs.removeValue(forKey: .aexusNoteLink)
+        attrs.removeValue(forKey: .aexusMathResultOverlay)
+        return NSAttributedString(string: "\u{FFFC}", attributes: attrs)
+    }
+
     // MARK: - Model -> NSAttributedString
 
     /// Converts all `.richText` segments of a `NoteDocument` into a single styled `NSAttributedString`.
@@ -553,6 +588,16 @@ public enum RichNoteConverter {
 
             let runs = paragraph.runs.isEmpty ? [TextRun(text: "")] : paragraph.runs
             for run in runs {
+                if let latex = run.latexExpression, !latex.isEmpty, paragraph.style != .monostyled {
+                    let latexAttr = makeInlineLaTeXAttributedString(
+                        expression: latex,
+                        paragraphStyle: paragraph.style,
+                        paragraphBase: base,
+                        settings: settings
+                    )
+                    result.append(latexAttr)
+                    continue
+                }
                 let attrs = runAttributes(
                     for: run,
                     paragraphStyle: paragraph.style,
@@ -702,6 +747,14 @@ public enum RichNoteConverter {
                                 runs.append(TextRun(text: text, mathResult: mathResult))
                             }
                         }
+                        return
+                    }
+
+                    // Preserve inline LaTeX attachments losslessly
+                    if let latexExpr = (attrs[.aexusLatexExpression] as? String)
+                        ?? (attrs[.attachment] as? LaTeXInlineAttachment)?.expression,
+                       !latexExpr.isEmpty {
+                        runs.append(TextRun(text: latexExpr, latexExpression: latexExpr))
                         return
                     }
 
@@ -1370,7 +1423,9 @@ public enum RichNoteConverter {
     }
 
     private static func canMergeRuns(_ lhs: TextRun, _ rhs: TextRun) -> Bool {
-        lhs.isBold == rhs.isBold
+        lhs.latexExpression == nil
+            && rhs.latexExpression == nil
+            && lhs.isBold == rhs.isBold
             && lhs.isItalic == rhs.isItalic
             && lhs.isUnderline == rhs.isUnderline
             && lhs.isStrikethrough == rhs.isStrikethrough
