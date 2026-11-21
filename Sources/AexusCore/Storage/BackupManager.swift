@@ -120,12 +120,16 @@ public final class BackupManager: Sendable {
             try conn.run("DELETE FROM notes;")
             try conn.run("DELETE FROM folders;")
             try conn.run("DELETE FROM smart_folders;")
+            try conn.run("DELETE FROM metadata WHERE key = 'default_notes_folder_id';")
 
             // Insert folders topologically (root folders before child folders).
             var remaining = manifest.folders
             var insertedIds = Set<UUID>()
             while !remaining.isEmpty {
-                let batch = remaining.filter { $0.parentId == nil || insertedIds.contains($0.parentId!) }
+                let batch = remaining.filter { folder in
+                    guard let parentId = folder.parentId else { return true }
+                    return insertedIds.contains(parentId)
+                }
                 let nextToInsert = batch.isEmpty ? remaining : batch
                 for folder in nextToInsert {
                     try conn.run(
@@ -150,9 +154,6 @@ public final class BackupManager: Sendable {
                 remaining.removeAll { insertedIds.contains($0.id) }
             }
         }
-
-        let jsonEncoder = JSONEncoder()
-        jsonEncoder.dateEncodingStrategy = .secondsSince1970
 
         for record in manifest.notes {
             let note = record.note

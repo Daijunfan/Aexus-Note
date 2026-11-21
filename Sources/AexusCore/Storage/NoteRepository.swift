@@ -1273,7 +1273,7 @@ public final class NoteRepository: @unchecked Sendable {
 
     private static func replacingTag(_ targetTag: String, with replacement: String?, in document: NoteDocument) -> NoteDocument {
         let escaped = NSRegularExpression.escapedPattern(for: targetTag)
-        let pattern = "(?<=^|[\\s(\\[{\"'“‘])#\(escaped)(?![A-Za-z0-9_\\-/\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Hangul}])"
+        let pattern = "(?:^|(?<=[\\s(\\[{\"'“‘]))#\(escaped)(?![A-Za-z0-9_\\-/\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Hangul}])"
         let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
         let replacementText = replacement.map { "#\($0)" } ?? ""
 
