@@ -1,46 +1,51 @@
 # Aexus Notes
 
-**Aexus Notes** is a native macOS note-taking and personal knowledge management application built with Swift, SwiftUI, AppKit, and SQLite FTS5. Designed around the speed, warmth, and polish of Apple Notes on macOS, it adds bidirectional wiki-linking, an interactive knowledge graph, live Math Notes evaluation, version snapshots, and rich local-first storage with zero external dependencies.
+**Aexus Notes** is a native macOS note-taking and personal knowledge management application built with Swift, SwiftUI, AppKit (TextKit 1), and SQLite FTS5. Designed around the speed, warmth, and polish of Apple Notes on macOS, it combines full Apple Notes parity with bidirectional wiki-linking, an interactive knowledge graph, live Math Notes evaluation, slash commands, version history diffs, and local-first storage with **zero external dependencies**.
 
 ---
 
 ## Requirements
 
 - **OS**: macOS 14.0 (Sonoma) or later (native Apple Silicon `arm64` build)
-- **Toolchain**: Xcode / Swift 6 toolchain (Swift Package Manager)
-- **System Frameworks**: SwiftUI, AppKit, SQLite3, CryptoKit, CommonCrypto, LocalAuthentication, Vision, PDFKit, AVFoundation, Speech (all built into macOS)
+- **Toolchain**: Xcode / Swift 6 toolchain (Swift Package Manager, `swift-tools-version: 6.0`, Swift 5 language mode)
+- **System Frameworks**: SwiftUI, AppKit, SQLite3 (`libsqlite3`), CryptoKit, CommonCrypto, LocalAuthentication, Vision, PDFKit, QuickLookUI, AVFoundation, Speech (all built into macOS)
 
 ---
 
-## Quick Start: Build, Package & Run
+## Quick Start: Build, Test, Package & Run
 
-### 1. Run Unit Tests
+### 1. Run the Unit Test Suite
 ```bash
 swift test
 ```
+Runs 86 unit tests across `AexusCoreTests`, `AexusEditorTests`, and `AexusGraphTests`.
 
 ### 2. Build & Package `Aexus Notes.app`
 ```bash
 ./scripts/build-app.sh
 ```
 This script:
-1. Generates `Resources/AppIcon.icns` via `scripts/generate-icon.swift` if needed.
-2. Validates `Resources/Info.plist` and `Resources/AexusNotes.entitlements`.
-3. Builds the release binary via `swift build -c release`.
-4. Assembles `build/Aexus Notes.app` with `PkgInfo`, `Info.plist`, and `AppIcon.icns`.
-5. Ad-hoc signs the bundle with `codesign` and copies `Aexus Notes.app` to the repository root so you can double-click `Aexus Notes.app` directly from Finder.
+1. Generates `Resources/AppIcon.icns` via `scripts/generate-icon.swift` if missing.
+2. Lints `Resources/Info.plist` and `Resources/AexusNotes.entitlements` with `plutil -lint`.
+3. Compiles the native `arm64` release binary via `swift build -c release`.
+4. Assembles `build/Aexus Notes.app` with `Contents/PkgInfo`, `Contents/Info.plist`, and `Contents/Resources/AppIcon.icns`.
+5. Ad-hoc signs the bundle with `codesign --force --deep --sign - --entitlements Resources/AexusNotes.entitlements`, verifies with `codesign --verify --deep --strict`, and copies `Aexus Notes.app` to the repository root for direct double-click launch.
 
-### 3. End-to-End Verification
+### 3. End-to-End Verification Gate
 ```bash
 ./scripts/verify-app.sh
 ```
-Runs `swift test`, executes `./scripts/build-app.sh`, verifies bundle structure, `plutil -lint`, and `codesign --verify --deep --strict`, launches `build/Aexus Notes.app` for a smoke check, checks `~/Library/Logs/DiagnosticReports/` for crashes, attempts an AppleScript window check, and cleanly quits the app.
+Runs `swift test`, invokes `./scripts/build-app.sh`, validates both `build/Aexus Notes.app` and `./Aexus Notes.app` (`plutil -lint`, `codesign --verify --deep --strict`, `lipo -archs` confirming `arm64`, `otool -L` confirming system-only frameworks/libraries with no broken `@rpath`, and `iconutil -c iconset` validating all 10 icon PNG resolutions), performs a 4-second live launch smoke test checking `~/Library/Logs/DiagnosticReports/` for crashes and open windows, and quits cleanly.
 
 ### 4. Launch the App
 Double-click `./Aexus Notes.app` in Finder, or run:
 ```bash
 open "Aexus Notes.app"
 ```
+URL scheme deep links are also supported:
+- `aexus-notes://note/<uuid>` — jump directly to a note
+- `aexus-notes://new` — create a new note
+- `aexus-notes://quick-note` — open Quick Notes
 
 ---
 
@@ -48,24 +53,47 @@ open "Aexus Notes.app"
 
 ```text
 Aexus-Notes/
-├── Package.swift                      # Swift Package manifest (macOS 14+, zero external deps)
+├── Package.swift                      # Swift Package manifest (macOS 14+, zero external deps, sqlite3)
 ├── Resources/
-│   ├── Info.plist                     # Bundle metadata, aexus-notes:// URL scheme, .md/.txt/.rtf document types, privacy descriptions
-│   ├── AexusNotes.entitlements        # Local macOS entitlements (audio input for voice notes)
-│   └── AppIcon.icns                   # Generated macOS squircle app icon
+│   ├── Info.plist                     # Bundle metadata, aexus-notes:// URL scheme, .md/.txt/.rtf document types, privacy keys
+│   ├── AexusNotes.entitlements        # Local macOS entitlements (non-sandboxed + audio input)
+│   └── AppIcon.icns                   # Generated macOS squircle app icon (10 iconset sizes)
 ├── scripts/
 │   ├── generate-icon.swift            # Programmatic CoreGraphics/AppKit .icns generator
-│   ├── build-app.sh                   # Release build + .app bundler + ad-hoc codesign
-│   └── verify-app.sh                  # Tests + packaging + launch/crash verification
+│   ├── build-app.sh                   # Release arm64 build + .app bundler + ad-hoc codesign
+│   └── verify-app.sh                  # Tests + packaging + binary/icon/codesign/launch verification
 ├── Sources/
-│   ├── AexusCore/                     # Models, SQLite3 + FTS5 storage, AES-GCM/PBKDF2 crypto, Search, Math, OCR, Import/Export
-│   ├── AexusEditor/                   # Rich document editor, formatting toolbar, tables, sketches, audio notes
-│   ├── AexusGraph/                    # Backlinks inspector, outline, version history, interactive knowledge graph
-│   └── AexusNotesApp/                 # Main SwiftUI app lifecycle, 3-column workspace, Quick Note, settings
+│   ├── AexusCore/
+│   │   ├── Models/                    # Note, NoteDocument, DocumentSegment, Folder, SmartFolder, Attachment, NoteLink, NoteVersion, NoteTemplate, AppSettings
+│   │   ├── Storage/                   # DatabaseManager (SQLite3 WAL + FTS5), NoteRepository, AttachmentStore, BackupManager
+│   │   ├── Security/                  # NoteCryptoService (AES-GCM, PBKDF2-HMAC-SHA256, Keychain, Touch ID)
+│   │   ├── Engines/                   # SearchEngine, SmartFolderEvaluator, LinkAndTagParser, MathNotesEngine, OCRService, ImportExportService
+│   │   └── Seed/                      # SampleDataSeeder (first-launch starter notes, folders, smart folders)
+│   ├── AexusEditor/
+│   │   ├── EditorCommands.swift       # EditorCommand, ActiveFormattingState, EditorCommandController, FocusedValues routing
+│   │   ├── RichNoteConverter.swift    # Lossless NoteDocument <-> NSAttributedString converter + syntax highlighting
+│   │   ├── AppleNotesTextView.swift   # TextKit 1 NSTextView (checklists, collapsible headings, Markdown, Math Notes, drag-drop)
+│   │   ├── NoteEditorView.swift       # Hybrid multi-block canvas, Find & Replace, autocomplete popovers, FormattingPopoverView, AddLinkSheet
+│   │   ├── TableEditorView.swift      # Editable Apple Notes grid with sort, row/col menus, Markdown/CSV copy, Convert to Text
+│   │   ├── SketchCanvasView.swift     # SwiftUI Canvas drawing studio + Retina PNG snapshot export
+│   │   ├── AudioRecorderView.swift    # AVAudioRecorder .m4a capture, waveform, variable-speed playback, Speech transcription
+│   │   └── AttachmentCardView.swift   # Image/PDFKit/File attachment cards + WebBookmarkCardView
+│   ├── AexusGraph/
+│   │   ├── GraphModels.swift          # KnowledgeGraph, ForceDirected/Radial/Mindmap layouts, OutlineExtractor, VersionDiffEngine
+│   │   ├── KnowledgeGraphView.swift   # Interactive SwiftUI Canvas (Global/Local, pan/zoom, drag/pin, Force/Radial/Mindmap)
+│   │   └── NoteInspectorView.swift    # 6-section Inspector (Outline, Stats, Tags, Links/Backlinks, Mini Graph, Version History)
+│   └── AexusNotesApp/
+│       ├── AexusNotesApp.swift        # App lifecycle, Menu Bar commands, Main / Quick Note / Detached Note / Settings scenes
+│       ├── AppState.swift             # @MainActor state store, 300ms autosave, auto-lock, async Vision/PDFKit OCR, deep links
+│       ├── Theme/AppleNotesTheme.swift# Dynamic Light/Dark palette, Golden Yellow (#E5A900), contrast-aware foregrounds
+│       ├── Utilities/WindowManager.swift # Float on Top, Quick Look (QLPreviewPanel), NSOpenPanel/NSSavePanel, Printing
+│       └── Views/                     # MainWorkspaceView, SidebarView, NotesListView, NoteDetailView, NotesGalleryView,
+│                                      # AttachmentBrowserView, QuickNoteWindowView, LockNoteViews, SmartFolderEditorSheet,
+│                                      # TemplatePickerSheet, SettingsView
 └── Tests/
-    ├── AexusCoreTests/
-    ├── AexusEditorTests/
-    └── AexusGraphTests/
+    ├── AexusCoreTests/                # CryptoAndPrivacy, DatabaseAndRepository, EdgeCaseAndAudit, Engines, MathAndImportExport
+    ├── AexusEditorTests/              # RichEditorTests, MediaAndTableTests
+    └── AexusGraphTests/               # GraphAndInspectorTests
 ```
 
 ---
@@ -73,37 +101,104 @@ Aexus-Notes/
 ## Features
 
 ### Apple Notes Parity
-- **Three-Column Workspace**: Folders & Smart Folders sidebar, Date-grouped & pinned Notes list (list & gallery views), and focused Rich Note Editor.
-- **Folders & Subfolders**: Hierarchical folders with custom SF Symbol icons, colors, and per-folder sorting (`Date Edited`, `Date Created`, `Title`).
-- **Smart Folders**: Dynamic rule-based collections matching tags, date windows, checklists, attachments, tables, sketches, links, pins, locks, and text queries (`All` / `Any` matching).
-- **Rich Paragraph & Inline Formatting**: Title, Heading, Subheading, Body, Monostyled code blocks, Block Quotes, Bold, Italic, Underline, Strikethrough, Inline Code, and 5 Apple Notes Sequoia highlight colors (`Purple`, `Pink`, `Orange`, `Mint`, `Blue`).
-- **Interactive Checklists & Lists**: Checklists with optional automatic sorting of checked items to the bottom, plus bulleted, dashed, and numbered lists with indent/outdent.
-- **Collapsible Headings**: Expand/collapse sections under headings to focus on long notes.
-- **Tables**: Embedded editable tables with header row support and column resizing.
-- **Sketches & Handwriting**: Inline drawing canvas supporting pen, marker, and highlighter tools with blank, lined, grid, or dotted paper styles.
-- **Voice Notes & Transcription**: In-note audio recording with speech-to-text transcription.
-- **Attachments & OCR**: Drag-and-drop images, PDFs, and files stored locally with Vision OCR (`VNRecognizeTextRequest`) and `PDFKit` text extraction indexed into search.
-- **Math Notes**: Live evaluation of inline math expressions (`+`, `-`, `*`, `/`, `^`, `%`, functions like `sqrt`/`sin`/`log`, percentages like `15% of 240 =`, per-note variable bindings, and unit conversions such as `10 km to mi` or `100 f to c`).
-- **Locked Notes (Privacy-First)**: AES-256-GCM encryption with PBKDF2-HMAC-SHA256 (100,000 iterations) and Touch ID (`LAContext`) unlock; locked note plaintext is scrubbed from `notes_fts` so locked content never leaks into search indexes.
-- **Quick Notes & Recently Deleted**: Dedicated Quick Note workflow and soft-delete trash with 30-day retention and restore.
-- **Full-Text Search**: Instant SQLite FTS5 (`unicode61`) prefix search paired with filter chips (`Locked`, `Checklists`, `Attachments`, `Tables`, `Drawings`, `Links`, `Math`, `Pinned`, `#tag`).
-- **Import & Export**: Import `.md`, `.txt`, `.rtf`, `.rtfd`, and `.html` files or folder trees; export notes to Markdown, styled HTML, RTF, plain text, vector PDF, or full `.aexusbackup` archives.
+- **Multi-Mode Workspace**: Switch seamlessly between **List View** (`⌘1`), **Gallery View** (`⌘2`), **Attachments Browser** (`⌘3`), **Knowledge Graph** (`⌘4`), and distraction-free **Focus Mode** (`⌥⌘D`).
+- **Multi-Window Support**: Dedicated floating **Quick Note** window (`⌃⌥⌘N`), **Detached Note** windows (double-click any note or **File → Open Note in New Window**), and **Window → Float on Top**.
+- **Hierarchical Folders & Smart Folders**: Nested folders with custom SF Symbol icons, colors, drag-and-drop reparenting (with cycle protection), and per-folder sort preferences (`Date Edited`, `Date Created`, `Title`). Rule-based **Smart Folders** support `All` / `Any` matching across tags, date windows, checklists, attachments, folders, pins, locks, quick notes, links, and text predicates.
+- **Rich Text & Paragraph Styles (TextKit 1)**: `Title`, `Heading`, `Subheading`, `Body`, `Monostyled` (syntax-highlighted code cards for `Swift`, `Python`, `JavaScript`/`TypeScript`, `JSON`, `SQL`, `Rust`, and `Shell` with lightweight auto-detection), `Block Quote`, `Checklist`, `Bulleted List`, `Dashed List`, and `Numbered List`. Inline formatting includes Bold, Italic, Underline, Strikethrough, Inline Code, Clear Formatting, and all 5 Apple Notes Sequoia highlight colors (`Purple`, `Pink`, `Orange`, `Mint`, `Blue`).
+- **Interactive Checklists & Collapsible Headings**: Circular golden checkboxes with optional auto-sort of checked items to the bottom plus `Check All`, `Uncheck All`, and `Delete Checked Items`; glyph-level collapsible `Heading` and `Subheading` sections with `Collapse All` / `Expand All`.
+- **Tables**: Structured editable grid with `Tab`/`Shift-Tab`/`Return`/arrow navigation, row and column insert/duplicate/reorder/sort/delete menus, header row toggle, **Copy as Markdown** / **Copy as CSV**, and **Convert to Text**.
+- **Inline Sketches**: SwiftUI `Canvas` studio featuring Pen, Marker, Highlighter, and object-level Eraser, 8 dark-mode-adaptive ink colors, stroke width control, 4 paper styles (`Blank`, `Lined`, `Grid`, `Dotted`), Undo/Redo, resizable height, and Retina PNG snapshot previews.
+- **Audio Recording & Transcription**: In-note `.m4a` voice capture via `AVAudioRecorder` with live waveform metering, `AVAudioPlayer` scrubbing and `1x`/`1.5x`/`2x` playback speed, and on-device `SFSpeechRecognizer` transcription in a collapsible drawer.
+- **Attachments, Web Bookmarks & OCR**: Drag-and-drop images, PDFs (with inline `PDFKit` preview), and generic files with Small/Large display sizes, Quick Look, Reveal in Finder, Copy Image, and rich Web Bookmark cards. Added images and PDFs run background **Vision OCR** (`VNRecognizeTextRequest`) and `PDFKit` text extraction indexed into search.
+- **Locked Notes (Privacy-First)**: End-to-end local encryption using **AES-256-GCM** (`CryptoKit`) + **PBKDF2-HMAC-SHA256** (100,000 iterations, random 16-byte salt), **Touch ID** (`LAContext`) unlock, macOS Keychain integration, configurable inactivity auto-lock, and instant **Close All Locked Notes** (`⌘L`). Locked notes store zero plaintext on disk, are scrubbed from `notes_fts`, and are redacted across List, Gallery, Attachments, Graph, Inspector, Quick Note, and Detached Note windows.
+- **Search & Filter Chips**: Instant SQLite FTS5 (`unicode61`) prefix search + Unicode/CJK/emoji matching paired with filter chips (`Locked`, `Checklists`, `Attachments`, `Tables`, `Drawings`, `Links`, `Math`, `Pinned`, `#tag`) and In-Note **Find & Replace** (`⌘F`).
+- **Recently Deleted, Import, Export & Backups**: 30-day soft-delete trash with restore; import `.md`, `.txt`, `.rtf`, `.rtfd`, `.html`, or folder trees; export notes to **Markdown (`.md`)**, **HTML (`.html`)**, **PDF (`.pdf`)**, **Rich Text (`.rtf`)**, **Plain Text (`.txt`)**, or folder Markdown; full `.aexusbackup` archive creation and restoration; native macOS **Print / Save as PDF** (`⌘P`).
 
 ### Beyond Apple Notes
-- **Bidirectional Wiki Links**: Link notes with `[[Note Title]]` or `>>Note Title` with autocomplete and automatic link graph synchronization.
-- **Inspector Sidebar**: Outgoing links, backlinks with context snippets, clickable heading Table of Contents outline, tag management, and version snapshots.
-- **Nested `#Tags`**: Hierarchical tags (`#work/swift`, Unicode/CJK tags supported) with global tag rename/delete and sidebar filtering.
-- **Note Version History**: Capture manual or automatic snapshots and inspect/restore prior versions.
-- **Built-in Templates**: Ready-to-use templates including *Meeting Notes*, *Daily Journal*, *Project Brief*, *Cornell Notes*, *Bug Report*, and *Weekly Review*.
-- **Interactive Knowledge Graph**: Mini neighborhood graph in the inspector plus full interactive graph canvas visualizing note connections.
+- **Bidirectional Wiki Links & Smart Autocomplete**: Type `[[` or `>>` to link existing notes or create a new note inline; type `#` for nested/Unicode tag autocomplete (`#work/swift`, `#中文标签`).
+- **Slash Commands (`/`)**: Type `/` inside any note for quick keyboard-navigable insertion (`↑`/`↓`, `↵`/`Tab`, `Esc`):
+  `/title`, `/heading`, `/subheading`, `/checklist`, `/bullet`, `/dashed`, `/numbered`, `/table`, `/sketch`, `/audio`, `/code`, `/quote`, `/divider`, `/link`.
+- **6-Section Right-Hand Inspector (`⌥⌘I`)**:
+  1. **Outline (TOC)** — clickable heading hierarchy that scrolls directly to the target section
+  2. **Stats & Progress** — word/character counts, reading time, checklist completion bar, timestamps
+  3. **Tags** — interactive `#tag` pill management
+  4. **Links & Backlinks** — outgoing links and backlinks with context snippets
+  5. **Local Graph** — embedded 1-hop neighborhood preview with one-click **Open Full Graph**
+  6. **Version History** — manual/automatic snapshots, expandable LCS line diffs, and 1-click Restore
+- **Interactive Knowledge Graph (`⌘4`)**: Deterministic **Force Graph**, **Radial**, and **Mindmap (Phase 2 Preview)** modes with Global / Local (1-Hop, 2-Hop) scope, optional dashed shared-`#tag` edges, folder/search filtering, pan/zoom, Option-drag node pinning, and physics Re-heat.
+- **Built-in & Custom Templates**: Ships with 6 built-in templates (*Meeting Notes*, *Daily Journal*, *Project Brief*, *Cornell Notes*, *Bug Report*, *Weekly Review*) plus saving any note as a custom template.
+
+---
+
+## Live Math Notes
+
+End any mathematical expression with `=` to evaluate inline in golden text across multi-line notes (spanning sibling text segments):
+
+- **Arithmetic & Operators**: `+`, `-`/`−`, `*`/`×`, `/`/`÷`, `^`, `%` (modulo or percentage), `()`, implicit multiplication (`2(3+4)`, `2pi`), thousands separators (`1,200`)
+- **Constants**: `pi` / `π`, `e`, `tau`
+- **Functions**: `sqrt`, `abs`, `sin`, `cos`, `tan`, `log` (base 10), `ln`, `exp`, `round`, `floor`, `ceil`, `min`, `max`
+- **Percentages**: `15% of 240 =` (`36`), `200 + 15% =` (`230`), `200 - 15% =` (`170`)
+- **Per-Note Variables**:
+  ```text
+  rent = 2400
+  utilities = 185
+  total = rent + utilities + 650 =
+  ```
+- **Unit Conversions** (`to` or `in`):
+  - **Length**: `mm`, `cm`, `m`, `km`, `in`, `ft`, `yd`, `mi` (e.g., `10 km to mi =`)
+  - **Mass**: `mg`, `g`, `kg`, `oz`, `lb`/`lbs` (e.g., `5 kg to lb =`)
+  - **Temperature**: `c`/`°c`/`celsius`, `f`/`°f`/`fahrenheit`, `k`/`kelvin` (e.g., `100 f to c =`)
+  - **Data (binary 1024)**: `b`/`byte`, `kb`, `mb`, `gb`, `tb` (e.g., `2 gb to mb =`)
+  - **Time**: `ms`, `s`/`sec`, `min`, `h`/`hr`, `d`/`day` (e.g., `90 min to hr =`)
+  - **Volume**: `ml`, `l`/`liter`, `gal`/`gallon`, `cup`/`cups`
+
+---
+
+## Markdown Smart Input
+
+When **Markdown Shortcuts** are enabled in Settings:
+
+| Trigger | Result |
+| --- | --- |
+| `# ` + Space | Title |
+| `## ` + Space | Heading |
+| `### ` + Space | Subheading |
+| `- ` or `* ` + Space | Bulleted List |
+| `-- ` + Space | Dashed List |
+| `1. ` + Space | Numbered List |
+| `[] ` or `[ ] ` + Space | Unchecked Checklist Item |
+| `[x] ` or `[X] ` + Space | Checked Checklist Item |
+| `> ` + Space | Block Quote |
+| ```` ``` ```` or ```` ```swift ```` + Return | Syntax-Highlighted Code Block |
+| `---` or `***` + Return | Horizontal Divider Block |
+| `**text**` / `*text*` / `` `code` `` / `~~text~~` | Bold / Italic / Inline Code / Strikethrough |
+
+---
+
+## Keyboard Shortcuts
+
+| Category | Shortcut | Action |
+| --- | --- | --- |
+| **File & Windows** | `⌘N` / `⌃⌥⌘N` / `⇧⌘N` | New Note / New Quick Note / New Folder |
+| | `⌘L` / `⌘P` / `⌘,` | Close All Locked Notes / Print or Save as PDF / Settings |
+| **Search & Find** | `⌘F` / `⌥⌘F` / `⇧⌘F` | Find in Note / Search Notes / Search All Notes |
+| **Paragraph Styles** | `⇧⌘T` / `⇧⌘H` / `⇧⌘J` | Title / Heading / Subheading |
+| | `⇧⌘B` / `⇧⌘M` / `⌘'` / `⇧⌘L` | Body / Monostyled / Block Quote / Checklist |
+| **Inline & Insert** | `⌘B` / `⌘I` / `⌘U` | Bold / Italic / Underline |
+| | `⌘K` / `⌥⌘T` | Add Link (Note or Web URL) / Insert Table |
+| **Outline & Lines** | `⌘]` / `⌘[` | Indent / Outdent |
+| | `⌃⌘↑` / `⌃⌘↓` | Move Line Up / Move Line Down |
+| **Views & Panes** | `⌘1` / `⌘2` / `⌘3` / `⌘4` | List / Gallery / Attachments Browser / Knowledge Graph |
+| | `⌥⌘S` / `⌥⌘I` / `⌥⌘D` | Toggle Sidebar / Toggle Inspector / Focus Mode |
 
 ---
 
 ## Roadmap: Phase 2 — Obsidian-Grade Mindmap & Graph Studio
 
-Planned Phase 2 enhancements expand `AexusGraph` into a full visual thinking environment:
-- **Force-Directed & Hierarchical Mindmap Modes**: Toggle seamlessly between organic force-directed clusters and structured mindmap trees.
-- **Live Graph Editing**: Double-click canvas space to create notes, drag edges to establish `[[wiki links]]`, and group clusters by folder or `#tag` color palettes.
-- **Local Depth & Path Explorer**: Adjustable 1-hop / 2-hop / N-hop local graph radius, orphan-note discovery, and shortest-path highlighting between two ideas.
-- **Canvas Filtering & Search**: Real-time graph filtering by folder, tag, date range, and attachment/link predicates with saved graph camera presets.
-- **Backlink Transclusion Previews**: Hover or expand connected node cards directly inside the mindmap canvas.
+`AexusGraph` already lays the architectural foundation for Phase 2 via `GraphVisualizationMode` (`.forceGraph`, `.radialLocal`, `.mindmapReady`), the pluggable `GraphLayoutStrategy` protocol, and `MindmapPreviewLayout` (spanning-tree horizontal layout with S-curve branches). Phase 2 expands this preview into a full interactive mindmap studio:
+
+- **Direct Canvas Authoring**: Double-click empty space to create linked child notes, drag handles between nodes to author `[[wiki links]]`, and reparent branches directly in the mindmap tree.
+- **Collapsible Branches & Subtree Focus**: Fold/unfold subtrees in mindmap view, isolate local sub-branches, and navigate siblings/children via keyboard (`Tab`, `Return`, arrow keys).
+- **Pathfinder & Orphan Explorer**: Highlight shortest link paths between any two notes, surface unlinked orphan notes, and inspect hub/cluster centrality metrics.
+- **Rich Visual Grouping & Saved Views**: Group hulls by folder or `#tag`, customize node color/size rules, and save named graph camera & filter presets.
+- **Inline Transclusion Cards**: Hover or expand mindmap nodes into miniature rich-note preview cards without leaving the canvas.
