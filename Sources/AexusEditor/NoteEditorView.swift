@@ -1,0 +1,1649 @@
+import Foundation
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import AexusCore
+
+// MARK: - Slash Command Definition
+
+public struct SlashCommandItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let slashKey: String
+    public let title: String
+    public let subtitle: String
+    public let icon: String
+    public let command: EditorCommand
+
+    public static let all: [SlashCommandItem] = [
+        SlashCommandItem(id: "heading", slashKey: "heading", title: "Heading", subtitle: "Large section heading", icon: "textformat.size.larger", command: .heading),
+        SlashCommandItem(id: "subheading", slashKey: "subheading", title: "Subheading", subtitle: "Medium subsection heading", icon: "textformat.size", command: .subheading),
+        SlashCommandItem(id: "title", slashKey: "title", title: "Title", subtitle: "Top-level note title", icon: "text.alignleft", command: .title),
+        SlashCommandItem(id: "checklist", slashKey: "checklist", title: "Checklist", subtitle: "Interactive to-do list", icon: "checklist", command: .checklist),
+        SlashCommandItem(id: "bullet", slashKey: "bullet", title: "Bulleted List", subtitle: "Simple bullet points", icon: "list.bullet", command: .bulletList),
+        SlashCommandItem(id: "dashed", slashKey: "dashed", title: "Dashed List", subtitle: "Dashed list items", icon: "minus", command: .dashedList),
+        SlashCommandItem(id: "numbered", slashKey: "numbered", title: "Numbered List", subtitle: "Ordered numbered steps", icon: "list.number", command: .numberedList),
+        SlashCommandItem(id: "table", slashKey: "table", title: "Table", subtitle: "Structured editable grid", icon: "tablecells", command: .insertTable),
+        SlashCommandItem(id: "sketch", slashKey: "sketch", title: "Sketch", subtitle: "Inline drawing canvas", icon: "scribble.variable", command: .insertSketch),
+        SlashCommandItem(id: "audio", slashKey: "audio", title: "Audio", subtitle: "Voice recording & transcript", icon: "waveform", command: .insertAudio),
+        SlashCommandItem(id: "code", slashKey: "code", title: "Code Block", subtitle: "Monostyled syntax-highlighted code", icon: "chevron.left.forwardslash.chevron.right", command: .monostyled),
+        SlashCommandItem(id: "quote", slashKey: "quote", title: "Block Quote", subtitle: "Indented accented quote", icon: "text.quote", command: .blockQuote),
+        SlashCommandItem(id: "divider", slashKey: "divider", title: "Divider", subtitle: "Horizontal visual separator", icon: "minus.rectangle", command: .insertDivider),
+        SlashCommandItem(id: "link", slashKey: "link", title: "Link", subtitle: "Link to a note or webpage", icon: "link", command: .insertLink(targetTitle: ""))
+    ]
+
+    public static func matching(query: String) -> [SlashCommandItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.filter {
+            $0.slashKey.contains(q) || $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q)
+        }
+    }
+}
+
+// MARK: - In-Note Find Match
+
+private struct EditorFindMatch: Equatable {
+    let segmentId: UUID
+    let range: NSRange
+}
+
+// MARK: - NoteEditorView (Hybrid Apple Notes Canvas)
+
+public struct NoteEditorView: View {
+    @Binding public var document: NoteDocument
+    public let noteId: UUID
+    public let settings: AppSettings
+    @ObservedObject public var commandController: EditorCommandController
+    public let attachmentStore: AttachmentStore
+    public let availableNotes: [NoteSummary]
+    public let availableTags: [String]
+    public let onOpenNoteLink: (UUID) -> Void
+    public let onCreateNoteLink: (String) -> UUID?
+    public let onSelectTag: (String) -> Void
+    public let onAttachmentAdded: (Attachment) -> Void
+    public let isReadOnly: Bool
+    public let onQuickLook: ((URL) -> Void)?
+
+    @State private var registry = SegmentTextViewRegistry()
+    @State private var handlerToken = UUID()
+    @State private var segmentHeights: [UUID: CGFloat] = [:]
+    @State private var activeSegmentId: UUID?
+    @State private var smartTrigger: SmartTriggerState?
+    @State private var triggerSelectedIndex: Int = 0
+    @State private var showAddLinkSheet: Bool = false
+
+    // Find & Replace Bar State
+    @State private var showFindBar: Bool = false
+    @State private var showReplaceRow: Bool = false
+    @State private var findQuery: String = ""
+    @State private var replaceQuery: String = ""
+    @State private var findMatches: [EditorFindMatch] = []
+    @State private var activeMatchIndex: Int = 0
+
+    // Coordinate space for floating autocomplete popover positioning
+    @State private var segmentFrames: [UUID: CGRect] = [:]
+
+    public init(
+        document: Binding<NoteDocument>,
+        noteId: UUID,
+        settings: AppSettings,
+        commandController: EditorCommandController,
+        attachmentStore: AttachmentStore,
+        availableNotes: [NoteSummary],
+        availableTags: [String],
+        onOpenNoteLink: @escaping (UUID) -> Void,
+        onCreateNoteLink: @escaping (String) -> UUID?,
+        onSelectTag: @escaping (String) -> Void,
+        onAttachmentAdded: @escaping (Attachment) -> Void,
+        isReadOnly: Bool = false,
+        onQuickLook: ((URL) -> Void)? = nil
+    ) {
+        self._document = document
+        self.noteId = noteId
+        self.settings = settings
+        self.commandController = commandController
+        self.attachmentStore = attachmentStore
+        self.availableNotes = availableNotes
+        self.availableTags = availableTags
+        self.onOpenNoteLink = onOpenNoteLink
+        self.onCreateNoteLink = onCreateNoteLink
+        self.onSelectTag = onSelectTag
+        self.onAttachmentAdded = onAttachmentAdded
+        self.isReadOnly = isReadOnly
+        self.onQuickLook = onQuickLook
+    }
+
+    private var accentColor: Color {
+        if let ns = RichNoteConverter.nsColor(fromHex: settings.accentColorHex) {
+            return Color(nsColor: ns)
+        }
+        return Color(nsColor: RichNoteConverter.defaultGoldenNSColor)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            if showFindBar {
+                findAndReplaceBar
+                Divider()
+            }
+
+            GeometryReader { canvasGeo in
+                ScrollViewReader { scrollProxy in
+                    ZStack(alignment: .topLeading) {
+                        ScrollView(.vertical) {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                ForEach(Array(document.segments.enumerated()), id: \.element.id) { index, segment in
+                                    segmentView(segment: segment, index: index)
+                                        .id(segment.id)
+                                        .background(
+                                            GeometryReader { segGeo in
+                                                Color.clear.preference(
+                                                    key: SegmentFramePreferenceKey.self,
+                                                    value: [segment.id: segGeo.frame(in: .named("AexusEditorCanvas"))]
+                                                )
+                                            }
+                                        )
+                                }
+
+                                // Tappable breathing space below last block to continue writing
+                                Color.clear
+                                    .frame(minHeight: 180)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        guard !isReadOnly else { return }
+                                        focusOrAppendTrailingRichText()
+                                    }
+                            }
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 16)
+                            .frame(maxWidth: 860, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                        }
+                        .coordinateSpace(name: "AexusEditorCanvas")
+                        .onPreferenceChange(SegmentFramePreferenceKey.self) { frames in
+                            segmentFrames = frames
+                        }
+
+                        if let trigger = smartTrigger, !isReadOnly {
+                            smartTriggerOverlay(for: trigger, canvasSize: canvasGeo.size)
+                                .zIndex(50)
+                        }
+                    }
+                    .onChange(of: commandController.scrollToParagraphId) { _, targetId in
+                        guard let targetId else { return }
+                        scrollToParagraph(targetId, proxy: scrollProxy)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            ensureAtLeastOneSegment()
+            wireCommandHandler()
+        }
+        .onDisappear {
+            if commandController.handlerOwnerToken == handlerToken {
+                commandController.commandHandler = nil
+                commandController.handlerOwnerToken = nil
+            }
+            clearFindHighlights()
+        }
+        .onChange(of: noteId) { _, _ in
+            smartTrigger = nil
+            segmentHeights = [:]
+            activeSegmentId = nil
+            ensureAtLeastOneSegment()
+            wireCommandHandler()
+            if showFindBar {
+                recomputeFindMatches()
+            }
+        }
+        .onChange(of: findQuery) { _, _ in
+            recomputeFindMatches()
+        }
+        .onChange(of: showFindBar) { _, visible in
+            if visible {
+                recomputeFindMatches()
+            } else {
+                clearFindHighlights()
+            }
+        }
+        .sheet(isPresented: $showAddLinkSheet) {
+            AddLinkSheet(availableNotes: availableNotes) { inlineLink in
+                insertInlineLinkIntoActiveEditor(inlineLink)
+                showAddLinkSheet = false
+            }
+        }
+    }
+
+    // MARK: - Segment Renderer
+
+    @ViewBuilder
+    private func segmentView(segment: DocumentSegment, index: Int) -> some View {
+        switch segment {
+        case .richText(let segId, let paragraphs):
+            let siblingLines = computeSiblingLines(forSegmentIndex: index)
+            let measuredHeight = segmentHeights[segId] ?? max(56, CGFloat(paragraphs.count) * 26 + 24)
+
+            AppleNotesTextViewRepresentable(
+                segmentId: segId,
+                noteId: noteId,
+                paragraphs: paragraphs,
+                settings: settings,
+                attachmentStore: attachmentStore,
+                availableNotes: availableNotes,
+                isReadOnly: isReadOnly,
+                isSmartTriggerActive: smartTrigger?.segmentId == segId,
+                siblingLinesBefore: siblingLines.before,
+                siblingLinesAfter: siblingLines.after,
+                registry: registry,
+                onParagraphsChange: { updatedParagraphs in
+                    updateRichTextSegment(id: segId, paragraphs: updatedParagraphs)
+                },
+                onFormattingStateChange: { formattingState in
+                    DispatchQueue.main.async {
+                        if commandController.activeFormatting != formattingState {
+                            commandController.activeFormatting = formattingState
+                        }
+                    }
+                },
+                onHeightChange: { newHeight in
+                    let current = segmentHeights[segId] ?? 0
+                    if abs(newHeight - current) > 0.5 {
+                        segmentHeights[segId] = newHeight
+                    }
+                },
+                onFocusChange: { isFocused in
+                    if isFocused {
+                        DispatchQueue.main.async {
+                            if activeSegmentId != segId {
+                                activeSegmentId = segId
+                            }
+                        }
+                    }
+                },
+                onSmartTriggerChange: { newTrigger in
+                    DispatchQueue.main.async {
+                        if smartTrigger?.kind != newTrigger?.kind || smartTrigger?.segmentId != newTrigger?.segmentId {
+                            triggerSelectedIndex = 0
+                        }
+                        if smartTrigger != newTrigger {
+                            smartTrigger = newTrigger
+                        }
+                    }
+                },
+                onTriggerKeyAction: { action in
+                    handleTriggerKeyAction(action)
+                },
+                onOpenNoteLink: onOpenNoteLink,
+                onCreateNoteLink: onCreateNoteLink,
+                onSelectTag: onSelectTag,
+                onAttachmentAdded: { attachment in
+                    onAttachmentAdded(attachment)
+                    insertBlockSegment(.attachment(id: UUID(), attachmentId: attachment.id, displaySize: .large))
+                },
+                onInsertDividerRequested: {
+                    insertBlockSegment(.divider(id: UUID()))
+                },
+                onInsertBlockCommand: { cmd in
+                    handleCommand(cmd)
+                },
+                onOpenFindRequested: {
+                    showFindBar = true
+                },
+                onOpenAddLinkRequested: {
+                    showAddLinkSheet = true
+                }
+            )
+            .frame(minHeight: measuredHeight, idealHeight: measuredHeight)
+
+        case .table(let segId, _):
+            TableEditorView(
+                data: tableBinding(for: segId),
+                isReadOnly: isReadOnly,
+                onDeleteBlock: {
+                    deleteSegment(id: segId)
+                },
+                onConvertToText: { plainText in
+                    convertTableSegmentToText(id: segId, plainText: plainText)
+                }
+            )
+            .padding(.horizontal, 28)
+            .padding(.vertical, 4)
+
+        case .sketch(let segId, _):
+            SketchCanvasView(
+                sketch: sketchBinding(for: segId),
+                noteId: noteId,
+                attachmentStore: attachmentStore,
+                isReadOnly: isReadOnly,
+                onPreviewSaved: { attachment in
+                    onAttachmentAdded(attachment)
+                },
+                onDeleteBlock: {
+                    deleteSegment(id: segId)
+                }
+            )
+            .padding(.horizontal, 28)
+            .padding(.vertical, 4)
+
+        case .audio(let segId, _, _, _):
+            AudioRecorderView(
+                noteId: noteId,
+                attachmentId: audioAttachmentIdBinding(for: segId),
+                duration: audioDurationBinding(for: segId),
+                transcript: audioTranscriptBinding(for: segId),
+                attachmentStore: attachmentStore,
+                isReadOnly: isReadOnly,
+                onRecordingSaved: { attachment in
+                    onAttachmentAdded(attachment)
+                },
+                onDeleteBlock: {
+                    deleteSegment(id: segId)
+                }
+            )
+            .padding(.horizontal, 28)
+            .padding(.vertical, 4)
+
+        case .attachment(let segId, let attachmentId, _):
+            AttachmentCardView(
+                attachmentId: attachmentId,
+                noteId: noteId,
+                displaySize: attachmentDisplaySizeBinding(for: segId),
+                attachmentStore: attachmentStore,
+                isReadOnly: isReadOnly,
+                onQuickLook: onQuickLook,
+                onDeleteBlock: {
+                    deleteSegment(id: segId)
+                }
+            )
+            .padding(.horizontal, 28)
+            .padding(.vertical, 4)
+
+        case .bookmark(let segId, let url, let title, let descriptionText):
+            WebBookmarkCardView(
+                url: url,
+                title: title,
+                descriptionText: descriptionText,
+                isReadOnly: isReadOnly,
+                onDeleteBlock: {
+                    deleteSegment(id: segId)
+                }
+            )
+            .padding(.horizontal, 28)
+            .padding(.vertical, 4)
+
+        case .divider(let segId):
+            DividerBlockView(isReadOnly: isReadOnly) {
+                deleteSegment(id: segId)
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 6)
+        }
+    }
+
+    // MARK: - Floating Autocomplete Overlays
+
+    @ViewBuilder
+    private func smartTriggerOverlay(for trigger: SmartTriggerState, canvasSize: CGSize) -> some View {
+        let segOrigin = segmentFrames[trigger.segmentId]?.origin ?? CGPoint(x: 40, y: 40)
+        let rawX = segOrigin.x + trigger.caretRectInTextView.minX
+        let rawY = segOrigin.y + trigger.caretRectInTextView.maxY + 6
+        let popoverWidth: CGFloat = 290
+        let clampedX = max(16, min(rawX, max(16, canvasSize.width - popoverWidth - 16)))
+        let clampedY = max(12, min(rawY, max(12, canvasSize.height - 220)))
+
+        Group {
+            switch trigger.kind {
+            case .noteLink(_, let query):
+                noteLinkPopover(query: query, trigger: trigger)
+            case .tag(let query):
+                tagPopover(query: query, trigger: trigger)
+            case .slashCommand(let query):
+                slashCommandPopover(query: query, trigger: trigger)
+            }
+        }
+        .frame(width: popoverWidth)
+        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.16), radius: 14, y: 6)
+        .offset(x: clampedX, y: clampedY)
+    }
+
+    private func filteredNotes(for query: String) -> [NoteSummary] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let candidates = availableNotes.filter { $0.id != noteId }
+        guard !q.isEmpty else { return Array(candidates.prefix(8)) }
+        return Array(candidates.filter {
+            $0.title.lowercased().contains(q) || $0.folderName.lowercased().contains(q)
+        }.prefix(8))
+    }
+
+    private func shouldOfferCreateNote(query: String, matches: [NoteSummary]) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return !matches.contains { $0.title.caseInsensitiveCompare(trimmed) == .orderedSame }
+    }
+
+    @ViewBuilder
+    private func noteLinkPopover(query: String, trigger: SmartTriggerState) -> some View {
+        let matches = filteredNotes(for: query)
+        let offerCreate = shouldOfferCreateNote(query: query, matches: matches)
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Label("Link to Note", systemImage: "link")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("↵ to insert")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            if matches.isEmpty && !offerCreate {
+                Text("Type a note title…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(matches.enumerated()), id: \.element.id) { idx, summary in
+                            Button {
+                                applyNoteLinkSelection(summary, trigger: trigger)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc.text")
+                                        .foregroundStyle(accentColor)
+                                        .frame(width: 16)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(summary.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .lineLimit(1)
+                                        Text(summary.folderName)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if offerCreate {
+                            let createIdx = matches.count
+                            Button {
+                                createAndInsertNoteLink(title: query.trimmingCharacters(in: .whitespacesAndNewlines), trigger: trigger)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .foregroundStyle(accentColor)
+                                        .frame(width: 16)
+                                    Text("Create new note \"\(query.trimmingCharacters(in: .whitespacesAndNewlines))\"")
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(createIdx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 6)
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+    }
+
+    private func filteredTags(for query: String) -> [String] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = q.isEmpty
+            ? Array(availableTags.prefix(8))
+            : Array(availableTags.filter { $0.lowercased().contains(q) }.prefix(8))
+        if !q.isEmpty && !base.contains(where: { $0.lowercased() == q }) {
+            return base + [query.trimmingCharacters(in: .whitespacesAndNewlines)]
+        }
+        return base
+    }
+
+    @ViewBuilder
+    private func tagPopover(query: String, trigger: SmartTriggerState) -> some View {
+        let tags = filteredTags(for: query)
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Label("Tags", systemImage: "number")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("↵ to tag")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            if tags.isEmpty {
+                Text("Type a tag name…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(tags.enumerated()), id: \.element) { idx, tag in
+                            let isNew = !availableTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame })
+                            Button {
+                                applyTagSelection(tag, trigger: trigger)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text("#\(tag)")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(accentColor)
+                                    Spacer()
+                                    if isNew {
+                                        Text("New tag")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 6)
+                }
+                .frame(maxHeight: 200)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func slashCommandPopover(query: String, trigger: SmartTriggerState) -> some View {
+        let items = SlashCommandItem.matching(query: query)
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Label("Commands", systemImage: "command")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("↑↓ · ↵")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            if items.isEmpty {
+                Text("No matching command")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                applySlashCommand(item, trigger: trigger)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: item.icon)
+                                        .foregroundStyle(accentColor)
+                                        .frame(width: 18)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        HStack(spacing: 4) {
+                                            Text(item.title)
+                                                .font(.subheadline.weight(.medium))
+                                            Text("/\(item.slashKey)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        Text(item.subtitle)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 6)
+                }
+                .frame(maxHeight: 240)
+            }
+        }
+    }
+
+    private func handleTriggerKeyAction(_ action: SmartTriggerKeyAction) -> Bool {
+        guard let trigger = smartTrigger else { return false }
+        let totalCount: Int
+        switch trigger.kind {
+        case .noteLink(_, let query):
+            let matches = filteredNotes(for: query)
+            totalCount = matches.count + (shouldOfferCreateNote(query: query, matches: matches) ? 1 : 0)
+        case .tag(let query):
+            totalCount = filteredTags(for: query).count
+        case .slashCommand(let query):
+            totalCount = SlashCommandItem.matching(query: query).count
+        }
+
+        switch action {
+        case .dismiss:
+            smartTrigger = nil
+            return true
+        case .moveUp:
+            guard totalCount > 0 else { return false }
+            triggerSelectedIndex = (triggerSelectedIndex - 1 + totalCount) % totalCount
+            return true
+        case .moveDown:
+            guard totalCount > 0 else { return false }
+            triggerSelectedIndex = (triggerSelectedIndex + 1) % totalCount
+            return true
+        case .confirm:
+            guard totalCount > 0 else {
+                smartTrigger = nil
+                return false
+            }
+            let idx = min(max(0, triggerSelectedIndex), totalCount - 1)
+            switch trigger.kind {
+            case .noteLink(_, let query):
+                let matches = filteredNotes(for: query)
+                if idx < matches.count {
+                    applyNoteLinkSelection(matches[idx], trigger: trigger)
+                } else {
+                    createAndInsertNoteLink(title: query.trimmingCharacters(in: .whitespacesAndNewlines), trigger: trigger)
+                }
+            case .tag(let query):
+                let tags = filteredTags(for: query)
+                if idx < tags.count {
+                    applyTagSelection(tags[idx], trigger: trigger)
+                }
+            case .slashCommand(let query):
+                let items = SlashCommandItem.matching(query: query)
+                if idx < items.count {
+                    applySlashCommand(items[idx], trigger: trigger)
+                }
+            }
+            return true
+        }
+    }
+
+    private func applyNoteLinkSelection(_ summary: NoteSummary, trigger: SmartTriggerState) {
+        registry.textView(for: trigger.segmentId)?.insertNoteLink(
+            .note(noteId: summary.id, title: summary.title),
+            replacing: trigger.triggerRange
+        )
+        smartTrigger = nil
+    }
+
+    private func createAndInsertNoteLink(title: String, trigger: SmartTriggerState) {
+        guard !title.isEmpty else { return }
+        if let newId = onCreateNoteLink(title) {
+            registry.textView(for: trigger.segmentId)?.insertNoteLink(
+                .note(noteId: newId, title: title),
+                replacing: trigger.triggerRange
+            )
+        }
+        smartTrigger = nil
+    }
+
+    private func applyTagSelection(_ tag: String, trigger: SmartTriggerState) {
+        registry.textView(for: trigger.segmentId)?.insertTag(tag, replacing: trigger.triggerRange)
+        smartTrigger = nil
+    }
+
+    private func applySlashCommand(_ item: SlashCommandItem, trigger: SmartTriggerState) {
+        registry.textView(for: trigger.segmentId)?.removeTriggerRange(trigger.triggerRange)
+        smartTrigger = nil
+        activeSegmentId = trigger.segmentId
+        handleCommand(item.command)
+    }
+
+    // MARK: - In-Note Find & Replace Bar
+
+    private var findAndReplaceBar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showReplaceRow.toggle()
+                    }
+                } label: {
+                    Image(systemName: showReplaceRow ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16)
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Replace")
+
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                    TextField("Find in note…", text: $findQuery)
+                        .textFieldStyle(.plain)
+                        .onSubmit {
+                            stepFindMatch(delta: 1)
+                        }
+                    if !findQuery.isEmpty {
+                        Text(findMatches.isEmpty ? "0 matches" : "\(activeMatchIndex + 1) of \(findMatches.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+
+                HStack(spacing: 2) {
+                    Button { stepFindMatch(delta: -1) } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .disabled(findMatches.isEmpty)
+                    Button { stepFindMatch(delta: 1) } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .disabled(findMatches.isEmpty)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Done") {
+                    showFindBar = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .keyboardShortcut(.escape, modifiers: [])
+            }
+
+            if showReplaceRow && !isReadOnly {
+                HStack(spacing: 8) {
+                    Spacer().frame(width: 16)
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(.secondary)
+                            .font(.caption)
+                        TextField("Replace with…", text: $replaceQuery)
+                            .textFieldStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+
+                    Button("Replace") {
+                        replaceCurrentMatch()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(findMatches.isEmpty)
+
+                    Button("All") {
+                        replaceAllMatches()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(findMatches.isEmpty)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func recomputeFindMatches() {
+        let needle = findQuery
+        guard !needle.isEmpty else {
+            findMatches = []
+            activeMatchIndex = 0
+            clearFindHighlights()
+            return
+        }
+
+        var collected: [EditorFindMatch] = []
+        for segment in document.segments {
+            guard case .richText(let segId, let paragraphs) = segment else { continue }
+            let text: NSString
+            if let tv = registry.textView(for: segId), let storage = tv.textStorage {
+                text = storage.string as NSString
+            } else {
+                text = RichNoteConverter.toAttributedString(from: paragraphs, settings: settings).string as NSString
+            }
+            var searchLoc = 0
+            while searchLoc < text.length {
+                let remaining = NSRange(location: searchLoc, length: text.length - searchLoc)
+                let found = text.range(of: needle, options: [.caseInsensitive], range: remaining)
+                if found.location == NSNotFound || found.length == 0 { break }
+                collected.append(EditorFindMatch(segmentId: segId, range: found))
+                searchLoc = NSMaxRange(found)
+            }
+        }
+
+        findMatches = collected
+        if activeMatchIndex >= collected.count {
+            activeMatchIndex = 0
+        }
+        applyFindHighlightsToTextViews()
+    }
+
+    private func stepFindMatch(delta: Int) {
+        guard !findMatches.isEmpty else { return }
+        activeMatchIndex = (activeMatchIndex + delta + findMatches.count) % findMatches.count
+        applyFindHighlightsToTextViews()
+    }
+
+    private func applyFindHighlightsToTextViews() {
+        let activeMatch = findMatches.indices.contains(activeMatchIndex) ? findMatches[activeMatchIndex] : nil
+        for (segId, tv) in registry.allTextViews() {
+            let segRanges = findMatches.filter { $0.segmentId == segId }.map(\.range)
+            let activeRange = (activeMatch?.segmentId == segId) ? activeMatch?.range : nil
+            tv.applyFindHighlights(matches: segRanges, activeMatch: activeRange)
+        }
+    }
+
+    private func clearFindHighlights() {
+        for (_, tv) in registry.allTextViews() {
+            tv.applyFindHighlights(matches: [], activeMatch: nil)
+        }
+    }
+
+    private func replaceCurrentMatch() {
+        guard findMatches.indices.contains(activeMatchIndex) else { return }
+        let match = findMatches[activeMatchIndex]
+        if let tv = registry.textView(for: match.segmentId) {
+            tv.replaceFindRange(match.range, with: replaceQuery)
+        }
+        recomputeFindMatches()
+    }
+
+    private func replaceAllMatches() {
+        guard !findMatches.isEmpty else { return }
+        let grouped = Dictionary(grouping: findMatches, by: \.segmentId)
+        for (segId, segMatches) in grouped {
+            if let tv = registry.textView(for: segId) {
+                for m in segMatches.reversed() {
+                    tv.replaceFindRange(m.range, with: replaceQuery)
+                }
+            }
+        }
+        recomputeFindMatches()
+    }
+
+    // MARK: - Command Dispatch & Document Segment Operations
+
+    private func wireCommandHandler() {
+        commandController.handlerOwnerToken = handlerToken
+        commandController.commandHandler = { command in
+            handleCommand(command)
+        }
+    }
+
+    private func handleCommand(_ command: EditorCommand) {
+        switch command {
+        case .openFind:
+            showFindBar = true
+        case .insertTable:
+            insertBlockSegment(.table(id: UUID(), data: TableData(rows: [["", "", ""], ["", "", ""]], hasHeaderRow: true)))
+        case .insertSketch:
+            insertBlockSegment(.sketch(id: UUID(), sketchData: SketchPayload()))
+        case .insertAudio:
+            insertBlockSegment(.audio(id: UUID(), attachmentId: UUID(), duration: 0, transcript: nil))
+        case .insertDivider:
+            insertBlockSegment(.divider(id: UUID()))
+        case .insertAttachment:
+            presentAttachmentOpenPanel()
+        case .insertLink(let targetTitle):
+            if targetTitle.isEmpty {
+                showAddLinkSheet = true
+            } else {
+                activeOrFirstTextView()?.applyCommand(.insertLink(targetTitle: targetTitle))
+            }
+        case .collapseAllHeadings:
+            for (_, tv) in registry.allTextViews() {
+                tv.setAllHeadingsCollapsed(true)
+            }
+        case .expandAllHeadings:
+            for (_, tv) in registry.allTextViews() {
+                tv.setAllHeadingsCollapsed(false)
+            }
+        case .focusEditor:
+            if let tv = activeOrFirstTextView() {
+                tv.window?.makeFirstResponder(tv)
+            }
+        default:
+            activeOrFirstTextView()?.applyCommand(command)
+        }
+    }
+
+    private func activeOrFirstTextView() -> AppleNotesTextView? {
+        if let activeSegmentId, let tv = registry.textView(for: activeSegmentId) {
+            return tv
+        }
+        for segment in document.segments {
+            if case .richText(let segId, _) = segment, let tv = registry.textView(for: segId) {
+                return tv
+            }
+        }
+        return nil
+    }
+
+    private func insertInlineLinkIntoActiveEditor(_ link: InlineLink) {
+        guard let tv = activeOrFirstTextView() else { return }
+        tv.insertNoteLink(link)
+    }
+
+    private func presentAttachmentOpenPanel() {
+        guard !isReadOnly else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.prompt = "Attach"
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            if let attachment = try? attachmentStore.importFile(from: url, noteId: noteId) {
+                onAttachmentAdded(attachment)
+                insertBlockSegment(.attachment(id: UUID(), attachmentId: attachment.id, displaySize: .large))
+            }
+        }
+    }
+
+    private func ensureAtLeastOneSegment() {
+        if document.segments.isEmpty {
+            document.segments = [
+                .richText(id: UUID(), paragraphs: [RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: "")])])
+            ]
+        }
+    }
+
+    private func updateRichTextSegment(id: UUID, paragraphs: [RichParagraph]) {
+        guard let idx = document.segments.firstIndex(where: { $0.id == id }) else { return }
+        let updated = DocumentSegment.richText(id: id, paragraphs: paragraphs)
+        if document.segments[idx] != updated {
+            document.segments[idx] = updated
+        }
+    }
+
+    private func insertBlockSegment(_ newSegment: DocumentSegment) {
+        guard !isReadOnly else { return }
+        var segments = document.segments
+
+        // Split active richText segment at current paragraph so block lands right where the user is typing
+        if let targetSegId = activeSegmentId ?? segments.last(where: {
+            if case .richText = $0 { return true }
+            return false
+        })?.id,
+           let segIdx = segments.firstIndex(where: { $0.id == targetSegId }),
+           case .richText(let existingId, let paragraphs) = segments[segIdx] {
+
+            let splitIndex = registry.textView(for: targetSegId)?.currentParagraphIndex() ?? max(0, paragraphs.count - 1)
+            let clamped = min(max(0, splitIndex), max(0, paragraphs.count - 1))
+
+            let before = Array(paragraphs.prefix(clamped + 1))
+            let after = clamped + 1 < paragraphs.count ? Array(paragraphs.suffix(from: clamped + 1)) : []
+
+            var replacement: [DocumentSegment] = []
+            if !before.isEmpty {
+                replacement.append(.richText(id: existingId, paragraphs: before))
+            }
+            replacement.append(newSegment)
+            if !after.isEmpty {
+                replacement.append(.richText(id: UUID(), paragraphs: after))
+            } else {
+                // Ensure a trailing richText segment exists after the inserted block
+                let hasFollowingRichText = (segIdx + 1 < segments.count) && {
+                    if case .richText = segments[segIdx + 1] { return true }
+                    return false
+                }()
+                if !hasFollowingRichText {
+                    replacement.append(.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])]))
+                }
+            }
+            segments.replaceSubrange(segIdx...segIdx, with: replacement)
+        } else {
+            segments.append(newSegment)
+            segments.append(.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])]))
+        }
+
+        document.segments = segments
+    }
+
+    private func deleteSegment(id: UUID) {
+        guard !isReadOnly else { return }
+        var segments = document.segments
+        guard let idx = segments.firstIndex(where: { $0.id == id }) else { return }
+        segments.remove(at: idx)
+        segmentHeights.removeValue(forKey: id)
+
+        // Merge adjacent richText segments cleanly after deleting a block between them
+        var merged: [DocumentSegment] = []
+        for seg in segments {
+            if case .richText(let prevId, let prevParagraphs) = merged.last,
+               case .richText(_, let nextParagraphs) = seg {
+                merged[merged.count - 1] = .richText(id: prevId, paragraphs: prevParagraphs + nextParagraphs)
+            } else {
+                merged.append(seg)
+            }
+        }
+
+        if merged.isEmpty {
+            merged = [.richText(id: UUID(), paragraphs: [RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: "")])])]
+        }
+        document.segments = merged
+    }
+
+    private func convertTableSegmentToText(id: UUID, plainText: String) {
+        guard !isReadOnly else { return }
+        var segments = document.segments
+        guard let idx = segments.firstIndex(where: { $0.id == id }) else { return }
+        let lines = plainText.split(separator: "\n", omittingEmptySubsequences: false).map {
+            RichParagraph(style: .body, runs: [TextRun(text: String($0))])
+        }
+        segments[idx] = .richText(id: UUID(), paragraphs: lines.isEmpty ? [RichParagraph(style: .body)] : lines)
+
+        // Merge with adjacent richText segments
+        var merged: [DocumentSegment] = []
+        for seg in segments {
+            if case .richText(let prevId, let prevParagraphs) = merged.last,
+               case .richText(_, let nextParagraphs) = seg {
+                merged[merged.count - 1] = .richText(id: prevId, paragraphs: prevParagraphs + nextParagraphs)
+            } else {
+                merged.append(seg)
+            }
+        }
+        document.segments = merged
+    }
+
+    private func focusOrAppendTrailingRichText() {
+        if let last = document.segments.last {
+            if case .richText(let segId, _) = last {
+                if let tv = registry.textView(for: segId) {
+                    tv.window?.makeFirstResponder(tv)
+                    let end = tv.textStorage?.length ?? 0
+                    tv.setSelectedRange(NSRange(location: end, length: 0))
+                }
+                return
+            }
+        }
+        let newId = UUID()
+        document.segments.append(.richText(id: newId, paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])]))
+        activeSegmentId = newId
+        DispatchQueue.main.async {
+            if let tv = registry.textView(for: newId) {
+                tv.window?.makeFirstResponder(tv)
+            }
+        }
+    }
+
+    private func scrollToParagraph(_ paragraphId: UUID, proxy: ScrollViewProxy) {
+        for segment in document.segments {
+            if case .richText(let segId, let paragraphs) = segment,
+               paragraphs.contains(where: { $0.id == paragraphId }) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    proxy.scrollTo(segId, anchor: .top)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    _ = registry.textView(for: segId)?.focusParagraph(id: paragraphId)
+                    commandController.scrollToParagraphId = nil
+                }
+                return
+            }
+        }
+        commandController.scrollToParagraphId = nil
+    }
+
+    private func computeSiblingLines(forSegmentIndex targetIndex: Int) -> (before: [String], after: [String]) {
+        var before: [String] = []
+        var after: [String] = []
+        for (idx, seg) in document.segments.enumerated() where idx != targetIndex {
+            if case .richText(_, let paragraphs) = seg {
+                let lines = paragraphs.map(\.plainText)
+                if idx < targetIndex {
+                    before.append(contentsOf: lines)
+                } else {
+                    after.append(contentsOf: lines)
+                }
+            }
+        }
+        return (before, after)
+    }
+
+    // MARK: - Segment Bindings
+
+    private func tableBinding(for segId: UUID) -> Binding<TableData> {
+        Binding(
+            get: {
+                guard let seg = document.segments.first(where: { $0.id == segId }),
+                      case .table(_, let data) = seg else { return TableData() }
+                return data
+            },
+            set: { newData in
+                guard let idx = document.segments.firstIndex(where: { $0.id == segId }) else { return }
+                document.segments[idx] = .table(id: segId, data: newData)
+            }
+        )
+    }
+
+    private func sketchBinding(for segId: UUID) -> Binding<SketchPayload> {
+        Binding(
+            get: {
+                guard let seg = document.segments.first(where: { $0.id == segId }),
+                      case .sketch(_, let payload) = seg else { return SketchPayload() }
+                return payload
+            },
+            set: { newPayload in
+                guard let idx = document.segments.firstIndex(where: { $0.id == segId }) else { return }
+                document.segments[idx] = .sketch(id: segId, sketchData: newPayload)
+            }
+        )
+    }
+
+    private func audioAttachmentIdBinding(for segId: UUID) -> Binding<UUID?> {
+        Binding(
+            get: {
+                guard let seg = document.segments.first(where: { $0.id == segId }),
+                      case .audio(_, let attId, _, _) = seg else { return nil }
+                return attId
+            },
+            set: { newId in
+                guard let idx = document.segments.firstIndex(where: { $0.id == segId }),
+                      case .audio(_, let oldId, let dur, let transcript) = document.segments[idx] else { return }
+                document.segments[idx] = .audio(id: segId, attachmentId: newId ?? oldId, duration: dur, transcript: transcript)
+            }
+        )
+    }
+
+    private func audioDurationBinding(for segId: UUID) -> Binding<TimeInterval> {
+        Binding(
+            get: {
+                guard let seg = document.segments.first(where: { $0.id == segId }),
+                      case .audio(_, _, let dur, _) = seg else { return 0 }
+                return dur
+            },
+            set: { newDur in
+                guard let idx = document.segments.firstIndex(where: { $0.id == segId }),
+                      case .audio(_, let attId, _, let transcript) = document.segments[idx] else { return }
+                document.segments[idx] = .audio(id: segId, attachmentId: attId, duration: newDur, transcript: transcript)
+            }
+        )
+    }
+
+    private func audioTranscriptBinding(for segId: UUID) -> Binding<String?> {
+        Binding(
+            get: {
+                guard let seg = document.segments.first(where: { $0.id == segId }),
+                      case .audio(_, _, _, let transcript) = seg else { return nil }
+                return transcript
+            },
+            set: { newTranscript in
+                guard let idx = document.segments.firstIndex(where: { $0.id == segId }),
+                      case .audio(_, let attId, let dur, _) = document.segments[idx] else { return }
+                document.segments[idx] = .audio(id: segId, attachmentId: attId, duration: dur, transcript: newTranscript)
+            }
+        )
+    }
+
+    private func attachmentDisplaySizeBinding(for segId: UUID) -> Binding<AttachmentDisplaySize> {
+        Binding(
+            get: {
+                guard let seg = document.segments.first(where: { $0.id == segId }),
+                      case .attachment(_, _, let size) = seg else { return .large }
+                return size
+            },
+            set: { newSize in
+                guard let idx = document.segments.firstIndex(where: { $0.id == segId }),
+                      case .attachment(_, let attId, _) = document.segments[idx] else { return }
+                document.segments[idx] = .attachment(id: segId, attachmentId: attId, displaySize: newSize)
+            }
+        )
+    }
+}
+
+// MARK: - Divider Block View
+
+private struct DividerBlockView: View {
+    let isReadOnly: Bool
+    let onDelete: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.14))
+                .frame(height: 1)
+            if isHovering && !isReadOnly {
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Remove Divider")
+            }
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+    }
+}
+
+// MARK: - Segment Frame Preference Key
+
+private struct SegmentFramePreferenceKey: PreferenceKey {
+    static var defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+// MARK: - FormattingPopoverView (Apple Notes `Aa` Popover)
+
+public struct FormattingPopoverView: View {
+    @ObservedObject public var controller: EditorCommandController
+
+    public init(controller: EditorCommandController) {
+        self.controller = controller
+    }
+
+    private var state: ActiveFormattingState {
+        controller.activeFormatting
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // 1. Paragraph Styles
+            HStack(spacing: 6) {
+                stylePill("Title", style: .title, font: .system(size: 16, weight: .bold))
+                stylePill("Heading", style: .heading, font: .system(size: 14, weight: .bold))
+                stylePill("Subheading", style: .subheading, font: .system(size: 13, weight: .semibold))
+                stylePill("Body", style: .body, font: .system(size: 13, weight: .regular))
+                stylePill("Mono", style: .monostyled, font: .system(size: 12, weight: .regular, design: .monospaced))
+            }
+
+            Divider()
+
+            // 2. Inline Text Formatting (B / I / U / S / Code) + Alignment
+            HStack(spacing: 6) {
+                inlineButton(label: "B", active: state.isBold, font: .system(size: 13, weight: .bold)) {
+                    controller.send(.bold)
+                }
+                inlineButton(label: "I", active: state.isItalic, font: .system(size: 13).italic()) {
+                    controller.send(.italic)
+                }
+                inlineButton(label: "U", active: state.isUnderline, font: .system(size: 13), underline: true) {
+                    controller.send(.underline)
+                }
+                inlineButton(label: "S", active: state.isStrikethrough, font: .system(size: 13), strikethrough: true) {
+                    controller.send(.strikethrough)
+                }
+                Button {
+                    controller.send(.inlineCode)
+                } label: {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 30, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(state.isInlineCode ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Inline Code")
+
+                Spacer()
+
+                // Alignment Controls
+                HStack(spacing: 2) {
+                    alignmentButton(.leading, icon: "text.alignleft")
+                    alignmentButton(.center, icon: "text.aligncenter")
+                    alignmentButton(.trailing, icon: "text.alignright")
+                }
+            }
+
+            // 3. Lists & Block Quote & Indent
+            HStack(spacing: 6) {
+                listStyleButton(.checklist, icon: "checklist", help: "Checklist")
+                listStyleButton(.bulletList, icon: "list.bullet", help: "Bulleted List")
+                listStyleButton(.dashedList, icon: "minus", help: "Dashed List")
+                listStyleButton(.numberedList, icon: "list.number", help: "Numbered List")
+                listStyleButton(.blockQuote, icon: "text.quote", help: "Block Quote")
+
+                Spacer()
+
+                Button { controller.send(.outdent) } label: {
+                    Image(systemName: "decrease.indent")
+                        .frame(width: 28, height: 26)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Decrease Indent (⌘[)")
+
+                Button { controller.send(.indent) } label: {
+                    Image(systemName: "increase.indent")
+                        .frame(width: 28, height: 26)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Increase Indent (⌘])")
+            }
+
+            Divider()
+
+            // 4. Five Apple Notes Sequoia Highlight Colors + Clear
+            HStack(spacing: 10) {
+                Text("Highlight")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                ForEach(HighlightColor.allCases, id: \.self) { color in
+                    let isSelected = state.highlight == color
+                    Button {
+                        controller.send(.highlight(isSelected ? nil : color))
+                    } label: {
+                        Circle()
+                            .fill(color.swiftUIColor)
+                            .frame(width: 20, height: 20)
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.primary, lineWidth: isSelected ? 2 : 0)
+                                    .padding(-2)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(color.displayName)
+                }
+
+                Spacer()
+
+                Button {
+                    controller.send(.clearFormatting)
+                } label: {
+                    Image(systemName: "eraser")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Clear Formatting")
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
+    }
+
+    @ViewBuilder
+    private func stylePill(_ title: String, style: ParagraphStyle, font: Font) -> some View {
+        let active = state.paragraphStyle == style
+        Button {
+            controller.send(.setParagraphStyle(style))
+        } label: {
+            Text(title)
+                .font(font)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func inlineButton(
+        label: String,
+        active: Bool,
+        font: Font,
+        underline: Bool = false,
+        strikethrough: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(font)
+                .underline(underline)
+                .strikethrough(strikethrough)
+                .frame(width: 30, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func listStyleButton(_ style: ParagraphStyle, icon: String, help: String) -> some View {
+        let active = state.paragraphStyle == style
+        Button {
+            controller.send(.setParagraphStyle(style))
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 30, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    @ViewBuilder
+    private func alignmentButton(_ alignment: ParagraphAlignment, icon: String) -> some View {
+        let active = state.alignment == alignment
+        Button {
+            controller.send(.setAlignment(alignment))
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 11))
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - AddLinkSheet (⌘K URL or Internal Note Link Sheet)
+
+public struct AddLinkSheet: View {
+    public let availableNotes: [NoteSummary]
+    public let onInsertLink: (InlineLink) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query: String = ""
+    @State private var selectedTab: LinkTargetTab = .note
+
+    private enum LinkTargetTab: String, CaseIterable {
+        case note = "Note"
+        case url = "Web URL"
+    }
+
+    public init(availableNotes: [NoteSummary], onInsertLink: @escaping (InlineLink) -> Void) {
+        self.availableNotes = availableNotes
+        self.onInsertLink = onInsertLink
+    }
+
+    private var matchingNotes: [NoteSummary] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return availableNotes }
+        return availableNotes.filter {
+            $0.title.lowercased().contains(q) || $0.folderName.lowercased().contains(q)
+        }
+    }
+
+    private var normalizedURLString: String? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("://") {
+            return trimmed
+        }
+        if trimmed.contains(".") && !trimmed.contains(" ") {
+            return "https://\(trimmed)"
+        }
+        return nil
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Add Link")
+                    .font(.headline)
+                Spacer()
+                Picker("", selection: $selectedTab) {
+                    ForEach(LinkTargetTab.allCases, id: \.self) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: selectedTab == .note ? "doc.text.magnifyingglass" : "globe")
+                    .foregroundStyle(.secondary)
+                TextField(
+                    selectedTab == .note ? "Search notes by title…" : "https://example.com",
+                    text: $query
+                )
+                .textFieldStyle(.plain)
+                .onSubmit {
+                    submitPrimaryAction()
+                }
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+
+            if selectedTab == .note {
+                if matchingNotes.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .font(.title2)
+                            .foregroundStyle(.tertiary)
+                        Text("No matching notes")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 160)
+                } else {
+                    List(matchingNotes) { summary in
+                        Button {
+                            onInsertLink(.note(noteId: summary.id, title: summary.title))
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Image(systemName: "doc.text")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(summary.title)
+                                        .font(.body.weight(.medium))
+                                    Text(summary.folderName)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .listStyle(.inset)
+                    .frame(minHeight: 180)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Enter a web address (e.g. https://apple.com) to insert a clickable link.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let url = normalizedURLString {
+                        Label(url, systemImage: "link")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                if selectedTab == .url {
+                    Button("Insert Link") {
+                        submitPrimaryAction()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(normalizedURLString == nil)
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 420)
+    }
+
+    private func submitPrimaryAction() {
+        switch selectedTab {
+        case .note:
+            if let first = matchingNotes.first {
+                onInsertLink(.note(noteId: first.id, title: first.title))
+                dismiss()
+            }
+        case .url:
+            if let url = normalizedURLString {
+                onInsertLink(.url(url))
+                dismiss()
+            }
+        }
+    }
+}

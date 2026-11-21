@@ -94,6 +94,7 @@ public final class EditorCommandController: ObservableObject {
     @Published public var activeFormatting: ActiveFormattingState
     @Published public var scrollToParagraphId: UUID?
     public var commandHandler: ((EditorCommand) -> Void)?
+    internal var handlerOwnerToken: UUID?
 
     public init(activeFormatting: ActiveFormattingState = ActiveFormattingState()) {
         self.activeFormatting = activeFormatting
@@ -101,102 +102,5 @@ public final class EditorCommandController: ObservableObject {
 
     public func send(_ command: EditorCommand) {
         commandHandler?(command)
-    }
-}
-
-/// Wave-1 contract stub for the rich note editor view (replaced in Wave 2 by `editor-eng`).
-public struct NoteEditorView: View {
-    @Binding public var document: NoteDocument
-    public let noteId: UUID
-    public let settings: AppSettings
-    @ObservedObject public var commandController: EditorCommandController
-    public let attachmentStore: AttachmentStore
-    public let availableNotes: [NoteSummary]
-    public let availableTags: [String]
-    public let onOpenNoteLink: (UUID) -> Void
-    public let onCreateNoteLink: (String) -> UUID?
-    public let onSelectTag: (String) -> Void
-    public let onAttachmentAdded: (Attachment) -> Void
-
-    public init(
-        document: Binding<NoteDocument>,
-        noteId: UUID,
-        settings: AppSettings,
-        commandController: EditorCommandController,
-        attachmentStore: AttachmentStore,
-        availableNotes: [NoteSummary],
-        availableTags: [String],
-        onOpenNoteLink: @escaping (UUID) -> Void,
-        onCreateNoteLink: @escaping (String) -> UUID?,
-        onSelectTag: @escaping (String) -> Void,
-        onAttachmentAdded: @escaping (Attachment) -> Void
-    ) {
-        self._document = document
-        self.noteId = noteId
-        self.settings = settings
-        self.commandController = commandController
-        self.attachmentStore = attachmentStore
-        self.availableNotes = availableNotes
-        self.availableTags = availableTags
-        self.onOpenNoteLink = onOpenNoteLink
-        self.onCreateNoteLink = onCreateNoteLink
-        self.onSelectTag = onSelectTag
-        self.onAttachmentAdded = onAttachmentAdded
-    }
-
-    public var body: some View {
-        ScrollView {
-            Text(LinkAndTagParser.renderPlainText(from: document))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .textSelection(.enabled)
-        }
-    }
-}
-
-/// Wave-1 contract stub for the Aa formatting popover (replaced in Wave 2 by `editor-eng`).
-public struct FormattingPopoverView: View {
-    @ObservedObject public var controller: EditorCommandController
-
-    public init(controller: EditorCommandController) {
-        self.controller = controller
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Formatting")
-                .font(.headline)
-            HStack {
-                Button("B") { controller.send(.bold) }
-                Button("I") { controller.send(.italic) }
-                Button("U") { controller.send(.underline) }
-                Button("S") { controller.send(.strikethrough) }
-            }
-        }
-        .padding()
-    }
-}
-
-/// Wave-1 contract stub for inserting URL or internal note links (replaced in Wave 2 by `editor-eng`).
-public struct AddLinkSheet: View {
-    public let availableNotes: [NoteSummary]
-    public let onInsertLink: (InlineLink) -> Void
-
-    public init(availableNotes: [NoteSummary], onInsertLink: @escaping (InlineLink) -> Void) {
-        self.availableNotes = availableNotes
-        self.onInsertLink = onInsertLink
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Add Link")
-                .font(.headline)
-            List(availableNotes) { summary in
-                Button(summary.title) {
-                    onInsertLink(.note(noteId: summary.id, title: summary.title))
-                }
-            }
-        }
-        .padding()
     }
 }
