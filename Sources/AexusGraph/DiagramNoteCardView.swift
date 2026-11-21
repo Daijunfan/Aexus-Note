@@ -58,7 +58,6 @@ struct DiagramCanvasPalette: Equatable {
     let edgeLabelFill: Color
     let edgeLabelBorder: Color
     let edgeLabelText: Color
-    let progressTrack: Color
     let hudBackground: Color
     let hudBorder: Color
 
@@ -81,7 +80,6 @@ struct DiagramCanvasPalette: Equatable {
                 edgeLabelFill: Color(red: 0.09, green: 0.125, blue: 0.175),
                 edgeLabelBorder: Color(red: 0.55, green: 0.64, blue: 0.78).opacity(0.30),
                 edgeLabelText: Color(red: 0.84, green: 0.89, blue: 0.96),
-                progressTrack: Color.white.opacity(0.09),
                 hudBackground: Color(red: 0.09, green: 0.12, blue: 0.165).opacity(0.92),
                 hudBorder: Color.white.opacity(0.12)
             )
@@ -103,7 +101,6 @@ struct DiagramCanvasPalette: Equatable {
                 edgeLabelFill: Color.white,
                 edgeLabelBorder: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.15),
                 edgeLabelText: Color(red: 0.22, green: 0.28, blue: 0.36),
-                progressTrack: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.08),
                 hudBackground: Color.white.opacity(0.93),
                 hudBorder: Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.10)
             )
@@ -267,9 +264,11 @@ struct DiagramConnectionPortHandle: View, Equatable {
     }
 }
 
-// MARK: - Structured Draw.io Note Card (Full Mode, 268 × 148 pt)
+// MARK: - Architectural Draw.io Note Card (Full Mode, 260 × 130 pt)
 
-/// Multi-zone architectural note card inspired by structured orchestration canvases, adapted strictly to Notes.
+/// Clean architectural draw.io note card — retains the crisp hatched header, recessed surface,
+/// tactile focus border, and connection ports, while showing ONLY meaningful note information
+/// (folder, title, 2-line content excerpt, tags/links/checklist signals, and date).
 struct DiagramNoteCardView: View, Equatable {
     let node: GraphNode
     let isFocused: Bool
@@ -298,15 +297,6 @@ struct DiagramNoteCardView: View, Equatable {
         GraphTheme.swiftUIColor(hex: node.folderColorHex)
     }
 
-    private var roleBadgeText: String {
-        if node.isLocked { return "Locked" }
-        if node.isPinned { return "Pinned" }
-        if node.degree >= 3 { return "Hub" }
-        if node.inDegree == 0 && node.outDegree > 0 { return "Root" }
-        if node.inDegree > 0 && node.outDegree == 0 { return "Leaf" }
-        return "Note"
-    }
-
     private var contentSymbolName: String {
         if node.isLocked { return "lock.fill" }
         if node.checklistTotal > 0 { return "checklist" }
@@ -317,49 +307,26 @@ struct DiagramNoteCardView: View, Equatable {
         return "doc.text.fill"
     }
 
-    private var snippetLine: String {
+    private var snippetDisplay: (text: String, isPlaceholder: Bool) {
         if node.isLocked {
-            return "Encrypted note — unlock to view"
+            return ("Locked note", true)
         }
         let trimmed = node.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            return trimmed
+            return (trimmed, false)
         }
-        return "Click Open to edit this note"
-    }
-
-    private var progressRatio: Double {
-        if node.checklistTotal > 0 {
-            return min(1.0, max(0.0, Double(node.checklistCompleted) / Double(node.checklistTotal)))
-        }
-        let linkScore = Double(min(node.degree, 6)) / 8.0
-        let wordScore = Double(min(node.wordCount, 600)) / 1200.0
-        return min(1.0, max(0.14, linkScore + wordScore))
-    }
-
-    private var progressMetricLabel: String {
-        if node.checklistTotal > 0 {
-            let pct = Int((progressRatio * 100.0).rounded())
-            return "\(node.checklistCompleted)/\(node.checklistTotal) tasks · \(pct)%"
-        }
-        if node.degree > 0 {
-            return "\(node.outDegree) out · \(node.inDegree) in · \(node.wordCount)w"
-        }
-        return "\(node.wordCount) \(node.wordCount == 1 ? "word" : "words")"
-    }
-
-    private var headerRightPillText: String {
-        if let firstTag = node.tags.first, !firstTag.isEmpty {
-            return "#\(firstTag)"
-        }
-        return "L\(node.layerIndex + 1) · #\(node.orderInLayer + 1)/\(max(1, node.layerCountInRank))"
+        return ("Empty note", true)
     }
 
     private var footerDateText: String {
         if node.updatedAt.timeIntervalSince1970 <= 1 {
-            return node.isPinned ? "Pinned" : "Note"
+            return ""
         }
         return Self.compactDateString(for: node.updatedAt)
+    }
+
+    private var showOpenButton: Bool {
+        isHovered || isFocused
     }
 
     private var effectiveBorderColor: Color {
@@ -407,25 +374,20 @@ struct DiagramNoteCardView: View, Equatable {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 1. Tinted diagonal-hatched top header bar
+            // 1. Subtle diagonal-hatched folder header bar (with hover/focus Open action)
             headerStrip
 
-            // 2. Recessed structured note content box
+            // 2. Recessed note content preview (title + 2-line excerpt)
             insetContentBox
                 .padding(.horizontal, 7)
-                .padding(.top, 5)
+                .padding(.top, 6)
 
-            // 3. Slim colored progress/richness bar + right-aligned metric
-            metricBarRow
-                .padding(.horizontal, 9)
-                .padding(.top, 5)
+            Spacer(minLength: 4)
 
-            Spacer(minLength: 2)
-
-            // 4. Compact 2-column footer row
+            // 3. Quiet grounded metadata footer (tags / checklist / links + date)
             footerStrip
-                .padding(.horizontal, 9)
-                .padding(.bottom, 6)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 7)
         }
         .frame(width: DiagramCardMetrics.full.cardSize.width, height: DiagramCardMetrics.full.cardSize.height)
         .background(
@@ -444,174 +406,105 @@ struct DiagramNoteCardView: View, Equatable {
 
     private var headerStrip: some View {
         ZStack {
-            accentColor.opacity(palette.isDark ? 0.16 : 0.11)
+            accentColor.opacity(palette.isDark ? 0.15 : 0.10)
 
             DiagonalHeaderHatchView(
-                color: accentColor.opacity(palette.isDark ? 0.16 : 0.14),
+                color: accentColor.opacity(palette.isDark ? 0.14 : 0.12),
                 spacing: 8
             )
 
             HStack(spacing: 5) {
-                // Node code chip (N1, N2...)
-                Text(node.nodeCode.isEmpty ? "N" : node.nodeCode)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(palette.isDark ? Color.black.opacity(0.32) : Color.white.opacity(0.82))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .strokeBorder(accentColor.opacity(0.45), lineWidth: 0.7)
-                    )
-
-                // Role chip (Hub / Root / Pinned / Note)
-                Text(roleBadgeText)
+                Image(systemName: "folder.fill")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(palette.chipFill)
-                    )
+                    .foregroundStyle(accentColor)
+
+                Text(node.folderName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.primaryText.opacity(palette.isDark ? 0.90 : 0.80))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if node.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(accentColor)
+                }
+
+                if node.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(palette.secondaryText)
+                }
 
                 Spacer(minLength: 4)
 
-                // Right status / tag / rank pill
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(accentColor)
-                        .frame(width: 5, height: 5)
-                    Text(headerRightPillText)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(palette.isDark ? accentColor.opacity(0.95) : palette.primaryText.opacity(0.82))
-                        .lineLimit(1)
+                if showOpenButton {
+                    Button(action: onOpenNote) {
+                        HStack(spacing: 2.5) {
+                            Text("Open")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundStyle(palette.isDark ? accentColor : palette.primaryText)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(palette.isDark ? Color.black.opacity(0.36) : Color.white.opacity(0.86))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .strokeBorder(accentColor.opacity(0.50), lineWidth: 0.7)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open \"\(node.displayTitle)\" in Editor")
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule()
-                        .fill(accentColor.opacity(palette.isDark ? 0.18 : 0.14))
-                )
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 9)
         }
-        .frame(height: 26)
+        .frame(height: 25)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(accentColor.opacity(palette.isDark ? 0.25 : 0.18))
+                .fill(accentColor.opacity(palette.isDark ? 0.24 : 0.16))
                 .frame(height: 0.75)
         }
     }
 
     private var insetContentBox: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .top, spacing: 7) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(accentColor.opacity(palette.isDark ? 0.18 : 0.13))
-                        .frame(width: 24, height: 24)
-                    Image(systemName: contentSymbolName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(accentColor)
-                }
+        let excerpt = snippetDisplay
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(node.displayTitle)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-
-                        Spacer(minLength: 2)
-
-                        if node.isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(accentColor)
-                        }
-                    }
-
-                    Text(snippetLine)
-                        .font(.system(size: 10))
-                        .foregroundStyle(palette.secondaryText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
+        return HStack(alignment: .top, spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(accentColor.opacity(palette.isDark ? 0.18 : 0.13))
+                    .frame(width: 24, height: 24)
+                Image(systemName: contentSymbolName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accentColor)
             }
+            .padding(.top, 1)
 
-            // Bottom micro-bar inside inset card (tags/links + Open pill)
-            HStack(spacing: 5) {
-                if !node.tags.isEmpty {
-                    HStack(spacing: 4) {
-                        ForEach(node.tags.prefix(2), id: \.self) { tag in
-                            Text("#\(tag)")
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(palette.secondaryText)
-                                .lineLimit(1)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(palette.chipFill)
-                                )
-                        }
-                    }
-                } else {
-                    HStack(spacing: 4) {
-                        Image(systemName: "link")
-                            .font(.system(size: 8.5, weight: .medium))
-                            .foregroundStyle(palette.tertiaryText)
-                        Text(node.degree == 0 ? "Unlinked note" : "\(node.degree) \(node.degree == 1 ? "connection" : "connections")")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(palette.tertiaryText)
-                            .lineLimit(1)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(node.displayTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                Spacer(minLength: 4)
-
-                Button(action: onOpenNote) {
-                    HStack(spacing: 2.5) {
-                        Text("Open")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 8, weight: .bold))
-                    }
-                    .foregroundStyle(isFocused ? accentColor : palette.primaryText.opacity(0.86))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(isFocused ? accentColor.opacity(palette.isDark ? 0.22 : 0.14) : palette.chipFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .strokeBorder(
-                                isFocused ? accentColor.opacity(0.55) : palette.insetBorder,
-                                lineWidth: 0.75
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Open \"\(node.displayTitle)\" in Editor")
+                Text(excerpt.text)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(excerpt.isPlaceholder ? palette.tertiaryText : palette.secondaryText)
+                    .lineLimit(2)
+                    .lineSpacing(1.5)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3.5)
-            .background(
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    .fill(palette.isDark ? Color.white.opacity(0.03) : Color.black.opacity(0.025))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    .strokeBorder(palette.insetBorder, lineWidth: 0.6)
-            )
         }
-        .padding(7)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(palette.insetFill)
@@ -622,62 +515,63 @@ struct DiagramNoteCardView: View, Equatable {
         )
     }
 
-    private var metricBarRow: some View {
-        HStack(spacing: 8) {
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(palette.progressTrack)
-                        .frame(height: 3)
-                    Capsule()
-                        .fill(accentColor.opacity(isFocused ? 0.95 : 0.75))
-                        .frame(width: max(6, proxy.size.width * CGFloat(progressRatio)), height: 3)
-                }
-            }
-            .frame(height: 3)
-
-            Text(progressMetricLabel)
-                .font(.system(size: 9, weight: .medium).monospacedDigit())
-                .foregroundStyle(palette.tertiaryText)
-                .lineLimit(1)
-                .fixedSize()
-        }
-    }
-
     private var footerStrip: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 4) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(accentColor.opacity(0.9))
-                Text(node.folderName)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            // Left: Show ONLY real note metadata when present (never fake progress bars or filler)
+            HStack(spacing: 5) {
+                if !node.tags.isEmpty {
+                    ForEach(node.tags.prefix(2), id: \.self) { tag in
+                        Text("#\(tag)")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(palette.chipFill)
+                            )
+                    }
+                }
+
+                if node.checklistTotal > 0 {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: node.checklistCompleted == node.checklistTotal ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(node.checklistCompleted == node.checklistTotal ? accentColor : palette.tertiaryText)
+                        Text("\(node.checklistCompleted)/\(node.checklistTotal)")
+                            .font(.system(size: 9, weight: .medium).monospacedDigit())
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+
+                if node.degree > 0 {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "link")
+                            .font(.system(size: 8.5, weight: .medium))
+                        Text("\(node.degree)")
+                            .font(.system(size: 9, weight: .medium).monospacedDigit())
+                    }
+                    .foregroundStyle(palette.tertiaryText)
+                }
+
+                if node.tags.isEmpty && node.checklistTotal == 0 && node.wordCount > 0 {
+                    Text("\(node.wordCount) \(node.wordCount == 1 ? "word" : "words")")
+                        .font(.system(size: 9, weight: .medium).monospacedDigit())
+                        .foregroundStyle(palette.tertiaryText)
+                }
             }
+            .lineLimit(1)
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(accentColor)
-                    .frame(width: 4.5, height: 4.5)
+            if !footerDateText.isEmpty {
                 Text(footerDateText)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(palette.isDark ? palette.primaryText.opacity(0.88) : palette.secondaryText)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(palette.tertiaryText)
                     .lineLimit(1)
+                    .fixedSize()
             }
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2)
-            .background(
-                Capsule()
-                    .fill(accentColor.opacity(palette.isDark ? 0.16 : 0.10))
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(accentColor.opacity(palette.isDark ? 0.38 : 0.24), lineWidth: 0.65)
-            )
         }
     }
 
@@ -717,15 +611,9 @@ struct DiagramMiniNoteCardView: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                Text(node.nodeCode.isEmpty ? "N" : node.nodeCode)
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(accentColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(
-                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                            .fill(accentColor.opacity(palette.isDark ? 0.20 : 0.14))
-                    )
+                Circle()
+                    .fill(accentColor)
+                    .frame(width: 5, height: 5)
 
                 Text(node.folderName)
                     .font(.system(size: 8.5, weight: .medium))
@@ -735,9 +623,13 @@ struct DiagramMiniNoteCardView: View, Equatable {
                 Spacer(minLength: 2)
 
                 if node.degree > 0 {
-                    Text("\(node.degree)")
-                        .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(palette.secondaryText)
+                    HStack(spacing: 2) {
+                        Image(systemName: "link")
+                            .font(.system(size: 7.5, weight: .medium))
+                        Text("\(node.degree)")
+                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                    }
+                    .foregroundStyle(palette.secondaryText)
                 }
             }
 
@@ -747,7 +639,7 @@ struct DiagramMiniNoteCardView: View, Equatable {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .frame(width: DiagramCardMetrics.mini.cardSize.width, height: DiagramCardMetrics.mini.cardSize.height, alignment: .leading)
         .background(

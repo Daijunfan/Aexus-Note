@@ -2104,12 +2104,16 @@ public struct KnowledgeGraphView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(node.nodeCode.isEmpty ? "N" : node.nodeCode)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(accent)
                     Text(node.displayTitle)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(palette.primaryText)
+                        .lineLimit(1)
+                    Text(node.folderName)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(palette.chipFill))
                         .lineLimit(1)
                 }
                 Text(summary)
