@@ -530,4 +530,85 @@ final class MediaAndTableTests: XCTestCase {
             "example.com/docs"
         )
     }
+
+    func testAudioBlockDisplayStateResolutionForNewRecordingPlaybackAndMissingFile() throws {
+        let noteId = UUID()
+        let placeholderAttachmentId = UUID()
+
+        // Newly inserted audio block from NoteEditorView has a fresh UUID, duration == 0, and no file on disk yet.
+        let resolvedMissing = AttachmentStoreLocator.resolve(
+            attachmentId: placeholderAttachmentId,
+            noteId: noteId,
+            in: store
+        )
+        XCTAssertNil(resolvedMissing)
+        XCTAssertEqual(
+            AudioFormatting.resolveDisplayState(
+                isRecording: false,
+                attachmentId: placeholderAttachmentId,
+                duration: 0,
+                hasResolvedFile: resolvedMissing != nil
+            ),
+            .readyToRecord
+        )
+
+        // Nil attachmentId or non-positive/NaN duration without a file also resolves to readyToRecord.
+        XCTAssertEqual(
+            AudioFormatting.resolveDisplayState(isRecording: false, attachmentId: nil, duration: 0, hasResolvedFile: false),
+            .readyToRecord
+        )
+        XCTAssertEqual(
+            AudioFormatting.resolveDisplayState(isRecording: false, attachmentId: placeholderAttachmentId, duration: -1, hasResolvedFile: false),
+            .readyToRecord
+        )
+        XCTAssertEqual(
+            AudioFormatting.resolveDisplayState(isRecording: false, attachmentId: placeholderAttachmentId, duration: .nan, hasResolvedFile: false),
+            .readyToRecord
+        )
+
+        // Recording that previously existed (duration > 0) with missing file on disk resolves to missingAudio.
+        XCTAssertEqual(
+            AudioFormatting.resolveDisplayState(
+                isRecording: false,
+                attachmentId: placeholderAttachmentId,
+                duration: 14.5,
+                hasResolvedFile: false
+            ),
+            .missingAudio
+        )
+
+        // Saved audio file present in AttachmentStore resolves to playback.
+        let savedAudio = try store.saveData(
+            Data("fake-m4a-bytes".utf8),
+            noteId: noteId,
+            filename: "Recording-Test.m4a",
+            kind: .audio
+        )
+        let resolvedSaved = AttachmentStoreLocator.resolve(
+            attachmentId: savedAudio.id,
+            noteId: noteId,
+            in: store
+        )
+        XCTAssertNotNil(resolvedSaved)
+        XCTAssertEqual(
+            AudioFormatting.resolveDisplayState(
+                isRecording: false,
+                attachmentId: savedAudio.id,
+                duration: 8.2,
+                hasResolvedFile: resolvedSaved != nil
+            ),
+            .playback
+        )
+
+        // Active recording always takes precedence.
+        XCTAssertEqual(
+            AudioFormatting.resolveDisplayState(
+                isRecording: true,
+                attachmentId: savedAudio.id,
+                duration: 8.2,
+                hasResolvedFile: true
+            ),
+            .recording
+        )
+    }
 }

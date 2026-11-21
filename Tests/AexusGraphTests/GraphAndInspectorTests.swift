@@ -704,4 +704,78 @@ final class GraphAndInspectorTests: XCTestCase {
         XCTAssertTrue(miniGraphView.isMiniMode)
         XCTAssertEqual(inspectorView.note.id, firstNote.id)
     }
+
+    // MARK: - 7. Wave-3 Audit Regression Tests (Inspector Link Privacy & Layout Reheat)
+
+    func testInspectorLinkFilterExcludesDeletedLockedAndMissingPeerNotes() {
+        let folderId = makeUUID(500)
+        let current = Note(id: makeUUID(1), folderId: folderId, title: "Current")
+        let activePeer = Note(id: makeUUID(2), folderId: folderId, title: "Active Peer")
+        let deletedPeer = Note(id: makeUUID(3), folderId: folderId, title: "Trashed Peer", isDeleted: true)
+        let lockedPeer = Note(id: makeUUID(4), folderId: folderId, title: "Locked Secret", isLocked: true)
+        let missingPeerId = makeUUID(999)
+
+        let notesById = Dictionary(uniqueKeysWithValues: [current, activePeer, deletedPeer, lockedPeer].map { ($0.id, $0) })
+
+        let outgoing: [NoteLink] = [
+            NoteLink(sourceNoteId: current.id, targetNoteId: activePeer.id, targetTitle: activePeer.title, contextSnippet: "Valid"),
+            NoteLink(sourceNoteId: current.id, targetNoteId: deletedPeer.id, targetTitle: deletedPeer.title, contextSnippet: "Deleted"),
+            NoteLink(sourceNoteId: current.id, targetNoteId: lockedPeer.id, targetTitle: lockedPeer.title, contextSnippet: "Locked"),
+            NoteLink(sourceNoteId: current.id, targetNoteId: missingPeerId, targetTitle: "Ghost", contextSnippet: "Absent")
+        ]
+
+        let backlinks: [NoteLink] = [
+            NoteLink(sourceNoteId: activePeer.id, targetNoteId: current.id, targetTitle: current.title, contextSnippet: "Valid backlink"),
+            NoteLink(sourceNoteId: deletedPeer.id, targetNoteId: current.id, targetTitle: current.title, contextSnippet: "Deleted backlink"),
+            NoteLink(sourceNoteId: lockedPeer.id, targetNoteId: current.id, targetTitle: current.title, contextSnippet: "Locked backlink"),
+            NoteLink(sourceNoteId: missingPeerId, targetNoteId: current.id, targetTitle: current.title, contextSnippet: "Ghost backlink")
+        ]
+
+        let visibleOut = NoteInspectorView.filterVisibleOutgoingLinks(outgoing, notesById: notesById)
+        XCTAssertEqual(visibleOut.map(\.targetNoteId), [activePeer.id], "Deleted, locked, and absent outgoing targets must be excluded")
+
+        let visibleBack = NoteInspectorView.filterVisibleBacklinks(backlinks, notesById: notesById)
+        XCTAssertEqual(visibleBack.map(\.sourceNoteId), [activePeer.id], "Deleted, locked, and absent backlink sources must be excluded")
+    }
+
+    func testRadialAndMindmapReheatReenergizesAndConvergesCleanly() {
+        let (folders, notes, links) = makeFixtureSet()
+        let size = CGSize(width: 900, height: 600)
+
+        // 1. Radial layout reheat
+        var radialGraph = KnowledgeGraph.build(notes: notes, folders: folders, links: links)
+        var radial = RadialLocalGraphLayout(bounds: size)
+        radial.prepare(graph: &radialGraph, centerNoteId: makeUUID(1), in: size)
+        let settledRadialEnergy = radial.step(graph: &radialGraph, iterations: 60)
+        XCTAssertTrue(radial.isSettled(energy: settledRadialEnergy))
+
+        radial.reheat(alpha: 0.95)
+        XCTAssertGreaterThanOrEqual(radial.alpha, 0.94)
+        let reheatedRadialEnergy = radial.step(graph: &radialGraph, iterations: 1)
+        XCTAssertTrue(reheatedRadialEnergy.isFinite)
+        XCTAssertFalse(radial.isSettled(energy: reheatedRadialEnergy), "Reheat must inject real kinetic energy")
+        XCTAssertGreaterThan(reheatedRadialEnergy, settledRadialEnergy)
+
+        let reconvergedRadialEnergy = radial.step(graph: &radialGraph, iterations: 60)
+        XCTAssertTrue(radial.isSettled(energy: reconvergedRadialEnergy))
+        XCTAssertTrue(radialGraph.nodes.allSatisfy { $0.position.x.isFinite && $0.position.y.isFinite })
+
+        // 2. Mindmap layout reheat
+        var mindmapGraph = KnowledgeGraph.build(notes: notes, folders: folders, links: links)
+        var mindmap = MindmapPreviewLayout(bounds: size)
+        mindmap.prepare(graph: &mindmapGraph, centerNoteId: makeUUID(1), in: size)
+        let settledMindmapEnergy = mindmap.step(graph: &mindmapGraph, iterations: 60)
+        XCTAssertTrue(mindmap.isSettled(energy: settledMindmapEnergy))
+
+        mindmap.reheat(alpha: 0.95)
+        XCTAssertGreaterThanOrEqual(mindmap.alpha, 0.94)
+        let reheatedMindmapEnergy = mindmap.step(graph: &mindmapGraph, iterations: 1)
+        XCTAssertTrue(reheatedMindmapEnergy.isFinite)
+        XCTAssertFalse(mindmap.isSettled(energy: reheatedMindmapEnergy), "Reheat must inject real kinetic energy")
+        XCTAssertGreaterThan(reheatedMindmapEnergy, settledMindmapEnergy)
+
+        let reconvergedMindmapEnergy = mindmap.step(graph: &mindmapGraph, iterations: 60)
+        XCTAssertTrue(mindmap.isSettled(energy: reconvergedMindmapEnergy))
+        XCTAssertTrue(mindmapGraph.nodes.allSatisfy { $0.position.x.isFinite && $0.position.y.isFinite })
+    }
 }

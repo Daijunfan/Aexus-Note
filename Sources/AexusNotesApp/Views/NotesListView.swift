@@ -152,7 +152,7 @@ public struct NotesListView: View {
                                         Capsule()
                                             .fill(active ? appState.accentColor : AppleNotesTheme.secondarySurface)
                                     )
-                                    .foregroundStyle(active ? Color.white : AppleNotesTheme.primaryText)
+                                    .foregroundStyle(active ? appState.accentForegroundColor : AppleNotesTheme.primaryText)
                             }
                             .buttonStyle(.plain)
                         }

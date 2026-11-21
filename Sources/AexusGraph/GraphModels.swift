@@ -977,16 +977,28 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
 public struct RadialLocalGraphLayout: GraphLayoutStrategy, Sendable {
     public let mode: GraphVisualizationMode = .radialLocal
     public var bounds: CGSize
+    public private(set) var alpha: Double = 1.0
+    public var alphaDecay: Double = 0.90
+    public var alphaMin: Double = 0.02
     private var targets: [UUID: CGPoint] = [:]
+    private var pendingJitterAlpha: Double = 0.0
+    private var reheatGeneration: UInt64 = 0
 
     public init(bounds: CGSize = CGSize(width: 800, height: 600)) {
         self.bounds = bounds
     }
 
-    public mutating func reheat(alpha: Double = 1.0) {}
+    /// Injects deterministic kinetic energy so radial rings spring outward and smoothly re-settle.
+    public mutating func reheat(alpha: Double = 1.0) {
+        let clamped = max(0.05, min(1.0, alpha.isFinite ? alpha : 1.0))
+        reheatGeneration &+= 1
+        self.alpha = max(self.alpha, clamped)
+        pendingJitterAlpha = max(pendingJitterAlpha, clamped)
+    }
 
     public func isSettled(energy: Double) -> Bool {
-        energy < 0.25
+        guard energy.isFinite else { return true }
+        return pendingJitterAlpha <= 0.0 && energy < 0.25 && alpha <= 0.25
     }
 
     public mutating func prepare(graph: inout KnowledgeGraph, centerNoteId: UUID?, in size: CGSize) {
@@ -995,6 +1007,8 @@ public struct RadialLocalGraphLayout: GraphLayoutStrategy, Sendable {
             height: (size.height.isFinite && size.height > 40) ? size.height : 600
         )
         targets.removeAll()
+        alpha = 1.0
+        pendingJitterAlpha = 0.0
         guard !graph.nodes.isEmpty else { return }
 
         let center = CGPoint(x: bounds.width * 0.5, y: bounds.height * 0.5)
@@ -1060,23 +1074,58 @@ public struct RadialLocalGraphLayout: GraphLayoutStrategy, Sendable {
     @discardableResult
     public mutating func step(graph: inout KnowledgeGraph, iterations: Int = 1) -> Double {
         guard !graph.nodes.isEmpty, iterations > 0 else { return 0.0 }
-        var meanDelta = 0.0
+        let springStiffness: Double = 0.28
+        let velocityDamping: Double = 0.62
+        let centerX = Double(bounds.width) * 0.5
+        let centerY = Double(bounds.height) * 0.5
+        var meanEnergy = 0.0
+
         for _ in 0..<iterations {
+            let jitterAlpha = pendingJitterAlpha
+            pendingJitterAlpha = 0.0
+
             var total = 0.0
             for i in graph.nodes.indices {
-                if graph.nodes[i].isFixed { continue }
+                if graph.nodes[i].isFixed {
+                    graph.nodes[i].velocity = .zero
+                    continue
+                }
                 let id = graph.nodes[i].id
                 guard let target = targets[id] else { continue }
-                let dx = target.x - graph.nodes[i].position.x
-                let dy = target.y - graph.nodes[i].position.y
-                graph.nodes[i].position.x += dx * 0.22
-                graph.nodes[i].position.y += dy * 0.22
-                graph.nodes[i].velocity = .zero
-                total += hypot(Double(dx), Double(dy))
+
+                var x = graph.nodes[i].position.x.isFinite ? Double(graph.nodes[i].position.x) : centerX
+                var y = graph.nodes[i].position.y.isFinite ? Double(graph.nodes[i].position.y) : centerY
+                var vx = graph.nodes[i].velocity.dx.isFinite ? Double(graph.nodes[i].velocity.dx) : 0.0
+                var vy = graph.nodes[i].velocity.dy.isFinite ? Double(graph.nodes[i].velocity.dy) : 0.0
+
+                if jitterAlpha > 0.0 {
+                    let seed = "\(id.uuidString)#radial#\(reheatGeneration)"
+                    let angle = DeterministicHash.unitDouble(seed: seed) * (.pi * 2.0)
+                    let mag = (18.0 + DeterministicHash.unitDouble(seed: seed + "#m") * 16.0) * jitterAlpha
+                    vx += cos(angle) * mag
+                    vy += sin(angle) * mag
+                }
+
+                let dx = Double(target.x) - x
+                let dy = Double(target.y) - y
+                vx = (vx + dx * springStiffness) * velocityDamping
+                vy = (vy + dy * springStiffness) * velocityDamping
+                if !vx.isFinite { vx = 0.0 }
+                if !vy.isFinite { vy = 0.0 }
+
+                x += vx
+                y += vy
+                graph.nodes[i].position = CGPoint(x: x, y: y)
+                graph.nodes[i].velocity = CGVector(dx: vx, dy: vy)
+
+                let residualDist = hypot(Double(target.x) - x, Double(target.y) - y)
+                let speed = hypot(vx, vy)
+                total += residualDist + speed
             }
-            meanDelta = total / Double(graph.nodes.count)
+            alpha = max(alphaMin, alpha * alphaDecay)
+            meanEnergy = total / Double(graph.nodes.count)
         }
-        return meanDelta.isFinite ? meanDelta : 0.0
+        return meanEnergy.isFinite ? meanEnergy : 0.0
     }
 }
 
@@ -1088,7 +1137,12 @@ public struct MindmapPreviewLayout: GraphLayoutStrategy, Sendable {
     public var bounds: CGSize
     public var horizontalSpacing: CGFloat = 190
     public var verticalSpacing: CGFloat = 56
+    public private(set) var alpha: Double = 1.0
+    public var alphaDecay: Double = 0.90
+    public var alphaMin: Double = 0.02
     private var targets: [UUID: CGPoint] = [:]
+    private var pendingJitterAlpha: Double = 0.0
+    private var reheatGeneration: UInt64 = 0
     /// Spanning-tree parent pointers used by Canvas to draw crisp mindmap Bezier branches.
     public private(set) var parentByNodeId: [UUID: UUID] = [:]
 
@@ -1096,10 +1150,17 @@ public struct MindmapPreviewLayout: GraphLayoutStrategy, Sendable {
         self.bounds = bounds
     }
 
-    public mutating func reheat(alpha: Double = 1.0) {}
+    /// Injects deterministic kinetic energy so mindmap branches pulse and smoothly re-settle.
+    public mutating func reheat(alpha: Double = 1.0) {
+        let clamped = max(0.05, min(1.0, alpha.isFinite ? alpha : 1.0))
+        reheatGeneration &+= 1
+        self.alpha = max(self.alpha, clamped)
+        pendingJitterAlpha = max(pendingJitterAlpha, clamped)
+    }
 
     public func isSettled(energy: Double) -> Bool {
-        energy < 0.25
+        guard energy.isFinite else { return true }
+        return pendingJitterAlpha <= 0.0 && energy < 0.25 && alpha <= 0.25
     }
 
     public mutating func prepare(graph: inout KnowledgeGraph, centerNoteId: UUID?, in size: CGSize) {
@@ -1109,6 +1170,8 @@ public struct MindmapPreviewLayout: GraphLayoutStrategy, Sendable {
         )
         targets.removeAll()
         parentByNodeId.removeAll()
+        alpha = 1.0
+        pendingJitterAlpha = 0.0
         guard !graph.nodes.isEmpty else { return }
 
         let center = CGPoint(x: bounds.width * 0.5, y: bounds.height * 0.5)
@@ -1249,22 +1312,58 @@ public struct MindmapPreviewLayout: GraphLayoutStrategy, Sendable {
     @discardableResult
     public mutating func step(graph: inout KnowledgeGraph, iterations: Int = 1) -> Double {
         guard !graph.nodes.isEmpty, iterations > 0 else { return 0.0 }
-        var meanDelta = 0.0
+        let springStiffness: Double = 0.28
+        let velocityDamping: Double = 0.62
+        let centerX = Double(bounds.width) * 0.5
+        let centerY = Double(bounds.height) * 0.5
+        var meanEnergy = 0.0
+
         for _ in 0..<iterations {
+            let jitterAlpha = pendingJitterAlpha
+            pendingJitterAlpha = 0.0
+
             var total = 0.0
             for i in graph.nodes.indices {
-                if graph.nodes[i].isFixed { continue }
-                guard let target = targets[graph.nodes[i].id] else { continue }
-                let dx = target.x - graph.nodes[i].position.x
-                let dy = target.y - graph.nodes[i].position.y
-                graph.nodes[i].position.x += dx * 0.25
-                graph.nodes[i].position.y += dy * 0.25
-                graph.nodes[i].velocity = .zero
-                total += hypot(Double(dx), Double(dy))
+                if graph.nodes[i].isFixed {
+                    graph.nodes[i].velocity = .zero
+                    continue
+                }
+                let id = graph.nodes[i].id
+                guard let target = targets[id] else { continue }
+
+                var x = graph.nodes[i].position.x.isFinite ? Double(graph.nodes[i].position.x) : centerX
+                var y = graph.nodes[i].position.y.isFinite ? Double(graph.nodes[i].position.y) : centerY
+                var vx = graph.nodes[i].velocity.dx.isFinite ? Double(graph.nodes[i].velocity.dx) : 0.0
+                var vy = graph.nodes[i].velocity.dy.isFinite ? Double(graph.nodes[i].velocity.dy) : 0.0
+
+                if jitterAlpha > 0.0 {
+                    let seed = "\(id.uuidString)#mindmap#\(reheatGeneration)"
+                    let jitterX = (DeterministicHash.unitDouble(seed: seed + "#x") - 0.5) * 32.0 * jitterAlpha
+                    let jitterY = (DeterministicHash.unitDouble(seed: seed + "#y") - 0.5) * 36.0 * jitterAlpha
+                    vx += jitterX
+                    vy += jitterY
+                }
+
+                let dx = Double(target.x) - x
+                let dy = Double(target.y) - y
+                vx = (vx + dx * springStiffness) * velocityDamping
+                vy = (vy + dy * springStiffness) * velocityDamping
+                if !vx.isFinite { vx = 0.0 }
+                if !vy.isFinite { vy = 0.0 }
+
+                x += vx
+                y += vy
+                graph.nodes[i].position = CGPoint(x: x, y: y)
+                graph.nodes[i].velocity = CGVector(dx: vx, dy: vy)
+
+                let residualDist = hypot(Double(target.x) - x, Double(target.y) - y)
+                let speed = hypot(vx, vy)
+                total += residualDist + speed
             }
-            meanDelta = total / Double(graph.nodes.count)
+            alpha = max(alphaMin, alpha * alphaDecay)
+            meanEnergy = total / Double(graph.nodes.count)
         }
-        return meanDelta.isFinite ? meanDelta : 0.0
+        return meanEnergy.isFinite ? meanEnergy : 0.0
     }
 }
 

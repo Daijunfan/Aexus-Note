@@ -127,16 +127,25 @@ public struct PasswordPromptRequest: Identifiable {
 @MainActor
 public final class AppState: ObservableObject {
     // MARK: Core Services
-    public let database: DatabaseManager
+    public let database: DatabaseManager?
     public let attachmentStore: AttachmentStore
     public let cryptoService: NoteCryptoService
-    public let repository: NoteRepository
-    public let searchEngine: SearchEngine
+    public let repository: NoteRepository?
+    public let searchEngine: SearchEngine?
     public let ocrService: OCRService
     public let importExportService: ImportExportService
     public let backupManager: BackupManager
     public let editorCommandController: EditorCommandController
     public let quickNoteCommandController: EditorCommandController
+
+    private struct StorageUnavailableError: LocalizedError {
+        var errorDescription: String? { "Local database storage is unavailable." }
+    }
+
+    private func requireRepository() throws -> NoteRepository {
+        guard let repository else { throw StorageUnavailableError() }
+        return repository
+    }
 
     // MARK: Persisted Domain Collections
     @Published public var folders: [Folder] = []
@@ -166,6 +175,9 @@ public final class AppState: ObservableObject {
     @Published public var selectedNoteId: UUID? {
         didSet {
             if selectedNoteId != oldValue {
+                if let previousId = oldValue {
+                    commitDocumentSave(noteId: previousId)
+                }
                 refreshActiveNoteContext()
                 recordUserActivity()
             }
@@ -217,26 +229,39 @@ public final class AppState: ObservableObject {
         self.editorCommandController = EditorCommandController()
         self.quickNoteCommandController = EditorCommandController()
 
+        var openedDB: DatabaseManager?
+        var initErrorMessage: String?
+
         do {
-            let db = try DatabaseManager()
-            self.database = db
-            let crypto = NoteCryptoService(database: db)
-            self.cryptoService = crypto
-            let repo = NoteRepository(database: db, attachmentStore: store, cryptoService: crypto)
-            self.repository = repo
-            self.searchEngine = SearchEngine(repository: repo, database: db)
+            openedDB = try DatabaseManager()
         } catch {
-            // Emergency in-memory fallback so the UI can still launch and show an error toast.
-            let memURL = URL(fileURLWithPath: ":memory:")
-            let fallbackDB = try! DatabaseManager(databaseURL: memURL)
-            self.database = fallbackDB
-            let crypto = NoteCryptoService(database: fallbackDB)
-            self.cryptoService = crypto
-            let repo = NoteRepository(database: fallbackDB, attachmentStore: store, cryptoService: crypto)
-            self.repository = repo
-            self.searchEngine = SearchEngine(repository: repo, database: fallbackDB)
-            self.startupError = error.localizedDescription
+            initErrorMessage = "Primary database failed to open (\(error.localizedDescription)). Running in temporary storage."
+            do {
+                openedDB = try DatabaseManager(databaseURL: URL(fileURLWithPath: ":memory:"))
+            } catch let memoryError {
+                let fallbackURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("aexus-notes-fallback-\(UUID().uuidString).sqlite")
+                do {
+                    openedDB = try DatabaseManager(databaseURL: fallbackURL)
+                } catch let tempError {
+                    initErrorMessage = "Storage initialization failed: \(error.localizedDescription) (memory: \(memoryError.localizedDescription), temp: \(tempError.localizedDescription))"
+                    openedDB = nil
+                }
+            }
         }
+
+        self.database = openedDB
+        let crypto = NoteCryptoService(database: openedDB)
+        self.cryptoService = crypto
+        if let openedDB {
+            let repo = NoteRepository(database: openedDB, attachmentStore: store, cryptoService: crypto)
+            self.repository = repo
+            self.searchEngine = SearchEngine(repository: repo, database: openedDB)
+        } else {
+            self.repository = nil
+            self.searchEngine = nil
+        }
+        self.startupError = initErrorMessage
 
         bootstrap()
         setupObservers()
@@ -252,6 +277,10 @@ public final class AppState: ObservableObject {
     }
 
     private func bootstrap() {
+        if let startupError {
+            showToast(startupError, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+        guard let repository else { return }
         do {
             _ = try SampleDataSeeder.seedIfNeeded(repository: repository)
             _ = try repository.purgeDeletedNotes(olderThanDays: 30)
@@ -265,7 +294,7 @@ public final class AppState: ObservableObject {
                     selectedNoteIds = [first]
                 }
             }
-            if let firstQuick = notes.first(where: \.isQuickNote) {
+            if let firstQuick = notes.first(where: { $0.isQuickNote && !$0.isDeleted && !$0.isLocked }) {
                 quickNoteId = firstQuick.id
             }
         } catch {
@@ -280,7 +309,7 @@ public final class AppState: ObservableObject {
             .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
             .sink { [weak self] newSettings in
                 guard let self else { return }
-                try? self.repository.saveSettings(newSettings)
+                try? self.repository?.saveSettings(newSettings)
             }
             .store(in: &cancellables)
 
@@ -491,6 +520,21 @@ public final class AppState: ObservableObject {
         return unlockedNoteCache[noteId] != nil
     }
 
+    /// True when a note is locked on disk and has NOT been unlocked in the current session.
+    public func isNoteRedactedLocked(_ note: Note) -> Bool {
+        note.isLocked && !isNoteUnlocked(note.id)
+    }
+
+    /// High-contrast primary foreground ink over solid accent fills (dark ink on Golden Yellow `#E5A900`).
+    public var accentForegroundColor: Color {
+        AppleNotesTheme.contrastingForeground(forAccentHex: settings.accentColorHex)
+    }
+
+    /// High-contrast secondary foreground ink over solid accent fills.
+    public var accentSecondaryForegroundColor: Color {
+        AppleNotesTheme.contrastingSecondaryForeground(forAccentHex: settings.accentColorHex)
+    }
+
     public var unlockedActiveNotes: [Note] {
         notes.filter { !$0.isLocked && !$0.isDeleted }
     }
@@ -527,6 +571,8 @@ public final class AppState: ObservableObject {
     // MARK: - Reload & Synchronization
 
     public func reloadAll() {
+        flushPendingSaves()
+        guard let repository else { return }
         do {
             folders = try repository.fetchAllFolders()
             defaultFolderId = try repository.defaultNotesFolder().id
@@ -551,7 +597,7 @@ public final class AppState: ObservableObject {
     }
 
     public func refreshActiveNoteContext() {
-        guard let noteId = selectedNoteId else {
+        guard let noteId = selectedNoteId, let repository else {
             activeBacklinks = []
             activeOutgoingLinks = []
             activeVersions = []
@@ -563,7 +609,7 @@ public final class AppState: ObservableObject {
     }
 
     private func runSearchIfNeeded() {
-        guard isSearchActive else {
+        guard isSearchActive, let searchEngine else {
             searchResults = []
             return
         }
@@ -688,13 +734,23 @@ public final class AppState: ObservableObject {
     private func commitDocumentSave(noteId: UUID) {
         pendingSaveTasks[noteId]?.cancel()
         pendingSaveTasks.removeValue(forKey: noteId)
-        guard let document = pendingSaveDocuments.removeValue(forKey: noteId) else { return }
-        guard var target = note(for: noteId) else { return }
+        guard let document = pendingSaveDocuments[noteId] else { return }
+        guard var target = note(for: noteId) else {
+            pendingSaveDocuments.removeValue(forKey: noteId)
+            return
+        }
+        if target.isLocked, sessionMasterPassword == nil {
+            // Preserve pending document until session master password is available.
+            return
+        }
+        guard let repository else { return }
+        pendingSaveDocuments.removeValue(forKey: noteId)
         target.document = document
 
         do {
             if target.isLocked {
                 guard let password = sessionMasterPassword else {
+                    pendingSaveDocuments[noteId] = document
                     return
                 }
                 let savedLocked = try repository.saveLockedNote(target, password: password)
@@ -736,7 +792,7 @@ public final class AppState: ObservableObject {
     }
 
     private func maybeCreateAutoVersionSnapshot(for note: Note) {
-        guard !note.isLocked, !note.isDeleted, note.characterCount > 0 else { return }
+        guard !note.isLocked, !note.isDeleted, note.characterCount > 0, let repository else { return }
         let now = Date()
         let lastDate = lastAutoSnapshotDate[note.id]
         let lastChars = lastAutoSnapshotCharCount[note.id] ?? 0
@@ -773,7 +829,7 @@ public final class AppState: ObservableObject {
         }
 
         do {
-            let created = try repository.createNote(
+            let created = try requireRepository().createNote(
                 inFolder: targetFolderId,
                 document: initialDoc,
                 isPinned: false,
@@ -803,10 +859,13 @@ public final class AppState: ObservableObject {
     }
 
     public func ensureQuickNoteReady() {
-        if let existingId = quickNoteId, note(for: existingId) != nil {
+        if let existingId = quickNoteId,
+           let existing = note(for: existingId),
+           !existing.isDeleted,
+           !existing.isLocked {
             return
         }
-        if let firstQuick = notes.first(where: { $0.isQuickNote && !$0.isLocked }) {
+        if let firstQuick = notes.first(where: { $0.isQuickNote && !$0.isDeleted && !$0.isLocked }) {
             quickNoteId = firstQuick.id
             return
         }
@@ -827,7 +886,7 @@ public final class AppState: ObservableObject {
             return defaultFolderId
         }()
         do {
-            let created = try repository.createNote(fromTemplate: template, inFolder: targetFolderId)
+            let created = try requireRepository().createNote(fromTemplate: template, inFolder: targetFolderId)
             isTemplatePickerPresented = false
             reloadAll()
             if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
@@ -879,7 +938,7 @@ public final class AppState: ObservableObject {
             isBuiltIn: false
         )
         do {
-            try repository.saveTemplate(template)
+            try requireRepository().saveTemplate(template)
             reloadAll()
             showToast("Saved template \"\(name)\"")
         } catch {
@@ -889,7 +948,7 @@ public final class AppState: ObservableObject {
 
     public func togglePin(noteId: UUID) {
         do {
-            let updated = try repository.togglePin(id: noteId)
+            let updated = try requireRepository().togglePin(id: noteId)
             reloadAll()
             showToast(updated.isPinned ? "Note pinned" : "Note unpinned", icon: updated.isPinned ? "pin.fill" : "pin.slash")
         } catch {
@@ -900,7 +959,7 @@ public final class AppState: ObservableObject {
     public func duplicateNote(noteId: UUID) {
         flushPendingSaves()
         do {
-            let copy = try repository.duplicateNote(id: noteId)
+            let copy = try requireRepository().duplicateNote(id: noteId)
             reloadAll()
             selectedNoteId = copy.id
             selectedNoteIds = [copy.id]
@@ -912,7 +971,7 @@ public final class AppState: ObservableObject {
 
     public func moveNote(noteId: UUID, toFolder folderId: UUID) {
         do {
-            try repository.moveNote(id: noteId, toFolder: folderId)
+            try requireRepository().moveNote(id: noteId, toFolder: folderId)
             let folderName = foldersById[folderId]?.name ?? "Folder"
             reloadAll()
             showToast("Moved note to \(folderName)", icon: "folder")
@@ -925,8 +984,9 @@ public final class AppState: ObservableObject {
         let targets = effectiveActionNoteIds()
         guard !targets.isEmpty else { return }
         do {
+            let repo = try requireRepository()
             for id in targets {
-                try repository.moveNote(id: id, toFolder: folderId)
+                try repo.moveNote(id: id, toFolder: folderId)
             }
             let folderName = foldersById[folderId]?.name ?? "Folder"
             reloadAll()
@@ -940,12 +1000,13 @@ public final class AppState: ObservableObject {
         flushPendingSaves()
         let isAlreadyDeleted = recentlyDeletedNotes.contains(where: { $0.id == noteId })
         do {
+            let repo = try requireRepository()
             if isAlreadyDeleted {
-                try repository.permanentlyDeleteNote(id: noteId)
+                try repo.permanentlyDeleteNote(id: noteId)
                 unlockedNoteCache.removeValue(forKey: noteId)
                 showToast("Permanently deleted note", icon: "trash.fill")
             } else {
-                try repository.softDeleteNote(id: noteId)
+                try repo.softDeleteNote(id: noteId)
                 unlockedNoteCache.removeValue(forKey: noteId)
                 showToast("Moved to Recently Deleted", icon: "trash")
             }
@@ -969,11 +1030,12 @@ public final class AppState: ObservableObject {
         flushPendingSaves()
         let isDeletedScope = selectedDestination == .recentlyDeleted
         do {
+            let repo = try requireRepository()
             for id in targets {
                 if isDeletedScope {
-                    try repository.permanentlyDeleteNote(id: id)
+                    try repo.permanentlyDeleteNote(id: id)
                 } else {
-                    try repository.softDeleteNote(id: id)
+                    try repo.softDeleteNote(id: id)
                 }
                 unlockedNoteCache.removeValue(forKey: id)
             }
@@ -995,7 +1057,7 @@ public final class AppState: ObservableObject {
 
     public func restoreNote(noteId: UUID) {
         do {
-            try repository.restoreNote(id: noteId)
+            try requireRepository().restoreNote(id: noteId)
             reloadAll()
             showToast("Note restored", icon: "arrow.uturn.backward.circle.fill")
         } catch {
@@ -1007,8 +1069,9 @@ public final class AppState: ObservableObject {
         let targets = effectiveActionNoteIds()
         guard !targets.isEmpty else { return }
         do {
+            let repo = try requireRepository()
             for id in targets {
-                try repository.restoreNote(id: id)
+                try repo.restoreNote(id: id)
             }
             selectedNoteIds.removeAll()
             selectedNoteId = nil
@@ -1022,9 +1085,10 @@ public final class AppState: ObservableObject {
 
     public func emptyRecentlyDeleted() {
         do {
+            let repo = try requireRepository()
             let count = recentlyDeletedNotes.count
             for note in recentlyDeletedNotes {
-                try repository.permanentlyDeleteNote(id: note.id)
+                try repo.permanentlyDeleteNote(id: note.id)
                 unlockedNoteCache.removeValue(forKey: note.id)
             }
             if selectedDestination == .recentlyDeleted {
@@ -1044,8 +1108,9 @@ public final class AppState: ObservableObject {
         let selectedObjects = targets.compactMap { note(for: $0) }
         let shouldPin = selectedObjects.contains { !$0.isPinned }
         do {
+            let repo = try requireRepository()
             for item in selectedObjects where item.isPinned != shouldPin {
-                _ = try repository.togglePin(id: item.id)
+                _ = try repo.togglePin(id: item.id)
             }
             reloadAll()
             showToast(shouldPin ? "Pinned \(targets.count) notes" : "Unpinned \(targets.count) notes", icon: "pin.fill")
@@ -1069,7 +1134,7 @@ public final class AppState: ObservableObject {
     @discardableResult
     public func createFolder(name: String = "New Folder", parentId: UUID? = nil, icon: String = "folder", colorHex: String? = nil) -> Folder? {
         do {
-            let folder = try repository.createFolder(name: name, parentId: parentId, icon: icon, colorHex: colorHex)
+            let folder = try requireRepository().createFolder(name: name, parentId: parentId, icon: icon, colorHex: colorHex)
             reloadAll()
             selectedDestination = .folder(folder.id)
             showToast("Created folder \"\(folder.name)\"", icon: "folder.badge.plus")
@@ -1082,7 +1147,7 @@ public final class AppState: ObservableObject {
 
     public func updateFolder(_ folder: Folder) {
         do {
-            try repository.updateFolder(folder)
+            try requireRepository().updateFolder(folder)
             reloadAll()
         } catch {
             showToast("Update folder failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
@@ -1104,7 +1169,7 @@ public final class AppState: ObservableObject {
 
     public func moveFolder(id: UUID, newParentId: UUID?) {
         do {
-            try repository.moveFolder(id: id, newParentId: newParentId)
+            try requireRepository().moveFolder(id: id, newParentId: newParentId)
             reloadAll()
             showToast("Moved folder", icon: "folder")
         } catch {
@@ -1114,7 +1179,7 @@ public final class AppState: ObservableObject {
 
     public func deleteFolder(id: UUID) {
         do {
-            try repository.deleteFolder(id: id)
+            try requireRepository().deleteFolder(id: id)
             if case .folder(let currentId) = selectedDestination, currentId == id {
                 selectedDestination = .allNotes
             }
@@ -1137,7 +1202,7 @@ public final class AppState: ObservableObject {
 
     public func saveSmartFolder(_ folder: SmartFolder) {
         do {
-            try repository.saveSmartFolder(folder)
+            try requireRepository().saveSmartFolder(folder)
             isSmartFolderEditorPresented = false
             editingSmartFolder = nil
             reloadAll()
@@ -1150,7 +1215,7 @@ public final class AppState: ObservableObject {
 
     public func deleteSmartFolder(id: UUID) {
         do {
-            try repository.deleteSmartFolder(id: id)
+            try requireRepository().deleteSmartFolder(id: id)
             if case .smartFolder(let currentId) = selectedDestination, currentId == id {
                 selectedDestination = .allNotes
             }
@@ -1192,6 +1257,11 @@ public final class AppState: ObservableObject {
         viewMode = .list
     }
 
+    public func selectTagFromEditor(_ tag: String) {
+        selectSingleTag(tag)
+        WindowManager.shared.bringMainWindowToFront()
+    }
+
     public func clearTagFilters() {
         selectedTags.removeAll()
     }
@@ -1199,7 +1269,7 @@ public final class AppState: ObservableObject {
     public func renameTag(from oldTag: String, to newTag: String) {
         flushPendingSaves()
         do {
-            let count = try repository.renameTag(from: oldTag, to: newTag)
+            let count = try requireRepository().renameTag(from: oldTag, to: newTag)
             if selectedTags.remove(oldTag) != nil {
                 selectedTags.insert(newTag.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
             }
@@ -1213,7 +1283,7 @@ public final class AppState: ObservableObject {
     public func deleteTag(_ tag: String) {
         flushPendingSaves()
         do {
-            let count = try repository.deleteTag(tag)
+            let count = try requireRepository().deleteTag(tag)
             selectedTags.remove(tag)
             reloadAll()
             showToast("Removed #\(tag) from \(count) note\(count == 1 ? "" : "s")", icon: "tag.slash")
@@ -1321,7 +1391,7 @@ public final class AppState: ObservableObject {
             if case .folder(let id) = selectedDestination { return id }
             return defaultFolderId
         }()
-        if let created = try? repository.createNote(inFolder: folderId, title: trimmed) {
+        if let created = try? repository?.createNote(inFolder: folderId, title: trimmed) {
             reloadAll()
             return created.id
         }
@@ -1364,7 +1434,7 @@ public final class AppState: ObservableObject {
     public func saveManualVersionSnapshot(for noteId: UUID) {
         flushPendingSaves()
         do {
-            _ = try repository.createVersionSnapshot(for: noteId, reason: "Manual Snapshot")
+            _ = try requireRepository().createVersionSnapshot(for: noteId, reason: "Manual Snapshot")
             refreshActiveNoteContext()
             showToast("Saved version snapshot", icon: "clock.arrow.circlepath")
         } catch {
@@ -1375,7 +1445,7 @@ public final class AppState: ObservableObject {
     public func restoreVersion(_ version: NoteVersion) {
         flushPendingSaves()
         do {
-            _ = try repository.restoreVersion(version)
+            _ = try requireRepository().restoreVersion(version)
             reloadAll()
             showToast("Restored version from \(version.createdAt.formatted(date: .abbreviated, time: .shortened))", icon: "clock.arrow.circlepath")
         } catch {
@@ -1386,8 +1456,10 @@ public final class AppState: ObservableObject {
     // MARK: - Attachments & Async Vision / PDF OCR
 
     public func handleAttachmentAdded(_ attachment: Attachment) {
+        let repo: NoteRepository
         do {
-            try repository.saveAttachment(attachment)
+            repo = try requireRepository()
+            try repo.saveAttachment(attachment)
             reloadAll()
         } catch {
             showToast("Failed to save attachment: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
@@ -1397,7 +1469,6 @@ public final class AppState: ObservableObject {
         // Run asynchronous Vision / PDFKit OCR and index extracted text into FTS5.
         let ocr = self.ocrService
         let store = self.attachmentStore
-        let repo = self.repository
         Task { [weak self] in
             if let text = await ocr.extractText(for: attachment, store: store),
                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1437,18 +1508,38 @@ public final class AppState: ObservableObject {
         }
     }
 
-    public func deleteAttachment(_ attachment: Attachment) {
+    public func deleteAttachment(id attachmentId: UUID) {
+        flushPendingSaves()
         do {
-            try repository.deleteAttachment(id: attachment.id)
-            // Also strip any matching attachment segment from unlocked notes so no broken references remain.
+            try requireRepository().deleteAttachment(id: attachmentId)
+            reloadAll()
+        } catch {
+            showToast("Delete attachment failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deleteAttachment(_ attachment: Attachment) {
+        flushPendingSaves()
+        do {
+            // Strip any matching attachment/audio segment or sketch preview reference from unlocked notes first.
             if var owner = note(for: attachment.noteId), isNoteUnlocked(owner.id) {
-                owner.document.segments.removeAll { seg in
-                    if case .attachment(_, let attId, _) = seg { return attId == attachment.id }
-                    return false
+                owner.document.segments = owner.document.segments.compactMap { seg -> DocumentSegment? in
+                    switch seg {
+                    case .attachment(_, let attId, _) where attId == attachment.id:
+                        return nil
+                    case .audio(_, let attId, _, _) where attId == attachment.id:
+                        return nil
+                    case .sketch(let segId, var payload) where payload.previewAttachmentId == attachment.id:
+                        payload.previewAttachmentId = nil
+                        return .sketch(id: segId, sketchData: payload)
+                    default:
+                        return seg
+                    }
                 }
                 updateNoteDocument(noteId: owner.id, document: owner.document)
                 commitDocumentSave(noteId: owner.id)
             }
+            try requireRepository().deleteAttachment(id: attachment.id)
             reloadAll()
             showToast("Deleted attachment", icon: "trash")
         } catch {
@@ -1519,7 +1610,7 @@ public final class AppState: ObservableObject {
 
     private func performLockNote(noteId: UUID, password: String) {
         do {
-            _ = try repository.lockNote(id: noteId, password: password)
+            _ = try requireRepository().lockNote(id: noteId, password: password)
             unlockedNoteCache.removeValue(forKey: noteId)
             reloadAll()
             showToast("Note locked", icon: "lock.fill")
@@ -1530,7 +1621,7 @@ public final class AppState: ObservableObject {
 
     private func performRemoveLock(noteId: UUID, password: String) {
         do {
-            _ = try repository.removeLock(id: noteId, password: password)
+            _ = try requireRepository().removeLock(id: noteId, password: password)
             unlockedNoteCache.removeValue(forKey: noteId)
             reloadAll()
             showToast("Removed lock from note", icon: "lock.open.fill")
@@ -1541,7 +1632,7 @@ public final class AppState: ObservableObject {
 
     public func unlockNote(id: UUID, password: String) -> Bool {
         do {
-            let decrypted = try repository.unlockNote(id: id, password: password)
+            let decrypted = try requireRepository().unlockNote(id: id, password: password)
             unlockedNoteCache[id] = decrypted
             sessionMasterPassword = password
             recordUserActivity()
@@ -1598,7 +1689,7 @@ public final class AppState: ObservableObject {
 
     public func changeMasterPassword(old: String, new: String, hint: String?) throws {
         flushPendingSaves()
-        try repository.changeMasterPasswordAndReencryptLockedNotes(old: old, new: new, hint: hint)
+        try requireRepository().changeMasterPasswordAndReencryptLockedNotes(old: old, new: new, hint: hint)
         sessionMasterPassword = new
         if settings.useBiometricsForLockedNotes {
             cryptoService.storeKeychainSecret(new)
@@ -1666,10 +1757,11 @@ public final class AppState: ObservableObject {
     }
 
     public func toggleFloatOnTop() {
-        isMainWindowFloating.toggle()
+        let isFloating = WindowManager.shared.toggleKeyWindowFloating()
+        isMainWindowFloating = NSApp.mainWindow?.level == .floating
         showToast(
-            isMainWindowFloating ? "Window floating on top" : "Float on Top disabled",
-            icon: isMainWindowFloating ? "pin.fill" : "pin.slash"
+            isFloating ? "Window floating on top" : "Float on Top disabled",
+            icon: isFloating ? "pin.fill" : "pin.slash"
         )
     }
 
@@ -1779,7 +1871,7 @@ public final class AppState: ObservableObject {
         for url in urls {
             do {
                 let parsed = try importExportService.importFile(at: url)
-                let note = try repository.createNote(inFolder: targetFolderId, title: parsed.title, document: parsed.document)
+                let note = try requireRepository().createNote(inFolder: targetFolderId, title: parsed.title, document: parsed.document)
                 importedCount += 1
                 lastCreatedId = note.id
             } catch {
@@ -1804,7 +1896,7 @@ public final class AppState: ObservableObject {
         ) else { return }
 
         do {
-            let result = try importExportService.importDirectory(at: sourceDir, into: repository)
+            let result = try importExportService.importDirectory(at: sourceDir, into: try requireRepository())
             reloadAll()
             showToast(
                 "Imported \(result.notesImported) note\(result.notesImported == 1 ? "" : "s") in \(result.foldersCreated) folder\(result.foldersCreated == 1 ? "" : "s")",
@@ -1826,7 +1918,7 @@ public final class AppState: ObservableObject {
         let stamp = Self.backupTimestampFormatter.string(from: Date())
         let targetURL = destDir.appendingPathComponent("AexusNotes-\(stamp).aexusbackup", isDirectory: true)
         do {
-            let bundle = try backupManager.exportBackup(from: repository, to: targetURL)
+            let bundle = try backupManager.exportBackup(from: try requireRepository(), to: targetURL)
             showToast("Backup created: \(bundle.lastPathComponent)", icon: "externaldrive.badge.checkmark")
         } catch {
             showToast("Backup failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
@@ -1837,10 +1929,11 @@ public final class AppState: ObservableObject {
         guard let bundleURL = WindowManager.shared.chooseBackupToRestore() else { return }
         flushPendingSaves()
         do {
-            try backupManager.restoreBackup(from: bundleURL, into: repository)
+            let repo = try requireRepository()
+            try backupManager.restoreBackup(from: bundleURL, into: repo)
             unlockedNoteCache.removeAll()
             sessionMasterPassword = nil
-            settings = (try? repository.loadSettings()) ?? AppSettings()
+            settings = (try? repo.loadSettings()) ?? AppSettings()
             reloadAll()
             selectedDestination = .allNotes
             selectedNoteId = displayedNotes.first?.id

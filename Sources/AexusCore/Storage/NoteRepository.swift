@@ -7,6 +7,7 @@ public enum RepositoryError: Error, LocalizedError, Sendable {
     case folderCycleDetected
     case cannotDeleteDefaultFolder
     case lockedNoteRequiresPassword
+    case corruptedDocument(UUID)
     case invalidOperation(String)
 
     public var errorDescription: String? {
@@ -16,6 +17,7 @@ public enum RepositoryError: Error, LocalizedError, Sendable {
         case .folderCycleDetected: return "Moving this folder would create a parent cycle."
         case .cannotDeleteDefaultFolder: return "The default Notes folder cannot be deleted."
         case .lockedNoteRequiresPassword: return "A password is required to lock or unlock this note."
+        case .corruptedDocument(let id): return "Refused to overwrite corrupted document data for note \(id)."
         case .invalidOperation(let msg): return msg
         }
     }
@@ -29,16 +31,18 @@ public final class NoteRepository: @unchecked Sendable {
 
     private static let defaultFolderMetadataKey = "default_notes_folder_id"
     private static let settingsMetadataKey = "app_settings_json"
-    private static let encoder: JSONEncoder = {
+
+    private static func makeEncoder() -> JSONEncoder {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .secondsSince1970
         return enc
-    }()
-    private static let decoder: JSONDecoder = {
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .secondsSince1970
         return dec
-    }()
+    }
 
     public init(
         database: DatabaseManager,
@@ -339,8 +343,9 @@ public final class NoteRepository: @unchecked Sendable {
             updated.thumbnailAttachmentId = metrics.thumbnailAttachmentId
         }
 
-        let docData = try Self.encoder.encode(updated.document)
-        let tagsData = try Self.encoder.encode(updated.tags)
+        let encoder = Self.makeEncoder()
+        let docData = try encoder.encode(updated.document)
+        let tagsData = try encoder.encode(updated.tags)
         let tagsJSON = String(data: tagsData, encoding: .utf8) ?? "[]"
         let combinedOCR = noteAttachments.compactMap(\.ocrText).joined(separator: "\n")
         let outgoingLinks = LinkAndTagParser.extractLinks(
@@ -352,6 +357,20 @@ public final class NoteRepository: @unchecked Sendable {
         try database.inTransaction { conn in
             let folderExists = try conn.scalarInt("SELECT COUNT(*) FROM folders WHERE id = ?;", params: [.uuid(updated.folderId)]) > 0
             guard folderExists else { throw RepositoryError.folderNotFound(updated.folderId) }
+
+            // Refuse to silently overwrite an existing undecodable document_json with an empty fallback document.
+            if metrics.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !metrics.hasTables,
+               !metrics.hasSketches,
+               !metrics.hasAttachments,
+               let existingBlob = (try conn.queryOne(
+                   "SELECT document_json FROM notes WHERE id = ? AND is_locked = 0;",
+                   params: [.uuid(updated.id)]
+               ) { $0.blob(0) }) ?? nil,
+               !existingBlob.isEmpty,
+               (try? Self.makeDecoder().decode(NoteDocument.self, from: existingBlob)) == nil {
+                throw RepositoryError.corruptedDocument(updated.id)
+            }
 
             try conn.run(
                 """
@@ -432,7 +451,7 @@ public final class NoteRepository: @unchecked Sendable {
 
     // MARK: - Note Locking & Encryption
 
-    /// Encrypts a note's document with AES-GCM and wipes all plaintext and FTS5 entries from disk.
+    /// Encrypts a note's document with AES-GCM and wipes all plaintext, version history, OCR text, and FTS5 entries from disk.
     @discardableResult
     public func lockNote(id: UUID, password: String) throws -> Note {
         guard !password.isEmpty else {
@@ -460,6 +479,15 @@ public final class NoteRepository: @unchecked Sendable {
                     salt = ?,
                     is_locked = 1,
                     tags_json = '[]',
+                    has_checklist = 0,
+                    has_attachments = 0,
+                    has_tables = 0,
+                    has_sketches = 0,
+                    has_links = 0,
+                    has_math = 0,
+                    word_count = 0,
+                    character_count = 0,
+                    thumbnail_attachment_id = NULL,
                     updated_at = ?
                 WHERE id = ?;
                 """,
@@ -467,12 +495,23 @@ public final class NoteRepository: @unchecked Sendable {
             )
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(id)])
             try conn.run("DELETE FROM note_links WHERE source_note_id = ?;", params: [.uuid(id)])
+            try conn.run("DELETE FROM note_versions WHERE note_id = ?;", params: [.uuid(id)])
+            try conn.run("UPDATE attachments SET ocr_text = NULL WHERE note_id = ?;", params: [.uuid(id)])
         }
 
         note.document = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
         note.plainText = ""
         note.snippet = ""
         note.tags = []
+        note.hasChecklist = false
+        note.hasAttachments = false
+        note.hasTables = false
+        note.hasSketches = false
+        note.hasLinks = false
+        note.hasMath = false
+        note.wordCount = 0
+        note.characterCount = 0
+        note.thumbnailAttachmentId = nil
         note.isLocked = true
         note.updatedAt = now
         return note
@@ -529,14 +568,15 @@ public final class NoteRepository: @unchecked Sendable {
                     salt = ?,
                     is_locked = 1,
                     tags_json = '[]',
-                    has_checklist = ?,
-                    has_attachments = ?,
-                    has_tables = ?,
-                    has_sketches = ?,
-                    has_links = ?,
-                    has_math = ?,
-                    word_count = ?,
-                    character_count = ?,
+                    has_checklist = 0,
+                    has_attachments = 0,
+                    has_tables = 0,
+                    has_sketches = 0,
+                    has_links = 0,
+                    has_math = 0,
+                    word_count = 0,
+                    character_count = 0,
+                    thumbnail_attachment_id = NULL,
                     updated_at = ?
                 WHERE id = ?;
                 """,
@@ -544,19 +584,13 @@ public final class NoteRepository: @unchecked Sendable {
                     .text(metrics.title),
                     .blob(payload),
                     .optionalBlob(salt),
-                    .bool(metrics.hasChecklist),
-                    .bool(metrics.hasAttachments),
-                    .bool(metrics.hasTables),
-                    .bool(metrics.hasSketches),
-                    .bool(metrics.hasLinks),
-                    .bool(metrics.hasMath),
-                    .int(Int64(metrics.wordCount)),
-                    .int(Int64(metrics.characterCount)),
                     .date(now),
                     .uuid(note.id)
                 ]
             )
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(note.id)])
+            try conn.run("DELETE FROM note_versions WHERE note_id = ?;", params: [.uuid(note.id)])
+            try conn.run("UPDATE attachments SET ocr_text = NULL WHERE note_id = ?;", params: [.uuid(note.id)])
         }
 
         var lockedCopy = note
@@ -565,6 +599,15 @@ public final class NoteRepository: @unchecked Sendable {
         lockedCopy.plainText = ""
         lockedCopy.snippet = ""
         lockedCopy.tags = []
+        lockedCopy.hasChecklist = false
+        lockedCopy.hasAttachments = false
+        lockedCopy.hasTables = false
+        lockedCopy.hasSketches = false
+        lockedCopy.hasLinks = false
+        lockedCopy.hasMath = false
+        lockedCopy.wordCount = 0
+        lockedCopy.characterCount = 0
+        lockedCopy.thumbnailAttachmentId = nil
         lockedCopy.isLocked = true
         lockedCopy.updatedAt = now
         return lockedCopy
@@ -578,11 +621,19 @@ public final class NoteRepository: @unchecked Sendable {
         return try saveNote(unlocked)
     }
 
-    /// Changes the master password and re-encrypts all currently locked notes atomically.
+    /// Changes the master password and re-encrypts all currently locked notes atomically inside a single SQLite transaction.
     public func changeMasterPasswordAndReencryptLockedNotes(old: String, new: String, hint: String? = nil) throws {
+        guard cryptoService.hasMasterPassword() else {
+            throw CryptoError.masterPasswordNotSet
+        }
+        guard !new.isEmpty else {
+            throw CryptoError.invalidPassword
+        }
         guard cryptoService.verifyMasterPassword(old) else {
             throw CryptoError.invalidPassword
         }
+
+        let newMaster = try cryptoService.prepareMasterPasswordRecords(password: new, hint: hint)
         let allNotes = try fetchAllNotes(includeDeleted: true)
         let lockedNotes = allNotes.filter(\.isLocked)
         var reencrypted: [(id: UUID, payload: Data, salt: Data?)] = []
@@ -601,8 +652,31 @@ public final class NoteRepository: @unchecked Sendable {
                     params: [.blob(item.payload), .optionalBlob(item.salt), .uuid(item.id)]
                 )
             }
+            try conn.run(
+                "INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                params: [.text(NoteCryptoService.MetadataKey.salt), .blob(newMaster.salt)]
+            )
+            try conn.run(
+                "INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                params: [.text(NoteCryptoService.MetadataKey.verifier), .blob(newMaster.verifier)]
+            )
+            if let hintData = newMaster.hintData {
+                try conn.run(
+                    "INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                    params: [.text(NoteCryptoService.MetadataKey.hint), .blob(hintData)]
+                )
+            } else {
+                try conn.run(
+                    "DELETE FROM metadata WHERE key = ?;",
+                    params: [.text(NoteCryptoService.MetadataKey.hint)]
+                )
+            }
         }
-        try cryptoService.changeMasterPassword(old: old, new: new, hint: hint)
+        cryptoService.syncInMemoryMasterPassword(
+            salt: newMaster.salt,
+            verifier: newMaster.verifier,
+            hintData: newMaster.hintData
+        )
     }
 
     private func saveLockedMetadataOnly(_ note: Note, preserveUpdatedAt: Bool) throws -> Note {
@@ -663,17 +737,30 @@ public final class NoteRepository: @unchecked Sendable {
     public func restoreNote(id: UUID) throws {
         let fallbackFolder = try defaultNotesFolder()
         let now = Date()
-        guard let existing = try fetchNote(id: id) else {
+        guard var existing = try fetchNote(id: id) else {
             throw RepositoryError.noteNotFound(id)
         }
         let targetFolderId = (try fetchFolder(id: existing.folderId))?.id ?? fallbackFolder.id
+        let attachments = existing.isLocked ? [] : (try fetchAttachments(for: id))
+        let combinedOCR = attachments.compactMap(\.ocrText).joined(separator: "\n")
 
-        var restored = existing
-        restored.folderId = targetFolderId
-        restored.isDeleted = false
-        restored.deletedAt = nil
-        restored.updatedAt = now
-        _ = try saveNote(restored, preserveUpdatedAt: true)
+        existing.folderId = targetFolderId
+        existing.isDeleted = false
+        existing.deletedAt = nil
+        existing.updatedAt = now
+
+        // Update lifecycle flags directly without rewriting document_json (preserves corrupted blobs if any).
+        try database.inTransaction { conn in
+            try conn.run(
+                "UPDATE notes SET folder_id = ?, is_deleted = 0, deleted_at = NULL, updated_at = ? WHERE id = ?;",
+                params: [.uuid(targetFolderId), .date(now), .uuid(id)]
+            )
+            try Self.syncFTS(on: conn, note: existing, ocrText: combinedOCR)
+        }
+
+        if !existing.isLocked {
+            try? syncLinks(for: existing)
+        }
     }
 
     public func permanentlyDeleteNote(id: UUID) throws {
@@ -757,11 +844,12 @@ public final class NoteRepository: @unchecked Sendable {
 
     public func fetchAllSmartFolders() throws -> [SmartFolder] {
         try database.perform { conn in
-            try conn.query(
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 "SELECT id, name, icon, match_mode, rules_json, created_at, updated_at FROM smart_folders ORDER BY created_at ASC;"
             ) { row in
                 let rulesData = Data(row.string(4).utf8)
-                let rules = (try? Self.decoder.decode([SmartFolderRule].self, from: rulesData)) ?? []
+                let rules = (try? decoder.decode([SmartFolderRule].self, from: rulesData)) ?? []
                 let mode = SmartMatchMode(rawValue: row.string(3)) ?? .all
                 return SmartFolder(
                     id: try row.uuid(0),
@@ -779,7 +867,7 @@ public final class NoteRepository: @unchecked Sendable {
     public func saveSmartFolder(_ smartFolder: SmartFolder) throws {
         var folder = smartFolder
         folder.updatedAt = Date()
-        let rulesData = try Self.encoder.encode(folder.rules)
+        let rulesData = try Self.makeEncoder().encode(folder.rules)
         let rulesJSON = String(data: rulesData, encoding: .utf8) ?? "[]"
         try database.perform { conn in
             try conn.run(
@@ -874,7 +962,13 @@ public final class NoteRepository: @unchecked Sendable {
     public func fetchOutgoingLinks(for noteId: UUID) throws -> [NoteLink] {
         try database.perform { conn in
             try conn.query(
-                "SELECT source_note_id, target_note_id, target_title, context_snippet FROM note_links WHERE source_note_id = ?;",
+                """
+                SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
+                FROM note_links l
+                INNER JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
+                INNER JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0
+                WHERE l.source_note_id = ?;
+                """,
                 params: [.uuid(noteId)],
                 map: Self.mapNoteLink
             )
@@ -884,7 +978,13 @@ public final class NoteRepository: @unchecked Sendable {
     public func fetchBacklinks(for noteId: UUID) throws -> [NoteLink] {
         try database.perform { conn in
             try conn.query(
-                "SELECT source_note_id, target_note_id, target_title, context_snippet FROM note_links WHERE target_note_id = ?;",
+                """
+                SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
+                FROM note_links l
+                INNER JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
+                INNER JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0
+                WHERE l.target_note_id = ?;
+                """,
                 params: [.uuid(noteId)],
                 map: Self.mapNoteLink
             )
@@ -894,7 +994,12 @@ public final class NoteRepository: @unchecked Sendable {
     public func fetchAllLinks() throws -> [NoteLink] {
         try database.perform { conn in
             try conn.query(
-                "SELECT source_note_id, target_note_id, target_title, context_snippet FROM note_links;",
+                """
+                SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
+                FROM note_links l
+                INNER JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
+                INNER JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0;
+                """,
                 map: Self.mapNoteLink
             )
         }
@@ -1005,8 +1110,40 @@ public final class NoteRepository: @unchecked Sendable {
             )
         }
         guard let attachment else { return }
-        try database.perform { conn in
+
+        try database.inTransaction { conn in
             try conn.run("DELETE FROM attachments WHERE id = ?;", params: [.uuid(id)])
+
+            if let owningNote = try conn.queryOne(
+                Self.selectNotesSQL + " WHERE id = ?;",
+                params: [.uuid(attachment.noteId)],
+                map: Self.mapNote
+            ) {
+                let remainingAttachments = try conn.query(
+                    """
+                    SELECT id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at
+                    FROM attachments WHERE note_id = ? ORDER BY created_at ASC;
+                    """,
+                    params: [.uuid(attachment.noteId)],
+                    map: Self.mapAttachment
+                )
+
+                if !owningNote.isLocked {
+                    let metrics = LinkAndTagParser.analyze(document: owningNote.document, attachments: remainingAttachments)
+                    let nextThumb: UUID?
+                    if owningNote.thumbnailAttachmentId == id {
+                        nextThumb = metrics.thumbnailAttachmentId
+                    } else {
+                        nextThumb = owningNote.thumbnailAttachmentId
+                    }
+                    try conn.run(
+                        "UPDATE notes SET has_attachments = ?, thumbnail_attachment_id = ? WHERE id = ?;",
+                        params: [.bool(metrics.hasAttachments), .optionalUUID(nextThumb), .uuid(attachment.noteId)]
+                    )
+                    let combinedOCR = remainingAttachments.compactMap(\.ocrText).joined(separator: "\n")
+                    try Self.syncFTS(on: conn, note: owningNote, ocrText: combinedOCR)
+                }
+            }
         }
         try attachmentStore.deleteAttachmentFile(attachment)
     }
@@ -1034,7 +1171,7 @@ public final class NoteRepository: @unchecked Sendable {
         if note.isLocked {
             throw RepositoryError.invalidOperation("Unlock note before saving version history snapshot.")
         }
-        let docData = try Self.encoder.encode(note.document)
+        let docData = try Self.makeEncoder().encode(note.document)
         let version = NoteVersion(
             id: UUID(),
             noteId: noteId,
@@ -1069,8 +1206,11 @@ public final class NoteRepository: @unchecked Sendable {
         guard var current = try fetchNote(id: version.noteId) else {
             throw RepositoryError.noteNotFound(version.noteId)
         }
+        if current.isLocked {
+            throw RepositoryError.invalidOperation("Cannot restore version history on a locked note.")
+        }
         _ = try? createVersionSnapshot(for: current.id, reason: "Before Restore")
-        let restoredDocument = try Self.decoder.decode(NoteDocument.self, from: version.documentJSON)
+        let restoredDocument = try Self.makeDecoder().decode(NoteDocument.self, from: version.documentJSON)
         current.document = restoredDocument
         return try saveNote(current)
     }
@@ -1080,11 +1220,12 @@ public final class NoteRepository: @unchecked Sendable {
     public func fetchAllTemplates() throws -> [NoteTemplate] {
         try ensureBuiltInTemplatesSeeded()
         return try database.perform { conn in
-            try conn.query(
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 "SELECT id, name, icon, description, document_json, is_built_in FROM templates ORDER BY is_built_in DESC, name ASC;"
             ) { row in
                 let docData = row.blob(4) ?? Data()
-                let doc = (try? Self.decoder.decode(NoteDocument.self, from: docData)) ?? .empty()
+                let doc = (try? decoder.decode(NoteDocument.self, from: docData)) ?? .empty()
                 return NoteTemplate(
                     id: try row.uuid(0),
                     name: row.string(1),
@@ -1098,7 +1239,7 @@ public final class NoteRepository: @unchecked Sendable {
     }
 
     public func saveTemplate(_ template: NoteTemplate) throws {
-        let docData = try Self.encoder.encode(template.document)
+        let docData = try Self.makeEncoder().encode(template.document)
         try database.perform { conn in
             try conn.run(
                 """
@@ -1140,11 +1281,11 @@ public final class NoteRepository: @unchecked Sendable {
         guard let data = try database.metadataValue(forKey: Self.settingsMetadataKey) else {
             return AppSettings()
         }
-        return (try? Self.decoder.decode(AppSettings.self, from: data)) ?? AppSettings()
+        return (try? Self.makeDecoder().decode(AppSettings.self, from: data)) ?? AppSettings()
     }
 
     public func saveSettings(_ settings: AppSettings) throws {
-        let data = try Self.encoder.encode(settings)
+        let data = try Self.makeEncoder().encode(settings)
         try database.setMetadataValue(data, forKey: Self.settingsMetadataKey)
     }
 
@@ -1426,6 +1567,7 @@ public final class NoteRepository: @unchecked Sendable {
 
     private static func mapNote(_ row: SQLiteRow) throws -> Note {
         let isLocked = row.bool(7)
+        let decoder = makeDecoder()
         let doc: NoteDocument
         if isLocked {
             doc = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])

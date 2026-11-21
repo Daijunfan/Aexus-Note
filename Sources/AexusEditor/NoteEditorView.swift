@@ -63,6 +63,7 @@ public struct NoteEditorView: View {
     public let onAttachmentAdded: (Attachment) -> Void
     public let isReadOnly: Bool
     public let onQuickLook: ((URL) -> Void)?
+    public let onAttachmentDeleted: ((UUID) -> Void)?
 
     @State private var registry = SegmentTextViewRegistry()
     @State private var handlerToken = UUID()
@@ -79,6 +80,7 @@ public struct NoteEditorView: View {
     @State private var replaceQuery: String = ""
     @State private var findMatches: [EditorFindMatch] = []
     @State private var activeMatchIndex: Int = 0
+    @FocusState private var isFindFieldFocused: Bool
 
     // Coordinate space for floating autocomplete popover positioning
     @State private var segmentFrames: [UUID: CGRect] = [:]
@@ -96,7 +98,8 @@ public struct NoteEditorView: View {
         onSelectTag: @escaping (String) -> Void,
         onAttachmentAdded: @escaping (Attachment) -> Void,
         isReadOnly: Bool = false,
-        onQuickLook: ((URL) -> Void)? = nil
+        onQuickLook: ((URL) -> Void)? = nil,
+        onAttachmentDeleted: ((UUID) -> Void)? = nil
     ) {
         self._document = document
         self.noteId = noteId
@@ -111,6 +114,7 @@ public struct NoteEditorView: View {
         self.onAttachmentAdded = onAttachmentAdded
         self.isReadOnly = isReadOnly
         self.onQuickLook = onQuickLook
+        self.onAttachmentDeleted = onAttachmentDeleted
     }
 
     private var accentColor: Color {
@@ -203,7 +207,11 @@ public struct NoteEditorView: View {
         .onChange(of: showFindBar) { _, visible in
             if visible {
                 recomputeFindMatches()
+                DispatchQueue.main.async {
+                    isFindFieldFocused = true
+                }
             } else {
+                isFindFieldFocused = false
                 clearFindHighlights()
             }
         }
@@ -278,8 +286,8 @@ public struct NoteEditorView: View {
                 onCreateNoteLink: onCreateNoteLink,
                 onSelectTag: onSelectTag,
                 onAttachmentAdded: { attachment in
-                    onAttachmentAdded(attachment)
                     insertBlockSegment(.attachment(id: UUID(), attachmentId: attachment.id, displaySize: .large))
+                    onAttachmentAdded(attachment)
                 },
                 onInsertDividerRequested: {
                     insertBlockSegment(.divider(id: UUID()))
@@ -289,6 +297,9 @@ public struct NoteEditorView: View {
                 },
                 onOpenFindRequested: {
                     showFindBar = true
+                    DispatchQueue.main.async {
+                        isFindFieldFocused = true
+                    }
                 },
                 onOpenAddLinkRequested: {
                     showAddLinkSheet = true
@@ -317,6 +328,12 @@ public struct NoteEditorView: View {
                 attachmentStore: attachmentStore,
                 isReadOnly: isReadOnly,
                 onPreviewSaved: { attachment in
+                    if let idx = document.segments.firstIndex(where: { $0.id == segId }),
+                       case .sketch(_, var payload) = document.segments[idx],
+                       payload.previewAttachmentId != attachment.id {
+                        payload.previewAttachmentId = attachment.id
+                        document.segments[idx] = .sketch(id: segId, sketchData: payload)
+                    }
                     onAttachmentAdded(attachment)
                 },
                 onDeleteBlock: {
@@ -335,6 +352,11 @@ public struct NoteEditorView: View {
                 attachmentStore: attachmentStore,
                 isReadOnly: isReadOnly,
                 onRecordingSaved: { attachment in
+                    if let idx = document.segments.firstIndex(where: { $0.id == segId }),
+                       case .audio(_, let existingId, let dur, let transcript) = document.segments[idx],
+                       existingId != attachment.id {
+                        document.segments[idx] = .audio(id: segId, attachmentId: attachment.id, duration: dur, transcript: transcript)
+                    }
                     onAttachmentAdded(attachment)
                 },
                 onDeleteBlock: {
@@ -765,6 +787,7 @@ public struct NoteEditorView: View {
                         .font(.caption)
                     TextField("Find in note…", text: $findQuery)
                         .textFieldStyle(.plain)
+                        .focused($isFindFieldFocused)
                         .onSubmit {
                             stepFindMatch(delta: 1)
                         }
@@ -926,6 +949,9 @@ public struct NoteEditorView: View {
         switch command {
         case .openFind:
             showFindBar = true
+            DispatchQueue.main.async {
+                isFindFieldFocused = true
+            }
         case .insertTable:
             insertBlockSegment(.table(id: UUID(), data: TableData(rows: [["", "", ""], ["", "", ""]], hasHeaderRow: true)))
         case .insertSketch:
@@ -936,6 +962,8 @@ public struct NoteEditorView: View {
             insertBlockSegment(.divider(id: UUID()))
         case .insertAttachment:
             presentAttachmentOpenPanel()
+        case .insertInlineLink(let inlineLink):
+            insertInlineLinkIntoActiveEditor(inlineLink)
         case .insertLink(let targetTitle):
             if targetTitle.isEmpty {
                 showAddLinkSheet = true
@@ -986,8 +1014,8 @@ public struct NoteEditorView: View {
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             if let attachment = try? attachmentStore.importFile(from: url, noteId: noteId) {
-                onAttachmentAdded(attachment)
                 insertBlockSegment(.attachment(id: UUID(), attachmentId: attachment.id, displaySize: .large))
+                onAttachmentAdded(attachment)
             }
         }
     }
@@ -1052,12 +1080,17 @@ public struct NoteEditorView: View {
         document.segments = segments
     }
 
-    private func deleteSegment(id: UUID) {
-        guard !isReadOnly else { return }
+    /// Removes a segment by ID, merges adjacent `.richText` blocks, and returns any owned attachment IDs to clean up.
+    @discardableResult
+    public static func removeSegment(
+        id: UUID,
+        from document: inout NoteDocument,
+        fallbackStyle: ParagraphStyle = .title,
+        onAttachmentDeleted: ((UUID) -> Void)? = nil
+    ) -> [UUID] {
         var segments = document.segments
-        guard let idx = segments.firstIndex(where: { $0.id == id }) else { return }
-        segments.remove(at: idx)
-        segmentHeights.removeValue(forKey: id)
+        guard let idx = segments.firstIndex(where: { $0.id == id }) else { return [] }
+        let removed = segments.remove(at: idx)
 
         // Merge adjacent richText segments cleanly after deleting a block between them
         var merged: [DocumentSegment] = []
@@ -1071,9 +1104,45 @@ public struct NoteEditorView: View {
         }
 
         if merged.isEmpty {
-            merged = [.richText(id: UUID(), paragraphs: [RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: "")])])]
+            merged = [.richText(id: UUID(), paragraphs: [RichParagraph(style: fallbackStyle, runs: [TextRun(text: "")])])]
         }
+        // Mutate document BEFORE notifying host so pending saves never resurrect the deleted block
         document.segments = merged
+
+        var deletedIds: [UUID] = []
+        switch removed {
+        case .attachment(_, let attachmentId, _):
+            deletedIds.append(attachmentId)
+        case .audio(_, let attachmentId, _, _):
+            deletedIds.append(attachmentId)
+        case .sketch(_, let sketchData):
+            if let previewId = sketchData.previewAttachmentId {
+                deletedIds.append(previewId)
+            }
+        case .richText, .table, .bookmark, .divider:
+            break
+        }
+        for attId in deletedIds {
+            onAttachmentDeleted?(attId)
+        }
+        return deletedIds
+    }
+
+    private func deleteSegment(id: UUID) {
+        guard !isReadOnly else { return }
+        segmentHeights.removeValue(forKey: id)
+        var updated = document
+        let deletedIds = Self.removeSegment(
+            id: id,
+            from: &updated,
+            fallbackStyle: settings.newNoteStartsWith,
+            onAttachmentDeleted: nil
+        )
+        // Update SwiftUI @Binding BEFORE notifying host to delete DB rows / disk files
+        document = updated
+        for attId in deletedIds {
+            onAttachmentDeleted?(attId)
+        }
     }
 
     private func convertTableSegmentToText(id: UUID, plainText: String) {

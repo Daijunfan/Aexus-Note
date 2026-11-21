@@ -122,7 +122,7 @@ public struct SmartFolderEditorSheet: View {
                     } label: {
                         Image(systemName: symbol)
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(selectedIcon == symbol ? Color.white : Self.goldenAccent)
+                            .foregroundStyle(selectedIcon == symbol ? Color.black.opacity(0.88) : Self.goldenAccent)
                             .frame(width: 34, height: 34)
                             .background(
                                 selectedIcon == symbol

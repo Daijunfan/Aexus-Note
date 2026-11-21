@@ -524,6 +524,14 @@ public final class ImportExportService: Sendable {
         let subheadingFont = NSFont.systemFont(ofSize: 15, weight: .semibold)
         let bodyFont = NSFont.systemFont(ofSize: 13, weight: .regular)
         let monoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        // Explicit fixed dark sRGB ink so PDF/RTF/Print exports remain legible regardless of Dark Mode.
+        let fixedDarkInk = NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+        let defaultAttrs: [NSAttributedString.Key: Any] = [
+            .font: bodyFont,
+            .foregroundColor: fixedDarkInk
+        ]
+        #else
+        let defaultAttrs: [NSAttributedString.Key: Any] = [:]
         #endif
 
         for segment in note.document.segments {
@@ -550,7 +558,7 @@ public final class ImportExportService: Sendable {
                     }
                     let attrs: [NSAttributedString.Key: Any] = [
                         .font: font,
-                        .foregroundColor: NSColor.textColor
+                        .foregroundColor: fixedDarkInk
                     ]
                     result.append(NSAttributedString(string: line, attributes: attrs))
                     #else
@@ -558,21 +566,21 @@ public final class ImportExportService: Sendable {
                     #endif
                 }
             case .table(_, let data):
-                result.append(NSAttributedString(string: data.plainText + "\n"))
+                result.append(NSAttributedString(string: data.plainText + "\n", attributes: defaultAttrs))
             case .audio(_, _, _, let transcript):
                 if let transcript, !transcript.isEmpty {
-                    result.append(NSAttributedString(string: transcript + "\n"))
+                    result.append(NSAttributedString(string: transcript + "\n", attributes: defaultAttrs))
                 }
             case .bookmark(_, let url, let title, _):
-                result.append(NSAttributedString(string: "\(title ?? url) (\(url))\n"))
+                result.append(NSAttributedString(string: "\(title ?? url) (\(url))\n", attributes: defaultAttrs))
             case .divider:
-                result.append(NSAttributedString(string: "────────────────────\n"))
+                result.append(NSAttributedString(string: "────────────────────\n", attributes: defaultAttrs))
             case .attachment, .sketch:
                 break
             }
         }
         if result.length == 0 {
-            result.append(NSAttributedString(string: note.title))
+            result.append(NSAttributedString(string: note.title, attributes: defaultAttrs))
         }
         return result
     }

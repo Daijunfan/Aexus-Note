@@ -8,16 +8,32 @@ import AexusCore
 /// Centralized macOS AppKit utilities for window level (Float-on-Top), Quick Look,
 /// NSOpenPanel / NSSavePanel file dialogs, and native NSPrintOperation printing/PDF export.
 @MainActor
-public final class WindowManager: NSObject {
+public final class WindowManager: NSObject, ObservableObject {
     public static let shared = WindowManager()
 
+    @Published public private(set) var isKeyWindowFloating: Bool = false
+
     private let quickLookCoordinator = QuickLookPreviewCoordinator()
+    private var windowObservers: [NSObjectProtocol] = []
 
     private override init() {
         super.init()
+        let center = NotificationCenter.default
+        let update: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshKeyWindowFloatingState()
+            }
+        }
+        windowObservers.append(center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main, using: update))
+        windowObservers.append(center.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main, using: update))
     }
 
     // MARK: - Float-on-Top
+
+    public func refreshKeyWindowFloatingState() {
+        let window = NSApp.keyWindow ?? NSApp.mainWindow
+        isKeyWindowFloating = window?.level == .floating
+    }
 
     /// Sets an `NSWindow`'s floating level (matching Apple Notes `Window -> Float on Top`).
     public func setWindowFloating(_ window: NSWindow?, floating: Bool) {
@@ -27,6 +43,9 @@ public final class WindowManager: NSObject {
             window.collectionBehavior.insert(.fullScreenAuxiliary)
         } else {
             window.collectionBehavior.remove(.fullScreenAuxiliary)
+        }
+        if window === NSApp.keyWindow || window === NSApp.mainWindow {
+            isKeyWindowFloating = floating
         }
     }
 
@@ -172,12 +191,15 @@ public final class WindowManager: NSObject {
         printInfo.verticalPagination = .automatic
 
         let printableWidth = max(360, printInfo.paperSize.width - printInfo.leftMargin - printInfo.rightMargin)
+        let aquaAppearance = NSAppearance(named: .aqua)
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: printableWidth, height: 800))
+        textView.appearance = aquaAppearance
         textView.backgroundColor = .white
         textView.drawsBackground = true
+        textView.textColor = .black
         textView.isEditable = false
 
-        let attributed = buildPrintableAttributedString(for: note, importExportService: importExportService)
+        let attributed = buildPrintableAttributedString(for: note, importExportService: importExportService, appearance: aquaAppearance)
         textView.textStorage?.setAttributedString(attributed)
         textView.sizeToFit()
 
@@ -195,22 +217,50 @@ public final class WindowManager: NSObject {
 
     private func buildPrintableAttributedString(
         for note: Note,
-        importExportService: ImportExportService
+        importExportService: ImportExportService,
+        appearance: NSAppearance?
     ) -> NSAttributedString {
-        if let rtfData = try? importExportService.exportRTF(note),
-           let attributed = try? NSAttributedString(
-               data: rtfData,
-               options: [.documentType: NSAttributedString.DocumentType.rtf],
-               documentAttributes: nil
-           ) {
-            return attributed
+        var decoded: NSAttributedString?
+        let decodeWork = {
+            if let rtfData = try? importExportService.exportRTF(note),
+               let attributed = try? NSAttributedString(
+                   data: rtfData,
+                   options: [.documentType: NSAttributedString.DocumentType.rtf],
+                   documentAttributes: nil
+               ) {
+                decoded = attributed
+            }
         }
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance(decodeWork)
+        } else {
+            decodeWork()
+        }
+
+        if let decoded {
+            let mutable = NSMutableAttributedString(attributedString: decoded)
+            let fullRange = NSRange(location: 0, length: mutable.length)
+            let darkInk = NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
+            mutable.enumerateAttribute(.foregroundColor, in: fullRange, options: []) { value, range, _ in
+                guard let color = value as? NSColor,
+                      let rgb = color.usingColorSpace(.sRGB) else {
+                    mutable.addAttribute(.foregroundColor, value: darkInk, range: range)
+                    return
+                }
+                let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+                if luminance > 0.78 {
+                    mutable.addAttribute(.foregroundColor, value: darkInk, range: range)
+                }
+            }
+            return mutable
+        }
+
         let fallback = importExportService.exportPlainText(note)
         return NSAttributedString(
             string: fallback,
             attributes: [
                 .font: NSFont.systemFont(ofSize: 13),
-                .foregroundColor: NSColor.black
+                .foregroundColor: NSColor(srgbRed: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
             ]
         )
     }
@@ -233,19 +283,32 @@ private final class QuickLookPreviewCoordinator: NSObject, QLPreviewPanelDataSou
 
 // MARK: - SwiftUI Window Floating Modifier
 
-/// Invisible AppKit bridge that updates the hosting `NSWindow`'s floating level.
+/// Invisible AppKit bridge that updates the hosting `NSWindow`'s floating level only when changed.
 private struct WindowFloatingBridge: NSViewRepresentable {
     let isFloating: Bool
+
+    final class Coordinator {
+        var lastApplied: Bool?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
         DispatchQueue.main.async {
-            WindowManager.shared.setWindowFloating(view.window, floating: isFloating)
+            if isFloating {
+                WindowManager.shared.setWindowFloating(view.window, floating: true)
+            }
+            context.coordinator.lastApplied = isFloating
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        guard context.coordinator.lastApplied != isFloating else { return }
+        context.coordinator.lastApplied = isFloating
         DispatchQueue.main.async {
             WindowManager.shared.setWindowFloating(nsView.window, floating: isFloating)
         }

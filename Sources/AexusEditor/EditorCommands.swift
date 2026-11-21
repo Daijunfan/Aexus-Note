@@ -42,6 +42,7 @@ public enum EditorCommand: Equatable, Sendable {
     case insertAttachment
     case insertDivider
     case insertLink(targetTitle: String)
+    case insertInlineLink(InlineLink)
     case openFind
     case focusEditor
 
@@ -102,5 +103,17 @@ public final class EditorCommandController: ObservableObject {
 
     public func send(_ command: EditorCommand) {
         commandHandler?(command)
+    }
+}
+
+/// SwiftUI focused value key routing menu bar commands to the active editor window (Main, Quick Note, or Detached).
+public struct FocusedEditorCommandControllerKey: FocusedValueKey {
+    public typealias Value = EditorCommandController
+}
+
+public extension FocusedValues {
+    var editorCommandController: EditorCommandController? {
+        get { self[FocusedEditorCommandControllerKey.self] }
+        set { self[FocusedEditorCommandControllerKey.self] = newValue }
     }
 }

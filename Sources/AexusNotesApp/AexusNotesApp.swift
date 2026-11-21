@@ -58,6 +58,7 @@ struct AexusNotesApp: App {
 
         // Dedicated Quick Note Window (⌃⌥⌘N)
         Window("Quick Note", id: "quick-note") {
+            let activeQuickNote = appState.quickNoteId.flatMap { appState.note(for: $0) }
             QuickNoteWindowView(
                 note: appState.quickNoteBinding,
                 settings: appState.settings,
@@ -84,6 +85,24 @@ struct AexusNotesApp: App {
                 },
                 onAttachmentAdded: { attachment in
                     appState.handleAttachmentAdded(attachment)
+                },
+                isLockedRedacted: activeQuickNote.map { appState.isNoteRedactedLocked($0) } ?? false,
+                onUnlockWithPassword: { password in
+                    guard let quickId = appState.quickNoteId else { return false }
+                    return appState.unlockNote(id: quickId, password: password)
+                },
+                onUnlockWithBiometrics: {
+                    guard let quickId = appState.quickNoteId else { return false }
+                    return await appState.unlockNoteWithBiometrics(id: quickId)
+                },
+                onSelectTag: { tag in
+                    appState.selectTagFromEditor(tag)
+                },
+                onQuickLook: { url in
+                    WindowManager.shared.previewFile(at: url)
+                },
+                onAttachmentDeleted: { attachmentId in
+                    appState.deleteAttachment(id: attachmentId)
                 }
             )
             .preferredColorScheme(appState.preferredColorScheme)
@@ -99,41 +118,41 @@ struct AexusNotesApp: App {
         WindowGroup("Note", id: "detached-note", for: UUID.self) { $noteId in
             Group {
                 if let noteId, let current = appState.note(for: noteId) {
-                    if current.isLocked && !appState.isNoteUnlocked(noteId) {
-                        LockedNoteGateView(
-                            noteTitle: current.title.isEmpty ? "Locked Note" : current.title,
-                            passwordHint: appState.passwordHint,
-                            biometricsEnabled: appState.settings.useBiometricsForLockedNotes,
-                            accentColor: appState.accentColor,
-                            onUnlockWithPassword: { password in
-                                appState.unlockNote(id: noteId, password: password)
-                            },
-                            onUnlockWithBiometrics: {
-                                await appState.unlockNoteWithBiometrics(id: noteId)
-                            }
-                        )
-                        .background(AppleNotesTheme.editorBackground)
-                    } else {
-                        DetachedNoteWindowView(
-                            note: appState.detachedNoteBinding(for: noteId),
-                            settings: appState.settings,
-                            attachmentStore: appState.attachmentStore,
-                            availableNotes: appState.availableNoteSummaries,
-                            availableTags: appState.availableTagNames,
-                            onDocumentChange: { updatedDoc in
-                                appState.updateNoteDocument(noteId: noteId, document: updatedDoc)
-                            },
-                            onOpenNoteLink: { targetId in
-                                appState.openNoteInMainWindow(id: targetId)
-                            },
-                            onCreateNoteLink: { title in
-                                appState.openOrCreateNoteLink(title: title)
-                            },
-                            onAttachmentAdded: { attachment in
-                                appState.handleAttachmentAdded(attachment)
-                            }
-                        )
-                    }
+                    DetachedNoteWindowView(
+                        note: appState.detachedNoteBinding(for: noteId),
+                        settings: appState.settings,
+                        attachmentStore: appState.attachmentStore,
+                        availableNotes: appState.availableNoteSummaries,
+                        availableTags: appState.availableTagNames,
+                        onDocumentChange: { updatedDoc in
+                            appState.updateNoteDocument(noteId: noteId, document: updatedDoc)
+                        },
+                        onOpenNoteLink: { targetId in
+                            appState.openNoteInMainWindow(id: targetId)
+                        },
+                        onCreateNoteLink: { title in
+                            appState.openOrCreateNoteLink(title: title)
+                        },
+                        onAttachmentAdded: { attachment in
+                            appState.handleAttachmentAdded(attachment)
+                        },
+                        isLockedRedacted: appState.isNoteRedactedLocked(current),
+                        onUnlockWithPassword: { password in
+                            appState.unlockNote(id: noteId, password: password)
+                        },
+                        onUnlockWithBiometrics: {
+                            await appState.unlockNoteWithBiometrics(id: noteId)
+                        },
+                        onSelectTag: { tag in
+                            appState.selectTagFromEditor(tag)
+                        },
+                        onQuickLook: { url in
+                            WindowManager.shared.previewFile(at: url)
+                        },
+                        onAttachmentDeleted: { attachmentId in
+                            appState.deleteAttachment(id: attachmentId)
+                        }
+                    )
                 } else {
                     Text("No note selected")
                         .foregroundStyle(.secondary)
@@ -185,11 +204,27 @@ struct AexusNotesApp: App {
 
 private struct AexusMenuCommands: Commands {
     @ObservedObject var appState: AppState
+    @ObservedObject private var windowManager = WindowManager.shared
+    @FocusedValue(\.editorCommandController) private var focusedController: EditorCommandController?
     @Environment(\.openWindow) private var openWindow
 
     private var canEdit: Bool {
         guard let active = appState.activeNote else { return false }
         return !active.isDeleted && appState.isNoteUnlocked(active.id)
+    }
+
+    private var activeEditorController: EditorCommandController {
+        focusedController ?? appState.editorCommandController
+    }
+
+    private var canFormat: Bool {
+        if let focused = focusedController {
+            if focused === appState.editorCommandController {
+                return canEdit
+            }
+            return true
+        }
+        return canEdit
     }
 
     var body: some Commands {
@@ -291,10 +326,10 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Button("Find in Note…") {
-                appState.editorCommandController.send(.openFind)
+                activeEditorController.send(.openFind)
             }
             .keyboardShortcut("f", modifiers: .command)
-            .disabled(!canEdit)
+            .disabled(!canFormat)
 
             Button("Search Notes…") {
                 appState.focusSearch(allNotesScope: false)
@@ -310,126 +345,130 @@ private struct AexusMenuCommands: Commands {
         // Format Menu (Apple Notes Sequoia exact shortcuts)
         CommandMenu("Format") {
             Section("Paragraph Style") {
-                Button("Title") { appState.editorCommandController.send(.title) }
+                Button("Title") { activeEditorController.send(.title) }
                     .keyboardShortcut("t", modifiers: [.shift, .command])
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Heading") { appState.editorCommandController.send(.heading) }
+                Button("Heading") { activeEditorController.send(.heading) }
                     .keyboardShortcut("h", modifiers: [.shift, .command])
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Subheading") { appState.editorCommandController.send(.subheading) }
+                Button("Subheading") { activeEditorController.send(.subheading) }
                     .keyboardShortcut("j", modifiers: [.shift, .command])
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Body") { appState.editorCommandController.send(.body) }
+                Button("Body") { activeEditorController.send(.body) }
                     .keyboardShortcut("b", modifiers: [.shift, .command])
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Monostyled") { appState.editorCommandController.send(.monostyled) }
+                Button("Monostyled") { activeEditorController.send(.monostyled) }
                     .keyboardShortcut("m", modifiers: [.shift, .command])
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Block Quote") { appState.editorCommandController.send(.blockQuote) }
+                Button("Block Quote") { activeEditorController.send(.blockQuote) }
                     .keyboardShortcut("'", modifiers: .command)
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
                 Divider()
 
-                Button("Checklist") { appState.editorCommandController.send(.checklist) }
+                Button("Checklist") { activeEditorController.send(.checklist) }
                     .keyboardShortcut("l", modifiers: [.shift, .command])
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Bulleted List") { appState.editorCommandController.send(.bulletList) }
-                    .disabled(!canEdit)
+                Button("Bulleted List") { activeEditorController.send(.bulletList) }
+                    .disabled(!canFormat)
 
-                Button("Dashed List") { appState.editorCommandController.send(.dashedList) }
-                    .disabled(!canEdit)
+                Button("Dashed List") { activeEditorController.send(.dashedList) }
+                    .disabled(!canFormat)
 
-                Button("Numbered List") { appState.editorCommandController.send(.numberedList) }
-                    .disabled(!canEdit)
+                Button("Numbered List") { activeEditorController.send(.numberedList) }
+                    .disabled(!canFormat)
             }
 
             Divider()
 
             Section("Font") {
-                Button("Bold") { appState.editorCommandController.send(.bold) }
+                Button("Bold") { activeEditorController.send(.bold) }
                     .keyboardShortcut("b", modifiers: .command)
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Italic") { appState.editorCommandController.send(.italic) }
+                Button("Italic") { activeEditorController.send(.italic) }
                     .keyboardShortcut("i", modifiers: .command)
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Underline") { appState.editorCommandController.send(.underline) }
+                Button("Underline") { activeEditorController.send(.underline) }
                     .keyboardShortcut("u", modifiers: .command)
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Strikethrough") { appState.editorCommandController.send(.strikethrough) }
-                    .disabled(!canEdit)
+                Button("Strikethrough") { activeEditorController.send(.strikethrough) }
+                    .disabled(!canFormat)
 
-                Button("Inline Code") { appState.editorCommandController.send(.inlineCode) }
-                    .disabled(!canEdit)
+                Button("Inline Code") { activeEditorController.send(.inlineCode) }
+                    .disabled(!canFormat)
 
                 Menu("Highlight") {
                     ForEach(HighlightColor.allCases, id: \.self) { color in
                         Button(color.displayName) {
-                            appState.editorCommandController.send(.highlight(color))
+                            activeEditorController.send(.highlight(color))
                         }
                     }
                     Divider()
                     Button("Remove Highlight") {
-                        appState.editorCommandController.send(.highlight(nil))
+                        activeEditorController.send(.highlight(nil))
                     }
                 }
-                .disabled(!canEdit)
+                .disabled(!canFormat)
 
-                Button("Clear Formatting") { appState.editorCommandController.send(.clearFormatting) }
-                    .disabled(!canEdit)
+                Button("Clear Formatting") { activeEditorController.send(.clearFormatting) }
+                    .disabled(!canFormat)
             }
 
             Divider()
 
             Section("Insert") {
                 Button("Add Link…") {
-                    appState.isAddLinkSheetPresented = true
+                    if let focused = focusedController, focused !== appState.editorCommandController {
+                        focused.send(.insertLink(targetTitle: ""))
+                    } else {
+                        appState.isAddLinkSheetPresented = true
+                    }
                 }
                 .keyboardShortcut("k", modifiers: .command)
-                .disabled(!canEdit)
+                .disabled(!canFormat)
 
-                Button("Table") { appState.editorCommandController.send(.insertTable) }
+                Button("Table") { activeEditorController.send(.insertTable) }
                     .keyboardShortcut("t", modifiers: [.option, .command])
-                    .disabled(!canEdit)
+                    .disabled(!canFormat)
 
-                Button("Inline Sketch") { appState.editorCommandController.send(.insertSketch) }
-                    .disabled(!canEdit)
+                Button("Inline Sketch") { activeEditorController.send(.insertSketch) }
+                    .disabled(!canFormat)
 
-                Button("Audio Recording") { appState.editorCommandController.send(.insertAudio) }
-                    .disabled(!canEdit)
+                Button("Audio Recording") { activeEditorController.send(.insertAudio) }
+                    .disabled(!canFormat)
 
-                Button("Horizontal Divider") { appState.editorCommandController.send(.insertDivider) }
-                    .disabled(!canEdit)
+                Button("Horizontal Divider") { activeEditorController.send(.insertDivider) }
+                    .disabled(!canFormat)
             }
 
             Divider()
 
             Menu("Checklist Actions") {
-                Button("Check All") { appState.editorCommandController.send(.checkAll) }
-                Button("Uncheck All") { appState.editorCommandController.send(.uncheckAll) }
-                Button("Delete Checked Items") { appState.editorCommandController.send(.deleteChecked) }
+                Button("Check All") { activeEditorController.send(.checkAll) }
+                Button("Uncheck All") { activeEditorController.send(.uncheckAll) }
+                Button("Delete Checked Items") { activeEditorController.send(.deleteChecked) }
             }
-            .disabled(!canEdit)
+            .disabled(!canFormat)
 
             Menu("Outline & Indentation") {
-                Button("Indent") { appState.editorCommandController.send(.indent) }
-                Button("Outdent") { appState.editorCommandController.send(.outdent) }
-                Button("Move Line Up") { appState.editorCommandController.send(.moveLineUp) }
-                Button("Move Line Down") { appState.editorCommandController.send(.moveLineDown) }
+                Button("Indent") { activeEditorController.send(.indent) }
+                Button("Outdent") { activeEditorController.send(.outdent) }
+                Button("Move Line Up") { activeEditorController.send(.moveLineUp) }
+                Button("Move Line Down") { activeEditorController.send(.moveLineDown) }
                 Divider()
-                Button("Collapse All Headings") { appState.editorCommandController.send(.collapseAllHeadings) }
-                Button("Expand All Headings") { appState.editorCommandController.send(.expandAllHeadings) }
+                Button("Collapse All Headings") { activeEditorController.send(.collapseAllHeadings) }
+                Button("Expand All Headings") { activeEditorController.send(.expandAllHeadings) }
             }
-            .disabled(!canEdit)
+            .disabled(!canFormat)
         }
 
         // View Menu (⌘1/2/3/4, ⌥⌘S, ⌥⌘I, ⌥⌘D)
@@ -483,8 +522,15 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Toggle("Float on Top", isOn: Binding(
-                get: { appState.isMainWindowFloating },
-                set: { _ in appState.toggleFloatOnTop() }
+                get: { windowManager.isKeyWindowFloating || (NSApp.keyWindow?.level == .floating) },
+                set: { _ in
+                    let isFloating = WindowManager.shared.toggleKeyWindowFloating()
+                    appState.isMainWindowFloating = NSApp.mainWindow?.level == .floating
+                    appState.showToast(
+                        isFloating ? "Window floating on top" : "Float on Top disabled",
+                        icon: isFloating ? "pin.fill" : "pin.slash"
+                    )
+                }
             ))
 
             Button("Show Quick Note") {

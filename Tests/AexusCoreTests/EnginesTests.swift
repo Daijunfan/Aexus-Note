@@ -101,12 +101,37 @@ final class EnginesTests: XCTestCase {
             hasLinks: false
         )
 
+        let note3 = Note(
+            folderId: folderB.id,
+            title: "Unlocked Completed",
+            document: NoteDocument(segments: [
+                .richText(id: UUID(), paragraphs: [
+                    RichParagraph(style: .title, runs: [TextRun(text: "Unlocked Completed")]),
+                    RichParagraph(style: .checklist, runs: [TextRun(text: "Finished task")], isChecked: true)
+                ])
+            ]),
+            plainText: "Unlocked Completed\nFinished task #done",
+            isPinned: false,
+            isLocked: false,
+            isQuickNote: false,
+            createdAt: now.addingTimeInterval(-30 * 86_400),
+            updatedAt: now.addingTimeInterval(-20 * 86_400),
+            tags: ["done"],
+            hasChecklist: true,
+            hasAttachments: false,
+            hasLinks: false
+        )
+
         let att = Attachment(noteId: note1.id, kind: .pdf, filename: "spec.pdf", mimeType: "application/pdf", byteSize: 100, relativePath: "x")
-        let notes = [note1, note2]
+        let notes = [note1, note2, note3]
 
         XCTAssertEqual(
             SmartFolderEvaluator.evaluate(SmartFolder(name: "NestedTag", rules: [.tag("work")]), notes: notes, attachments: [att], referenceDate: now).map(\.id),
             [note1.id]
+        )
+        // Locked notes must never match non-`.isLocked` rules (even if stale fields exist in memory).
+        XCTAssertTrue(
+            SmartFolderEvaluator.evaluate(SmartFolder(name: "LockedTagBlocked", rules: [.tag("personal")]), notes: notes, attachments: [att], referenceDate: now).isEmpty
         )
         XCTAssertEqual(
             SmartFolderEvaluator.evaluate(SmartFolder(name: "RecentCreated", rules: [.createdWithinDays(5)]), notes: notes, attachments: [att], referenceDate: now).map(\.id),
@@ -122,7 +147,7 @@ final class EnginesTests: XCTestCase {
         )
         XCTAssertEqual(
             SmartFolderEvaluator.evaluate(SmartFolder(name: "AllChecked", rules: [.checklist(.allChecked)]), notes: notes, attachments: [att], referenceDate: now).map(\.id),
-            [note2.id]
+            [note3.id]
         )
         XCTAssertEqual(
             SmartFolderEvaluator.evaluate(SmartFolder(name: "PDFs", rules: [.hasAttachments(.pdf)]), notes: notes, attachments: [att], referenceDate: now).map(\.id),

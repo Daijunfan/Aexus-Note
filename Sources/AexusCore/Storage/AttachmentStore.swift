@@ -1,6 +1,18 @@
 import Foundation
 import UniformTypeIdentifiers
 
+/// Errors thrown by `AttachmentStore` when validating or managing files on disk.
+public enum AttachmentStoreError: Error, LocalizedError, Sendable {
+    case invalidRelativePath(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidRelativePath(let path):
+            return "Invalid or unsafe attachment path: \(path)"
+        }
+    }
+}
+
 /// Manages binary attachment files on disk under `baseURL/Attachments/<noteId>/`.
 public final class AttachmentStore: Sendable {
     public let baseURL: URL
@@ -23,8 +35,46 @@ public final class AttachmentStore: Sendable {
         attachmentsRootURL.appendingPathComponent(noteId.uuidString, isDirectory: true)
     }
 
+    /// Validates that `relativePath` cannot traverse or escape `baseURL` via `..`, absolute paths, or symlinks.
+    public func validatedFileURL(relativePath: String) throws -> URL {
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("\0"),
+              !trimmed.hasPrefix("/"),
+              !trimmed.hasPrefix("\\"),
+              !trimmed.hasPrefix("~") else {
+            throw AttachmentStoreError.invalidRelativePath(relativePath)
+        }
+
+        let normalizedSeparators = trimmed.replacingOccurrences(of: "\\", with: "/")
+        let rawComponents = normalizedSeparators.split(separator: "/", omittingEmptySubsequences: false)
+        if rawComponents.contains(where: { $0 == ".." || $0 == "." || $0.isEmpty }) {
+            throw AttachmentStoreError.invalidRelativePath(relativePath)
+        }
+
+        let canonicalBase = baseURL.standardizedFileURL.resolvingSymlinksInPath()
+        let basePrefix = canonicalBase.path.hasSuffix("/") ? canonicalBase.path : canonicalBase.path + "/"
+        let candidate = canonicalBase.appendingPathComponent(normalizedSeparators).standardizedFileURL
+        guard candidate.path.hasPrefix(basePrefix) else {
+            throw AttachmentStoreError.invalidRelativePath(relativePath)
+        }
+
+        // If the path already exists on disk, verify symlink resolution also stays inside baseURL.
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let resolved = candidate.resolvingSymlinksInPath()
+            guard resolved.path.hasPrefix(basePrefix) else {
+                throw AttachmentStoreError.invalidRelativePath(relativePath)
+            }
+        }
+        return candidate
+    }
+
     public func fileURL(relativePath: String) -> URL {
-        baseURL.appendingPathComponent(relativePath)
+        if let safe = try? validatedFileURL(relativePath: relativePath) {
+            return safe
+        }
+        // Fail closed inside the sandboxed attachments root rather than escaping baseURL.
+        return attachmentsRootURL.appendingPathComponent("_blocked_\(UUID().uuidString)")
     }
 
     public func fileURL(for attachment: Attachment) -> URL {
@@ -47,7 +97,7 @@ public final class AttachmentStore: Sendable {
 
         let storedFilename = "\(attachmentId.uuidString)-\(sanitizedName)"
         let relativePath = "Attachments/\(noteId.uuidString)/\(storedFilename)"
-        let destinationURL = fileURL(relativePath: relativePath)
+        let destinationURL = try validatedFileURL(relativePath: relativePath)
         try data.write(to: destinationURL, options: .atomic)
 
         let inferred = Self.inferMetadata(forFilename: sanitizedName, explicitKind: kind)
@@ -82,12 +132,13 @@ public final class AttachmentStore: Sendable {
 
     /// Reads attachment bytes from disk.
     public func readData(for attachment: Attachment) throws -> Data {
-        try Data(contentsOf: fileURL(for: attachment))
+        let url = try validatedFileURL(relativePath: attachment.relativePath)
+        return try Data(contentsOf: url)
     }
 
     /// Deletes a single attachment file from disk if present.
     public func deleteAttachmentFile(_ attachment: Attachment) throws {
-        let url = fileURL(for: attachment)
+        let url = try validatedFileURL(relativePath: attachment.relativePath)
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }

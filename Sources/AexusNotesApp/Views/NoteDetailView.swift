@@ -58,6 +58,13 @@ public struct NoteDetailView: View {
                             },
                             onAttachmentAdded: { attachment in
                                 appState.handleAttachmentAdded(attachment)
+                            },
+                            isReadOnly: note.isDeleted,
+                            onQuickLook: { url in
+                                WindowManager.shared.previewFile(at: url)
+                            },
+                            onAttachmentDeleted: { attachmentId in
+                                appState.deleteAttachment(id: attachmentId)
                             }
                         )
                         .id(note.id)

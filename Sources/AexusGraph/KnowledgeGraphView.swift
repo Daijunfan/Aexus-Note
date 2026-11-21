@@ -211,11 +211,13 @@ final class KnowledgeGraphController: ObservableObject {
             forceLayout.reheat(alpha: 0.95)
         case .radialLocal:
             radialLayout.prepare(graph: &graph, centerNoteId: centerNoteId ?? lastCenterNoteId, in: currentCanvasSize)
-            _ = radialLayout.step(graph: &graph, iterations: 12)
+            radialLayout.reheat(alpha: 0.95)
+            _ = radialLayout.step(graph: &graph, iterations: 4)
         case .mindmapReady:
             mindmapLayout.prepare(graph: &graph, centerNoteId: centerNoteId ?? lastCenterNoteId, in: currentCanvasSize)
             mindmapParentByNodeId = mindmapLayout.parentByNodeId
-            _ = mindmapLayout.step(graph: &graph, iterations: 12)
+            mindmapLayout.reheat(alpha: 0.95)
+            _ = mindmapLayout.step(graph: &graph, iterations: 4)
         }
         fitToViewport(padding: isMiniMode ? 24 : 56)
         startAnimationLoop()

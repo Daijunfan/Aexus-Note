@@ -115,6 +115,25 @@ public enum AppleNotesTheme {
         return Color.secondary.opacity(0.14)
     }
 
+    /// High-contrast legible foreground ink for text and icons drawn over solid accent fills.
+    /// Returns crisp dark ink (`Color.black.opacity(0.88)`) on Golden Yellow (`#E5A900`) and other bright accents.
+    public static func contrastingForeground(forAccentHex hex: String) -> Color {
+        guard let rgba = Color.parseHexRGBA(hex) else {
+            return Color.black.opacity(0.88)
+        }
+        let luminance = 0.2126 * rgba.red + 0.7152 * rgba.green + 0.0722 * rgba.blue
+        return luminance > 0.52 ? Color.black.opacity(0.88) : Color.white
+    }
+
+    /// Secondary contrasting ink (e.g. count badges, disclosure chevrons) drawn over solid accent fills.
+    public static func contrastingSecondaryForeground(forAccentHex hex: String) -> Color {
+        guard let rgba = Color.parseHexRGBA(hex) else {
+            return Color.black.opacity(0.68)
+        }
+        let luminance = 0.2126 * rgba.red + 0.7152 * rgba.green + 0.0722 * rgba.blue
+        return luminance > 0.52 ? Color.black.opacity(0.68) : Color.white.opacity(0.86)
+    }
+
     /// Subtle accent border around selected cards or drop targets.
     public static func selectionBorder(accent: Color) -> Color {
         accent.opacity(0.55)
@@ -176,7 +195,7 @@ extension Color {
         return Color(.sRGB, red: parsed.red, green: parsed.green, blue: parsed.blue, opacity: parsed.alpha)
     }
 
-    private static func parseHexRGBA(_ raw: String) -> (red: Double, green: Double, blue: Double, alpha: Double)? {
+    internal static func parseHexRGBA(_ raw: String) -> (red: Double, green: Double, blue: Double, alpha: Double)? {
         let trimmed = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "#"))

@@ -1903,15 +1903,20 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             setAllHeadingsCollapsed(true)
         case .expandAllHeadings:
             setAllHeadingsCollapsed(false)
+        case .insertInlineLink(let inlineLink):
+            insertNoteLink(inlineLink)
         case .insertLink(let targetTitle):
-            if !targetTitle.isEmpty {
-                let needle = targetTitle.lowercased()
-                if let existing = availableNotes.first(where: { $0.title.lowercased() == needle }) {
+            let trimmed = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let lower = trimmed.lowercased()
+                if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:") {
+                    insertNoteLink(.url(trimmed))
+                } else if let existing = availableNotes.first(where: { $0.title.lowercased() == lower }) {
                     insertNoteLink(.note(noteId: existing.id, title: existing.title))
-                } else if let createdId = onCreateNoteLink?(targetTitle) {
-                    insertNoteLink(.note(noteId: createdId, title: targetTitle))
+                } else if let createdId = onCreateNoteLink?(trimmed) {
+                    insertNoteLink(.note(noteId: createdId, title: trimmed))
                 } else {
-                    insertNoteLink(.url(targetTitle))
+                    insertNoteLink(.url(trimmed))
                 }
             } else {
                 onOpenAddLinkRequested?()

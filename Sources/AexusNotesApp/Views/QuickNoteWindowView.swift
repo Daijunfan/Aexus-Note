@@ -19,6 +19,12 @@ public struct QuickNoteWindowView: View {
     public let onOpenNoteLink: (UUID) -> Void
     public let onCreateNoteLink: (String) -> UUID?
     public let onAttachmentAdded: (Attachment) -> Void
+    public let isLockedRedacted: Bool
+    public let onUnlockWithPassword: ((String) -> Bool)?
+    public let onUnlockWithBiometrics: (() async -> Bool)?
+    public let onSelectTag: ((String) -> Void)?
+    public let onQuickLook: ((URL) -> Void)?
+    public let onAttachmentDeleted: ((UUID) -> Void)?
 
     @State private var isFloatingOnTop: Bool = true
     @State private var showFormattingPopover: Bool = false
@@ -36,7 +42,13 @@ public struct QuickNoteWindowView: View {
         onOpenInMainWindow: @escaping (UUID) -> Void,
         onOpenNoteLink: @escaping (UUID) -> Void,
         onCreateNoteLink: @escaping (String) -> UUID?,
-        onAttachmentAdded: @escaping (Attachment) -> Void
+        onAttachmentAdded: @escaping (Attachment) -> Void,
+        isLockedRedacted: Bool = false,
+        onUnlockWithPassword: ((String) -> Bool)? = nil,
+        onUnlockWithBiometrics: (() async -> Bool)? = nil,
+        onSelectTag: ((String) -> Void)? = nil,
+        onQuickLook: ((URL) -> Void)? = nil,
+        onAttachmentDeleted: ((UUID) -> Void)? = nil
     ) {
         self._note = note
         self.settings = settings
@@ -50,6 +62,12 @@ public struct QuickNoteWindowView: View {
         self.onOpenNoteLink = onOpenNoteLink
         self.onCreateNoteLink = onCreateNoteLink
         self.onAttachmentAdded = onAttachmentAdded
+        self.isLockedRedacted = isLockedRedacted
+        self.onUnlockWithPassword = onUnlockWithPassword
+        self.onUnlockWithBiometrics = onUnlockWithBiometrics
+        self.onSelectTag = onSelectTag
+        self.onQuickLook = onQuickLook
+        self.onAttachmentDeleted = onAttachmentDeleted
     }
 
     public var body: some View {
@@ -69,7 +87,7 @@ public struct QuickNoteWindowView: View {
 
                 Spacer()
 
-                if let activeNote = note, !activeNote.isLocked {
+                if let activeNote = note, !isLockedRedacted, !activeNote.isDeleted {
                     Button {
                         showFormattingPopover.toggle()
                     } label: {
@@ -114,12 +132,7 @@ public struct QuickNoteWindowView: View {
                     .help("Add Link")
                     .popover(isPresented: $showAddLinkSheet, arrowEdge: .bottom) {
                         AddLinkSheet(availableNotes: availableNotes) { inlineLink in
-                            switch inlineLink {
-                            case .url(let urlString):
-                                commandController.send(.insertLink(targetTitle: urlString))
-                            case .note(_, let title):
-                                commandController.send(.insertLink(targetTitle: title))
-                            }
+                            commandController.send(.insertInlineLink(inlineLink))
                             showAddLinkSheet = false
                         }
                         .frame(minWidth: 340, minHeight: 280)
@@ -169,26 +182,34 @@ public struct QuickNoteWindowView: View {
             Divider()
 
             if let activeNote = note {
-                if activeNote.isLocked {
-                    VStack(spacing: 12) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(accent)
-                        Text("This Quick Note is Locked")
-                            .font(.headline)
-                        Text("Open it in the main window to unlock and edit.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Open in Main Window") {
-                            onOpenInMainWindow(activeNote.id)
+                if isLockedRedacted {
+                    LockedNoteGateView(
+                        noteTitle: activeNote.title,
+                        passwordHint: nil,
+                        biometricsEnabled: settings.useBiometricsForLockedNotes && onUnlockWithBiometrics != nil,
+                        accentColor: accent,
+                        onUnlockWithPassword: { password in
+                            onUnlockWithPassword?(password) ?? false
+                        },
+                        onUnlockWithBiometrics: {
+                            await onUnlockWithBiometrics?() ?? false
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(accent)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .textBackgroundColor))
+                    )
                 } else {
                     VStack(spacing: 0) {
+                        if activeNote.isDeleted {
+                            HStack(spacing: 6) {
+                                Image(systemName: "trash")
+                                    .font(.caption2)
+                                Text("Recently Deleted — Read Only")
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(Color.orange.opacity(0.12))
+                        }
+
                         HStack {
                             Spacer()
                             Text("Edited \(QuickWindowHelpers.dateFormatter.string(from: activeNote.updatedAt))")
@@ -209,8 +230,11 @@ public struct QuickNoteWindowView: View {
                             availableTags: availableTags,
                             onOpenNoteLink: onOpenNoteLink,
                             onCreateNoteLink: onCreateNoteLink,
-                            onSelectTag: { _ in },
-                            onAttachmentAdded: onAttachmentAdded
+                            onSelectTag: { onSelectTag?($0) },
+                            onAttachmentAdded: onAttachmentAdded,
+                            isReadOnly: activeNote.isDeleted,
+                            onQuickLook: onQuickLook,
+                            onAttachmentDeleted: onAttachmentDeleted
                         )
                         .id(activeNote.id)
 
@@ -260,6 +284,7 @@ public struct QuickNoteWindowView: View {
             }
         }
         .frame(minWidth: 380, minHeight: 340)
+        .focusedSceneValue(\.editorCommandController, commandController)
         .background(
             QuickWindowFloatingBridge(
                 isFloating: isFloatingOnTop,
@@ -273,10 +298,9 @@ public struct QuickNoteWindowView: View {
         Binding(
             get: { note?.document ?? fallback },
             set: { updatedDoc in
-                if var current = note {
-                    current.document = updatedDoc
-                    note = current
-                }
+                guard var current = note, !isLockedRedacted, !current.isDeleted else { return }
+                current.document = updatedDoc
+                note = current
                 onDocumentChange(updatedDoc)
             }
         )
@@ -296,6 +320,12 @@ public struct DetachedNoteWindowView: View {
     public let onOpenNoteLink: (UUID) -> Void
     public let onCreateNoteLink: (String) -> UUID?
     public let onAttachmentAdded: (Attachment) -> Void
+    public let isLockedRedacted: Bool
+    public let onUnlockWithPassword: ((String) -> Bool)?
+    public let onUnlockWithBiometrics: (() async -> Bool)?
+    public let onSelectTag: ((String) -> Void)?
+    public let onQuickLook: ((URL) -> Void)?
+    public let onAttachmentDeleted: ((UUID) -> Void)?
 
     @StateObject private var commandController = EditorCommandController()
     @State private var isFloatingOnTop: Bool = false
@@ -312,7 +342,13 @@ public struct DetachedNoteWindowView: View {
         onDocumentChange: @escaping (NoteDocument) -> Void,
         onOpenNoteLink: @escaping (UUID) -> Void,
         onCreateNoteLink: @escaping (String) -> UUID?,
-        onAttachmentAdded: @escaping (Attachment) -> Void
+        onAttachmentAdded: @escaping (Attachment) -> Void,
+        isLockedRedacted: Bool = false,
+        onUnlockWithPassword: ((String) -> Bool)? = nil,
+        onUnlockWithBiometrics: (() async -> Bool)? = nil,
+        onSelectTag: ((String) -> Void)? = nil,
+        onQuickLook: ((URL) -> Void)? = nil,
+        onAttachmentDeleted: ((UUID) -> Void)? = nil
     ) {
         self._note = note
         self.settings = settings
@@ -323,10 +359,18 @@ public struct DetachedNoteWindowView: View {
         self.onOpenNoteLink = onOpenNoteLink
         self.onCreateNoteLink = onCreateNoteLink
         self.onAttachmentAdded = onAttachmentAdded
+        self.isLockedRedacted = isLockedRedacted
+        self.onUnlockWithPassword = onUnlockWithPassword
+        self.onUnlockWithBiometrics = onUnlockWithBiometrics
+        self.onSelectTag = onSelectTag
+        self.onQuickLook = onQuickLook
+        self.onAttachmentDeleted = onAttachmentDeleted
     }
 
     public var body: some View {
         let accent = QuickWindowHelpers.color(fromHex: settings.accentColorHex)
+
+        let isEditingDisabled = note == nil || isLockedRedacted || note?.isDeleted == true
 
         VStack(spacing: 0) {
             // Detached Window Toolbar
@@ -339,7 +383,7 @@ public struct DetachedNoteWindowView: View {
                         .frame(width: 28, height: 24)
                 }
                 .buttonStyle(.borderless)
-                .disabled(note == nil || note?.isLocked == true)
+                .disabled(isEditingDisabled)
                 .help("Format Text")
                 .popover(isPresented: $showFormattingPopover, arrowEdge: .bottom) {
                     FormattingPopoverView(controller: commandController)
@@ -353,7 +397,7 @@ public struct DetachedNoteWindowView: View {
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.borderless)
-                .disabled(note == nil || note?.isLocked == true)
+                .disabled(isEditingDisabled)
                 .help("Checklist (⇧⌘L)")
 
                 Button {
@@ -364,7 +408,7 @@ public struct DetachedNoteWindowView: View {
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.borderless)
-                .disabled(note == nil || note?.isLocked == true)
+                .disabled(isEditingDisabled)
                 .help("Insert Table")
 
                 Button {
@@ -375,7 +419,7 @@ public struct DetachedNoteWindowView: View {
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.borderless)
-                .disabled(note == nil || note?.isLocked == true)
+                .disabled(isEditingDisabled)
                 .help("Insert Sketch")
 
                 Button {
@@ -386,16 +430,11 @@ public struct DetachedNoteWindowView: View {
                         .frame(width: 26, height: 24)
                 }
                 .buttonStyle(.borderless)
-                .disabled(note == nil || note?.isLocked == true)
+                .disabled(isEditingDisabled)
                 .help("Add Link (⌘K)")
                 .popover(isPresented: $showAddLinkSheet, arrowEdge: .bottom) {
                     AddLinkSheet(availableNotes: availableNotes) { inlineLink in
-                        switch inlineLink {
-                        case .url(let urlString):
-                            commandController.send(.insertLink(targetTitle: urlString))
-                        case .note(_, let title):
-                            commandController.send(.insertLink(targetTitle: title))
-                        }
+                        commandController.send(.insertInlineLink(inlineLink))
                         showAddLinkSheet = false
                     }
                     .frame(minWidth: 340, minHeight: 280)
@@ -448,22 +487,33 @@ public struct DetachedNoteWindowView: View {
             Divider()
 
             if let activeNote = note {
-                if activeNote.isLocked {
-                    VStack(spacing: 12) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 34))
-                            .foregroundStyle(accent)
-                        Text("This Note is Locked")
-                            .font(.title3.weight(.semibold))
-                        Text("Unlock this note in the main Aexus Notes window to view or edit it here.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 300)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .textBackgroundColor))
+                if isLockedRedacted {
+                    LockedNoteGateView(
+                        noteTitle: activeNote.title,
+                        passwordHint: nil,
+                        biometricsEnabled: settings.useBiometricsForLockedNotes && onUnlockWithBiometrics != nil,
+                        accentColor: accent,
+                        onUnlockWithPassword: { password in
+                            onUnlockWithPassword?(password) ?? false
+                        },
+                        onUnlockWithBiometrics: {
+                            await onUnlockWithBiometrics?() ?? false
+                        }
+                    )
                 } else {
+                    if activeNote.isDeleted {
+                        HStack(spacing: 6) {
+                            Image(systemName: "trash")
+                                .font(.caption2)
+                            Text("Recently Deleted — Read Only")
+                                .font(.caption2.weight(.medium))
+                        }
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(Color.orange.opacity(0.12))
+                    }
+
                     NoteEditorView(
                         document: documentBinding(fallback: activeNote.document),
                         noteId: activeNote.id,
@@ -474,8 +524,11 @@ public struct DetachedNoteWindowView: View {
                         availableTags: availableTags,
                         onOpenNoteLink: onOpenNoteLink,
                         onCreateNoteLink: onCreateNoteLink,
-                        onSelectTag: { _ in },
-                        onAttachmentAdded: onAttachmentAdded
+                        onSelectTag: { onSelectTag?($0) },
+                        onAttachmentAdded: onAttachmentAdded,
+                        isReadOnly: activeNote.isDeleted,
+                        onQuickLook: onQuickLook,
+                        onAttachmentDeleted: onAttachmentDeleted
                     )
                     .id(activeNote.id)
 
@@ -517,6 +570,7 @@ public struct DetachedNoteWindowView: View {
             }
         }
         .frame(minWidth: 460, minHeight: 400)
+        .focusedSceneValue(\.editorCommandController, commandController)
         .background(
             QuickWindowFloatingBridge(
                 isFloating: isFloatingOnTop,
@@ -530,10 +584,9 @@ public struct DetachedNoteWindowView: View {
         Binding(
             get: { note?.document ?? fallback },
             set: { updatedDoc in
-                if var current = note {
-                    current.document = updatedDoc
-                    note = current
-                }
+                guard var current = note, !isLockedRedacted, !current.isDeleted else { return }
+                current.document = updatedDoc
+                note = current
                 onDocumentChange(updatedDoc)
             }
         )

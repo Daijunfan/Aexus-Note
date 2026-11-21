@@ -138,11 +138,11 @@ public struct AttachmentBrowserView: View {
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(
-                                        isActive ? Color.white.opacity(0.24) : Color.primary.opacity(0.08),
+                                        isActive ? Color.black.opacity(0.14) : Color.primary.opacity(0.08),
                                         in: Capsule()
                                     )
                             }
-                            .foregroundStyle(isActive ? Color.white : Color.primary)
+                            .foregroundStyle(isActive ? Color.black.opacity(0.88) : Color.primary)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 6)
                             .background(
@@ -646,7 +646,9 @@ private struct AttachmentBrowserTile: View {
             }
         }.value
 
-        previewImage = result.0
-        pdfPageCount = result.1
+        await MainActor.run {
+            previewImage = result.0
+            pdfPageCount = result.1
+        }
     }
 }

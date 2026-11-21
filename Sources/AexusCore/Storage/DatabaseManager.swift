@@ -227,6 +227,8 @@ public struct DatabaseConnection {
 
 /// Thread-safe SQLite3 manager with WAL mode, foreign keys, and FTS5 indexing.
 public final class DatabaseManager: @unchecked Sendable {
+    public static let currentSchemaVersion: Int = 1
+
     public let databaseURL: URL
     private let queue = DispatchQueue(label: "com.aexus.notes.database")
     private var db: OpaquePointer?
@@ -258,6 +260,7 @@ public final class DatabaseManager: @unchecked Sendable {
             try conn.execute("PRAGMA journal_mode = WAL;")
             try conn.execute("PRAGMA foreign_keys = ON;")
             try Self.createSchema(on: conn)
+            try Self.migrateIfNeeded(on: conn)
         }
     }
 
@@ -324,6 +327,21 @@ public final class DatabaseManager: @unchecked Sendable {
     public func currentJournalMode() throws -> String {
         try perform { conn in
             try conn.queryOne("PRAGMA journal_mode;") { $0.string(0) } ?? ""
+        }
+    }
+
+    /// Returns the SQLite `PRAGMA user_version` schema revision number.
+    public func currentSchemaVersion() throws -> Int {
+        try perform { conn in
+            try conn.scalarInt("PRAGMA user_version;")
+        }
+    }
+
+    private static func migrateIfNeeded(on conn: DatabaseConnection) throws {
+        let existingVersion = try conn.scalarInt("PRAGMA user_version;")
+        if existingVersion < currentSchemaVersion {
+            // Future incremental migrations run sequentially per schema version.
+            try conn.execute("PRAGMA user_version = \(currentSchemaVersion);")
         }
     }
 

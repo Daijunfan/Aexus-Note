@@ -711,7 +711,9 @@ private struct GalleryNoteCard: View {
 
     private func loadThumbnailIfNeeded() async {
         guard !note.isLocked, let thumbId = note.thumbnailAttachmentId else {
-            thumbnailImage = nil
+            await MainActor.run {
+                thumbnailImage = nil
+            }
             return
         }
         let noteDir = attachmentStore.directoryURL(for: note.id)
@@ -730,7 +732,9 @@ private struct GalleryNoteCard: View {
             return NSImage(contentsOf: match)
         }.value
 
-        thumbnailImage = loaded
+        await MainActor.run {
+            thumbnailImage = loaded
+        }
     }
 }
 

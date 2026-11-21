@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(AppKit)
+import AppKit
+#endif
 @testable import AexusCore
 
 final class EdgeCaseAndAuditTests: XCTestCase {
@@ -438,5 +441,191 @@ final class EdgeCaseAndAuditTests: XCTestCase {
         let badURL = tempDir.appendingPathComponent("archive.zip")
         try Data().write(to: badURL)
         XCTAssertThrowsError(try service.importFile(at: badURL))
+    }
+
+    // MARK: - 9. Wave-3 Audit Regression Tests (Security, Privacy, Atomicity, Containment)
+
+    func testLockNoteWipesVersionsAndOCRAndBlocksVersionRestore() throws {
+        let note = try repo.createNote(
+            document: NoteDocument(segments: [
+                .richText(id: UUID(), paragraphs: [
+                    RichParagraph(style: .title, runs: [TextRun(text: "Sensitive Receipt")]),
+                    RichParagraph(style: .checklist, runs: [TextRun(text: "Secret step")], isChecked: false)
+                ])
+            ])
+        )
+        let version = try repo.createVersionSnapshot(for: note.id, reason: "Pre-Lock Snapshot")
+        let att = try store.saveData(Data("img".utf8), noteId: note.id, filename: "scan.png")
+        try repo.saveAttachment(att)
+        try repo.updateAttachmentOCR(id: att.id, ocrText: "SecretAccountNumber994411")
+
+        XCTAssertEqual(try repo.fetchVersions(for: note.id).count, 1)
+        XCTAssertEqual(try repo.fetchAttachments(for: note.id).first?.ocrText, "SecretAccountNumber994411")
+
+        let locked = try repo.lockNote(id: note.id, password: "StrongLock!1")
+        XCTAssertTrue(locked.isLocked)
+        XCTAssertFalse(locked.hasChecklist)
+        XCTAssertFalse(locked.hasAttachments)
+        XCTAssertEqual(locked.wordCount, 0)
+
+        // Versions purged and attachment OCR scrubbed on disk.
+        XCTAssertTrue(try repo.fetchVersions(for: note.id).isEmpty)
+        XCTAssertNil(try repo.fetchAttachments(for: note.id).first?.ocrText)
+
+        // Restoring a previously captured version onto a locked note MUST fail.
+        XCTAssertThrowsError(try repo.restoreVersion(version))
+
+        // Locked note must NOT match non-`.locked` SearchEngine filters or SmartFolder rules.
+        let searchEngine = SearchEngine(repository: repo, database: db)
+        XCTAssertTrue(try searchEngine.search(query: "", filters: [.checklists]).isEmpty)
+        XCTAssertTrue(try searchEngine.search(query: "", filters: [.attachments]).isEmpty)
+        XCTAssertTrue(try searchEngine.search(query: "", filters: [.locked, .checklists]).isEmpty)
+        XCTAssertEqual(try searchEngine.search(query: "", filters: [.locked]).map(\.id), [note.id])
+        XCTAssertTrue(try searchEngine.search(query: "SecretAccountNumber994411").isEmpty)
+    }
+
+    func testDarkModeRTFAndPDFExportUsesExplicitDarkInk() throws {
+        let note = try repo.createNote(document: .fromPlainText("Dark Mode Export\nAlways readable black ink"))
+        let service = ImportExportService()
+
+        #if canImport(AppKit)
+        var rtfData = Data()
+        var pdfData = Data()
+        var exportError: Error?
+        if let dark = NSAppearance(named: .darkAqua) {
+            dark.performAsCurrentDrawingAppearance {
+                do {
+                    rtfData = try service.exportRTF(note)
+                    pdfData = try service.exportPDF(note)
+                } catch {
+                    exportError = error
+                }
+            }
+        } else {
+            rtfData = try service.exportRTF(note)
+            pdfData = try service.exportPDF(note)
+        }
+        if let exportError { throw exportError }
+
+        let decodedRTF = try NSAttributedString(
+            data: rtfData,
+            options: [.documentType: NSAttributedString.DocumentType.rtf],
+            documentAttributes: nil
+        )
+        XCTAssertTrue(decodedRTF.string.contains("Dark Mode Export"))
+        if let fg = decodedRTF.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+           let srgb = fg.usingColorSpace(.sRGB) {
+            XCTAssertLessThan(srgb.redComponent, 0.2)
+            XCTAssertLessThan(srgb.greenComponent, 0.2)
+            XCTAssertLessThan(srgb.blueComponent, 0.2)
+        }
+        #else
+        let pdfData = try service.exportPDF(note)
+        #endif
+
+        XCTAssertTrue(pdfData.starts(with: Data("%PDF-".utf8)))
+        XCTAssertTrue(OCRService().extractText(fromPDFData: pdfData)?.contains("Dark Mode Export") == true)
+    }
+
+    func testAttachmentStoreBlocksPathTraversalAndBackupRestoresMasterPasswordAtomically() throws {
+        // Path traversal rejection
+        XCTAssertThrowsError(try store.validatedFileURL(relativePath: "../../etc/passwd"))
+        XCTAssertThrowsError(try store.validatedFileURL(relativePath: "/etc/passwd"))
+        XCTAssertThrowsError(try store.validatedFileURL(relativePath: "Attachments/../../../secret.txt"))
+        let clampedURL = store.fileURL(relativePath: "../../etc/passwd")
+        XCTAssertTrue(clampedURL.standardizedFileURL.path.hasPrefix(store.baseURL.standardizedFileURL.resolvingSymlinksInPath().path))
+
+        // Backup preserves master password metadata and restores cleanly onto a brand-new DB.
+        try crypto.setMasterPassword("VaultMaster#42", hint: "Answer")
+        let note = try repo.createNote(document: .fromPlainText("Locked Vault\nTopSecretBackupBody"))
+        _ = try repo.lockNote(id: note.id, password: "VaultMaster#42")
+
+        let backupURL = tempDir.appendingPathComponent("MasterBackup.aexusbackup", isDirectory: true)
+        try BackupManager().exportBackup(from: repo, to: backupURL)
+
+        let cleanDir = tempDir.appendingPathComponent("CleanRestore", isDirectory: true)
+        try FileManager.default.createDirectory(at: cleanDir, withIntermediateDirectories: true)
+        let cleanDB = try DatabaseManager(databaseURL: cleanDir.appendingPathComponent("clean.sqlite"))
+        let cleanStore = AttachmentStore(baseURL: cleanDir)
+        let cleanRepo = NoteRepository(database: cleanDB, attachmentStore: cleanStore)
+
+        // Pre-populate an attachment in cleanStore and test that a corrupt backup does NOT wipe cleanStore.
+        let existingNote = try cleanRepo.createNote(document: .fromPlainText("Existing\nKeep me"))
+        let existingAtt = try cleanStore.saveData(Data("keep".utf8), noteId: existingNote.id, filename: "keep.txt")
+        try cleanRepo.saveAttachment(existingAtt)
+
+        let badBackupDir = tempDir.appendingPathComponent("BadBackup.aexusbackup", isDirectory: true)
+        try FileManager.default.createDirectory(at: badBackupDir, withIntermediateDirectories: true)
+        try Data("not-valid-json".utf8).write(to: badBackupDir.appendingPathComponent("manifest.json"))
+        XCTAssertThrowsError(try BackupManager().restoreBackup(from: badBackupDir, into: cleanRepo))
+        XCTAssertEqual(try cleanStore.readData(for: existingAtt), Data("keep".utf8))
+
+        // Now restore the valid backup and verify master password + locked note work immediately!
+        try BackupManager().restoreBackup(from: backupURL, into: cleanRepo)
+        XCTAssertTrue(cleanRepo.cryptoService.hasMasterPassword())
+        XCTAssertEqual(cleanRepo.cryptoService.passwordHint(), "Answer")
+        XCTAssertTrue(cleanRepo.cryptoService.verifyMasterPassword("VaultMaster#42"))
+        XCTAssertFalse(cleanRepo.cryptoService.verifyMasterPassword("WrongPass"))
+        let unlocked = try cleanRepo.unlockNote(id: note.id, password: "VaultMaster#42")
+        XCTAssertTrue(unlocked.plainText.contains("TopSecretBackupBody"))
+    }
+
+    func testAtomicPasswordChangeDeletedLinksExclusionAttachmentDeleteFTSAndCorruptJSONGuard() throws {
+        // 1. Atomic master password change rejects empty new password without mutating locked notes.
+        try crypto.setMasterPassword("PassOne#1", hint: "One")
+        let secret = try repo.createNote(document: .fromPlainText("Atomic Vault\nAtomicPayload"))
+        _ = try repo.lockNote(id: secret.id, password: "PassOne#1")
+        XCTAssertThrowsError(try repo.changeMasterPasswordAndReencryptLockedNotes(old: "PassOne#1", new: ""))
+        XCTAssertTrue(crypto.verifyMasterPassword("PassOne#1"))
+        XCTAssertTrue(try repo.unlockNote(id: secret.id, password: "PassOne#1").plainText.contains("AtomicPayload"))
+
+        // 2. Soft-deleted notes excluded from outgoing/backlinks/allLinks, and restored cleanly.
+        let target = try repo.createNote(document: .fromPlainText("Target Hub\nCenter"))
+        let source = try repo.createNote(document: .fromPlainText("Source Spoke\nLinks to [[Target Hub]]"))
+        XCTAssertEqual(try repo.fetchBacklinks(for: target.id).map(\.sourceNoteId), [source.id])
+        XCTAssertEqual(try repo.fetchOutgoingLinks(for: source.id).map(\.targetNoteId), [target.id])
+
+        try repo.softDeleteNote(id: source.id)
+        XCTAssertTrue(try repo.fetchBacklinks(for: target.id).isEmpty)
+        XCTAssertTrue(try repo.fetchAllLinks().isEmpty)
+
+        try repo.restoreNote(id: source.id)
+        XCTAssertEqual(try repo.fetchBacklinks(for: target.id).map(\.sourceNoteId), [source.id])
+
+        // 3. Deleting attachment recomputes has_attachments and purges OCR text from FTS5.
+        let docNote = try repo.createNote(document: .fromPlainText("OCR Note\nPlain body"))
+        let att = try store.saveData(Data("pdf".utf8), noteId: docNote.id, filename: "invoice.pdf")
+        try repo.saveAttachment(att)
+        try repo.updateAttachmentOCR(id: att.id, ocrText: "UniqueInvoiceToken5511")
+        let search = SearchEngine(repository: repo, database: db)
+        XCTAssertEqual(try search.search(query: "UniqueInvoiceToken5511").map(\.id), [docNote.id])
+        XCTAssertEqual(try repo.fetchNote(id: docNote.id)?.hasAttachments, true)
+
+        try repo.deleteAttachment(id: att.id)
+        XCTAssertEqual(try repo.fetchNote(id: docNote.id)?.hasAttachments, false)
+        XCTAssertTrue(try search.search(query: "UniqueInvoiceToken5511").isEmpty)
+
+        // 4. Corrupt document_json is NOT silently overwritten by empty saveNote or restoreNote.
+        let corruptNote = try repo.createNote(document: .fromPlainText("Corrupt Candidate\nOriginal text"))
+        let rawCorruptBytes = Data("{corrupt-json".utf8)
+        try db.perform { conn in
+            try conn.run("UPDATE notes SET document_json = ? WHERE id = ?;", params: [.blob(rawCorruptBytes), .uuid(corruptNote.id)])
+        }
+        let fetchedCorrupt = try XCTUnwrap(try repo.fetchNote(id: corruptNote.id))
+        XCTAssertThrowsError(try repo.saveNote(fetchedCorrupt)) { error in
+            guard case RepositoryError.corruptedDocument = error else {
+                XCTFail("Expected corruptedDocument error, got \(error)")
+                return
+            }
+        }
+        // Raw corrupted bytes remain intact on disk.
+        let persistedBlob = try db.perform { conn in
+            try conn.queryOne("SELECT document_json FROM notes WHERE id = ?;", params: [.uuid(corruptNote.id)]) { $0.blob(0) } ?? nil
+        }
+        XCTAssertEqual(persistedBlob, rawCorruptBytes)
+
+        // 5. Schema PRAGMA user_version tracking is populated.
+        XCTAssertEqual(try db.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
+        XCTAssertGreaterThanOrEqual(try db.currentSchemaVersion(), 1)
     }
 }

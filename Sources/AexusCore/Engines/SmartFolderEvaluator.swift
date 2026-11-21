@@ -58,6 +58,14 @@ public enum SmartFolderEvaluator {
         noteAttachments: [Attachment],
         referenceDate: Date = Date()
     ) -> Bool {
+        if case .isLocked(let expected) = rule {
+            return note.isLocked == expected
+        }
+        // Never allow locked notes to match non-`.isLocked` smart folder predicates to prevent metadata leaks.
+        if note.isLocked {
+            return false
+        }
+
         switch rule {
         case .tag(let rawTag):
             let normalized = rawTag
@@ -125,7 +133,6 @@ public enum SmartFolderEvaluator {
             return note.hasLinks == expected
 
         case .textContains(let needle):
-            guard !note.isLocked else { return false }
             let trimmed = needle.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return true }
             return note.title.localizedCaseInsensitiveContains(trimmed)

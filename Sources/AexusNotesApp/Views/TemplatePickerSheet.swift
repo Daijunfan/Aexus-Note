@@ -378,7 +378,7 @@ public struct TemplatePickerSheet: View {
                             } label: {
                                 Image(systemName: symbol)
                                     .font(.system(size: 16, weight: .medium))
-                                    .foregroundStyle(customIcon == symbol ? Color.white : Self.goldenAccent)
+                                    .foregroundStyle(customIcon == symbol ? Color.black.opacity(0.88) : Self.goldenAccent)
                                     .frame(width: 38, height: 34)
                                     .background(
                                         customIcon == symbol ? Self.goldenAccent : Color(nsColor: .controlBackgroundColor),
@@ -504,7 +504,7 @@ private struct TemplateCardTile: View {
                         .frame(width: 30, height: 30)
                     Image(systemName: template.icon.isEmpty ? "doc.text" : template.icon)
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(isSelected ? Color.white : accentColor)
+                        .foregroundStyle(isSelected ? Color.black.opacity(0.88) : accentColor)
                 }
 
                 Text(template.name)

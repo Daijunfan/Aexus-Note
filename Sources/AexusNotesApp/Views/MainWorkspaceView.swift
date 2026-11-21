@@ -41,21 +41,29 @@ public struct MainWorkspaceView: View {
         }
         .preferredColorScheme(appState.preferredColorScheme)
         .tint(appState.accentColor)
-        .windowFloating(appState.isMainWindowFloating)
+        .focusedSceneValue(\.editorCommandController, appState.editorCommandController)
         .onChange(of: appState.searchFocusToken) { _, _ in
             if appState.viewMode == .gallery && appState.shouldFocusSearchField {
                 isGallerySearchFocused = true
                 appState.shouldFocusSearchField = false
             }
         }
+        .alert(
+            "Storage Initialization Warning",
+            isPresented: Binding(
+                get: { appState.startupError != nil },
+                set: { if !$0 { appState.startupError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                appState.startupError = nil
+            }
+        } message: {
+            Text(appState.startupError ?? "")
+        }
         .sheet(isPresented: $appState.isAddLinkSheetPresented) {
             AddLinkSheet(availableNotes: appState.availableNoteSummaries) { inlineLink in
-                switch inlineLink {
-                case .note(_, let title):
-                    appState.editorCommandController.send(.insertLink(targetTitle: title))
-                case .url(let urlString):
-                    appState.editorCommandController.send(.insertLink(targetTitle: urlString))
-                }
+                appState.editorCommandController.send(.insertInlineLink(inlineLink))
                 appState.isAddLinkSheetPresented = false
             }
         }
@@ -265,7 +273,14 @@ public struct MainWorkspaceView: View {
                     appState.navigateToNote(id: targetId)
                 },
                 onSelectHeading: { paragraphId in
-                    appState.editorCommandController.scrollToParagraphId = paragraphId
+                    if appState.viewMode != .list {
+                        appState.viewMode = .list
+                        DispatchQueue.main.async {
+                            appState.editorCommandController.scrollToParagraphId = paragraphId
+                        }
+                    } else {
+                        appState.editorCommandController.scrollToParagraphId = paragraphId
+                    }
                 },
                 onAddTag: { tag in
                     appState.addTagToNote(noteId: active.id, rawTag: tag)

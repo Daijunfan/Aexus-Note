@@ -362,8 +362,12 @@ public enum RichNoteConverter {
     ) -> [NSAttributedString.Key: Any] {
         var attrs = paragraphBase
         let golden = accentNSColor(from: settings)
+        let defaultTextColor: NSColor = (paragraphStyle == .checklist && isChecked) || paragraphStyle == .blockQuote
+            ? .secondaryLabelColor
+            : .labelColor
 
         attrs[.font] = font(for: run, paragraphStyle: paragraphStyle, settings: settings)
+        attrs[.foregroundColor] = defaultTextColor
         attrs[.aexusRunIsBold] = run.isBold
         attrs[.aexusRunIsItalic] = run.isItalic
         attrs[.aexusRunIsUnderline] = run.isUnderline
@@ -399,6 +403,9 @@ public enum RichNoteConverter {
         } else {
             attrs.removeValue(forKey: .strikethroughStyle)
         }
+
+        // Always reset stale backgroundColor before applying inline-code or highlight background
+        attrs.removeValue(forKey: .backgroundColor)
 
         if run.isInlineCode && paragraphStyle != .monostyled {
             attrs[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.32)

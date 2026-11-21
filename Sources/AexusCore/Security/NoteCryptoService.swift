@@ -35,7 +35,7 @@ public final class NoteCryptoService: @unchecked Sendable {
     public static let saltByteCount: Int = 16
     public static let keyByteCount: Int = 32
 
-    private enum MetadataKey {
+    internal enum MetadataKey {
         static let salt = "master_password_salt"
         static let verifier = "master_password_verifier"
         static let hint = "master_password_hint"
@@ -248,12 +248,34 @@ public final class NoteCryptoService: @unchecked Sendable {
         return SymmetricKey(data: Data(derivedBytes))
     }
 
-    private static func computeVerifier(password: String, salt: Data) throws -> Data {
+    public static func computeVerifier(password: String, salt: Data) throws -> Data {
         let key = try deriveKey(password: password, salt: salt)
         let keyData = key.withUnsafeBytes { Data($0) }
         var input = Data("AexusNotes-Verifier-v1:".utf8)
         input.append(keyData)
         return Data(SHA256.hash(data: input))
+    }
+
+    internal func prepareMasterPasswordRecords(
+        password: String,
+        hint: String?
+    ) throws -> (salt: Data, verifier: Data, hintData: Data?) {
+        guard !password.isEmpty else {
+            throw CryptoError.invalidPassword
+        }
+        let salt = try Self.generateRandomBytes(count: Self.saltByteCount)
+        let verifier = try Self.computeVerifier(password: password, salt: salt)
+        let hintData: Data? = hint.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
+        return (salt, verifier, hintData)
+    }
+
+    internal func syncInMemoryMasterPassword(salt: Data, verifier: Data, hintData: Data?) {
+        guard database == nil else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        memoryStore[MetadataKey.salt] = salt
+        memoryStore[MetadataKey.verifier] = verifier
+        memoryStore[MetadataKey.hint] = hintData
     }
 
     private static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {

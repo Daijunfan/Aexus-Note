@@ -175,20 +175,21 @@ public final class SearchEngine: Sendable {
             case .locked:
                 if !note.isLocked { return false }
             case .checklists:
-                if !note.hasChecklist { return false }
+                if note.isLocked || !note.hasChecklist { return false }
             case .attachments:
-                if !note.hasAttachments { return false }
+                if note.isLocked || !note.hasAttachments { return false }
             case .tables:
-                if !note.hasTables { return false }
+                if note.isLocked || !note.hasTables { return false }
             case .drawings:
-                if !note.hasSketches { return false }
+                if note.isLocked || !note.hasSketches { return false }
             case .links:
-                if !note.hasLinks { return false }
+                if note.isLocked || !note.hasLinks { return false }
             case .math:
-                if !note.hasMath { return false }
+                if note.isLocked || !note.hasMath { return false }
             case .pinned:
-                if !note.isPinned { return false }
+                if note.isLocked || !note.isPinned { return false }
             case .tag(let rawTag):
+                if note.isLocked { return false }
                 let needle = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "#")).lowercased()
                 let hasTag = note.tags.contains {
                     let lower = $0.lowercased()

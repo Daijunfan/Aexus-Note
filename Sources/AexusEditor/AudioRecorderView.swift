@@ -7,10 +7,40 @@ import AexusCore
 
 // MARK: - Audio Formatting & Signal Helpers
 
+/// Resolved UI display state for an inline `AudioRecorderView` block.
+public enum AudioBlockDisplayState: Equatable, Sendable {
+    case recording
+    case playback
+    case readyToRecord
+    case missingAudio
+}
+
 /// Pure formatting and waveform math helpers for `AudioRecorderView`.
 public enum AudioFormatting {
     /// Supported playback rate presets in cycle order.
     public static let playbackRates: [Float] = [1.0, 1.5, 2.0]
+
+    /// Determines which UI state `AudioRecorderView` should render.
+    /// Newly inserted audio blocks carry a placeholder `UUID` with `duration == 0` and no file on disk yet;
+    /// those resolve to `.readyToRecord`, reserving `.missingAudio` strictly for recordings with `duration > 0`
+    /// whose file cannot be located on disk.
+    public static func resolveDisplayState(
+        isRecording: Bool,
+        attachmentId: UUID?,
+        duration: TimeInterval,
+        hasResolvedFile: Bool
+    ) -> AudioBlockDisplayState {
+        if isRecording {
+            return .recording
+        }
+        if hasResolvedFile {
+            return .playback
+        }
+        if attachmentId == nil || !(duration.isFinite && duration > 0) {
+            return .readyToRecord
+        }
+        return .missingAudio
+    }
 
     /// Formats a duration in seconds into `mm:ss` (or `h:mm:ss` for >= 1 hour).
     public static func formatDuration(_ seconds: TimeInterval) -> String {
@@ -377,6 +407,16 @@ private final class AudioBlockController: NSObject, ObservableObject {
         }
     }
 
+    func reloadForAttachmentChange(url: URL?, seed: UUID?, fallbackDuration: TimeInterval) {
+        if let url, loadedFileURL == url, player != nil {
+            return
+        }
+        stopPlayback()
+        if let url, let seed {
+            loadAudioIfNeeded(url: url, seed: seed, fallbackDuration: fallbackDuration)
+        }
+    }
+
     func stopPlayback() {
         player?.stop()
         player = nil
@@ -562,15 +602,28 @@ public struct AudioRecorderView: View {
     }
 
     public var body: some View {
+        let currentFile = resolvedFile
+        let displayState = AudioFormatting.resolveDisplayState(
+            isRecording: controller.isRecording,
+            attachmentId: attachmentId,
+            duration: duration,
+            hasResolvedFile: currentFile != nil
+        )
+
         VStack(alignment: .leading, spacing: 10) {
-            if controller.isRecording {
+            switch displayState {
+            case .recording:
                 recordingActiveView
-            } else if let resolvedFile {
-                playbackView(file: resolvedFile)
-            } else if attachmentId != nil {
-                missingAudioView
-            } else {
+            case .playback:
+                if let currentFile {
+                    playbackView(file: currentFile)
+                } else {
+                    readyToRecordView
+                }
+            case .readyToRecord:
                 readyToRecordView
+            case .missingAudio:
+                missingAudioView
             }
 
             if let errorMessage = controller.errorMessage {
@@ -618,10 +671,14 @@ public struct AudioRecorderView: View {
             }
         }
         .onChange(of: attachmentId) { _, newId in
-            controller.stopPlayback()
-            if let newId, let file = AttachmentStoreLocator.resolve(attachmentId: newId, noteId: noteId, in: attachmentStore) {
-                controller.loadAudioIfNeeded(url: file.fileURL, seed: newId, fallbackDuration: duration)
+            let resolved = newId.flatMap {
+                AttachmentStoreLocator.resolve(attachmentId: $0, noteId: noteId, in: attachmentStore)
             }
+            controller.reloadForAttachmentChange(
+                url: resolved?.fileURL,
+                seed: newId,
+                fallbackDuration: duration
+            )
         }
         .onDisappear {
             controller.cleanup()
@@ -1034,10 +1091,12 @@ public struct AudioRecorderView: View {
         guard let result = controller.stopAndSaveRecording(noteId: noteId, attachmentStore: attachmentStore) else {
             return
         }
+        // Update SwiftUI bindings before invoking onRecordingSaved so host persistence/reloads flush the new state.
         attachmentId = result.attachment.id
         duration = result.duration
-        onRecordingSaved?(result.attachment)
+        transcript = nil
         controller.loadAudioIfNeeded(url: result.fileURL, seed: result.attachment.id, fallbackDuration: result.duration)
+        onRecordingSaved?(result.attachment)
 
         if autoTranscribeEnabled {
             isTranscriptExpanded = true

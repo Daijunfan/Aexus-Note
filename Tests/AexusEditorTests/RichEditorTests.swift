@@ -569,4 +569,119 @@ final class RichEditorTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 8. Wave-3 Regression Tests (Links, Inline Code Background, Attachment Cleanup, FocusedValues)
+
+    func testInsertInlineLinkURLDoesNotCreateNewNoteAndPreservesExactNoteId() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        let firstId = UUID()
+        let secondId = UUID()
+        tv.availableNotes = [
+            NoteSummary(id: firstId, title: "Duplicate Title", folderName: "Work"),
+            NoteSummary(id: secondId, title: "Duplicate Title", folderName: "Personal")
+        ]
+        var createdTitles: [String] = []
+        tv.onCreateNoteLink = { title in
+            createdTitles.append(title)
+            return UUID()
+        }
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "")])], settings: AppSettings())
+
+        // 1. `.insertInlineLink(.url(...))` must insert a URL link directly and NEVER invoke `onCreateNoteLink`
+        tv.applyCommand(.insertInlineLink(.url("https://example.com")))
+        XCTAssertTrue(createdTitles.isEmpty, "Inserting a web URL must never create a new note")
+        XCTAssertTrue(tv.currentParagraphs()[0].runs.contains(where: { $0.link == .url("https://example.com") }))
+
+        // 2. `.insertInlineLink(.note(noteId: secondId, ...))` must preserve exact secondId despite duplicate title
+        tv.applyCommand(.insertInlineLink(.note(noteId: secondId, title: "Duplicate Title")))
+        XCTAssertTrue(createdTitles.isEmpty)
+        XCTAssertTrue(tv.currentParagraphs()[0].runs.contains(where: {
+            $0.link == .note(noteId: secondId, title: "Duplicate Title")
+        }))
+
+        // 3. `.insertLink(targetTitle: "https://apple.com")` must detect URL scheme and NOT call `onCreateNoteLink`
+        tv.applyCommand(.insertLink(targetTitle: "https://apple.com"))
+        tv.applyCommand(.insertLink(targetTitle: "mailto:hi@aexus.app"))
+        XCTAssertTrue(createdTitles.isEmpty, "URL schemes in insertLink must not trigger note creation")
+        let allRuns = tv.currentParagraphs()[0].runs
+        XCTAssertTrue(allRuns.contains(where: { $0.link == .url("https://apple.com") }))
+        XCTAssertTrue(allRuns.contains(where: { $0.link == .url("mailto:hi@aexus.app") }))
+    }
+
+    func testToggleInlineCodeOnThenOffRemovesBackgroundColor() {
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.loadParagraphs([RichParagraph(style: .body, runs: [TextRun(text: "Hello world")])], settings: AppSettings())
+
+        // Select "world" (range 6..<11) and toggle Inline Code ON
+        let wordRange = NSRange(location: 6, length: 5)
+        tv.setSelectedRange(wordRange)
+        tv.applyCommand(.inlineCode)
+
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusInlineCode, at: 6, effectiveRange: nil) as? Bool, true)
+        XCTAssertNotNil(tv.textStorage?.attribute(.backgroundColor, at: 6, effectiveRange: nil))
+
+        // Toggle Inline Code OFF — background color must be completely removed
+        tv.applyCommand(.inlineCode)
+
+        XCTAssertEqual(tv.textStorage?.attribute(.aexusInlineCode, at: 6, effectiveRange: nil) as? Bool, false)
+        XCTAssertNil(tv.textStorage?.attribute(.backgroundColor, at: 6, effectiveRange: nil), "Turning off inline code must remove stale backgroundColor")
+        XCTAssertEqual(tv.currentParagraphs()[0].runs.count, 1)
+        XCTAssertFalse(tv.currentParagraphs()[0].runs[0].isInlineCode)
+
+        // Also test empty-caret typingAttributes toggle ON -> OFF
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.applyCommand(.inlineCode)
+        XCTAssertNotNil(tv.typingAttributes[.backgroundColor])
+        tv.applyCommand(.inlineCode)
+        XCTAssertNil(tv.typingAttributes[.backgroundColor])
+    }
+
+    func testDeletingMediaBlocksTriggersOnAttachmentDeleted() {
+        let attachmentSegId = UUID()
+        let attachmentFileId = UUID()
+        let audioSegId = UUID()
+        let audioFileId = UUID()
+        let sketchSegId = UUID()
+        let sketchPreviewId = UUID()
+
+        var doc = NoteDocument(segments: [
+            .richText(id: UUID(), paragraphs: [RichParagraph(style: .title, runs: [TextRun(text: "Media")])]),
+            .attachment(id: attachmentSegId, attachmentId: attachmentFileId, displaySize: .large),
+            .audio(id: audioSegId, attachmentId: audioFileId, duration: 12, transcript: "Hello"),
+            .sketch(id: sketchSegId, sketchData: SketchPayload(previewAttachmentId: sketchPreviewId)),
+            .richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "End")])])
+        ])
+
+        var deletedIds: [UUID] = []
+        NoteEditorView.removeSegment(id: attachmentSegId, from: &doc, onAttachmentDeleted: { deletedIds.append($0) })
+        NoteEditorView.removeSegment(id: audioSegId, from: &doc, onAttachmentDeleted: { deletedIds.append($0) })
+        NoteEditorView.removeSegment(id: sketchSegId, from: &doc, onAttachmentDeleted: { deletedIds.append($0) })
+
+        XCTAssertEqual(deletedIds, [attachmentFileId, audioFileId, sketchPreviewId])
+        // Adjacent richText segments should merge cleanly back into 1 segment with 2 paragraphs
+        XCTAssertEqual(doc.segments.count, 1)
+        if case .richText(_, let paragraphs) = doc.segments[0] {
+            XCTAssertEqual(paragraphs.map(\.plainText), ["Media", "End"])
+        } else {
+            XCTFail("Expected merged richText segment")
+        }
+
+        // Verify NoteEditorView init with new default-valued `onAttachmentDeleted` & FocusedValues key compile
+        let controller = EditorCommandController()
+        let _ = NoteEditorView(
+            document: .constant(doc),
+            noteId: UUID(),
+            settings: AppSettings(),
+            commandController: controller,
+            attachmentStore: AttachmentStore(baseURL: FileManager.default.temporaryDirectory),
+            availableNotes: [],
+            availableTags: [],
+            onOpenNoteLink: { _ in },
+            onCreateNoteLink: { _ in nil },
+            onSelectTag: { _ in },
+            onAttachmentAdded: { _ in },
+            onAttachmentDeleted: { _ in }
+        )
+        let _ = FocusedEditorCommandControllerKey.self
+    }
 }

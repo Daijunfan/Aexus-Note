@@ -113,7 +113,9 @@ public struct SidebarView: View {
                 iconColor: appState.accentColor,
                 count: appState.notes.count,
                 isSelected: appState.selectedDestination == .allNotes && appState.selectedTags.isEmpty,
-                accentColor: appState.accentColor
+                accentColor: appState.accentColor,
+                accentForeground: appState.accentForegroundColor,
+                accentSecondaryForeground: appState.accentSecondaryForegroundColor
             ) {
                 selectDestination(.allNotes)
             }
@@ -124,7 +126,9 @@ public struct SidebarView: View {
                 iconColor: appState.accentColor,
                 count: appState.quickNotesCount,
                 isSelected: appState.selectedDestination == .quickNotes,
-                accentColor: appState.accentColor
+                accentColor: appState.accentColor,
+                accentForeground: appState.accentForegroundColor,
+                accentSecondaryForeground: appState.accentSecondaryForegroundColor
             ) {
                 selectDestination(.quickNotes)
             }
@@ -135,7 +139,9 @@ public struct SidebarView: View {
                 iconColor: appState.accentColor,
                 count: appState.lockedNotesCount,
                 isSelected: appState.selectedDestination == .locked,
-                accentColor: appState.accentColor
+                accentColor: appState.accentColor,
+                accentForeground: appState.accentForegroundColor,
+                accentSecondaryForeground: appState.accentSecondaryForegroundColor
             ) {
                 selectDestination(.locked)
             }
@@ -266,6 +272,8 @@ public struct SidebarView: View {
                             count: appState.matchCount(for: smartFolder),
                             isSelected: appState.selectedDestination == .smartFolder(smartFolder.id),
                             accentColor: appState.accentColor,
+                            accentForeground: appState.accentForegroundColor,
+                            accentSecondaryForeground: appState.accentSecondaryForegroundColor,
                             showSmartBadge: true
                         ) {
                             selectDestination(.smartFolder(smartFolder.id))
@@ -344,7 +352,7 @@ public struct SidebarView: View {
                                     Capsule()
                                         .fill(appState.selectedTags.isEmpty ? appState.accentColor : AppleNotesTheme.secondarySurface)
                                 )
-                                .foregroundStyle(appState.selectedTags.isEmpty ? Color.white : AppleNotesTheme.primaryText)
+                                .foregroundStyle(appState.selectedTags.isEmpty ? appState.accentForegroundColor : AppleNotesTheme.primaryText)
                         }
                         .buttonStyle(.plain)
 
@@ -358,7 +366,7 @@ public struct SidebarView: View {
                                         .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
                                     Text("\(entry.count)")
                                         .font(.system(size: 10, weight: .medium))
-                                        .opacity(isActive ? 0.85 : 0.6)
+                                        .opacity(isActive ? 0.78 : 0.6)
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3.5)
@@ -366,7 +374,7 @@ public struct SidebarView: View {
                                     Capsule()
                                         .fill(isActive ? appState.accentColor : AppleNotesTheme.secondarySurface)
                                 )
-                                .foregroundStyle(isActive ? Color.white : AppleNotesTheme.primaryText)
+                                .foregroundStyle(isActive ? appState.accentForegroundColor : AppleNotesTheme.primaryText)
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -405,7 +413,9 @@ public struct SidebarView: View {
                 iconColor: appState.recentlyDeletedNotes.isEmpty ? AppleNotesTheme.secondaryText : .red.opacity(0.85),
                 count: appState.recentlyDeletedNotes.count,
                 isSelected: appState.selectedDestination == .recentlyDeleted,
-                accentColor: appState.accentColor
+                accentColor: appState.accentColor,
+                accentForeground: appState.accentForegroundColor,
+                accentSecondaryForeground: appState.accentSecondaryForegroundColor
             ) {
                 selectDestination(.recentlyDeleted)
             }
@@ -495,6 +505,8 @@ private struct SidebarPrimaryRow: View {
     let count: Int
     let isSelected: Bool
     let accentColor: Color
+    let accentForeground: Color
+    let accentSecondaryForeground: Color
     var showSmartBadge: Bool = false
     let onTap: () -> Void
 
@@ -506,21 +518,21 @@ private struct SidebarPrimaryRow: View {
                 ZStack(alignment: .bottomTrailing) {
                     Image(systemName: systemImage)
                         .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(isSelected ? Color.white : iconColor)
+                        .foregroundStyle(isSelected ? accentForeground : iconColor)
                         .frame(width: 18, height: 18)
 
                     if showSmartBadge {
                         Image(systemName: "gearshape.fill")
                             .font(.system(size: 7))
-                            .foregroundStyle(isSelected ? Color.white.opacity(0.9) : AppleNotesTheme.secondaryText)
+                            .foregroundStyle(isSelected ? accentSecondaryForeground : AppleNotesTheme.secondaryText)
                             .offset(x: 3, y: 2)
                     }
                 }
 
                 Text(title)
                     .font(AppleNotesTheme.sidebarRowFont)
-                    .fontWeight(isSelected ? .medium : .regular)
-                    .foregroundStyle(isSelected ? Color.white : AppleNotesTheme.primaryText)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .foregroundStyle(isSelected ? accentForeground : AppleNotesTheme.primaryText)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
@@ -528,7 +540,7 @@ private struct SidebarPrimaryRow: View {
                 if count > 0 {
                     Text("\(count)")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(isSelected ? Color.white.opacity(0.88) : AppleNotesTheme.tertiaryText)
+                        .foregroundStyle(isSelected ? accentSecondaryForeground : AppleNotesTheme.tertiaryText)
                         .monospacedDigit()
                 }
             }
@@ -623,7 +635,7 @@ private struct FolderTreeBranch: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .bold))
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .foregroundStyle(isSelected ? Color.white.opacity(0.85) : AppleNotesTheme.tertiaryText)
+                        .foregroundStyle(isSelected ? appState.accentSecondaryForegroundColor : AppleNotesTheme.tertiaryText)
                         .frame(width: 12, height: 16)
                         .contentShape(Rectangle())
                 }
@@ -634,7 +646,7 @@ private struct FolderTreeBranch: View {
 
             Image(systemName: folder.icon.isEmpty ? "folder" : folder.icon)
                 .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(isSelected ? Color.white : folderIconColor)
+                .foregroundStyle(isSelected ? appState.accentForegroundColor : folderIconColor)
                 .frame(width: 18, height: 18)
 
             if renamingFolderId == folder.id {
@@ -656,8 +668,8 @@ private struct FolderTreeBranch: View {
             } else {
                 Text(folder.name)
                     .font(AppleNotesTheme.sidebarRowFont)
-                    .fontWeight(isSelected ? .medium : .regular)
-                    .foregroundStyle(isSelected ? Color.white : AppleNotesTheme.primaryText)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .foregroundStyle(isSelected ? appState.accentForegroundColor : AppleNotesTheme.primaryText)
                     .lineLimit(1)
             }
 
@@ -667,7 +679,7 @@ private struct FolderTreeBranch: View {
             if count > 0 {
                 Text("\(count)")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.88) : AppleNotesTheme.tertiaryText)
+                    .foregroundStyle(isSelected ? appState.accentSecondaryForegroundColor : AppleNotesTheme.tertiaryText)
                     .monospacedDigit()
             }
         }
@@ -845,7 +857,7 @@ private struct FolderCustomizationPopover: View {
                             Image(systemName: symbol)
                                 .font(.system(size: 14))
                                 .frame(width: 30, height: 30)
-                                .foregroundStyle(isChosen ? Color.white : Color(hex: selectedColorHex))
+                                .foregroundStyle(isChosen ? AppleNotesTheme.contrastingForeground(forAccentHex: selectedColorHex) : Color(hex: selectedColorHex))
                                 .background(
                                     RoundedRectangle(cornerRadius: 6)
                                         .fill(isChosen ? Color(hex: selectedColorHex) : AppleNotesTheme.secondarySurface)

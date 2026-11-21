@@ -95,18 +95,30 @@ public struct NoteInspectorView: View {
         note.isLocked && currentPlainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var visibleOutgoingLinks: [NoteLink] {
-        outgoingLinks.filter { link in
-            guard let target = notesById[link.targetNoteId] else { return true }
-            return !target.isDeleted
+    nonisolated internal static func filterVisibleOutgoingLinks(_ links: [NoteLink], notesById: [UUID: Note]) -> [NoteLink] {
+        links.filter { link in
+            guard let target = notesById[link.targetNoteId], !target.isDeleted, !target.isLocked else {
+                return false
+            }
+            return true
         }
     }
 
-    private var visibleBacklinks: [NoteLink] {
-        backlinks.filter { link in
-            guard let source = notesById[link.sourceNoteId] else { return true }
-            return !source.isDeleted
+    nonisolated internal static func filterVisibleBacklinks(_ links: [NoteLink], notesById: [UUID: Note]) -> [NoteLink] {
+        links.filter { link in
+            guard let source = notesById[link.sourceNoteId], !source.isDeleted, !source.isLocked else {
+                return false
+            }
+            return true
         }
+    }
+
+    private var visibleOutgoingLinks: [NoteLink] {
+        Self.filterVisibleOutgoingLinks(outgoingLinks, notesById: notesById)
+    }
+
+    private var visibleBacklinks: [NoteLink] {
+        Self.filterVisibleBacklinks(backlinks, notesById: notesById)
     }
 
     private var miniGraphLinks: [NoteLink] {
