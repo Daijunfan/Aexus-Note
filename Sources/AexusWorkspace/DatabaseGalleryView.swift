@@ -1,0 +1,547 @@
+import Foundation
+import SwiftUI
+import AexusCore
+
+/// Responsive Notion-style Gallery card grid over a `WorkspaceDatabase`.
+public struct DatabaseGalleryView: View {
+    @ObservedObject public var store: WorkspaceStore
+    public let database: WorkspaceDatabase
+    public let compact: Bool
+    public let accentColor: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var isAddingCard = false
+    @State private var newCardTitle = ""
+
+    public init(
+        store: WorkspaceStore,
+        database: WorkspaceDatabase,
+        compact: Bool = false,
+        accentColor: Color
+    ) {
+        self.store = store
+        self.database = database
+        self.compact = compact
+        self.accentColor = accentColor
+    }
+
+    private var liveDatabase: WorkspaceDatabase {
+        store.databases.first(where: { $0.id == database.id }) ?? database
+    }
+
+    private var items: [WorkspaceItem] {
+        store.items(forDatabase: liveDatabase.id, applyCurrentFilters: !compact)
+    }
+
+    private var cardProperties: [DatabasePropertySchema] {
+        liveDatabase.properties.filter(\.isVisibleInCard)
+    }
+
+    private var gridColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: compact ? 210 : 250, maximum: 360), spacing: compact ? 10 : 14)]
+    }
+
+    public var body: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+                if !compact {
+                    galleryHeaderBar
+                }
+
+                LazyVGrid(columns: gridColumns, spacing: compact ? 10 : 14) {
+                    ForEach(items) { item in
+                        GalleryItemCard(
+                            store: store,
+                            database: liveDatabase,
+                            item: item,
+                            cardProperties: cardProperties,
+                            compact: compact,
+                            accentColor: accentColor
+                        )
+                    }
+
+                    newCardSlot
+                }
+            }
+            .padding(compact ? 12 : 18)
+        }
+        .background(NotionSurfaceStyle.canvasBackground(colorScheme))
+    }
+
+    // MARK: - Header Bar
+
+    private var galleryHeaderBar: some View {
+        HStack {
+            Text("\(items.count) \(items.count == 1 ? "card" : "cards")")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                isAddingCard = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("New Card")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - + New Card Slot
+
+    private var newCardSlot: some View {
+        Group {
+            if isAddingCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("New Card")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("Card title…", text: $newCardTitle)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { createCard() }
+                    HStack {
+                        Button("Cancel") {
+                            newCardTitle = ""
+                            isAddingCard = false
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+
+                        Spacer()
+
+                        Button("Add Card") {
+                            createCard()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(accentColor)
+                        .controlSize(.small)
+                        .disabled(newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, minHeight: compact ? 136 : 168, alignment: .topLeading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(NotionSurfaceStyle.cardBackground(colorScheme))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(accentColor.opacity(0.45), lineWidth: 1.2)
+                )
+            } else {
+                Button {
+                    isAddingCard = true
+                } label: {
+                    VStack(spacing: 8) {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 22, weight: .light))
+                            .foregroundStyle(accentColor)
+                        Text("New Card")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: compact ? 136 : 168)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(NotionSurfaceStyle.panelBackground(colorScheme).opacity(0.55))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                NotionSurfaceStyle.strongBorder(colorScheme),
+                                style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                            )
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func createCard() {
+        let trimmed = newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = store.createItem(inDatabase: liveDatabase.id, title: trimmed)
+        newCardTitle = ""
+        isAddingCard = false
+    }
+}
+
+// MARK: - Gallery Card
+
+private struct GalleryItemCard: View {
+    @ObservedObject var store: WorkspaceStore
+    let database: WorkspaceDatabase
+    let item: WorkspaceItem
+    let cardProperties: [DatabasePropertySchema]
+    let compact: Bool
+    let accentColor: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var column: KanbanColumn? {
+        database.columns.first(where: { $0.id == item.columnId })
+    }
+
+    private var coverBaseColor: Color {
+        if let hex = item.coverColorHex, !hex.isEmpty {
+            return Color(wsHex: hex)
+        }
+        if let col = column {
+            return Color(wsHex: col.colorHex)
+        }
+        return accentColor
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            coverBanner
+
+            VStack(alignment: .leading, spacing: 8) {
+                // Checkbox + Title
+                HStack(alignment: .top, spacing: 8) {
+                    Button {
+                        store.toggleItemCompleted(id: item.id)
+                    } label: {
+                        Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 15))
+                            .foregroundStyle(item.isCompleted ? Color(wsHex: "#34C759") : .secondary)
+                            .padding(.top, 1)
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(item.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(item.isCompleted ? .secondary : .primary)
+                        .strikethrough(item.isCompleted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 0)
+                }
+
+                // Notes Snippet Preview
+                let trimmedNotes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedNotes.isEmpty {
+                    Text(trimmedNotes)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                // Status Stage Pill + Priority
+                HStack(spacing: 6) {
+                    if let col = column {
+                        let stageColor = Color(wsHex: col.colorHex)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(stageColor)
+                                .frame(width: 6, height: 6)
+                            Text(col.name)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(stageColor)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(stageColor.opacity(0.13), in: Capsule())
+                    }
+
+                    if item.priority != .none {
+                        Text("\(item.priority.badgeText) \(item.priority.displayName)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(item.priority.swiftUIColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(item.priority.swiftUIColor.opacity(0.12), in: Capsule())
+                    }
+                }
+
+                // Card-Visible Custom Property Chips
+                if !cardProperties.isEmpty {
+                    propertyChipsSection
+                }
+
+                // Subtask Progress Bar
+                if !item.subtasks.isEmpty {
+                    subtaskProgressBar
+                }
+
+                Spacer(minLength: 2)
+
+                // Footer Metadata (Due Date + Linked Note)
+                footerStrip
+            }
+            .padding(12)
+        }
+        .frame(maxWidth: .infinity, minHeight: compact ? 150 : 185, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(NotionSurfaceStyle.cardBackground(colorScheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(
+                    isHovering ? accentColor.opacity(0.45) : NotionSurfaceStyle.border(colorScheme),
+                    lineWidth: 1
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.25 : (isHovering ? 0.08 : 0.04)),
+            radius: isHovering ? 6 : 3,
+            x: 0,
+            y: 1
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            store.openItemDetail(item)
+        }
+        .onHover { hovering in
+            isHovering = hovering
+        }
+        .contextMenu {
+            Button("Open Details") { store.openItemDetail(item) }
+            Button(item.isCompleted ? "Mark Incomplete" : "Mark Completed") {
+                store.toggleItemCompleted(id: item.id)
+            }
+            Button(item.isFlagged ? "Remove Flag" : "Flag Item") {
+                var updated = item
+                updated.isFlagged.toggle()
+                store.saveItem(updated)
+            }
+            Menu("Move to Stage") {
+                ForEach(database.sortedColumns) { col in
+                    Button(col.name) {
+                        store.moveItemToColumn(itemId: item.id, columnId: col.id)
+                    }
+                }
+            }
+            if let noteId = item.linkedNoteId {
+                Button("Open Linked Note") {
+                    store.onOpenLinkedNote?(noteId)
+                }
+            }
+            Divider()
+            Button("Delete Card", role: .destructive) {
+                store.deleteItem(id: item.id)
+            }
+        }
+    }
+
+    // MARK: - Cover Banner
+
+    private var coverBanner: some View {
+        let hasExplicitCover = !(item.coverColorHex ?? "").isEmpty
+        return ZStack(alignment: .topTrailing) {
+            LinearGradient(
+                colors: [
+                    coverBaseColor.opacity(hasExplicitCover ? 0.34 : 0.18),
+                    coverBaseColor.opacity(hasExplicitCover ? 0.14 : 0.06)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .frame(height: compact ? 26 : 36)
+
+            if item.isFlagged {
+                HStack(spacing: 3) {
+                    Image(systemName: "flag.fill")
+                        .font(.system(size: 9))
+                    Text("Flagged")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color(wsHex: "#FF9500"), in: Capsule())
+                .padding(6)
+            }
+        }
+    }
+
+    // MARK: - Custom Property Chips
+
+    private struct PopulatedCardProperty: Identifiable {
+        let schema: DatabasePropertySchema
+        let value: PropertyValue
+        var id: UUID { schema.id }
+    }
+
+    @ViewBuilder
+    private var propertyChipsSection: some View {
+        let populated = cardProperties.compactMap { schema -> PopulatedCardProperty? in
+            guard let val = item.propertyValues[schema.id] else { return nil }
+            let display = val.displayText(schema: schema).trimmingCharacters(in: .whitespacesAndNewlines)
+            if display.isEmpty { return nil }
+            return PopulatedCardProperty(schema: schema, value: val)
+        }
+
+        if !populated.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(populated) { entry in
+                        propertyChip(schema: entry.schema, value: entry.value)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func propertyChip(schema: DatabasePropertySchema, value: PropertyValue) -> some View {
+        switch value {
+        case .select(let optId):
+            if let opt = schema.options.first(where: { $0.id == optId }) {
+                Text(opt.label)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color(wsHex: opt.colorHex))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color(wsHex: opt.colorHex).opacity(0.14), in: Capsule())
+            }
+        case .multiSelect(let optIds):
+            ForEach(schema.options.filter { optIds.contains($0.id) }) { opt in
+                Text(opt.label)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color(wsHex: opt.colorHex))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color(wsHex: opt.colorHex).opacity(0.14), in: Capsule())
+            }
+        case .checkbox(let flag):
+            HStack(spacing: 3) {
+                Image(systemName: flag ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 9))
+                Text(schema.name)
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .foregroundStyle(flag ? accentColor : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
+        case .date(let d):
+            if let d {
+                Text("\(schema.name): \(NotionSurfaceStyle.shortDateText(d))")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
+            }
+        case .number(let num):
+            Text("\(schema.name): \(NotionSurfaceStyle.formatNumber(num))")
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
+        default:
+            Text("\(schema.name): \(value.displayText(schema: schema))")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
+        }
+    }
+
+    // MARK: - Subtask Progress Bar
+
+    private var subtaskProgressBar: some View {
+        let completed = item.completedSubtaskCount
+        let total = item.subtasks.count
+        let fraction = total > 0 ? Double(completed) / Double(total) : 0
+
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Image(systemName: "checklist")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                Text("\(completed)/\(total) subtasks")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(NotionSurfaceStyle.subtleFill(colorScheme))
+                    Capsule()
+                        .fill(completed == total ? Color(wsHex: "#34C759") : accentColor)
+                        .frame(width: max(0, geo.size.width * fraction))
+                }
+            }
+            .frame(height: 4)
+        }
+    }
+
+    // MARK: - Footer Strip
+
+    @ViewBuilder
+    private var footerStrip: some View {
+        if item.dueDate != nil || item.linkedNoteId != nil || !item.tags.isEmpty {
+            HStack(spacing: 6) {
+                if let dueDate = item.dueDate {
+                    let overdue = item.isOverdue()
+                    HStack(spacing: 3) {
+                        Image(systemName: overdue ? "exclamationmark.circle.fill" : "calendar")
+                            .font(.system(size: 9.5))
+                        Text(NotionSurfaceStyle.shortDateText(dueDate, includeTime: item.hasTime))
+                            .font(.system(size: 10.5, weight: overdue ? .semibold : .medium))
+                    }
+                    .foregroundStyle(overdue ? NotionSurfaceStyle.overdueColor : .secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule().fill(
+                            overdue
+                                ? NotionSurfaceStyle.overdueColor.opacity(0.11)
+                                : NotionSurfaceStyle.subtleFill(colorScheme)
+                        )
+                    )
+                }
+
+                if let noteId = item.linkedNoteId {
+                    Button {
+                        store.onOpenLinkedNote?(noteId)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 9.5))
+                            Text("Note")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(accentColor.opacity(0.11), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer(minLength: 0)
+
+                if let firstTag = item.tags.first {
+                    Text("#\(firstTag)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+}

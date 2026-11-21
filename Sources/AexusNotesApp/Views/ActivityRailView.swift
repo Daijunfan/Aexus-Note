@@ -11,6 +11,7 @@ public struct ActivityRailView: View {
     private static let primaryTabs: [SidebarActivityTab] = [
         .explorer,
         .search,
+        .tasks,
         .tagsAndSmart,
         .attachments,
         .graph

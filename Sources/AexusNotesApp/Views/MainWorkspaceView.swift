@@ -2,6 +2,7 @@ import SwiftUI
 import AexusCore
 import AexusEditor
 import AexusGraph
+import AexusWorkspace
 
 /// Primary 3-column Apple Notes workspace shell with Focus Mode (`⌥⌘D`), full native macOS toolbar,
 /// Gallery / Attachments / Knowledge Graph modes, right-hand NoteInspectorView, sheets, and toast HUD.
@@ -17,11 +18,13 @@ public struct MainWorkspaceView: View {
     }
 
     private var canEditActiveNote: Bool {
+        guard sidebarStore.centerMode == .noteEditor else { return false }
         guard let active = appState.activeNote else { return false }
         return !active.isDeleted && !appState.isNoteRedactedLocked(active)
     }
 
     private var focusedEditorControllerForScene: EditorCommandController? {
+        guard sidebarStore.centerMode == .noteEditor else { return nil }
         guard let active = appState.activeNote,
               !active.isDeleted,
               !appState.isNoteRedactedLocked(active) else {
@@ -144,7 +147,10 @@ public struct MainWorkspaceView: View {
                 SidebarView(appState: appState)
             }
 
-            if sidebarStore.viewMode == .list && !appState.isFocusMode && sidebarStore.isSplitNotesListVisible {
+            if sidebarStore.centerMode == .noteEditor
+                && sidebarStore.viewMode == .list
+                && !appState.isFocusMode
+                && sidebarStore.isSplitNotesListVisible {
                 NotesListView(appState: appState, isEmbeddedInSidebar: false)
                     .frame(width: 280)
                 HairlineDivider(axis: .vertical)
@@ -153,7 +159,8 @@ public struct MainWorkspaceView: View {
             mainDetailArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if appState.isFocusMode || sidebarStore.viewMode != .attachments {
+            if sidebarStore.centerMode == .noteEditor
+                && (appState.isFocusMode || sidebarStore.viewMode != .attachments) {
                 optionalInspectorColumn
             }
         }
@@ -163,78 +170,87 @@ public struct MainWorkspaceView: View {
 
     @ViewBuilder
     private var mainDetailArea: some View {
-        let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
-        switch effectiveMode {
-        case .list:
-            NoteDetailView(appState: appState)
+        if sidebarStore.centerMode == .databaseStudio {
+            DatabaseStudioView(
+                store: appState.workspaceStore,
+                availableNotes: appState.availableNoteTuples,
+                accentColor: sidebarStore.accessibleAccentColor,
+                accentHex: appState.settings.accentColorHex
+            )
+        } else {
+            let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
+            switch effectiveMode {
+            case .list:
+                NoteDetailView(appState: appState)
 
-        case .gallery:
-            VStack(spacing: 0) {
-                galleryHeaderBar
-                HairlineDivider(axis: .horizontal)
-                NotesGalleryView(
-                    notes: sidebarStore.snapshot.displayedFullNotes,
-                    selectedNoteId: $sidebarStore.selectedNoteId,
-                    selectedNoteIds: $sidebarStore.selectedNoteIds,
-                    foldersById: sidebarStore.snapshot.foldersById,
+            case .gallery:
+                VStack(spacing: 0) {
+                    galleryHeaderBar
+                    HairlineDivider(axis: .horizontal)
+                    NotesGalleryView(
+                        notes: sidebarStore.snapshot.displayedFullNotes,
+                        selectedNoteId: $sidebarStore.selectedNoteId,
+                        selectedNoteIds: $sidebarStore.selectedNoteIds,
+                        foldersById: sidebarStore.snapshot.foldersById,
+                        attachmentStore: appState.attachmentStore,
+                        groupByDate: appState.settings.groupByDate,
+                        accentColor: sidebarStore.accentColor,
+                        onSelectNote: { id in
+                            sidebarStore.selectedNoteId = id
+                            sidebarStore.selectedNoteIds = [id]
+                        },
+                        onOpenInNewWindow: { id in
+                            openWindow(id: "detached-note", value: id)
+                        },
+                        onTogglePin: { id in
+                            appState.togglePin(noteId: id)
+                        },
+                        onToggleLock: { id in
+                            appState.toggleLock(noteId: id)
+                        },
+                        onDuplicate: { id in
+                            appState.duplicateNote(noteId: id)
+                        },
+                        onDelete: { id in
+                            appState.deleteNote(noteId: id)
+                        },
+                        onRestore: { id in
+                            appState.restoreNote(noteId: id)
+                        }
+                    )
+                }
+                .background(AppleNotesTheme.notesListBackground)
+
+            case .attachments:
+                AttachmentBrowserView(
+                    attachments: sidebarStore.snapshot.attachments.visibleAttachments,
+                    notesById: appState.notesById,
                     attachmentStore: appState.attachmentStore,
-                    groupByDate: appState.settings.groupByDate,
                     accentColor: sidebarStore.accentColor,
-                    onSelectNote: { id in
-                        sidebarStore.selectedNoteId = id
-                        sidebarStore.selectedNoteIds = [id]
+                    onJumpToNote: { noteId in
+                        appState.navigateToNote(id: noteId)
                     },
-                    onOpenInNewWindow: { id in
-                        openWindow(id: "detached-note", value: id)
+                    onQuickLook: { url in
+                        WindowManager.shared.previewFile(at: url)
                     },
-                    onTogglePin: { id in
-                        appState.togglePin(noteId: id)
+                    onDeleteAttachment: { attachment in
+                        appState.deleteAttachment(attachment)
                     },
-                    onToggleLock: { id in
-                        appState.toggleLock(noteId: id)
-                    },
-                    onDuplicate: { id in
-                        appState.duplicateNote(noteId: id)
-                    },
-                    onDelete: { id in
-                        appState.deleteNote(noteId: id)
-                    },
-                    onRestore: { id in
-                        appState.restoreNote(noteId: id)
+                    externalCategoryFilter: $sidebarStore.selectedAttachmentKindFilter
+                )
+
+            case .graph:
+                KnowledgeGraphView(
+                    notes: appState.unlockedActiveNotes,
+                    folders: sidebarStore.snapshot.folders,
+                    links: appState.allLinks,
+                    selectedNoteId: sidebarStore.selectedNoteId,
+                    isMiniMode: false,
+                    onSelectNote: { noteId in
+                        appState.navigateToNote(id: noteId)
                     }
                 )
             }
-            .background(AppleNotesTheme.notesListBackground)
-
-        case .attachments:
-            AttachmentBrowserView(
-                attachments: sidebarStore.snapshot.attachments.visibleAttachments,
-                notesById: appState.notesById,
-                attachmentStore: appState.attachmentStore,
-                accentColor: sidebarStore.accentColor,
-                onJumpToNote: { noteId in
-                    appState.navigateToNote(id: noteId)
-                },
-                onQuickLook: { url in
-                    WindowManager.shared.previewFile(at: url)
-                },
-                onDeleteAttachment: { attachment in
-                    appState.deleteAttachment(attachment)
-                },
-                externalCategoryFilter: $sidebarStore.selectedAttachmentKindFilter
-            )
-
-        case .graph:
-            KnowledgeGraphView(
-                notes: appState.unlockedActiveNotes,
-                folders: sidebarStore.snapshot.folders,
-                links: appState.allLinks,
-                selectedNoteId: sidebarStore.selectedNoteId,
-                isMiniMode: false,
-                onSelectNote: { noteId in
-                    appState.navigateToNote(id: noteId)
-                }
-            )
         }
     }
 
@@ -478,10 +494,14 @@ public struct MainWorkspaceView: View {
     }
 
     private func toolbarViewModeButton(mode: WorkspaceViewMode, icon: String, help: String) -> some View {
-        let isActive = !appState.isFocusMode && sidebarStore.viewMode == mode
+        let isActive = !appState.isFocusMode && sidebarStore.centerMode == .noteEditor && sidebarStore.viewMode == mode
         return Button {
             appState.isFocusMode = false
+            sidebarStore.centerMode = .noteEditor
             sidebarStore.viewMode = mode
+            if sidebarStore.activeSidebarTab == .tasks {
+                sidebarStore.activeSidebarTab = .explorer
+            }
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: isActive ? .semibold : .medium))

@@ -382,12 +382,19 @@ public struct SidebarSnapshot: Equatable, Sendable {
 
 // MARK: - SidebarStore (Decoupled Sidebar Observable State)
 
+/// Active center workspace mode controlling whether the Note Editor or Database Studio occupies the main canvas.
+public enum WorkspaceCenterMode: String, Hashable, Sendable {
+    case noteEditor
+    case databaseStudio
+}
+
 /// Dedicated observable store for all sidebar & workspace navigation chrome.
 /// Isolates sidebar rendering from live editor keystroke updates and broad `AppState` mutations.
 @MainActor
 public final class SidebarStore: ObservableObject {
     @Published public var snapshot: SidebarSnapshot = .empty
     @Published public var activeSidebarTab: SidebarActivityTab = .explorer
+    @Published public var centerMode: WorkspaceCenterMode = .noteEditor
     @Published public var isSidebarPanelExpanded: Bool = true
     @Published public var explorerScope: ExplorerScope = .tree
     @Published public var isSplitNotesListVisible: Bool = false

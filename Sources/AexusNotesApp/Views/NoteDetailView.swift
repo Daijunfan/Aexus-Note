@@ -1,6 +1,7 @@
 import SwiftUI
 import AexusCore
 import AexusEditor
+import AexusWorkspace
 
 /// Authentic macOS Apple Notes detail pane with clickable Edited/Created timestamp header,
 /// Recently Deleted recovery banner, LockedNoteGateView, NoteEditorView host, and bottom stats/backlinks/focus strip.
@@ -75,6 +76,39 @@ public struct NoteDetailView: View {
                             },
                             onAttachmentDeleted: { attachmentId in
                                 appState.deleteAttachment(id: attachmentId)
+                            },
+                            onChecklistToggled: { checklistId, checked in
+                                appState.handleEditorChecklistToggled(
+                                    noteId: note.id,
+                                    checklistItemId: checklistId,
+                                    isCompleted: checked
+                                )
+                            },
+                            onSendChecklistToReminders: { checklistId, title, checked in
+                                appState.handleSendChecklistToReminders(
+                                    noteId: note.id,
+                                    checklistItemId: checklistId,
+                                    title: title,
+                                    isCompleted: checked
+                                )
+                            },
+                            databaseBlockBuilder: { dbId, preferredView, onDelete in
+                                AnyView(
+                                    InlineDatabaseBlockView(
+                                        store: appState.workspaceStore,
+                                        databaseId: dbId,
+                                        preferredViewType: preferredView,
+                                        availableNotes: appState.availableNoteTuples,
+                                        accentColor: sidebarStore.accessibleAccentColor,
+                                        onOpenFullStudio: { targetDbId, viewType in
+                                            appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
+                                        },
+                                        onDeleteBlock: note.isDeleted ? nil : onDelete
+                                    )
+                                )
+                            },
+                            onRequestInsertDatabase: { viewType in
+                                appState.insertInlineDatabaseBlock(into: note.id, preferredViewType: viewType)
                             }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

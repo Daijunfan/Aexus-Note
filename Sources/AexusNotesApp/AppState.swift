@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import AexusCore
 import AexusEditor
 import AexusGraph
+import AexusWorkspace
 
 // MARK: - Navigation & Workspace Enums
 
@@ -32,6 +33,7 @@ public enum SidebarDestination: Hashable, Identifiable {
 public enum SidebarActivityTab: String, CaseIterable, Identifiable {
     case explorer
     case search
+    case tasks
     case tagsAndSmart
     case attachments
     case graph
@@ -43,6 +45,7 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
         switch self {
         case .explorer: return "Explorer"
         case .search: return "Search"
+        case .tasks: return "Tasks & Databases"
         case .tagsAndSmart: return "Tags & Smart Folders"
         case .attachments: return "Attachments"
         case .graph: return "Knowledge Graph"
@@ -54,6 +57,7 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
         switch self {
         case .explorer: return "folder"
         case .search: return "magnifyingglass"
+        case .tasks: return "checklist"
         case .tagsAndSmart: return "tag"
         case .attachments: return "paperclip"
         case .graph: return "point.3.connected.trianglepath.dotted"
@@ -65,6 +69,7 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
         switch self {
         case .explorer: return "⌃1"
         case .search: return "⌃2"
+        case .tasks: return "⌥⌘5"
         case .tagsAndSmart: return "⌃3"
         case .attachments: return "⌃4"
         case .graph: return "⌃5"
@@ -194,6 +199,8 @@ public final class AppState: ObservableObject {
     public let cryptoService: NoteCryptoService
     public let repository: NoteRepository?
     public let searchEngine: SearchEngine?
+    public let workspaceRepository: WorkspaceRepository
+    public let workspaceStore: WorkspaceStore
     public let ocrService: OCRService
     public let importExportService: ImportExportService
     public let backupManager: BackupManager
@@ -286,6 +293,15 @@ public final class AppState: ObservableObject {
         set {
             if sidebarStore.activeSidebarTab != newValue {
                 sidebarStore.activeSidebarTab = newValue
+            }
+        }
+    }
+
+    public var centerMode: WorkspaceCenterMode {
+        get { sidebarStore.centerMode }
+        set {
+            if sidebarStore.centerMode != newValue {
+                sidebarStore.centerMode = newValue
             }
         }
     }
@@ -519,7 +535,25 @@ public final class AppState: ObservableObject {
             self.repository = nil
             self.searchEngine = nil
         }
+
+        let workspaceDatabase = openedDB ?? (try! DatabaseManager(databaseURL: URL(fileURLWithPath: ":memory:")))
+        let wsRepository = WorkspaceRepository(database: workspaceDatabase)
+        _ = try? WorkspaceSeeder.seedDefaultsIfNeeded(using: wsRepository)
+        self.workspaceRepository = wsRepository
+        self.workspaceStore = WorkspaceStore(repository: wsRepository)
+
         self.startupError = initErrorMessage
+
+        self.workspaceStore.onOpenLinkedNote = { [weak self] noteId in
+            self?.openNoteFromWorkspace(noteId: noteId)
+        }
+        self.workspaceStore.onItemCompletionSyncedToNote = { [weak self] noteId, checklistItemId, isCompleted in
+            self?.applyChecklistCompletionFromWorkspace(
+                noteId: noteId,
+                checklistItemId: checklistItemId,
+                isCompleted: isCompleted
+            )
+        }
 
         bootstrap()
         setupObservers()
@@ -602,6 +636,9 @@ public final class AppState: ObservableObject {
                 guard newId != self.lastObservedSelectedNoteId else { return }
                 let previousId = self.lastObservedSelectedNoteId
                 self.lastObservedSelectedNoteId = newId
+                if newId != nil && self.sidebarStore.centerMode == .databaseStudio {
+                    self.sidebarStore.centerMode = .noteEditor
+                }
                 self.objectWillChange.send()
                 self.syncEditorStats(forTargetNoteId: newId, preserveLinkCounts: false)
                 self.recordUserActivity()
@@ -629,6 +666,9 @@ public final class AppState: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] mode in
                 guard let self else { return }
+                if self.sidebarStore.centerMode != .noteEditor {
+                    self.sidebarStore.centerMode = .noteEditor
+                }
                 self.objectWillChange.send()
                 switch mode {
                 case .attachments:
@@ -640,7 +680,9 @@ public final class AppState: ObservableObject {
                         self.sidebarStore.activeSidebarTab = .graph
                     }
                 case .list, .gallery:
-                    if self.sidebarStore.activeSidebarTab == .attachments || self.sidebarStore.activeSidebarTab == .graph {
+                    if self.sidebarStore.activeSidebarTab == .attachments
+                        || self.sidebarStore.activeSidebarTab == .graph
+                        || self.sidebarStore.activeSidebarTab == .tasks {
                         self.sidebarStore.activeSidebarTab = .explorer
                     }
                 }
@@ -744,6 +786,9 @@ public final class AppState: ObservableObject {
         .dropFirst()
         .sink { [weak self] destination, tags in
             guard let self else { return }
+            if self.sidebarStore.centerMode != .noteEditor {
+                self.sidebarStore.centerMode = .noteEditor
+            }
             guard !self.isBatchingSidebarUpdates else { return }
             self.rebuildSidebarSnapshot(
                 selectedDestinationOverride: destination,
@@ -959,6 +1004,15 @@ public final class AppState: ObservableObject {
                     title: title.isEmpty ? "New Note" : title,
                     folderName: folderLookup[note.folderId]?.name ?? "Notes"
                 )
+            }
+    }
+
+    public var availableNoteTuples: [(id: UUID, title: String)] {
+        notes
+            .filter { !$0.isDeleted }
+            .map { note in
+                let title = liveDraftMetadata[note.id]?.title ?? note.title
+                return (id: note.id, title: title.isEmpty ? "New Note" : title)
             }
     }
 
@@ -1497,13 +1551,14 @@ public final class AppState: ObservableObject {
             if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
                 selectedDestination = effectiveIsQuickNote ? .quickNotes : .allNotes
             }
-            if !isQuickNote && activeSidebarTab == .trash {
+            if !isQuickNote && (activeSidebarTab == .trash || activeSidebarTab == .tasks) {
                 activeSidebarTab = .explorer
             }
             if effectiveIsQuickNote {
                 quickNoteId = created.id
             }
             if !isQuickNote || selectedDestination == .quickNotes {
+                sidebarStore.centerMode = .noteEditor
                 selectedNoteId = created.id
                 selectedNoteIds = [created.id]
                 if viewMode == .attachments || viewMode == .graph {
@@ -1554,6 +1609,10 @@ public final class AppState: ObservableObject {
             if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
                 selectedDestination = .allNotes
             }
+            if activeSidebarTab == .tasks {
+                activeSidebarTab = .explorer
+            }
+            sidebarStore.centerMode = .noteEditor
             selectedNoteId = created.id
             selectedNoteIds = [created.id]
             viewMode = .list
@@ -1945,6 +2004,7 @@ public final class AppState: ObservableObject {
             isFocusMode = false
         }
         viewMode = .list
+        sidebarStore.centerMode = .noteEditor
         activeSidebarTab = .tagsAndSmart
         isSidebarPanelExpanded = true
     }
@@ -2066,9 +2126,10 @@ public final class AppState: ObservableObject {
         if viewMode == .attachments || viewMode == .graph {
             viewMode = .list
         }
-        if activeSidebarTab == .attachments || activeSidebarTab == .graph {
+        if activeSidebarTab == .attachments || activeSidebarTab == .graph || activeSidebarTab == .tasks {
             activeSidebarTab = .explorer
         }
+        sidebarStore.centerMode = .noteEditor
         selectedNoteId = id
         selectedNoteIds = [id]
     }
@@ -2426,6 +2487,164 @@ public final class AppState: ObservableObject {
         showToast("Master password updated & locked notes re-encrypted", icon: "lock.shield.fill")
     }
 
+    // MARK: - Workspace Studio, Reminders Sync & Inline Databases
+
+    public func openWorkspaceStudio(
+        databaseId: UUID? = nil,
+        smartList: ReminderSmartList? = nil,
+        viewType: DatabaseViewType? = nil
+    ) {
+        if isFocusMode {
+            isFocusMode = false
+        }
+        sidebarStore.activeSidebarTab = .tasks
+        sidebarStore.centerMode = .databaseStudio
+        sidebarStore.isSidebarPanelExpanded = true
+
+        if let smartList {
+            workspaceStore.selectSmartList(smartList)
+        } else if let databaseId {
+            workspaceStore.selectDatabase(databaseId, viewType: viewType)
+        } else if let viewType {
+            if let fallbackId = workspaceStore.selectedDatabase?.id
+                ?? workspaceStore.systemRemindersDatabase?.id
+                ?? workspaceStore.databases.first?.id {
+                workspaceStore.selectDatabase(fallbackId, viewType: viewType)
+            }
+        }
+    }
+
+    public func openNoteFromWorkspace(noteId: UUID) {
+        guard note(for: noteId) != nil else {
+            showToast("Linked note not found", icon: "exclamationmark.triangle.fill", isError: true)
+            return
+        }
+        navigateToNote(id: noteId)
+        sidebarStore.centerMode = .noteEditor
+        if sidebarStore.activeSidebarTab == .tasks {
+            sidebarStore.activeSidebarTab = .explorer
+        }
+    }
+
+    public func applyChecklistCompletionFromWorkspace(
+        noteId: UUID,
+        checklistItemId: UUID,
+        isCompleted: Bool
+    ) {
+        guard let targetNote = note(for: noteId) ?? (try? repository?.fetchNote(id: noteId)),
+              !targetNote.isDeleted else {
+            return
+        }
+        guard !targetNote.isLocked || unlockedNoteCache[noteId] != nil else {
+            return
+        }
+
+        var doc = liveDraftDocuments[noteId] ?? targetNote.document
+        var didChange = false
+        for segIdx in doc.segments.indices {
+            guard case .richText(let segId, var paragraphs) = doc.segments[segIdx] else { continue }
+            var segmentMutated = false
+            for pIdx in paragraphs.indices where paragraphs[pIdx].id == checklistItemId {
+                if paragraphs[pIdx].isChecked != isCompleted {
+                    paragraphs[pIdx].isChecked = isCompleted
+                    segmentMutated = true
+                    didChange = true
+                }
+            }
+            if segmentMutated {
+                doc.segments[segIdx] = .richText(id: segId, paragraphs: paragraphs)
+            }
+        }
+
+        guard didChange else { return }
+        updateNoteDocument(noteId: noteId, document: doc)
+        commitDocumentSave(noteId: noteId)
+        if sidebarStore.selectedNoteId == noteId {
+            objectWillChange.send()
+        }
+    }
+
+    public func handleEditorChecklistToggled(
+        noteId: UUID,
+        checklistItemId: UUID,
+        isCompleted: Bool
+    ) {
+        workspaceStore.syncFromNoteChecklist(
+            noteId: noteId,
+            checklistItemId: checklistItemId,
+            isCompleted: isCompleted
+        )
+    }
+
+    public func handleSendChecklistToReminders(
+        noteId: UUID,
+        checklistItemId: UUID,
+        title: String,
+        isCompleted: Bool
+    ) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = trimmed.isEmpty ? "Checklist Item" : trimmed
+        _ = workspaceStore.sendNoteChecklistToReminders(
+            noteId: noteId,
+            checklistItemId: checklistItemId,
+            title: effectiveTitle,
+            isCompleted: isCompleted
+        )
+        showToast("Sent to Reminders & Board", icon: "checklist")
+    }
+
+    public func insertInlineDatabaseBlock(
+        into noteId: UUID,
+        preferredViewType: DatabaseViewType?,
+        databaseId: UUID? = nil
+    ) {
+        guard let targetNote = note(for: noteId), !targetNote.isDeleted, isNoteUnlocked(noteId) else { return }
+        let resolvedDbId = databaseId
+            ?? workspaceStore.selectedDatabase?.id
+            ?? workspaceStore.systemRemindersDatabase?.id
+            ?? workspaceStore.databases.first?.id
+            ?? workspaceStore.createDatabase(
+                title: "Tasks & Reminders",
+                icon: "checklist",
+                colorHex: "#007AFF",
+                defaultView: preferredViewType ?? .board
+            )?.id
+        guard let targetDbId = resolvedDbId else {
+            showToast("No workspace database available", icon: "exclamationmark.triangle.fill", isError: true)
+            return
+        }
+
+        var doc = liveDraftDocuments[noteId] ?? targetNote.document
+        let block = DocumentSegment.database(
+            id: UUID(),
+            databaseId: targetDbId,
+            preferredViewType: preferredViewType
+        )
+
+        let hasTrailingEmptyRichText: Bool = {
+            guard doc.segments.count > 1,
+                  case .richText(_, let paragraphs)? = doc.segments.last else {
+                return false
+            }
+            return paragraphs.allSatisfy { $0.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }()
+
+        if hasTrailingEmptyRichText {
+            doc.segments.insert(block, at: doc.segments.count - 1)
+        } else {
+            doc.segments.append(block)
+            doc.segments.append(
+                .richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])])
+            )
+        }
+
+        updateNoteDocument(noteId: noteId, document: doc)
+        commitDocumentSave(noteId: noteId)
+        if sidebarStore.selectedNoteId == noteId {
+            objectWillChange.send()
+        }
+    }
+
     // MARK: - VS Code Sidebar Activity Rail & Panel State
 
     public func selectSidebarTab(_ tab: SidebarActivityTab) {
@@ -2434,6 +2653,10 @@ public final class AppState: ObservableObject {
             activeSidebarTab = tab
             isSidebarPanelExpanded = true
         } else if activeSidebarTab == tab && isSidebarPanelExpanded {
+            if tab == .tasks && sidebarStore.centerMode != .databaseStudio {
+                sidebarStore.centerMode = .databaseStudio
+                return
+            }
             isSidebarPanelExpanded = false
             return
         } else {
@@ -2443,15 +2666,20 @@ public final class AppState: ObservableObject {
 
         performBatchedSidebarUpdate {
             switch tab {
+            case .tasks:
+                sidebarStore.centerMode = .databaseStudio
             case .attachments:
+                sidebarStore.centerMode = .noteEditor
                 if viewMode != .attachments {
                     viewMode = .attachments
                 }
             case .graph:
+                sidebarStore.centerMode = .noteEditor
                 if viewMode != .graph {
                     viewMode = .graph
                 }
             case .explorer:
+                sidebarStore.centerMode = .noteEditor
                 if viewMode == .attachments || viewMode == .graph {
                     viewMode = .list
                 }
@@ -2466,12 +2694,14 @@ public final class AppState: ObservableObject {
                     }
                 }
             case .search:
+                sidebarStore.centerMode = .noteEditor
                 if viewMode == .attachments || viewMode == .graph {
                     viewMode = .list
                 }
                 searchFocusToken = UUID()
                 shouldFocusSearchField = true
             case .tagsAndSmart:
+                sidebarStore.centerMode = .noteEditor
                 if viewMode == .attachments || viewMode == .graph {
                     viewMode = .list
                 }
@@ -2484,6 +2714,7 @@ public final class AppState: ObservableObject {
                     clearSearch()
                 }
             case .trash:
+                sidebarStore.centerMode = .noteEditor
                 if viewMode == .attachments || viewMode == .graph {
                     viewMode = .list
                 }
@@ -2498,6 +2729,7 @@ public final class AppState: ObservableObject {
 
     public func setExplorerScope(_ scope: ExplorerScope) {
         performBatchedSidebarUpdate {
+            sidebarStore.centerMode = .noteEditor
             explorerScope = scope
             if viewMode == .attachments || viewMode == .graph {
                 viewMode = .list
@@ -2541,6 +2773,7 @@ public final class AppState: ObservableObject {
 
     public func focusSearch(allNotesScope: Bool = false) {
         performBatchedSidebarUpdate {
+            sidebarStore.centerMode = .noteEditor
             if allNotesScope {
                 searchInCurrentFolderOnly = false
                 selectedDestination = .allNotes
@@ -2771,6 +3004,7 @@ public final class AppState: ObservableObject {
             sessionMasterPassword = nil
             settings = (try? repo.loadSettings()) ?? AppSettings()
             reloadAll()
+            workspaceStore.reloadAll()
             selectedDestination = .allNotes
             selectedNoteId = displayedNotes.first?.id
             showToast("Restored backup from \(bundleURL.lastPathComponent)", icon: "arrow.clockwise.circle.fill")

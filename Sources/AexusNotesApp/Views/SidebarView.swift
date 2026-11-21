@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AexusCore
+import AexusWorkspace
 
 /// VS Code-ergonomics Activity Rail + collapsible, 120Hz locally-resizable Sidebar Panel container
 /// rendered on luminous macOS Light Paper tonal surfaces.
@@ -57,6 +58,12 @@ public struct SidebarView: View {
             ExplorerSidebarPanel(appState: appState)
         case .search:
             SearchSidebarPanel(appState: appState)
+        case .tasks:
+            WorkspaceSidebarPanel(
+                appState: appState,
+                sidebarStore: sidebarStore,
+                workspaceStore: appState.workspaceStore
+            )
         case .tagsAndSmart:
             TagsAndSmartSidebarPanel(appState: appState)
         case .attachments:

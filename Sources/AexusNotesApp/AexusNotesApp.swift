@@ -419,6 +419,22 @@ private struct AexusMenuCommands: Commands {
                 }
                 .disabled(!canFormat)
 
+                Menu("Text Color") {
+                    ForEach(TextColorPreset.colorPresets) { preset in
+                        Button(preset.name) {
+                            activeEditorController.send(.setTextColor(preset.hex))
+                        }
+                    }
+                    Divider()
+                    Button("Custom Color…") {
+                        activeEditorController.send(.showCustomColorPanel)
+                    }
+                    Button("Reset to Default") {
+                        activeEditorController.send(.setTextColor(nil))
+                    }
+                }
+                .disabled(!canFormat)
+
                 Button("Clear Formatting") { activeEditorController.send(.clearFormatting) }
                     .disabled(!canFormat)
             }
@@ -448,6 +464,23 @@ private struct AexusMenuCommands: Commands {
 
                 Button("Horizontal Divider") { activeEditorController.send(.insertDivider) }
                     .disabled(!canFormat)
+
+                Divider()
+
+                Button("Inline Database Block") {
+                    activeEditorController.send(.insertDatabase(.table))
+                }
+                .disabled(!canFormat)
+
+                Button("Kanban Board Block") {
+                    activeEditorController.send(.insertDatabase(.board))
+                }
+                .disabled(!canFormat)
+
+                Button("Reminders Block") {
+                    activeEditorController.send(.insertDatabase(.reminders))
+                }
+                .disabled(!canFormat)
             }
 
             Divider()
@@ -456,6 +489,8 @@ private struct AexusMenuCommands: Commands {
                 Button("Check All") { activeEditorController.send(.checkAll) }
                 Button("Uncheck All") { activeEditorController.send(.uncheckAll) }
                 Button("Delete Checked Items") { activeEditorController.send(.deleteChecked) }
+                Divider()
+                Button("Send to Reminders & Board") { activeEditorController.send(.sendChecklistToReminders) }
             }
             .disabled(!canFormat)
 
@@ -477,27 +512,42 @@ private struct AexusMenuCommands: Commands {
 
             Button("as List") {
                 appState.isFocusMode = false
+                sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .list
+                if sidebarStore.activeSidebarTab == .tasks {
+                    sidebarStore.activeSidebarTab = .explorer
+                }
             }
             .keyboardShortcut("1", modifiers: .command)
 
             Button("as Gallery") {
                 appState.isFocusMode = false
+                sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .gallery
+                if sidebarStore.activeSidebarTab == .tasks {
+                    sidebarStore.activeSidebarTab = .explorer
+                }
             }
             .keyboardShortcut("2", modifiers: .command)
 
             Button("Show Attachments Browser") {
                 appState.isFocusMode = false
+                sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .attachments
             }
             .keyboardShortcut("3", modifiers: .command)
 
             Button("Show Knowledge Graph") {
                 appState.isFocusMode = false
+                sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .graph
             }
             .keyboardShortcut("4", modifiers: .command)
+
+            Button("Tasks & Databases Studio") {
+                appState.openWorkspaceStudio()
+            }
+            .keyboardShortcut("5", modifiers: [.command, .option])
 
             Divider()
 
