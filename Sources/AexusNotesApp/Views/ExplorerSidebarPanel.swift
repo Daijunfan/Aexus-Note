@@ -190,7 +190,7 @@ public struct ExplorerSidebarPanel: View {
 
         return HStack(spacing: 4) {
             Text("NOTES")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .tracking(0.5)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
                 .lineLimit(1)
@@ -264,19 +264,20 @@ public struct ExplorerSidebarPanel: View {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .medium))
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 19.5, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Explorer View & Filter Options")
         }
         .padding(.horizontal, 12)
-        .frame(height: 44)
+        .frame(height: 48)
     }
 
     // Shown ONLY when an explicit filter scope (All / Quick / Locked) is active
@@ -1298,15 +1299,15 @@ private struct ExplorerHeaderIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 16, weight: isActive ? .semibold : .regular))
+                .font(.system(size: 19.5, weight: isActive ? .semibold : .medium))
                 .foregroundStyle(
                     isDisabled
                         ? AppleNotesTheme.tertiaryText.opacity(0.45)
                         : (isActive ? accentColor : (isHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText))
                 )
-                .frame(width: 32, height: 32)
+                .frame(width: 36, height: 36)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             isActive
                                 ? AppleNotesTheme.railActivePillFill(accent: accentColor)
@@ -1437,17 +1438,17 @@ private struct ExplorerFolderRowView: View, Equatable {
 
     var body: some View {
         let chevronW = ExplorerTreeMetrics.chevronWidth * uiZoomScale
-        let iconSize = 13 * uiZoomScale
-        let iconBox = 17 * uiZoomScale
+        let iconSize = 15 * uiZoomScale
+        let iconBox = 20 * uiZoomScale
 
-        HStack(spacing: 4 * uiZoomScale) {
+        HStack(spacing: 5 * uiZoomScale) {
             // Instant disclosure chevron (plain indicator; whole row toggles expand/collapse like VS Code)
             if hasExpandableContent {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5 * uiZoomScale, weight: .bold))
+                    .font(.system(size: 10 * uiZoomScale, weight: .bold))
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    .frame(width: chevronW, height: 18 * uiZoomScale)
+                    .frame(width: chevronW, height: 20 * uiZoomScale)
             } else {
                 Spacer()
                     .frame(width: chevronW)
@@ -1464,7 +1465,7 @@ private struct ExplorerFolderRowView: View, Equatable {
                     onCommit: onCommitRename,
                     onCancel: onCancelRename
                 )
-                .frame(height: 18 * uiZoomScale)
+                .frame(height: 20 * uiZoomScale)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
                 .background(
@@ -1477,7 +1478,7 @@ private struct ExplorerFolderRowView: View, Equatable {
                 )
             } else {
                 Text(folder.name)
-                    .font(.system(size: 13 * uiZoomScale, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 14 * uiZoomScale, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1486,7 +1487,7 @@ private struct ExplorerFolderRowView: View, Equatable {
 
                 if folder.noteCount > 0 {
                     Text("\(folder.noteCount)")
-                        .font(.system(size: 10.5 * uiZoomScale, weight: .medium))
+                        .font(.system(size: 11.5 * uiZoomScale, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
                         .padding(.leading, 2)
@@ -1495,7 +1496,7 @@ private struct ExplorerFolderRowView: View, Equatable {
         }
         .padding(.leading, ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep)
         .padding(.trailing, 8)
-        .padding(.vertical, 5.5 * uiZoomScale)
+        .padding(.vertical, 6 * uiZoomScale)
         .background(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(rowBackgroundFill)
@@ -1636,7 +1637,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         // Align file icons cleanly with sibling folder icons (scaled chevronWidth + gap) at every depth & zoom
         return ExplorerTreeMetrics.baseLeading
             + CGFloat(depth) * ExplorerTreeMetrics.indentStep
-            + (ExplorerTreeMetrics.chevronWidth + 4) * uiZoomScale
+            + (ExplorerTreeMetrics.chevronWidth + 5) * uiZoomScale
     }
 
     private var rowFill: Color {
@@ -1665,12 +1666,12 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     var body: some View {
         HStack(spacing: 7 * uiZoomScale) {
             Image(systemName: leadingIconName)
-                .font(.system(size: 12.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 14.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(leadingIconColor)
-                .frame(width: 16 * uiZoomScale, height: 16 * uiZoomScale)
+                .frame(width: 19 * uiZoomScale, height: 19 * uiZoomScale)
 
             Text(note.title.isEmpty ? "New Note" : note.title)
-                .font(.system(size: 13 * uiZoomScale, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 14 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1679,13 +1680,13 @@ private struct ExplorerInlineNoteRow: View, Equatable {
 
             if !isInPinnedSection && note.isPinned {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 9.5 * uiZoomScale, weight: .medium))
+                    .font(.system(size: 10.5 * uiZoomScale, weight: .medium))
                     .foregroundStyle(accentColor.opacity(0.8))
             }
         }
         .padding(.leading, noteLeadingPadding)
         .padding(.trailing, 10)
-        .padding(.vertical, 5.5 * uiZoomScale)
+        .padding(.vertical, 6 * uiZoomScale)
         .background(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(rowFill)

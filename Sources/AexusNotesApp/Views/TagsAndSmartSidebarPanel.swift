@@ -137,11 +137,11 @@ public struct TagsAndSmartSidebarPanel: View {
                 appState.openNewSmartFolderSheet()
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.clear)
                     )
                     .contentShape(Rectangle())
@@ -150,7 +150,7 @@ public struct TagsAndSmartSidebarPanel: View {
             .help("New Smart Folder")
         }
         .padding(.horizontal, 12)
-        .frame(height: 44)
+        .frame(height: 48)
     }
 
     // MARK: - Section 1: Smart Folders (Collapsible)

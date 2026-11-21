@@ -245,16 +245,16 @@ public struct GraphSidebarPanel: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("New Note on Diagram")
         }
         .padding(.horizontal, 12)
-        .frame(height: 44)
+        .frame(height: 48)
     }
 
     @ViewBuilder
