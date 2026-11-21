@@ -9,10 +9,12 @@ BUILD_APP="${REPO_ROOT}/build/Aexus Notes.app"
 ROOT_APP="${REPO_ROOT}/Aexus Notes.app"
 DIAG_DIR="${HOME}/Library/Logs/DiagnosticReports"
 MARKER_FILE="$(mktemp -t aexus-notes-verify)"
+ICONSET_TMP_DIR="$(mktemp -d -t aexus-iconset-verify)"
 LAUNCHED_BY_SCRIPT=0
 
 cleanup() {
     rm -f "${MARKER_FILE}"
+    rm -rf "${ICONSET_TMP_DIR}"
     if [[ "${LAUNCHED_BY_SCRIPT}" -eq 1 ]]; then
         if pgrep -x AexusNotesApp >/dev/null 2>&1; then
             osascript -e 'tell application "Aexus Notes" to quit' >/dev/null 2>&1 || true
@@ -45,21 +47,72 @@ echo "==> Step 2: Building and packaging Aexus Notes.app..."
 "${REPO_ROOT}/scripts/build-app.sh"
 
 echo "==> Step 3: Validating app bundles..."
+EXPECTED_ICON_PNGS=(
+    "icon_16x16.png"
+    "icon_16x16@2x.png"
+    "icon_32x32.png"
+    "icon_32x32@2x.png"
+    "icon_128x128.png"
+    "icon_128x128@2x.png"
+    "icon_256x256.png"
+    "icon_256x256@2x.png"
+    "icon_512x512.png"
+    "icon_512x512@2x.png"
+)
+
 for app_bundle in "${BUILD_APP}" "${ROOT_APP}"; do
     if [[ ! -d "${app_bundle}" ]]; then
         echo "error: missing app bundle at ${app_bundle}" >&2
         exit 1
     fi
-    if [[ ! -x "${app_bundle}/Contents/MacOS/AexusNotesApp" ]]; then
+
+    bin_path="${app_bundle}/Contents/MacOS/AexusNotesApp"
+    icon_path="${app_bundle}/Contents/Resources/AppIcon.icns"
+
+    if [[ ! -x "${bin_path}" ]]; then
         echo "error: missing executable in ${app_bundle}" >&2
         exit 1
     fi
-    if [[ ! -s "${app_bundle}/Contents/Resources/AppIcon.icns" ]]; then
+    if [[ ! -s "${icon_path}" ]]; then
         echo "error: missing or empty AppIcon.icns in ${app_bundle}" >&2
         exit 1
     fi
+
     plutil -lint "${app_bundle}/Contents/Info.plist"
     codesign --verify --deep --strict "${app_bundle}"
+
+    archs="$(lipo -archs "${bin_path}")"
+    if [[ ! " ${archs} " =~ " arm64 " ]]; then
+        echo "error: expected arm64 architecture in ${bin_path}, found: ${archs}" >&2
+        exit 1
+    fi
+    echo "Verified arm64 architecture (${app_bundle}): ${archs}"
+
+    lib_count=0
+    while IFS= read -r lib_path; do
+        [[ -z "${lib_path}" ]] && continue
+        lib_count=$((lib_count + 1))
+        if [[ "${lib_path}" == @* ]] || [[ "${lib_path}" != /System/Library/* && "${lib_path}" != /usr/lib/* ]]; then
+            echo "error: unexpected non-system or @rpath dependency in ${bin_path}: ${lib_path}" >&2
+            exit 1
+        fi
+    done < <(otool -L "${bin_path}" | sed -n '2,$s/^[[:space:]]*\(.*\) (compatibility version.*$/\1/p')
+    if [[ "${lib_count}" -eq 0 ]]; then
+        echo "error: otool -L reported 0 linked libraries for ${bin_path}" >&2
+        exit 1
+    fi
+    echo "Verified ${lib_count} linked system libraries via otool -L (${app_bundle})."
+
+    extracted_iconset="${ICONSET_TMP_DIR}/AppIcon.iconset"
+    rm -rf "${extracted_iconset}"
+    /usr/bin/iconutil -c iconset "${icon_path}" -o "${extracted_iconset}"
+    for png_name in "${EXPECTED_ICON_PNGS[@]}"; do
+        if [[ ! -s "${extracted_iconset}/${png_name}" ]]; then
+            echo "error: missing or empty ${png_name} in extracted iconset for ${icon_path}" >&2
+            exit 1
+        fi
+    done
+    echo "Verified all ${#EXPECTED_ICON_PNGS[@]} iconset PNGs via iconutil (${app_bundle})."
 done
 
 echo "==> Step 4: Launch smoke test..."

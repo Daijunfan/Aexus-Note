@@ -63,6 +63,8 @@
 	<string>AexusNotesApp</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.aexus.notes</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -98,6 +100,8 @@
 	<string>Aexus Notes uses Touch ID to unlock your password-protected notes securely.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Aexus Notes. All rights reserved.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Aexus Notes needs access to your microphone to record voice notes inside your documents.</string>
 	<key>NSPrincipalClass</key>
