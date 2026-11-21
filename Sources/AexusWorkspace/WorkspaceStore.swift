@@ -768,6 +768,35 @@ public final class WorkspaceStore: ObservableObject {
         reloadAll()
     }
 
+    /// Lazily ensures an empty system Reminders database exists when the user adds their first reminder
+    /// or sends a note checklist item to Reminders on a clean-slate workspace.
+    @discardableResult
+    public func ensureDefaultRemindersDatabase() -> WorkspaceDatabase? {
+        if let existing = systemRemindersDatabase ?? databases.first {
+            return existing
+        }
+        let todoCol = KanbanColumn(name: "To Do", colorHex: "#007AFF", sortOrder: 0, isCompletedStage: false)
+        let doingCol = KanbanColumn(name: "In Progress", colorHex: "#FF9500", sortOrder: 1, isCompletedStage: false)
+        let doneCol = KanbanColumn(name: "Done", colorHex: "#34C759", sortOrder: 2, isCompletedStage: true)
+        let remindersDB = WorkspaceDatabase(
+            title: "Reminders",
+            icon: "checklist",
+            colorHex: "#007AFF",
+            columns: [todoCol, doingCol, doneCol],
+            properties: [],
+            views: WorkspaceDatabase.defaultViews(),
+            defaultViewType: .reminders,
+            isSystemRemindersList: true
+        )
+        do {
+            try repository.saveDatabase(remindersDB)
+            reloadAll()
+            return databases.first(where: { $0.id == remindersDB.id }) ?? remindersDB
+        } catch {
+            return nil
+        }
+    }
+
     @discardableResult
     public func sendNoteChecklistToReminders(
         noteId: UUID,
@@ -778,7 +807,8 @@ public final class WorkspaceStore: ObservableObject {
     ) -> WorkspaceItem? {
         guard let resolvedDatabaseId = targetDatabaseId
                 ?? systemRemindersDatabase?.id
-                ?? databases.first?.id else {
+                ?? databases.first?.id
+                ?? ensureDefaultRemindersDatabase()?.id else {
             return nil
         }
 

@@ -255,6 +255,15 @@ public struct MainWorkspaceView: View {
                     isMiniMode: false,
                     onSelectNote: { noteId in
                         appState.navigateToNote(id: noteId)
+                    },
+                    onConnectNotes: { sourceId, targetId in
+                        appState.connectNotes(sourceId: sourceId, targetId: targetId)
+                    },
+                    onDisconnectNotes: { sourceId, targetId in
+                        appState.disconnectNotes(sourceId: sourceId, targetId: targetId)
+                    },
+                    onCreateNote: { title in
+                        appState.createNoteForDiagram(title: title)
                     }
                 )
             }

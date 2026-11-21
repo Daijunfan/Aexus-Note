@@ -246,7 +246,10 @@ public struct RemindersListView: View {
         let trimmed = quickAddTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        guard let targetDb = liveDatabase ?? store.systemRemindersDatabase ?? store.databases.first else {
+        guard let targetDb = liveDatabase
+                ?? store.systemRemindersDatabase
+                ?? store.databases.first
+                ?? store.ensureDefaultRemindersDatabase() else {
             return
         }
 

@@ -133,4 +133,51 @@ final class NavigationAndQuickSwitcherTests: XCTestCase {
         let normalEmpty = QuickSwitcherMatcher.score(query: "", title: "Welcome", isPinned: false)
         XCTAssertGreaterThan(pinnedEmpty!, normalEmpty!)
     }
+
+    // MARK: - Diagram Link Mutation Tests
+
+    func testAddingAndRemovingNoteLinksRoundTripCleanly() {
+        let sourceId = UUID()
+        let targetA = UUID()
+        let targetB = UUID()
+
+        let folder = Folder(name: "Notes")
+        let noteA = Note(id: targetA, folderId: folder.id, title: "Design Spec")
+        let noteB = Note(id: targetB, folderId: folder.id, title: "Release Plan")
+
+        var doc = NoteDocument(segments: [
+            .richText(id: UUID(), paragraphs: [
+                RichParagraph(style: .title, runs: [TextRun(text: "Overview")]),
+                RichParagraph(style: .body, runs: [TextRun(text: "Main thoughts.")])
+            ])
+        ])
+
+        // Connect Overview -> Design Spec
+        doc = LinkAndTagParser.addingNoteLink(to: doc, targetId: targetA, targetTitle: "Design Spec")
+        let links1 = LinkAndTagParser.extractLinks(sourceNoteId: sourceId, document: doc, knownNotes: [noteA, noteB])
+        XCTAssertEqual(links1.map(\.targetNoteId), [targetA])
+
+        // Adding duplicate link is idempotent
+        let docDup = LinkAndTagParser.addingNoteLink(to: doc, targetId: targetA, targetTitle: "Design Spec")
+        XCTAssertEqual(docDup, doc)
+
+        // Connect Overview -> Release Plan (appends neatly on the same trailing "→ " line)
+        doc = LinkAndTagParser.addingNoteLink(to: doc, targetId: targetB, targetTitle: "Release Plan")
+        let links2 = LinkAndTagParser.extractLinks(sourceNoteId: sourceId, document: doc, knownNotes: [noteA, noteB])
+        XCTAssertEqual(Set(links2.map(\.targetNoteId)), Set([targetA, targetB]))
+
+        // Disconnect Design Spec keeps Release Plan intact
+        doc = LinkAndTagParser.removingNoteLink(from: doc, targetId: targetA, targetTitle: "Design Spec")
+        let links3 = LinkAndTagParser.extractLinks(sourceNoteId: sourceId, document: doc, knownNotes: [noteA, noteB])
+        XCTAssertEqual(links3.map(\.targetNoteId), [targetB])
+
+        // Disconnect Release Plan removes the trailing "→ " line completely, preserving original body text
+        doc = LinkAndTagParser.removingNoteLink(from: doc, targetId: targetB, targetTitle: "Release Plan")
+        let links4 = LinkAndTagParser.extractLinks(sourceNoteId: sourceId, document: doc, knownNotes: [noteA, noteB])
+        XCTAssertTrue(links4.isEmpty)
+        let plain = LinkAndTagParser.renderPlainText(from: doc)
+        XCTAssertTrue(plain.contains("Overview"))
+        XCTAssertTrue(plain.contains("Main thoughts."))
+        XCTAssertFalse(plain.contains("→"))
+    }
 }

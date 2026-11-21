@@ -578,12 +578,10 @@ public enum DiagramEdgeRouter {
             )
         }
 
-        // Group outgoing and incoming forward edges per node to fan ports slightly without overlap.
+        // Group outgoing forward edges per node so multi-branch orthogonal elbows stagger cleanly.
         var forwardOutOrder: [UUID: [String]] = [:]
-        var forwardInOrder: [UUID: [String]] = [:]
         for item in classified where item.isForward {
             forwardOutOrder[item.source.id, default: []].append(item.edge.id)
-            forwardInOrder[item.target.id, default: []].append(item.edge.id)
         }
 
         let slotByEdgeId = Dictionary(uniqueKeysWithValues: classified.map { ($0.edge.id, $0) })
@@ -598,22 +596,6 @@ public enum DiagramEdgeRouter {
                 case .topToBottom:
                     if abs(a.target.position.x - b.target.position.x) > 0.5 {
                         return a.target.position.x < b.target.position.x
-                    }
-                }
-                return lhs < rhs
-            }
-        }
-        for (dstId, edgeIds) in forwardInOrder {
-            forwardInOrder[dstId] = edgeIds.sorted { lhs, rhs in
-                guard let a = slotByEdgeId[lhs], let b = slotByEdgeId[rhs] else { return lhs < rhs }
-                switch direction {
-                case .leftToRight:
-                    if abs(a.source.position.y - b.source.position.y) > 0.5 {
-                        return a.source.position.y < b.source.position.y
-                    }
-                case .topToBottom:
-                    if abs(a.source.position.x - b.source.position.x) > 0.5 {
-                        return a.source.position.x < b.source.position.x
                     }
                 }
                 return lhs < rhs
@@ -642,24 +624,18 @@ public enum DiagramEdgeRouter {
 
             if item.isForward {
                 let outList = forwardOutOrder[item.source.id] ?? [edge.id]
-                let inList = forwardInOrder[item.target.id] ?? [edge.id]
                 let outIdx = outList.firstIndex(of: edge.id) ?? 0
-                let inIdx = inList.firstIndex(of: edge.id) ?? 0
                 let outCount = max(1, outList.count)
-                let inCount = max(1, inList.count)
 
                 switch direction {
                 case .leftToRight:
                     sourceSide = .right
                     targetSide = .left
-                    let maxOffset = min(28.0, cardSize.height * 0.24)
-                    let outOffset = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: maxOffset)
-                    let inOffset = Self.staggerOffset(index: inIdx, count: inCount, maxSpread: maxOffset)
-                    sourcePort = CGPoint(x: srcRect.maxX, y: srcRect.midY + outOffset)
-                    targetPort = CGPoint(x: dstRect.minX, y: dstRect.midY + inOffset)
+                    sourcePort = CGPoint(x: srcRect.maxX, y: srcRect.midY)
+                    targetPort = CGPoint(x: dstRect.minX, y: dstRect.midY)
 
                     let gapX = targetPort.x - sourcePort.x
-                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(16.0, gapX * 0.18))
+                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(18.0, gapX * 0.22))
                     let midX = sourcePort.x + gapX * 0.5 + laneShift
 
                     if abs(sourcePort.y - targetPort.y) < 1.0 {
@@ -678,14 +654,11 @@ public enum DiagramEdgeRouter {
                 case .topToBottom:
                     sourceSide = .bottom
                     targetSide = .top
-                    let maxOffset = min(46.0, cardSize.width * 0.24)
-                    let outOffset = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: maxOffset)
-                    let inOffset = Self.staggerOffset(index: inIdx, count: inCount, maxSpread: maxOffset)
-                    sourcePort = CGPoint(x: srcRect.midX + outOffset, y: srcRect.maxY)
-                    targetPort = CGPoint(x: dstRect.midX + inOffset, y: dstRect.minY)
+                    sourcePort = CGPoint(x: srcRect.midX, y: srcRect.maxY)
+                    targetPort = CGPoint(x: dstRect.midX, y: dstRect.minY)
 
                     let gapY = targetPort.y - sourcePort.y
-                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(14.0, gapY * 0.18))
+                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(16.0, gapY * 0.22))
                     let midY = sourcePort.y + gapY * 0.5 + laneShift
 
                     if abs(sourcePort.x - targetPort.x) < 1.0 {

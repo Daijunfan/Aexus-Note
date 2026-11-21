@@ -542,7 +542,6 @@ public final class AppState: ObservableObject {
 
         let workspaceDatabase = openedDB ?? (try! DatabaseManager(databaseURL: URL(fileURLWithPath: ":memory:")))
         let wsRepository = WorkspaceRepository(database: workspaceDatabase)
-        _ = try? WorkspaceSeeder.seedDefaultsIfNeeded(using: wsRepository)
         self.workspaceRepository = wsRepository
         self.workspaceStore = WorkspaceStore(repository: wsRepository)
 
@@ -583,7 +582,6 @@ public final class AppState: ObservableObject {
         }
         guard let repository else { return }
         do {
-            _ = try SampleDataSeeder.seedIfNeeded(repository: repository)
             _ = try repository.purgeDeletedNotes(olderThanDays: 30)
             defaultFolderId = try repository.defaultNotesFolder().id
             settings = try repository.loadSettings()
@@ -2254,6 +2252,120 @@ public final class AppState: ObservableObject {
             return created.id
         }
         return nil
+    }
+
+    /// Connects two notes directly from the Draw.io Flow Diagram by inserting a clickable inline note link into `sourceId`.
+    public func connectNotes(sourceId: UUID, targetId: UUID) {
+        guard sourceId != targetId else { return }
+        guard let sourceNote = note(for: sourceId),
+              let targetNote = note(for: targetId),
+              !sourceNote.isDeleted,
+              !targetNote.isDeleted else {
+            return
+        }
+        guard isNoteUnlocked(sourceId) else {
+            showToast("Unlock \"\(sourceNote.title)\" before adding connections", icon: "lock.fill", isError: true)
+            return
+        }
+
+        if allLinks.contains(where: { $0.sourceNoteId == sourceId && $0.targetNoteId == targetId }) {
+            showToast("Notes are already connected", icon: "link")
+            return
+        }
+
+        let sourceTitle = sourceNote.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Untitled Note"
+            : sourceNote.title
+        let targetTitle = targetNote.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Untitled Note"
+            : targetNote.title
+
+        let currentDoc = liveDraftDocuments[sourceId] ?? sourceNote.document
+        let updatedDoc = LinkAndTagParser.addingNoteLink(
+            to: currentDoc,
+            targetId: targetId,
+            targetTitle: targetTitle
+        )
+        guard updatedDoc != currentDoc else {
+            showToast("Notes are already connected", icon: "link")
+            return
+        }
+
+        updateNoteDocument(noteId: sourceId, document: updatedDoc)
+        commitDocumentSave(noteId: sourceId)
+        if sidebarStore.selectedNoteId == sourceId {
+            objectWillChange.send()
+        }
+        showToast("Connected \(sourceTitle) → \(targetTitle)", icon: "link")
+    }
+
+    /// Removes the directed connection from `sourceId` to `targetId` directly from the Draw.io Flow Diagram.
+    public func disconnectNotes(sourceId: UUID, targetId: UUID) {
+        guard let sourceNote = note(for: sourceId), !sourceNote.isDeleted else { return }
+        guard isNoteUnlocked(sourceId) else {
+            showToast("Unlock note before removing connections", icon: "lock.fill", isError: true)
+            return
+        }
+        let targetTitle = note(for: targetId)?.title
+            ?? allLinks.first(where: { $0.sourceNoteId == sourceId && $0.targetNoteId == targetId })?.targetTitle
+            ?? ""
+
+        let currentDoc = liveDraftDocuments[sourceId] ?? sourceNote.document
+        let updatedDoc = LinkAndTagParser.removingNoteLink(
+            from: currentDoc,
+            targetId: targetId,
+            targetTitle: targetTitle
+        )
+        guard updatedDoc != currentDoc else { return }
+
+        updateNoteDocument(noteId: sourceId, document: updatedDoc)
+        commitDocumentSave(noteId: sourceId)
+        if sidebarStore.selectedNoteId == sourceId {
+            objectWillChange.send()
+        }
+        showToast("Disconnected link", icon: "link.badge.plus")
+    }
+
+    /// Creates a brand-new note node while keeping the user inside the Draw.io Flow Diagram canvas.
+    @discardableResult
+    public func createNoteForDiagram(title: String? = nil) -> UUID? {
+        flushPendingSaves()
+        let targetFolderId: UUID? = {
+            if case .folder(let id) = selectedDestination { return id }
+            return defaultFolderId
+        }()
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var initialDoc = NoteDocument.empty(defaultParagraphStyle: settings.newNoteStartsWith)
+        if !trimmed.isEmpty, case .richText(let segId, var paragraphs)? = initialDoc.segments.first {
+            if paragraphs.isEmpty {
+                paragraphs = [
+                    RichParagraph(style: .title, runs: [TextRun(text: trimmed)]),
+                    RichParagraph(style: .body, runs: [TextRun(text: "")])
+                ]
+            } else {
+                paragraphs[0].runs = [TextRun(text: trimmed)]
+                if paragraphs.count == 1 {
+                    paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: "")]))
+                }
+            }
+            initialDoc.segments[0] = .richText(id: segId, paragraphs: paragraphs)
+        }
+        do {
+            let created = try requireRepository().createNote(
+                inFolder: targetFolderId,
+                document: initialDoc,
+                isPinned: false,
+                isQuickNote: false
+            )
+            reloadAll()
+            selectedNoteId = created.id
+            selectedNoteIds = [created.id]
+            showToast("Created node \"\(created.title.isEmpty ? "Untitled Note" : created.title)\"", icon: "plus.rectangle.on.rectangle")
+            return created.id
+        } catch {
+            showToast("Could not create note: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            return nil
+        }
     }
 
     public func copyDeepLink(for noteId: UUID) {

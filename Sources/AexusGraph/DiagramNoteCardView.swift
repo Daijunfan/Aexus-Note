@@ -133,6 +133,140 @@ private struct DiagonalHeaderHatchView: View {
     }
 }
 
+// MARK: - Interactive Connection Port Handle (Input 入口 / Output 出口)
+
+/// Role of a visible interactive connection port on a draw.io diagram note card.
+enum DiagramPortRole: Hashable, Sendable {
+    case input
+    case output
+}
+
+/// Tactile circular socket straddling a note card edge, inspired by draw.io / Agent orchestration canvases.
+/// Always visible so users immediately see each node's Input (入口) and Output (出口) and can drag to wire nodes.
+struct DiagramConnectionPortHandle: View, Equatable {
+    let role: DiagramPortRole
+    let accentColor: Color
+    let palette: DiagramCanvasPalette
+    let isConnected: Bool
+    let isCardActive: Bool
+    let isWireDragging: Bool
+    let isValidDropTarget: Bool
+    let isSnappedTarget: Bool
+    let isOriginPort: Bool
+
+    @State private var isHovered: Bool = false
+
+    static func == (lhs: DiagramConnectionPortHandle, rhs: DiagramConnectionPortHandle) -> Bool {
+        lhs.role == rhs.role
+            && lhs.palette.isDark == rhs.palette.isDark
+            && lhs.isConnected == rhs.isConnected
+            && lhs.isCardActive == rhs.isCardActive
+            && lhs.isWireDragging == rhs.isWireDragging
+            && lhs.isValidDropTarget == rhs.isValidDropTarget
+            && lhs.isSnappedTarget == rhs.isSnappedTarget
+            && lhs.isOriginPort == rhs.isOriginPort
+    }
+
+    private var highlightColor: Color {
+        if isSnappedTarget {
+            return Color(red: 0.14, green: 0.77, blue: 0.45) // Vivid emerald snap feedback
+        }
+        return accentColor
+    }
+
+    private var dotDiameter: CGFloat {
+        if isSnappedTarget { return 15.5 }
+        if isHovered || isOriginPort { return 13.5 }
+        if isValidDropTarget { return 12.5 }
+        return 11.0
+    }
+
+    private var haloDiameter: CGFloat {
+        if isSnappedTarget { return 26 }
+        if isHovered || isOriginPort { return 22 }
+        if isValidDropTarget { return 20 }
+        return 0
+    }
+
+    private var strokeColor: Color {
+        if isSnappedTarget || isHovered || isOriginPort || isValidDropTarget {
+            return highlightColor
+        }
+        if isConnected || isCardActive {
+            return accentColor.opacity(0.88)
+        }
+        return palette.isDark
+            ? Color(red: 0.62, green: 0.72, blue: 0.85).opacity(0.68)
+            : Color(red: 0.30, green: 0.38, blue: 0.48).opacity(0.55)
+    }
+
+    private var fillColor: Color {
+        if isSnappedTarget || isOriginPort {
+            return highlightColor
+        }
+        if isHovered {
+            return role == .output ? highlightColor : palette.cardFill
+        }
+        if isConnected && role == .output {
+            return accentColor.opacity(palette.isDark ? 0.30 : 0.16)
+        }
+        return palette.cardFill
+    }
+
+    var body: some View {
+        ZStack {
+            if haloDiameter > 0 {
+                Circle()
+                    .fill(highlightColor.opacity(isSnappedTarget ? 0.32 : (isValidDropTarget ? 0.18 : 0.22)))
+                    .frame(width: haloDiameter, height: haloDiameter)
+            }
+
+            Circle()
+                .fill(fillColor)
+                .frame(width: dotDiameter, height: dotDiameter)
+                .overlay(
+                    Circle()
+                        .strokeBorder(strokeColor, lineWidth: isSnappedTarget || isHovered || isOriginPort ? 2.1 : 1.6)
+                )
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.42 : 0.14), radius: 2.5, x: 0, y: 1)
+
+            // Crisp micro-indicator inside the socket so Output (出口) vs Input (入口) is unmistakable
+            if isSnappedTarget || isOriginPort || (isHovered && role == .output) {
+                Image(systemName: role == .output ? "plus" : "checkmark")
+                    .font(.system(size: 6.5, weight: .black))
+                    .foregroundStyle(.white)
+            } else if role == .output {
+                Circle()
+                    .fill(isConnected || isCardActive ? accentColor : strokeColor)
+                    .frame(width: 4, height: 4)
+            } else if isConnected || isValidDropTarget {
+                Circle()
+                    .fill(isValidDropTarget ? highlightColor : accentColor.opacity(0.75))
+                    .frame(width: 3.5, height: 3.5)
+            }
+        }
+        .frame(width: 30, height: 30)
+        .contentShape(Circle())
+        .onHover { hovering in
+            isHovered = hovering
+            #if canImport(AppKit)
+            if !isWireDragging {
+                if hovering {
+                    NSCursor.crosshair.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            #endif
+        }
+        .help(
+            role == .output
+                ? "Output Port (出口) — Drag to another note card to connect"
+                : "Input Port (入口) — Drop a wire here or drag to an upstream note"
+        )
+    }
+}
+
 // MARK: - Structured Draw.io Note Card (Full Mode, 268 × 148 pt)
 
 /// Multi-zone architectural note card inspired by structured orchestration canvases, adapted strictly to Notes.
@@ -144,6 +278,7 @@ struct DiagramNoteCardView: View, Equatable {
     let isDimmed: Bool
     let isHovered: Bool
     let isDragging: Bool
+    let isWireSnapTarget: Bool
     let palette: DiagramCanvasPalette
     let onOpenNote: () -> Void
 
@@ -155,6 +290,7 @@ struct DiagramNoteCardView: View, Equatable {
             && lhs.isDimmed == rhs.isDimmed
             && lhs.isHovered == rhs.isHovered
             && lhs.isDragging == rhs.isDragging
+            && lhs.isWireSnapTarget == rhs.isWireSnapTarget
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
@@ -227,6 +363,9 @@ struct DiagramNoteCardView: View, Equatable {
     }
 
     private var effectiveBorderColor: Color {
+        if isWireSnapTarget {
+            return Color(red: 0.14, green: 0.77, blue: 0.45)
+        }
         if isFocused || isDragging {
             return accentColor.opacity(0.96)
         }
@@ -240,18 +379,23 @@ struct DiagramNoteCardView: View, Equatable {
     }
 
     private var effectiveBorderWidth: CGFloat {
+        if isWireSnapTarget { return 2.2 }
         if isFocused || isDragging { return 1.9 }
         if isConnectedNeighbor || isHovered { return 1.4 }
         return 1.0
     }
 
     private var glowRadius: CGFloat {
+        if isWireSnapTarget { return palette.isDark ? 18 : 13 }
         if isFocused || isDragging { return palette.isDark ? 16 : 11 }
         if isConnectedNeighbor || isHovered { return palette.isDark ? 9 : 6 }
         return palette.isDark ? 4 : 5
     }
 
     private var glowColor: Color {
+        if isWireSnapTarget {
+            return Color(red: 0.14, green: 0.77, blue: 0.45).opacity(palette.isDark ? 0.46 : 0.30)
+        }
         if isFocused || isDragging {
             return accentColor.opacity(palette.isDark ? 0.44 : 0.28)
         }

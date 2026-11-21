@@ -18,7 +18,7 @@
 ```bash
 swift test
 ```
-Runs 129 unit tests across `AexusCoreTests` (51), `AexusEditorTests` (47), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
+Runs 130 unit tests across `AexusCoreTests` (52), `AexusEditorTests` (47), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
 
 ### 2. Build & Package `Aexus Notes.app`
 ```bash

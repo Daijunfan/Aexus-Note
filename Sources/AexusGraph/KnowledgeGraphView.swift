@@ -499,7 +499,8 @@ final class KnowledgeGraphController: ObservableObject {
 // MARK: - KnowledgeGraphView (Draw.io-Style Notes Flow Diagram Canvas)
 
 /// Interactive draw.io-style Notes Flow Diagram canvas supporting Left → Right and Top → Down layouts,
-/// structured note cards with spotlight focus, orthogonal Manhattan connectors, edge pill labels, and live card dragging.
+/// structured note cards with visible Input/Output connection ports, live drag-to-connect wiring,
+/// spotlight focus, orthogonal Manhattan connectors, edge pill labels, and live card dragging.
 public struct KnowledgeGraphView: View {
     public let notes: [Note]
     public let folders: [Folder]
@@ -507,6 +508,9 @@ public struct KnowledgeGraphView: View {
     public let selectedNoteId: UUID?
     public let isMiniMode: Bool
     public let onSelectNote: (UUID) -> Void
+    public let onConnectNotes: ((UUID, UUID) -> Void)?
+    public let onDisconnectNotes: ((UUID, UUID) -> Void)?
+    public let onCreateNote: ((String?) -> UUID?)?
 
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var controller: KnowledgeGraphController
@@ -519,6 +523,20 @@ public struct KnowledgeGraphView: View {
     @State private var folderFilterId: UUID? = nil
     @State private var searchQuery: String = ""
     @AppStorage("aexus.diagramCanvasTheme") private var canvasThemeRaw: String = DiagramCanvasThemeMode.auto.rawValue
+
+    // Interactive wiring, edge selection & node creation state
+    private struct PendingWireDrag: Equatable {
+        let originNodeId: UUID
+        let originRole: DiagramPortRole
+        var cursorScreenPoint: CGPoint
+        var snappedTargetNodeId: UUID?
+    }
+
+    @State private var pendingWire: PendingWireDrag? = nil
+    @State private var selectedEdgeId: String? = nil
+    @State private var isNewNodePopoverPresented: Bool = false
+    @State private var newNodeTitleDraft: String = ""
+    @FocusState private var isNewNodeTitleFocused: Bool
 
     // Gesture scratch state
     @State private var canvasSize: CGSize = CGSize(width: 960, height: 640)
@@ -533,7 +551,10 @@ public struct KnowledgeGraphView: View {
         links: [NoteLink],
         selectedNoteId: UUID?,
         isMiniMode: Bool = false,
-        onSelectNote: @escaping (UUID) -> Void
+        onSelectNote: @escaping (UUID) -> Void,
+        onConnectNotes: ((UUID, UUID) -> Void)? = nil,
+        onDisconnectNotes: ((UUID, UUID) -> Void)? = nil,
+        onCreateNote: ((String?) -> UUID?)? = nil
     ) {
         self.notes = notes
         self.folders = folders
@@ -541,6 +562,9 @@ public struct KnowledgeGraphView: View {
         self.selectedNoteId = selectedNoteId
         self.isMiniMode = isMiniMode
         self.onSelectNote = onSelectNote
+        self.onConnectNotes = onConnectNotes
+        self.onDisconnectNotes = onDisconnectNotes
+        self.onCreateNote = onCreateNote
         _controller = StateObject(wrappedValue: KnowledgeGraphController(isMiniMode: isMiniMode))
     }
 
@@ -820,7 +844,64 @@ public struct KnowledgeGraphView: View {
 
             Spacer(minLength: 8)
 
-            // 3. Unified Filter & Canvas Options Menu
+            // 3. + New Note Node directly on Diagram Canvas
+            if onCreateNote != nil {
+                Button {
+                    newNodeTitleDraft = ""
+                    isNewNodePopoverPresented = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11.5, weight: .bold))
+                        Text("New Note")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.accentColor)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Create a new note card directly on the flow canvas")
+                .popover(isPresented: $isNewNodePopoverPresented, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("New Note Node")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        TextField("Note title…", text: $newNodeTitleDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 230)
+                            .focused($isNewNodeTitleFocused)
+                            .onAppear {
+                                DispatchQueue.main.async {
+                                    isNewNodeTitleFocused = true
+                                }
+                            }
+                            .onSubmit {
+                                createDiagramNoteFromDraft()
+                            }
+                        HStack {
+                            Button("Cancel") {
+                                isNewNodePopoverPresented = false
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Create Node") {
+                                createDiagramNoteFromDraft()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+
+            // 4. Unified Filter & Canvas Options Menu
             Menu {
                 Section("Scope") {
                     Button {
@@ -1009,8 +1090,9 @@ public struct KnowledgeGraphView: View {
                 }
 
                 for routed in orderedEdges {
-                    let isActive = isEdgeSpotlightActive(routed.edge, spotlightId: spotlightId)
-                    let isDimmed = (spotlightId != nil) && !isActive
+                    let isEdgeSelected = (routed.id == selectedEdgeId)
+                    let isActive = isEdgeSelected || isEdgeSpotlightActive(routed.edge, spotlightId: spotlightId)
+                    let isDimmed = ((spotlightId != nil) || (selectedEdgeId != nil)) && !isActive
                     let sourceNode = nodeById[routed.edge.sourceId]
                     let targetNode = nodeById[routed.edge.targetId]
 
@@ -1028,16 +1110,21 @@ public struct KnowledgeGraphView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture {
+            .onTapGesture(coordinateSpace: .named("diagramCanvasSpace")) { tapPoint in
                 guard !isMiniMode else { return }
                 #if canImport(AppKit)
                 let clickCount = NSApp.currentEvent?.clickCount ?? 1
                 #else
                 let clickCount = 1
                 #endif
-                if clickCount == 2 {
+                if let hitEdge = hitTestExplicitEdge(atScreenPoint: tapPoint, routedEdges: routedEdges, viewport: viewport, canvasSize: size) {
+                    selectedEdgeId = (selectedEdgeId == hitEdge.id) ? nil : hitEdge.id
+                    controller.focusedNodeId = nil
+                } else if clickCount == 2 {
+                    selectedEdgeId = nil
                     controller.fitToViewport(padding: 64)
                 } else {
+                    selectedEdgeId = nil
                     controller.focusedNodeId = nil
                 }
             }
@@ -1065,7 +1152,7 @@ public struct KnowledgeGraphView: View {
                     }
             )
 
-            // Layer 3: Crisp Structured Note Cards (GPU-scaled, .equatable(), native drag & spotlight)
+            // Layer 3: Crisp Structured Note Cards + Interactive Input/Output Connection Ports
             ForEach(drawOrder) { node in
                 let screenCenter = viewport.worldToScreen(node.position, viewportSize: size)
                 let isFocused = (node.id == focusedId)
@@ -1073,20 +1160,91 @@ public struct KnowledgeGraphView: View {
                 let isDimmed = (focusedId != nil) && !spotlightNeighbors.contains(node.id)
                 let isHovered = (node.id == hoveredId)
                 let isDragging = (node.id == controller.draggingNodeId)
+                let isWireSnapTarget = pendingWire?.snappedTargetNodeId == node.id
 
-                cardOverlay(
-                    for: node,
-                    isFocused: isFocused,
-                    isNeighbor: isNeighbor,
-                    isDimmed: isDimmed,
-                    isHovered: isHovered,
-                    isDragging: isDragging,
-                    palette: palette
-                )
+                ZStack {
+                    cardOverlay(
+                        for: node,
+                        isFocused: isFocused,
+                        isNeighbor: isNeighbor,
+                        isDimmed: isDimmed,
+                        isHovered: isHovered,
+                        isDragging: isDragging,
+                        isWireSnapTarget: isWireSnapTarget,
+                        palette: palette
+                    )
+                    .onTapGesture {
+                        #if canImport(AppKit)
+                        let clickCount = NSApp.currentEvent?.clickCount ?? 1
+                        #else
+                        let clickCount = 1
+                        #endif
+                        selectedEdgeId = nil
+                        if isMiniMode {
+                            onSelectNote(node.id)
+                        } else if clickCount == 2 {
+                            onSelectNote(node.id)
+                        } else {
+                            if controller.focusedNodeId == node.id {
+                                controller.focusedNodeId = nil
+                            } else {
+                                controller.focusedNodeId = node.id
+                            }
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 3, coordinateSpace: .named("diagramCanvasSpace"))
+                            .onChanged { value in
+                                guard pendingWire == nil else { return }
+                                if controller.draggingNodeId != node.id {
+                                    selectedEdgeId = nil
+                                    controller.beginDraggingNode(node.id)
+                                    activeCardDragStartWorld = controller.graph.node(for: node.id)?.position ?? node.position
+                                    #if canImport(AppKit)
+                                    NSCursor.closedHand.set()
+                                    #endif
+                                }
+                                if let startWorld = activeCardDragStartWorld {
+                                    controller.updateDraggingCard(
+                                        node.id,
+                                        fromWorldStart: startWorld,
+                                        screenTranslation: value.translation
+                                    )
+                                }
+                            }
+                            .onEnded { _ in
+                                activeCardDragStartWorld = nil
+                                controller.endDraggingNode(node.id, keepPinned: true)
+                                #if canImport(AppKit)
+                                NSCursor.arrow.set()
+                                #endif
+                            }
+                    )
+
+                    // Interactive Input (入口) & Output (出口) Ports straddling the card boundary
+                    if !isMiniMode && onConnectNotes != nil {
+                        cardPortOverlay(
+                            for: node,
+                            role: .input,
+                            isCardActive: isFocused || isHovered || isDragging,
+                            viewport: viewport,
+                            canvasSize: size,
+                            palette: palette
+                        )
+                        cardPortOverlay(
+                            for: node,
+                            role: .output,
+                            isCardActive: isFocused || isHovered || isDragging,
+                            viewport: viewport,
+                            canvasSize: size,
+                            palette: palette
+                        )
+                    }
+                }
                 .scaleEffect(viewport.zoomScale)
                 .position(screenCenter)
                 .onHover { hovering in
-                    if controller.draggingNodeId == nil {
+                    if controller.draggingNodeId == nil && pendingWire == nil {
                         if hovering {
                             controller.hoveredNodeId = node.id
                         } else if controller.hoveredNodeId == node.id {
@@ -1094,50 +1252,6 @@ public struct KnowledgeGraphView: View {
                         }
                     }
                 }
-                .onTapGesture {
-                    #if canImport(AppKit)
-                    let clickCount = NSApp.currentEvent?.clickCount ?? 1
-                    #else
-                    let clickCount = 1
-                    #endif
-                    if isMiniMode {
-                        onSelectNote(node.id)
-                    } else if clickCount == 2 {
-                        onSelectNote(node.id)
-                    } else {
-                        if controller.focusedNodeId == node.id {
-                            controller.focusedNodeId = nil
-                        } else {
-                            controller.focusedNodeId = node.id
-                        }
-                    }
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 3, coordinateSpace: .named("diagramCanvasSpace"))
-                        .onChanged { value in
-                            if controller.draggingNodeId != node.id {
-                                controller.beginDraggingNode(node.id)
-                                activeCardDragStartWorld = controller.graph.node(for: node.id)?.position ?? node.position
-                                #if canImport(AppKit)
-                                NSCursor.closedHand.set()
-                                #endif
-                            }
-                            if let startWorld = activeCardDragStartWorld {
-                                controller.updateDraggingCard(
-                                    node.id,
-                                    fromWorldStart: startWorld,
-                                    screenTranslation: value.translation
-                                )
-                            }
-                        }
-                        .onEnded { _ in
-                            activeCardDragStartWorld = nil
-                            controller.endDraggingNode(node.id, keepPinned: true)
-                            #if canImport(AppKit)
-                            NSCursor.arrow.set()
-                            #endif
-                        }
-                )
                 .contextMenu {
                     Button {
                         onSelectNote(node.id)
@@ -1146,7 +1260,56 @@ public struct KnowledgeGraphView: View {
                     }
 
                     if !isMiniMode {
+                        if let onConnectNotes {
+                            let existingOutTargets = Set(
+                                graph.edges
+                                    .filter { $0.kind == .explicitLink && $0.sourceId == node.id }
+                                    .map(\.targetId)
+                            )
+                            let candidates = graph.nodes
+                                .filter { $0.id != node.id && !existingOutTargets.contains($0.id) }
+                                .sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
+                            if !candidates.isEmpty {
+                                Menu {
+                                    ForEach(candidates) { target in
+                                        Button {
+                                            onConnectNotes(node.id, target.id)
+                                        } label: {
+                                            Text(target.displayTitle)
+                                        }
+                                    }
+                                } label: {
+                                    Label("Connect Output → Note", systemImage: "arrow.right.circle")
+                                }
+                            }
+                        }
+
+                        if let onDisconnectNotes {
+                            let incidentExplicit = graph.edges.filter {
+                                $0.kind == .explicitLink && ($0.sourceId == node.id || $0.targetId == node.id)
+                            }
+                            if !incidentExplicit.isEmpty {
+                                Menu {
+                                    ForEach(incidentExplicit) { edge in
+                                        let isOut = edge.sourceId == node.id
+                                        let peerId = isOut ? edge.targetId : edge.sourceId
+                                        let peerTitle = nodeById[peerId]?.displayTitle ?? "Note"
+                                        Button(role: .destructive) {
+                                            onDisconnectNotes(edge.sourceId, edge.targetId)
+                                        } label: {
+                                            Text(isOut ? "→ \(peerTitle)" : "← \(peerTitle)")
+                                        }
+                                    }
+                                } label: {
+                                    Label("Disconnect Link", systemImage: "link.badge.minus")
+                                }
+                            }
+                        }
+
+                        Divider()
+
                         Button {
+                            selectedEdgeId = nil
                             controller.focusedNodeId = node.id
                             controller.centerCamera(on: node.id)
                         } label: {
@@ -1177,6 +1340,18 @@ public struct KnowledgeGraphView: View {
                         }
                     }
                 }
+            }
+
+            // Layer 4: Live Drag-to-Connect Preview Wire (120Hz crisp orthogonal rubber-band!)
+            if !isMiniMode, let wire = pendingWire, let originNode = nodeById[wire.originNodeId] {
+                liveWirePreviewOverlay(
+                    wire: wire,
+                    originNode: originNode,
+                    targetNode: wire.snappedTargetNodeId.flatMap { nodeById[$0] },
+                    viewport: viewport,
+                    canvasSize: size,
+                    palette: palette
+                )
             }
         }
         .coordinateSpace(name: "diagramCanvasSpace")
@@ -1209,6 +1384,7 @@ public struct KnowledgeGraphView: View {
         isDimmed: Bool,
         isHovered: Bool,
         isDragging: Bool,
+        isWireSnapTarget: Bool,
         palette: DiagramCanvasPalette
     ) -> some View {
         if isMiniMode {
@@ -1228,12 +1404,323 @@ public struct KnowledgeGraphView: View {
                 isDimmed: isDimmed,
                 isHovered: isHovered,
                 isDragging: isDragging,
+                isWireSnapTarget: isWireSnapTarget,
                 palette: palette,
                 onOpenNote: {
                     onSelectNote(node.id)
                 }
             )
             .equatable()
+        }
+    }
+
+    // MARK: - Interactive Port Handles & Live Wiring Helpers
+
+    private func cardPortOverlay(
+        for node: GraphNode,
+        role: DiagramPortRole,
+        isCardActive: Bool,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize,
+        palette: DiagramCanvasPalette
+    ) -> some View {
+        let cardSize = DiagramCardMetrics.full.cardSize
+        let offsetX: CGFloat
+        let offsetY: CGFloat
+        switch (flowDirection, role) {
+        case (.leftToRight, .input):
+            offsetX = -cardSize.width * 0.5
+            offsetY = 0
+        case (.leftToRight, .output):
+            offsetX = cardSize.width * 0.5
+            offsetY = 0
+        case (.topToBottom, .input):
+            offsetX = 0
+            offsetY = -cardSize.height * 0.5
+        case (.topToBottom, .output):
+            offsetX = 0
+            offsetY = cardSize.height * 0.5
+        }
+
+        let isOrigin = pendingWire?.originNodeId == node.id && pendingWire?.originRole == role
+        let expectedTargetRole: DiagramPortRole? = pendingWire.map { $0.originRole == .output ? .input : .output }
+        let isValidDropTarget = pendingWire != nil
+            && pendingWire?.originNodeId != node.id
+            && expectedTargetRole == role
+        let isSnapped = isValidDropTarget && pendingWire?.snappedTargetNodeId == node.id
+        let isConnected = role == .input ? node.inDegree > 0 : node.outDegree > 0
+        let accent = GraphTheme.swiftUIColor(hex: node.folderColorHex)
+
+        return DiagramConnectionPortHandle(
+            role: role,
+            accentColor: accent,
+            palette: palette,
+            isConnected: isConnected,
+            isCardActive: isCardActive,
+            isWireDragging: pendingWire != nil,
+            isValidDropTarget: isValidDropTarget,
+            isSnappedTarget: isSnapped,
+            isOriginPort: isOrigin
+        )
+        .equatable()
+        .offset(x: offsetX, y: offsetY)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("diagramCanvasSpace"))
+                .onChanged { value in
+                    selectedEdgeId = nil
+                    let cursor = value.location
+                    let snapped = findSnapTargetNodeId(
+                        nearScreenPoint: cursor,
+                        originNodeId: node.id,
+                        originRole: role,
+                        viewport: viewport,
+                        canvasSize: canvasSize
+                    )
+                    pendingWire = PendingWireDrag(
+                        originNodeId: node.id,
+                        originRole: role,
+                        cursorScreenPoint: cursor,
+                        snappedTargetNodeId: snapped
+                    )
+                    #if canImport(AppKit)
+                    NSCursor.crosshair.set()
+                    #endif
+                }
+                .onEnded { value in
+                    let finalCursor = value.location
+                    let resolvedTarget = pendingWire?.snappedTargetNodeId ?? findSnapTargetNodeId(
+                        nearScreenPoint: finalCursor,
+                        originNodeId: node.id,
+                        originRole: role,
+                        viewport: viewport,
+                        canvasSize: canvasSize
+                    )
+                    pendingWire = nil
+                    #if canImport(AppKit)
+                    NSCursor.arrow.set()
+                    #endif
+                    if let targetId = resolvedTarget, targetId != node.id {
+                        if role == .output {
+                            onConnectNotes?(node.id, targetId)
+                        } else {
+                            onConnectNotes?(targetId, node.id)
+                        }
+                    }
+                }
+        )
+    }
+
+    private func portWorldPoint(for node: GraphNode, role: DiagramPortRole) -> CGPoint {
+        let halfW = DiagramCardMetrics.full.cardSize.width * 0.5
+        let halfH = DiagramCardMetrics.full.cardSize.height * 0.5
+        switch (flowDirection, role) {
+        case (.leftToRight, .input):
+            return CGPoint(x: node.position.x - halfW, y: node.position.y)
+        case (.leftToRight, .output):
+            return CGPoint(x: node.position.x + halfW, y: node.position.y)
+        case (.topToBottom, .input):
+            return CGPoint(x: node.position.x, y: node.position.y - halfH)
+        case (.topToBottom, .output):
+            return CGPoint(x: node.position.x, y: node.position.y + halfH)
+        }
+    }
+
+    private func findSnapTargetNodeId(
+        nearScreenPoint cursor: CGPoint,
+        originNodeId: UUID,
+        originRole: DiagramPortRole,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize
+    ) -> UUID? {
+        let receivingRole: DiagramPortRole = originRole == .output ? .input : .output
+        let portSnapRadius = max(28.0, 38.0 * viewport.zoomScale)
+        let scaledHalfW = DiagramCardMetrics.full.cardSize.width * 0.5 * viewport.zoomScale
+        let scaledHalfH = DiagramCardMetrics.full.cardSize.height * 0.5 * viewport.zoomScale
+
+        var bestNodeId: UUID?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+
+        // 1. Prefer snapping to the closest receiving port within magnetic radius
+        for candidate in controller.graph.nodes where candidate.id != originNodeId {
+            let portScreen = viewport.worldToScreen(portWorldPoint(for: candidate, role: receivingRole), viewportSize: canvasSize)
+            let dist = hypot(cursor.x - portScreen.x, cursor.y - portScreen.y)
+            if dist <= portSnapRadius && dist < bestDistance {
+                bestDistance = dist
+                bestNodeId = candidate.id
+            }
+        }
+        if let bestNodeId {
+            return bestNodeId
+        }
+
+        // 2. Fallback: dropping anywhere over another card's body (with 12pt generous cushion) connects cleanly
+        for candidate in controller.graph.nodes where candidate.id != originNodeId {
+            let center = viewport.worldToScreen(candidate.position, viewportSize: canvasSize)
+            let rect = CGRect(
+                x: center.x - scaledHalfW - 12,
+                y: center.y - scaledHalfH - 12,
+                width: (scaledHalfW + 12) * 2,
+                height: (scaledHalfH + 12) * 2
+            )
+            if rect.contains(cursor) {
+                return candidate.id
+            }
+        }
+        return nil
+    }
+
+    private func liveWirePreviewOverlay(
+        wire: PendingWireDrag,
+        originNode: GraphNode,
+        targetNode: GraphNode?,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize,
+        palette: DiagramCanvasPalette
+    ) -> some View {
+        let startScreen = viewport.worldToScreen(portWorldPoint(for: originNode, role: wire.originRole), viewportSize: canvasSize)
+        let receivingRole: DiagramPortRole = wire.originRole == .output ? .input : .output
+        let endScreen: CGPoint = targetNode.map {
+            viewport.worldToScreen(portWorldPoint(for: $0, role: receivingRole), viewportSize: canvasSize)
+        } ?? wire.cursorScreenPoint
+
+        let isSnapped = targetNode != nil
+        let wireColor = isSnapped
+            ? Color(red: 0.14, green: 0.77, blue: 0.45)
+            : GraphTheme.swiftUIColor(hex: originNode.folderColorHex)
+
+        let points: [CGPoint] = {
+            switch flowDirection {
+            case .leftToRight:
+                let midX = (startScreen.x + endScreen.x) * 0.5
+                if abs(startScreen.y - endScreen.y) < 3 {
+                    return [startScreen, endScreen]
+                }
+                return [
+                    startScreen,
+                    CGPoint(x: midX, y: startScreen.y),
+                    CGPoint(x: midX, y: endScreen.y),
+                    endScreen
+                ]
+            case .topToBottom:
+                let midY = (startScreen.y + endScreen.y) * 0.5
+                if abs(startScreen.x - endScreen.x) < 3 {
+                    return [startScreen, endScreen]
+                }
+                return [
+                    startScreen,
+                    CGPoint(x: startScreen.x, y: midY),
+                    CGPoint(x: endScreen.x, y: midY),
+                    endScreen
+                ]
+            }
+        }()
+
+        return ZStack {
+            Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
+                let cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: points, cornerRadius: 12)
+                let path = Path(cgPath)
+                let dash: [CGFloat] = isSnapped ? [] : [7, 5]
+
+                // Soft glow
+                context.stroke(
+                    path,
+                    with: .color(wireColor.opacity(0.28)),
+                    style: StrokeStyle(lineWidth: 7.5, lineCap: .round, lineJoin: .round, dash: dash)
+                )
+                // Main crisp wire
+                context.stroke(
+                    path,
+                    with: .color(wireColor),
+                    style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round, dash: dash)
+                )
+
+                // Directional arrowhead at wire end
+                if points.count >= 2 {
+                    let prev = points[points.count - 2]
+                    let tip = points[points.count - 1]
+                    let dx = tip.x - prev.x
+                    let dy = tip.y - prev.y
+                    let dist = hypot(dx, dy)
+                    if dist > 6 {
+                        let ux = dx / dist
+                        let uy = dy / dist
+                        let arrowLen: CGFloat = 9.0
+                        let arrowHalfW: CGFloat = 4.6
+                        let base = CGPoint(x: tip.x - ux * arrowLen, y: tip.y - uy * arrowLen)
+                        let left = CGPoint(x: base.x - uy * arrowHalfW, y: base.y + ux * arrowHalfW)
+                        let right = CGPoint(x: base.x + uy * arrowHalfW, y: base.y - ux * arrowHalfW)
+                        var arrow = Path()
+                        arrow.move(to: tip)
+                        arrow.addLine(to: left)
+                        arrow.addLine(to: right)
+                        arrow.closeSubpath()
+                        context.fill(arrow, with: .color(wireColor))
+                    }
+                }
+            }
+
+            if let targetNode {
+                let labelText = wire.originRole == .output
+                    ? "Connect → \(targetNode.displayTitle)"
+                    : "Connect \(targetNode.displayTitle) →"
+                Text(labelText)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(Capsule().fill(wireColor))
+                    .shadow(color: Color.black.opacity(0.22), radius: 6, y: 2)
+                    .position(x: endScreen.x, y: max(22, endScreen.y - 26))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func hitTestExplicitEdge(
+        atScreenPoint point: CGPoint,
+        routedEdges: [RoutedDiagramEdge],
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize
+    ) -> RoutedDiagramEdge? {
+        let tolerance: CGFloat = 11.0
+        var bestEdge: RoutedDiagramEdge?
+        var bestDist = tolerance
+
+        for routed in routedEdges where routed.edge.kind == .explicitLink {
+            let screenPts = routed.waypoints.map { viewport.worldToScreen($0, viewportSize: canvasSize) }
+            guard screenPts.count >= 2 else { continue }
+            for i in 0..<(screenPts.count - 1) {
+                let d = Self.distanceFromPoint(point, toSegmentStart: screenPts[i], end: screenPts[i + 1])
+                if d < bestDist {
+                    bestDist = d
+                    bestEdge = routed
+                }
+            }
+        }
+        return bestEdge
+    }
+
+    private static func distanceFromPoint(_ p: CGPoint, toSegmentStart a: CGPoint, end b: CGPoint) -> CGFloat {
+        let vx = b.x - a.x
+        let vy = b.y - a.y
+        let wx = p.x - a.x
+        let wy = p.y - a.y
+        let lenSq = vx * vx + vy * vy
+        guard lenSq > 0.0001 else { return hypot(wx, wy) }
+        let t = max(0, min(1, (wx * vx + wy * vy) / lenSq))
+        let projX = a.x + t * vx
+        let projY = a.y + t * vy
+        return hypot(p.x - projX, p.y - projY)
+    }
+
+    private func createDiagramNoteFromDraft() {
+        let trimmed = newNodeTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        isNewNodePopoverPresented = false
+        newNodeTitleDraft = ""
+        if let createdId = onCreateNote?(trimmed.isEmpty ? nil : trimmed) {
+            selectedEdgeId = nil
+            controller.focusedNodeId = createdId
         }
     }
 
@@ -1430,9 +1917,19 @@ public struct KnowledgeGraphView: View {
 
     private func fullModeHUD(size: CGSize, palette: DiagramCanvasPalette) -> some View {
         ZStack {
-            // Top-left Spotlight Context Banner (inspired by the reference top-left node callout)
-            if let focusId = controller.focusedNodeId,
-               let focused = controller.graph.node(for: focusId) {
+            // Top-left Spotlight Context Banner (Selected Edge Disconnect OR Focused Node)
+            if let selEdgeId = selectedEdgeId,
+               let routed = controller.routedEdges.first(where: { $0.id == selEdgeId }) {
+                VStack {
+                    HStack {
+                        selectedEdgeBanner(for: routed, palette: palette)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .padding(12)
+            } else if let focusId = controller.focusedNodeId,
+                      let focused = controller.graph.node(for: focusId) {
                 VStack {
                     HStack {
                         spotlightContextBanner(for: focused, palette: palette)
@@ -1524,11 +2021,78 @@ public struct KnowledgeGraphView: View {
         }
     }
 
+    private func selectedEdgeBanner(for routed: RoutedDiagramEdge, palette: DiagramCanvasPalette) -> some View {
+        let srcTitle = controller.graph.node(for: routed.edge.sourceId)?.displayTitle ?? "Note"
+        let dstTitle = controller.graph.node(for: routed.edge.targetId)?.displayTitle ?? "Note"
+
+        return HStack(spacing: 10) {
+            Image(systemName: "link")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            HStack(spacing: 5) {
+                Text(srcTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(palette.tertiaryText)
+                Text(dstTitle)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+            }
+
+            if let onDisconnectNotes {
+                Button {
+                    let src = routed.edge.sourceId
+                    let dst = routed.edge.targetId
+                    selectedEdgeId = nil
+                    onDisconnectNotes(src, dst)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "scissors")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Disconnect")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.red.opacity(0.88)))
+                }
+                .buttonStyle(.plain)
+                .help("Remove this connection between notes")
+            }
+
+            Button {
+                selectedEdgeId = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(palette.chipFill))
+            }
+            .buttonStyle(.plain)
+            .help("Deselect connection")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.hudBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.10), radius: 10, y: 4)
+    }
+
     private func spotlightContextBanner(for node: GraphNode, palette: DiagramCanvasPalette) -> some View {
         let accent = GraphTheme.swiftUIColor(hex: node.folderColorHex)
         let summary: String = {
             if node.degree == 0 {
-                return "Unlinked note — open and type [[Note Title]] to connect in flow"
+                return "Drag from this card's Output port to another card's Input port to connect"
             }
             return "\(node.inDegree) upstream · \(node.outDegree) downstream · \(node.folderName)"
         }()
@@ -1632,14 +2196,38 @@ public struct KnowledgeGraphView: View {
     }
 
     private func emptyGraphOverlay(palette: DiagramCanvasPalette) -> some View {
-        VStack(spacing: 8) {
+        let isFiltered = !isMiniMode && (folderFilterId != nil || !searchQuery.isEmpty || isLocalScope)
+        return VStack(spacing: 10) {
             Image(systemName: "rectangle.3.group")
-                .font(.system(size: isMiniMode ? 22 : 34, weight: .light))
+                .font(.system(size: isMiniMode ? 22 : 36, weight: .light))
                 .foregroundStyle(palette.tertiaryText)
-            Text(isMiniMode ? "No connected notes" : "No Notes Match Flow Filters")
-                .font(.system(size: isMiniMode ? 11.5 : 14, weight: .semibold))
-                .foregroundStyle(palette.secondaryText)
-            if !isMiniMode && (folderFilterId != nil || !searchQuery.isEmpty || isLocalScope) {
+            Text(
+                isMiniMode
+                    ? "No connected notes"
+                    : (isFiltered ? "No Notes Match Flow Filters" : "Start Your Notes Flow")
+            )
+            .font(.system(size: isMiniMode ? 11.5 : 15, weight: .semibold))
+            .foregroundStyle(palette.secondaryText)
+
+            if !isMiniMode && !isFiltered {
+                Text("Create note cards and drag from any card's Output port to another card's Input port to connect them.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.tertiaryText)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+
+                if onCreateNote != nil {
+                    Button {
+                        newNodeTitleDraft = ""
+                        isNewNodePopoverPresented = true
+                    } label: {
+                        Label("New Note Node", systemImage: "plus")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 4)
+                }
+            } else if isFiltered {
                 Button("Reset Filters") {
                     folderFilterId = nil
                     searchQuery = ""

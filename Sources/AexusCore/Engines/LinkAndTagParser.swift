@@ -210,6 +210,171 @@ public enum LinkAndTagParser {
         }
     }
 
+    // MARK: - Lossless Note Link Mutations (Flow Diagram Wiring)
+
+    /// Appends a structured clickable inline note link (`InlineLink.note`) to `document` if not already linked.
+    /// Groups diagram-created links neatly on a single trailing `"→ ..."` line so notes stay crisp and readable.
+    public static func addingNoteLink(
+        to document: NoteDocument,
+        targetId: UUID,
+        targetTitle: String
+    ) -> NoteDocument {
+        let trimmedTitle = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle = trimmedTitle.isEmpty ? "Untitled Note" : trimmedTitle
+        let lowerTarget = displayTitle.lowercased()
+
+        // Check if link already exists via structured InlineLink.note or [[Title]] / >>Title text reference
+        for segment in document.segments {
+            guard case .richText(_, let paragraphs) = segment else { continue }
+            for paragraph in paragraphs {
+                for run in paragraph.runs {
+                    if case .note(let existingId, _)? = run.link, existingId == targetId {
+                        return document
+                    }
+                }
+                if !trimmedTitle.isEmpty {
+                    let refs = extractNoteReferences(from: paragraph.plainText)
+                    if refs.contains(where: { $0.targetTitle.lowercased() == lowerTarget }) {
+                        return document
+                    }
+                }
+            }
+        }
+
+        var updated = document
+        let linkRun = TextRun(
+            text: displayTitle,
+            link: .note(noteId: targetId, title: displayTitle)
+        )
+
+        if let lastRichIdx = updated.segments.lastIndex(where: {
+            if case .richText = $0 { return true }
+            return false
+        }), case .richText(let segId, var paragraphs) = updated.segments[lastRichIdx] {
+            // Trim empty trailing paragraphs so links sit cleanly without gaps
+            while paragraphs.count > 1,
+                  let last = paragraphs.last,
+                  last.style == .body,
+                  last.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  last.runs.allSatisfy({ $0.link == nil }) {
+                paragraphs.removeLast()
+            }
+
+            if var lastPara = paragraphs.last,
+               lastPara.style == .body,
+               lastPara.runs.first?.text.hasPrefix("→ ") == true {
+                lastPara.runs.append(TextRun(text: "  ·  "))
+                lastPara.runs.append(linkRun)
+                paragraphs[paragraphs.count - 1] = lastPara
+            } else {
+                paragraphs.append(
+                    RichParagraph(
+                        style: .body,
+                        runs: [TextRun(text: "→ "), linkRun]
+                    )
+                )
+            }
+            updated.segments[lastRichIdx] = .richText(id: segId, paragraphs: paragraphs)
+        } else {
+            updated.segments.append(
+                .richText(
+                    id: UUID(),
+                    paragraphs: [
+                        RichParagraph(
+                            style: .body,
+                            runs: [TextRun(text: "→ "), linkRun]
+                        )
+                    ]
+                )
+            )
+        }
+
+        return updated
+    }
+
+    /// Removes all structured (`InlineLink.note`) and textual (`[[Title]]` / `>>Title`) links to `targetId` / `targetTitle`.
+    public static func removingNoteLink(
+        from document: NoteDocument,
+        targetId: UUID,
+        targetTitle: String
+    ) -> NoteDocument {
+        let trimmedTitle = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let escapedTitle = NSRegularExpression.escapedPattern(for: trimmedTitle)
+        let wikiRegex = trimmedTitle.isEmpty
+            ? nil
+            : try? NSRegularExpression(pattern: #"\[\[\s*"# + escapedTitle + #"\s*\]\]"#, options: [.caseInsensitive])
+        let quickRegex = trimmedTitle.isEmpty
+            ? nil
+            : try? NSRegularExpression(pattern: #"(?:^|(?<=[\s(\[{"'“‘]))>>\s*"# + escapedTitle + #"(?=$|[\s.,;:!?)])"#, options: [.caseInsensitive])
+
+        var updated = document
+        for segIdx in updated.segments.indices {
+            guard case .richText(let segId, let paragraphs) = updated.segments[segIdx] else { continue }
+            var nextParagraphs: [RichParagraph] = []
+            nextParagraphs.reserveCapacity(paragraphs.count)
+
+            for paragraph in paragraphs {
+                let wasFlowLinkLine = paragraph.style == .body && paragraph.runs.first?.text.hasPrefix("→ ") == true
+                var filteredRuns: [TextRun] = []
+
+                for run in paragraph.runs {
+                    if case .note(let existingId, _)? = run.link, existingId == targetId {
+                        continue
+                    }
+                    var copy = run
+                    if let wikiRegex {
+                        let ns = copy.text as NSString
+                        copy.text = wikiRegex.stringByReplacingMatches(
+                            in: copy.text,
+                            options: [],
+                            range: NSRange(location: 0, length: ns.length),
+                            withTemplate: ""
+                        )
+                    }
+                    if let quickRegex {
+                        let ns = copy.text as NSString
+                        copy.text = quickRegex.stringByReplacingMatches(
+                            in: copy.text,
+                            options: [],
+                            range: NSRange(location: 0, length: ns.length),
+                            withTemplate: ""
+                        )
+                    }
+                    filteredRuns.append(copy)
+                }
+
+                if wasFlowLinkLine {
+                    // Clean up orphaned separators ("  ·  ") and drop empty "→ " flow-link lines completely.
+                    let remainingLinkRuns = filteredRuns.filter { $0.link != nil }
+                    if remainingLinkRuns.isEmpty {
+                        continue
+                    }
+                    var rebuilt: [TextRun] = [TextRun(text: "→ ")]
+                    for (idx, linkRun) in remainingLinkRuns.enumerated() {
+                        if idx > 0 {
+                            rebuilt.append(TextRun(text: "  ·  "))
+                        }
+                        rebuilt.append(linkRun)
+                    }
+                    var copy = paragraph
+                    copy.runs = rebuilt
+                    nextParagraphs.append(copy)
+                } else {
+                    var copy = paragraph
+                    copy.runs = filteredRuns.isEmpty ? [TextRun(text: "")] : filteredRuns
+                    nextParagraphs.append(copy)
+                }
+            }
+
+            if nextParagraphs.isEmpty {
+                nextParagraphs = [RichParagraph(style: .body, runs: [TextRun(text: "")])]
+            }
+            updated.segments[segIdx] = .richText(id: segId, paragraphs: nextParagraphs)
+        }
+
+        return updated
+    }
+
     /// Renders a clean plain-text representation of all segments in a `NoteDocument`.
     public static func renderPlainText(from document: NoteDocument) -> String {
         var blocks: [String] = []
