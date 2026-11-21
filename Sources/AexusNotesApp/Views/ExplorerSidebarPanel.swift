@@ -35,7 +35,9 @@ public struct ExplorerSidebarPanel: View {
     public var body: some View {
         VStack(spacing: 0) {
             explorerHeader
-            scopePillBar
+            if sidebarStore.explorerScope != .tree {
+                activeScopeBanner
+            }
             HairlineDivider(axis: .horizontal)
 
             if sidebarStore.explorerScope == .tree {
@@ -120,30 +122,22 @@ public struct ExplorerSidebarPanel: View {
         }
     }
 
-    // MARK: - Explorer Header (~38pt)
+    // MARK: - Minimalist Explorer Header (40pt, 2 Clear Controls)
 
     private var explorerHeader: some View {
         let accentColor = sidebarStore.accentColor
         let isSplitVisible = sidebarStore.isSplitNotesListVisible
         let isTreeScope = sidebarStore.explorerScope == .tree
+        let snapshot = sidebarStore.snapshot
 
-        return HStack(spacing: 4) {
-            Text("EXPLORER")
-                .font(AppleNotesTheme.panelHeaderFont)
-                .tracking(0.8)
+        return HStack(spacing: 6) {
+            Text("NOTES")
+                .font(.system(size: 12, weight: .semibold))
+                .tracking(0.5)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
                 .lineLimit(1)
 
             Spacer(minLength: 4)
-
-            ExplorerHeaderIconButton(
-                systemImage: "square.and.pencil",
-                tooltip: "New Note (⌘N)",
-                isActive: false,
-                accentColor: accentColor
-            ) {
-                createNoteInActiveContext()
-            }
 
             ExplorerHeaderIconButton(
                 systemImage: "folder.badge.plus",
@@ -158,98 +152,94 @@ public struct ExplorerSidebarPanel: View {
                 createAndBeginRenamingFolder(parentId: nil)
             }
 
-            ExplorerHeaderIconButton(
-                systemImage: "rectangle.split.2x1",
-                tooltip: isSplitVisible ? "Hide Split Notes List" : "Show Split Notes List",
-                isActive: isSplitVisible,
-                accentColor: accentColor
-            ) {
-                appState.isSplitNotesListVisible.toggle()
-                if appState.isSplitNotesListVisible && appState.viewMode != .list {
-                    appState.viewMode = .list
-                }
-            }
-
-            ExplorerHeaderIconButton(
-                systemImage: "rectangle.compress.vertical",
-                tooltip: "Collapse All Folders",
-                isActive: false,
-                isDisabled: !isTreeScope || expandedFolderIds.isEmpty,
-                accentColor: accentColor
-            ) {
-                expandedFolderIds.removeAll()
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-    }
-
-    // MARK: - Compact 1-Row Scope Pill Bar
-
-    private var scopePillBar: some View {
-        let accentColor = sidebarStore.accentColor
-        let accessibleAccent = sidebarStore.accessibleAccentColor
-        let currentScope = sidebarStore.explorerScope
-        let snapshot = sidebarStore.snapshot
-
-        return HStack(spacing: 2) {
-            ForEach(ExplorerScope.allCases) { scope in
-                let isSelected = currentScope == scope
-                let badgeCount = scopeBadgeCount(for: scope, snapshot: snapshot)
-
-                Button {
-                    appState.setExplorerScope(scope)
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(scope.title)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-
-                        if let badgeCount, badgeCount > 0 {
-                            Text("\(badgeCount)")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(
-                                    isSelected
-                                        ? accessibleAccent
-                                        : AppleNotesTheme.tertiaryText
-                                )
+            Menu {
+                Section("View") {
+                    ForEach(ExplorerScope.allCases) { scope in
+                        let badge = scopeBadgeCount(for: scope, snapshot: snapshot)
+                        Button {
+                            appState.setExplorerScope(scope)
+                        } label: {
+                            let labelText = badge.map { "\(scope.title) (\($0))" } ?? scope.title
+                            if sidebarStore.explorerScope == scope {
+                                Label(labelText, systemImage: "checkmark")
+                            } else {
+                                Text(labelText)
+                            }
                         }
                     }
-                    .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 4.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(
-                                isSelected
-                                    ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
-                                    : Color.clear
-                            )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(
-                                isSelected
-                                    ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
-                                    : Color.clear,
-                                lineWidth: 0.75
-                            )
-                    )
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+
+                Divider()
+
+                Button {
+                    createNoteInActiveContext()
+                } label: {
+                    Label("New Note", systemImage: "square.and.pencil")
+                }
+
+                Button {
+                    appState.isSplitNotesListVisible.toggle()
+                    if appState.isSplitNotesListVisible && appState.viewMode != .list {
+                        appState.viewMode = .list
+                    }
+                } label: {
+                    Label(
+                        isSplitVisible ? "Hide Split Notes List" : "Show Split Notes List",
+                        systemImage: "rectangle.split.2x1"
+                    )
+                }
+
+                if isTreeScope && !expandedFolderIds.isEmpty {
+                    Button {
+                        expandedFolderIds.removeAll()
+                    } label: {
+                        Label("Collapse All Folders", systemImage: "rectangle.compress.vertical")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Explorer View & Filter Options")
         }
-        .padding(2.5)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(AppleNotesTheme.hoverSurface)
-        )
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+    }
+
+    // Shown ONLY when an explicit filter scope (All / Quick / Locked) is active
+    private var activeScopeBanner: some View {
+        let accessibleAccent = sidebarStore.accessibleAccentColor
+        let currentScope = sidebarStore.explorerScope
+        let count = scopeBadgeCount(for: currentScope, snapshot: sidebarStore.snapshot)
+
+        return HStack(spacing: 6) {
+            Text(count.map { "\(currentScope.title) · \($0)" } ?? currentScope.title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(accessibleAccent)
+
+            Spacer()
+
+            Button {
+                appState.setExplorerScope(.tree)
+            } label: {
+                HStack(spacing: 3) {
+                    Text("Back to Tree")
+                        .font(.system(size: 11, weight: .medium))
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(AppleNotesTheme.secondaryText)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 7)
     }
 
     private func scopeBadgeCount(for scope: ExplorerScope, snapshot: SidebarSnapshot) -> Int? {
@@ -544,19 +534,6 @@ public struct ExplorerSidebarPanel: View {
             .buttonStyle(.plain)
 
             Spacer(minLength: 4)
-
-            Button {
-                isFoldersSectionExpanded = true
-                createAndBeginRenamingFolder(parentId: nil)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("New Top-Level Folder")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4.5)
@@ -890,15 +867,15 @@ private struct ExplorerHeaderIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                .font(.system(size: 14, weight: isActive ? .semibold : .regular))
                 .foregroundStyle(
                     isDisabled
                         ? AppleNotesTheme.tertiaryText.opacity(0.45)
                         : (isActive ? accentColor : (isHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText))
                 )
-                .frame(width: 24, height: 24)
+                .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(
                             isActive
                                 ? AppleNotesTheme.railActivePillFill(accent: accentColor)
@@ -1074,37 +1051,20 @@ private struct ExplorerFolderRowView: View, Equatable {
 
                 Spacer(minLength: 4)
 
-                // Fixed-width trailing hover action slot prevents layout thrash on hover
-                HStack(spacing: 2) {
-                    Button(action: onCreateNoteInFolder) {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                            .frame(width: 18, height: 18)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(AppleNotesTheme.hoverSurface)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Note in \(folder.name)")
-
-                    Button(action: onCreateSubfolder) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                            .frame(width: 18, height: 18)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(AppleNotesTheme.hoverSurface)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Subfolder in \(folder.name)")
+                // Single subtle hover action button (New Subfolder lives cleanly in right-click menu)
+                Button(action: onCreateNoteInFolder) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .frame(width: 22, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(AppleNotesTheme.hoverSurface)
+                        )
+                        .contentShape(Rectangle())
                 }
-                .frame(width: 38, alignment: .trailing)
+                .buttonStyle(.plain)
+                .help("New Note in \(folder.name)")
                 .opacity(isHovered ? 1 : 0)
                 .allowsHitTesting(isHovered)
 
@@ -1119,7 +1079,7 @@ private struct ExplorerFolderRowView: View, Equatable {
         }
         .padding(.leading, ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep)
         .padding(.trailing, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 5.5)
         .background(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(rowBackgroundFill)
@@ -1233,34 +1193,6 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         return AppleNotesTheme.secondaryText
     }
 
-    private var microBadges: [(symbol: String, color: Color)] {
-        var result: [(String, Color)] = []
-
-        if isInPinnedSection || note.isPinned {
-            result.append(("pin.fill", accentColor))
-        }
-
-        if !note.isRedactedLocked {
-            if note.hasChecklist {
-                result.append(("checklist", AppleNotesTheme.tertiaryText))
-            }
-            if note.hasTables {
-                result.append(("tablecells", AppleNotesTheme.tertiaryText))
-            }
-            if note.hasSketches {
-                result.append(("scribble", AppleNotesTheme.tertiaryText))
-            }
-            if note.hasAudio {
-                result.append(("waveform", AppleNotesTheme.tertiaryText))
-            }
-            if note.hasAttachments {
-                result.append(("paperclip", AppleNotesTheme.tertiaryText))
-            }
-        }
-
-        return Array(result.prefix(3))
-    }
-
     private var noteLeadingPadding: CGFloat {
         if isInPinnedSection {
             return 10
@@ -1269,39 +1201,29 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: leadingIconName)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(leadingIconColor)
-                .frame(width: 15, height: 15)
+                .frame(width: 16, height: 16)
 
             Text(note.title.isEmpty ? "New Note" : note.title)
-                .font(.system(size: 12.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 13 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
             Spacer(minLength: 4)
 
-            if !microBadges.isEmpty {
-                HStack(spacing: 3) {
-                    ForEach(Array(microBadges.enumerated()), id: \.offset) { _, badge in
-                        Image(systemName: badge.symbol)
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(badge.color)
-                    }
-                }
+            if !isInPinnedSection && note.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(accentColor.opacity(0.8))
             }
-
-            Text(note.formattedCompactDate)
-                .font(AppleNotesTheme.compactBadgeFont)
-                .monospacedDigit()
-                .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
-                .fixedSize()
         }
         .padding(.leading, noteLeadingPadding)
-        .padding(.trailing, 8)
-        .padding(.vertical, 4.5)
+        .padding(.trailing, 10)
+        .padding(.vertical, 5.5)
         .background(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(

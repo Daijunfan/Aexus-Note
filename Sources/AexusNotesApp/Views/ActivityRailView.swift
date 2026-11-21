@@ -1,8 +1,9 @@
 import SwiftUI
 import AexusCore
 
-/// Compact VS Code-style left Activity Rail paired with the luminous macOS Light Paper palette.
-/// Subscribes strictly to `SidebarStore` so editor keystrokes never re-render rail buttons.
+/// Minimalist VS Code-inspired left Activity Rail paired with the luminous macOS Light Paper palette.
+/// Keeps only the 4 primary workspaces on top and 2 calm utilities at the bottom (overflow menu + Settings),
+/// with generous 16.5pt glyphs and crisp breathing room.
 public struct ActivityRailView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
@@ -12,8 +13,6 @@ public struct ActivityRailView: View {
         .explorer,
         .search,
         .tasks,
-        .tagsAndSmart,
-        .attachments,
         .graph
     ]
 
@@ -22,22 +21,29 @@ public struct ActivityRailView: View {
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
+    private var isSecondaryTabActive: Bool {
+        let tab = sidebarStore.activeSidebarTab
+        return sidebarStore.isSidebarPanelExpanded
+            && (tab == .tagsAndSmart || tab == .attachments || tab == .trash)
+    }
+
     public var body: some View {
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
         let activeTab = sidebarStore.activeSidebarTab
         let isExpanded = sidebarStore.isSidebarPanelExpanded
         let trashCount = sidebarStore.snapshot.trashNotes.count
+        let hasActiveTagFilter = !sidebarStore.selectedTags.isEmpty
 
         VStack(spacing: 0) {
-            VStack(spacing: 6) {
+            // 4 clean primary workspace icons with airy spacing
+            VStack(spacing: 10) {
                 ForEach(Self.primaryTabs) { tab in
                     ActivityRailTabButton(
                         tab: tab,
                         isActive: activeTab == tab && isExpanded,
                         isCollapsedSelection: activeTab == tab && !isExpanded,
                         showDotBadge: shouldShowDotBadge(for: tab),
-                        badgeCount: nil,
                         accentColor: accentColor,
                         accentHex: accentHex
                     ) {
@@ -46,39 +52,72 @@ public struct ActivityRailView: View {
                     .equatable()
                 }
             }
-            .padding(.top, 10)
+            .padding(.top, 12)
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 16)
 
-            Rectangle()
-                .fill(AppleNotesTheme.hairlineDivider)
-                .frame(width: 22, height: 0.5)
-                .padding(.bottom, 8)
+            // 2 calm bottom utilities: More Views menu + Settings
+            VStack(spacing: 8) {
+                Menu {
+                    Button {
+                        appState.selectSidebarTab(.tagsAndSmart)
+                    } label: {
+                        Label("Tags & Smart Folders", systemImage: "tag")
+                    }
 
-            VStack(spacing: 6) {
-                ActivityRailTabButton(
-                    tab: .trash,
-                    isActive: activeTab == .trash && isExpanded,
-                    isCollapsedSelection: activeTab == .trash && !isExpanded,
-                    showDotBadge: false,
-                    badgeCount: trashCount > 0 ? trashCount : nil,
-                    accentColor: accentColor,
-                    accentHex: accentHex
-                ) {
-                    appState.selectSidebarTab(.trash)
+                    Button {
+                        appState.selectSidebarTab(.attachments)
+                    } label: {
+                        Label("Attachments", systemImage: "paperclip")
+                    }
+
+                    Button {
+                        appState.selectSidebarTab(.trash)
+                    } label: {
+                        if trashCount > 0 {
+                            Label("Recently Deleted (\(trashCount))", systemImage: "trash")
+                        } else {
+                            Label("Recently Deleted", systemImage: "trash")
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        appState.isTemplatePickerPresented = true
+                    } label: {
+                        Label("New Note from Template…", systemImage: "doc.badge.plus")
+                    }
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(
+                                isSecondaryTabActive
+                                    ? AppleNotesTheme.railActivePillFill(accent: accentColor)
+                                    : Color.clear
+                            )
+                            .frame(width: 36, height: 36)
+                            .overlay(
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(isSecondaryTabActive ? accentColor : AppleNotesTheme.secondaryText)
+                            )
+
+                        if hasActiveTagFilter || trashCount > 0 {
+                            Circle()
+                                .fill(hasActiveTagFilter ? accentColor : AppleNotesTheme.tertiaryText)
+                                .frame(width: 6.5, height: 6.5)
+                                .offset(x: -5, y: 5)
+                        }
+                    }
+                    .frame(width: 48, height: 38)
+                    .contentShape(Rectangle())
                 }
-                .equatable()
-
-                ActivityRailUtilityButton(
-                    systemImage: "doc.badge.plus",
-                    tooltip: "New Note from Template…",
-                    isHighlighted: sidebarStore.isTemplatePickerPresented,
-                    accentColor: accentColor,
-                    accentHex: accentHex
-                ) {
-                    appState.isTemplatePickerPresented = true
-                }
-                .equatable()
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More Views (Tags, Attachments, Trash, Templates)")
+                .accessibilityLabel("More Views")
 
                 ActivityRailUtilityButton(
                     systemImage: "gearshape",
@@ -91,7 +130,7 @@ public struct ActivityRailView: View {
                 }
                 .equatable()
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, 12)
         }
         .frame(width: 48)
         .frame(maxHeight: .infinity)
@@ -102,8 +141,6 @@ public struct ActivityRailView: View {
         switch tab {
         case .search:
             return sidebarStore.isSearchActive
-        case .tagsAndSmart:
-            return !sidebarStore.selectedTags.isEmpty
         default:
             return false
         }
@@ -117,7 +154,6 @@ private struct ActivityRailTabButton: View, Equatable {
     let isActive: Bool
     let isCollapsedSelection: Bool
     let showDotBadge: Bool
-    let badgeCount: Int?
     let accentColor: Color
     let accentHex: String
     let action: () -> Void
@@ -129,8 +165,16 @@ private struct ActivityRailTabButton: View, Equatable {
             && lhs.isActive == rhs.isActive
             && lhs.isCollapsedSelection == rhs.isCollapsedSelection
             && lhs.showDotBadge == rhs.showDotBadge
-            && lhs.badgeCount == rhs.badgeCount
             && lhs.accentHex == rhs.accentHex
+    }
+
+    private var iconName: String {
+        switch tab {
+        case .graph:
+            return "rectangle.3.group"
+        default:
+            return tab.systemImage
+        }
     }
 
     private var iconForeground: Color {
@@ -156,20 +200,18 @@ private struct ActivityRailTabButton: View, Equatable {
     var body: some View {
         Button(action: action) {
             ZStack(alignment: .leading) {
-                // Crisp left-edge golden active indicator bar
                 Capsule()
                     .fill(isActive ? accentColor : Color.clear)
-                    .frame(width: 2.5, height: 18)
+                    .frame(width: 2.5, height: 20)
                     .padding(.leading, 1)
 
-                // Centered 34x34 rounded square icon pill
                 HStack {
                     Spacer(minLength: 0)
                     ZStack(alignment: .topTrailing) {
-                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .fill(pillFill)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
                                     .stroke(
                                         isActive
                                             ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor).opacity(0.65)
@@ -177,30 +219,14 @@ private struct ActivityRailTabButton: View, Equatable {
                                         lineWidth: 0.75
                                     )
                             )
-                            .frame(width: 34, height: 34)
+                            .frame(width: 36, height: 36)
                             .overlay(
-                                Image(systemName: tab.systemImage)
-                                    .font(.system(size: 15.5, weight: isActive ? .semibold : .medium))
+                                Image(systemName: iconName)
+                                    .font(.system(size: 16.5, weight: isActive ? .semibold : .regular))
                                     .foregroundStyle(iconForeground)
                             )
 
-                        if let badgeCount, badgeCount > 0 {
-                            Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .monospacedDigit()
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, badgeCount > 9 ? 3.5 : 4)
-                                .frame(minWidth: 14, minHeight: 14)
-                                .background(
-                                    Capsule()
-                                        .fill(Color.red.opacity(0.86))
-                                        .overlay(
-                                            Capsule()
-                                                .stroke(AppleNotesTheme.activityRailBackground, lineWidth: 1.5)
-                                        )
-                                )
-                                .offset(x: 4, y: -3)
-                        } else if showDotBadge {
+                        if showDotBadge {
                             Circle()
                                 .fill(accentColor)
                                 .frame(width: 7, height: 7)
@@ -214,7 +240,7 @@ private struct ActivityRailTabButton: View, Equatable {
                     Spacer(minLength: 0)
                 }
             }
-            .frame(width: 48, height: 36)
+            .frame(width: 48, height: 38)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -256,19 +282,19 @@ private struct ActivityRailUtilityButton: View, Equatable {
     var body: some View {
         Button(action: action) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(
                         isHighlighted
                             ? AppleNotesTheme.railActivePillFill(accent: accentColor)
                             : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
                     )
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
 
                 Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: isHighlighted ? .semibold : .medium))
+                    .font(.system(size: 16, weight: isHighlighted ? .semibold : .regular))
                     .foregroundStyle(iconForeground)
             }
-            .frame(width: 48, height: 36)
+            .frame(width: 48, height: 38)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

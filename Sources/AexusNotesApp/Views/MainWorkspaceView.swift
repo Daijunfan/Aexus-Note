@@ -356,72 +356,40 @@ public struct MainWorkspaceView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Decluttered macOS Workspace Toolbar
+    // MARK: - Minimalist Native macOS Workspace Toolbar (7 Clean Controls)
 
     @ToolbarContentBuilder
     private var workspaceToolbar: some ToolbarContent {
-        // Sidebar Panel Toggle + Sleek Editor / Gallery Segmented Switcher
-        ToolbarItemGroup(placement: .navigation) {
+        // Left: Clean Sidebar Toggle
+        ToolbarItem(placement: .navigation) {
             Button {
                 appState.toggleSidebarPanel()
             } label: {
                 Image(systemName: "sidebar.left")
             }
             .help(sidebarStore.isSidebarPanelExpanded ? "Hide Sidebar (⌥⌘S)" : "Show Sidebar (⌥⌘S)")
-
-            HStack(spacing: 2) {
-                toolbarViewModeButton(mode: .list, icon: "list.bullet", help: "Editor View (⌘1)")
-                toolbarViewModeButton(mode: .gallery, icon: "square.grid.2x2", help: "Gallery View (⌘2)")
-            }
-            .padding(2)
-            .background(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(AppleNotesTheme.secondarySurface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.75)
-            )
         }
 
-        // Delete & New Note
-        ToolbarItemGroup(placement: .automatic) {
-            Button {
-                appState.deleteSelectedNotes()
-            } label: {
-                Image(systemName: "trash")
-            }
-            .disabled(
-                sidebarStore.centerMode == .databaseStudio
-                    || (sidebarStore.selectedNoteId == nil && sidebarStore.selectedNoteIds.isEmpty)
-            )
-            .help(appState.activeNote?.isDeleted == true ? "Delete Permanently" : "Delete Note")
-
+        // Primary Action: New Note
+        ToolbarItem(placement: .automatic) {
             Button {
                 _ = appState.createNewNote()
             } label: {
                 Image(systemName: "square.and.pencil")
             }
             .help("New Note (⌘N)")
-
-            Button {
-                sidebarStore.isTemplatePickerPresented = true
-            } label: {
-                Image(systemName: "doc.badge.plus")
-            }
-            .help("New Note from Template…")
         }
 
-        // Rich Editing Controls: Aa Popover, Checklist, Table, Sketch, Audio, Attachment, Add Link
+        // Focused Writing Controls: Aa Formatting, Checklist, and unified + Insert Menu
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 appState.isFormattingPopoverPresented.toggle()
             } label: {
                 Text("Aa")
-                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
             }
             .disabled(!canEditActiveNote)
-            .help("Formatting (Aa)")
+            .help("Text Style & Color (Aa)")
             .popover(isPresented: $appState.isFormattingPopoverPresented, arrowEdge: .bottom) {
                 FormattingPopoverView(controller: appState.editorCommandController)
             }
@@ -434,52 +402,73 @@ public struct MainWorkspaceView: View {
             .disabled(!canEditActiveNote)
             .help("Make Checklist (⇧⌘L)")
 
-            Button {
-                appState.editorCommandController.send(.insertTable)
-            } label: {
-                Image(systemName: "tablecells")
-            }
-            .disabled(!canEditActiveNote)
-            .help("Insert Table (⌥⌘T)")
+            Menu {
+                Button {
+                    appState.editorCommandController.send(.insertTable)
+                } label: {
+                    Label("Table", systemImage: "tablecells")
+                }
 
-            Button {
-                appState.editorCommandController.send(.insertSketch)
-            } label: {
-                Image(systemName: "scribble.variable")
-            }
-            .disabled(!canEditActiveNote)
-            .help("Insert Inline Sketch")
+                Button {
+                    appState.editorCommandController.send(.insertAttachment)
+                } label: {
+                    Label("Attach File…", systemImage: "paperclip")
+                }
 
-            Button {
-                appState.editorCommandController.send(.insertAudio)
-            } label: {
-                Image(systemName: "waveform")
-            }
-            .disabled(!canEditActiveNote)
-            .help("Record Audio")
+                Button {
+                    appState.isAddLinkSheetPresented = true
+                } label: {
+                    Label("Add Link…", systemImage: "link")
+                }
 
-            Button {
-                appState.editorCommandController.send(.insertAttachment)
-            } label: {
-                Image(systemName: "paperclip")
-            }
-            .disabled(!canEditActiveNote)
-            .help("Attach File")
+                Divider()
 
-            Button {
-                appState.isAddLinkSheetPresented = true
+                Button {
+                    appState.editorCommandController.send(.insertSketch)
+                } label: {
+                    Label("Inline Sketch", systemImage: "scribble.variable")
+                }
+
+                Button {
+                    appState.editorCommandController.send(.insertAudio)
+                } label: {
+                    Label("Record Audio", systemImage: "waveform")
+                }
+
+                Button {
+                    appState.editorCommandController.send(.insertDivider)
+                } label: {
+                    Label("Divider", systemImage: "minus")
+                }
+
+                Divider()
+
+                Menu("Embed Database") {
+                    Button {
+                        appState.editorCommandController.send(.insertDatabase(.reminders))
+                    } label: {
+                        Label("Reminders List", systemImage: "checklist")
+                    }
+                    Button {
+                        appState.editorCommandController.send(.insertDatabase(.board))
+                    } label: {
+                        Label("Kanban Board", systemImage: "rectangle.split.3x1")
+                    }
+                    Button {
+                        appState.editorCommandController.send(.insertDatabase(.table))
+                    } label: {
+                        Label("Database Table", systemImage: "tablecells")
+                    }
+                }
             } label: {
-                Image(systemName: "link")
+                Image(systemName: "plus")
             }
             .disabled(!canEditActiveNote)
-            .help("Add Link (⌘K)")
+            .help("Insert Table, Attachment, Link, Sketch, Audio, or Database")
         }
 
-        // Security Lock, Share/Export Menu, Inspector Toggle, Focus Mode Toggle
+        // Right: Inspector Toggle & Unified More Actions Menu
         ToolbarItemGroup(placement: .primaryAction) {
-            lockToolbarControl
-            shareExportMenu
-
             Button {
                 appState.toggleInspector()
             } label: {
@@ -488,124 +477,134 @@ public struct MainWorkspaceView: View {
             .disabled(sidebarStore.centerMode == .databaseStudio)
             .help("Toggle Inspector (⌥⌘I)")
 
+            moreActionsMenu
+        }
+    }
+
+    private var moreActionsMenu: some View {
+        let isStudio = sidebarStore.centerMode == .databaseStudio
+        let isGallery = !isStudio && sidebarStore.viewMode == .gallery
+
+        return Menu {
+            Button {
+                sidebarStore.isTemplatePickerPresented = true
+            } label: {
+                Label("New Note from Template…", systemImage: "doc.badge.plus")
+            }
+
+            Divider()
+
+            Button {
+                appState.isFocusMode = false
+                sidebarStore.centerMode = .noteEditor
+                sidebarStore.viewMode = isGallery ? .list : .gallery
+                if sidebarStore.activeSidebarTab == .tasks {
+                    sidebarStore.activeSidebarTab = .explorer
+                }
+            } label: {
+                Label(
+                    isGallery ? "Switch to Editor View" : "Switch to Gallery View",
+                    systemImage: isGallery ? "doc.text" : "square.grid.2x2"
+                )
+            }
+
             Button {
                 appState.toggleFocusMode()
             } label: {
-                Image(systemName: appState.isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            }
-            .help("Toggle Focus Mode (⌥⌘D)")
-        }
-    }
-
-    private func toolbarViewModeButton(mode: WorkspaceViewMode, icon: String, help: String) -> some View {
-        let isActive = !appState.isFocusMode && sidebarStore.centerMode == .noteEditor && sidebarStore.viewMode == mode
-        return Button {
-            appState.isFocusMode = false
-            sidebarStore.centerMode = .noteEditor
-            sidebarStore.viewMode = mode
-            if sidebarStore.activeSidebarTab == .tasks {
-                sidebarStore.activeSidebarTab = .explorer
-            }
-        } label: {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: isActive ? .semibold : .medium))
-                .foregroundStyle(isActive ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                .frame(width: 28, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(isActive ? AppleNotesTheme.editorBackground : Color.clear)
-                        .shadow(color: isActive ? Color.black.opacity(0.08) : Color.clear, radius: 1.5, x: 0, y: 0.5)
+                Label(
+                    appState.isFocusMode ? "Exit Focus Mode" : "Enter Focus Mode",
+                    systemImage: appState.isFocusMode
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right"
                 )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(help)
-    }
+            }
 
-    @ViewBuilder
-    private var lockToolbarControl: some View {
-        if sidebarStore.centerMode == .noteEditor, let active = appState.activeNote {
-            Menu {
-                if active.isLocked {
-                    if appState.isNoteUnlocked(active.id) {
+            if !isStudio, let active = appState.activeNote {
+                Divider()
+
+                // Security Lock submenu
+                Menu {
+                    if active.isLocked {
+                        if appState.isNoteUnlocked(active.id) {
+                            Button {
+                                appState.lockAllNotes()
+                            } label: {
+                                Label("Close All Locked Notes (⌘L)", systemImage: "lock.fill")
+                            }
+                        }
                         Button {
-                            appState.lockAllNotes()
+                            appState.requestRemoveLock(noteId: active.id)
                         } label: {
-                            Label("Close All Locked Notes (⌘L)", systemImage: "lock.fill")
+                            Label("Remove Lock…", systemImage: "lock.open")
+                        }
+                    } else {
+                        Button {
+                            appState.requestLockNote(noteId: active.id)
+                        } label: {
+                            Label("Lock Note", systemImage: "lock.fill")
                         }
                     }
-                    Button {
-                        appState.requestRemoveLock(noteId: active.id)
-                    } label: {
-                        Label("Remove Lock…", systemImage: "lock.open")
+                    Divider()
+                    if appState.hasMasterPassword {
+                        Button("Change Master Password…") {
+                            appState.isChangeMasterPasswordPresented = true
+                        }
+                    } else {
+                        Button("Set Master Password…") {
+                            appState.isSetMasterPasswordPresented = true
+                        }
                     }
-                } else {
-                    Button {
-                        appState.requestLockNote(noteId: active.id)
-                    } label: {
-                        Label("Lock Note", systemImage: "lock.fill")
-                    }
+                } label: {
+                    Label(active.isLocked ? "Lock Options" : "Lock Note", systemImage: active.isLocked ? "lock.fill" : "lock")
                 }
-                Divider()
-                if appState.hasMasterPassword {
-                    Button("Change Master Password…") {
-                        appState.isChangeMasterPasswordPresented = true
-                    }
-                } else {
-                    Button("Set Master Password…") {
-                        appState.isSetMasterPasswordPresented = true
-                    }
-                }
-            } label: {
-                Image(systemName: active.isLocked ? (appState.isNoteUnlocked(active.id) ? "lock.open.fill" : "lock.fill") : "lock")
-            }
-            .help("Lock or Unlock Note")
-        } else {
-            Button {} label: {
-                Image(systemName: "lock")
-            }
-            .disabled(true)
-        }
-    }
 
-    private var shareExportMenu: some View {
-        Menu {
-            if let active = appState.activeNote {
-                Section("Export Note") {
-                    ForEach(NoteExportFormat.allCases) { format in
-                        Button(format.displayName) {
-                            appState.exportNote(active, format: format)
+                // Share & Export submenu
+                Menu {
+                    Section("Export Note") {
+                        ForEach(NoteExportFormat.allCases) { format in
+                            Button(format.displayName) {
+                                appState.exportNote(active, format: format)
+                            }
                         }
                     }
+                    Divider()
+                    Button {
+                        appState.copyNoteAsMarkdown(active)
+                    } label: {
+                        Label("Copy as Markdown", systemImage: "doc.on.clipboard")
+                    }
+                    Button {
+                        appState.copyDeepLink(for: active.id)
+                    } label: {
+                        Label("Copy Deep Link", systemImage: "link")
+                    }
+                    Button {
+                        openWindow(id: "detached-note", value: active.id)
+                    } label: {
+                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                    }
+                    Divider()
+                    Button {
+                        appState.printActiveNote()
+                    } label: {
+                        Label("Print / Save as PDF…", systemImage: "printer")
+                    }
+                } label: {
+                    Label("Share & Export", systemImage: "square.and.arrow.up")
                 }
+
                 Divider()
-                Button {
-                    appState.copyNoteAsMarkdown(active)
+
+                Button(role: .destructive) {
+                    appState.deleteSelectedNotes()
                 } label: {
-                    Label("Copy as Markdown", systemImage: "doc.on.clipboard")
-                }
-                Button {
-                    appState.copyDeepLink(for: active.id)
-                } label: {
-                    Label("Copy Deep Link", systemImage: "link")
-                }
-                Button {
-                    openWindow(id: "detached-note", value: active.id)
-                } label: {
-                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
-                }
-                Divider()
-                Button {
-                    appState.printActiveNote()
-                } label: {
-                    Label("Print / Save as PDF…", systemImage: "printer")
+                    Label(active.isDeleted ? "Delete Permanently" : "Delete Note", systemImage: "trash")
                 }
             }
         } label: {
-            Image(systemName: "square.and.arrow.up")
+            Image(systemName: "ellipsis.circle")
         }
-        .disabled(sidebarStore.centerMode == .databaseStudio || appState.activeNote == nil)
-        .help("Share & Export")
+        .help("More Actions (Templates, Gallery, Focus, Lock, Export, Delete)")
     }
 }
 
