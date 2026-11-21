@@ -15,8 +15,11 @@ public struct ExplorerSidebarPanel: View {
     @State private var isPinnedSectionExpanded: Bool = true
     @State private var isFoldersSectionExpanded: Bool = true
 
-    // Inline folder rename state (only ID tracked here; live text lives in the active row)
+    // Inline folder rename & VS Code-style keyboard focus state
     @State private var renamingFolderId: UUID?
+    @State private var focusedFolderId: UUID?
+    @State private var isTreeFocused: Bool = false
+    @StateObject private var keyResponderBridge = ExplorerKeyResponderBridge()
 
     // Single panel-level folder customization popover
     @State private var customizingFolder: Folder?
@@ -43,6 +46,31 @@ public struct ExplorerSidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppleNotesTheme.sidebarBackground)
+        .background(
+            ExplorerKeyResponderHost(
+                bridge: keyResponderBridge,
+                canHandleExplorerKeys: {
+                    renamingFolderId == nil
+                        && customizingFolder == nil
+                        && focusedFolderId != nil
+                        && sidebarStore.activeSidebarTab == .explorer
+                        && sidebarStore.explorerScope == .tree
+                        && sidebarStore.centerMode == .noteEditor
+                        && !appState.isFocusMode
+                        && (keyResponderBridge.responderView?.window?.attachedSheet == nil)
+                },
+                onKeyAction: { action in
+                    handleExplorerKeyAction(action)
+                },
+                onFocusChanged: { focused in
+                    if isTreeFocused != focused {
+                        isTreeFocused = focused
+                    }
+                }
+            )
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+        )
         .popover(item: $customizingFolder, arrowEdge: .trailing) { folder in
             ExplorerFolderCustomizationPopover(
                 folder: folder,
@@ -57,10 +85,37 @@ public struct ExplorerSidebarPanel: View {
         }
         .onChange(of: sidebarStore.snapshot.folders.count) { _, _ in
             performInitialExpandIfNeeded()
+            if let focusedId = focusedFolderId,
+               sidebarStore.snapshot.folderRowsById[focusedId] == nil {
+                focusedFolderId = nil
+                isTreeFocused = false
+                keyResponderBridge.resignIfFocused()
+            }
         }
         .onChange(of: sidebarStore.selectedNoteId) { _, newId in
+            if renamingFolderId == nil {
+                focusedFolderId = nil
+                isTreeFocused = false
+                keyResponderBridge.resignIfFocused()
+            }
             if let newId, let note = appState.notesById[newId], !note.isDeleted {
                 expandAncestorChain(for: note.folderId)
+            }
+        }
+        .onChange(of: sidebarStore.explorerScope) { _, newScope in
+            if newScope != .tree {
+                renamingFolderId = nil
+                focusedFolderId = nil
+                isTreeFocused = false
+                keyResponderBridge.resignIfFocused()
+            }
+        }
+        .onChange(of: sidebarStore.centerMode) { _, newMode in
+            if newMode != .noteEditor {
+                renamingFolderId = nil
+                focusedFolderId = nil
+                isTreeFocused = false
+                keyResponderBridge.resignIfFocused()
             }
         }
     }
@@ -286,6 +341,11 @@ public struct ExplorerSidebarPanel: View {
                     scrollProxy.scrollTo("tree-note-\(newId.uuidString)", anchor: .center)
                 }
             }
+            .onChange(of: focusedFolderId) { _, newFolderId in
+                if let newFolderId, isTreeFocused {
+                    scrollProxy.scrollTo("folder-\(newFolderId.uuidString)", anchor: .center)
+                }
+            }
         }
     }
 
@@ -306,29 +366,43 @@ public struct ExplorerSidebarPanel: View {
                 depth: depth,
                 isExpanded: isExpanded,
                 isSelected: selectedDestination == .folder(folder.id),
+                isFocusedFolder: isTreeFocused && focusedFolderId == folder.id,
                 hasSelectedDirectNote: selectedNoteFolderId == folder.id,
                 isSplitNotesListVisible: isSplitVisible,
                 isRenaming: renamingFolderId == folder.id,
                 accentColor: accentColor,
                 accentHex: accentHex,
-                onToggleExpanded: {
-                    toggleFolderExpanded(folder.id)
-                },
                 onSelect: {
                     selectFolderRow(folder)
                 },
                 onBeginRename: {
+                    appState.selectedDestination = .folder(folder.id)
+                    focusedFolderId = folder.id
                     renamingFolderId = folder.id
                 },
-                onCommitRename: { newName in
+                onCommitRename: { newName, shouldRestoreTreeFocus in
                     appState.renameFolder(id: folder.id, newName: newName)
                     if renamingFolderId == folder.id {
                         renamingFolderId = nil
                     }
+                    if shouldRestoreTreeFocus {
+                        focusedFolderId = folder.id
+                        isTreeFocused = true
+                        DispatchQueue.main.async {
+                            keyResponderBridge.focus()
+                        }
+                    }
                 },
-                onCancelRename: {
+                onCancelRename: { shouldRestoreTreeFocus in
                     if renamingFolderId == folder.id {
                         renamingFolderId = nil
+                    }
+                    if shouldRestoreTreeFocus {
+                        focusedFolderId = folder.id
+                        isTreeFocused = true
+                        DispatchQueue.main.async {
+                            keyResponderBridge.focus()
+                        }
                     }
                 },
                 onCreateNoteInFolder: {
@@ -360,6 +434,7 @@ public struct ExplorerSidebarPanel: View {
                 }
             )
             .equatable()
+            .id(item.id)
 
         case .note(let note, let depth, let isInPinned):
             ExplorerInlineNoteRow(
@@ -581,16 +656,112 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func selectFolderRow(_ folder: FolderRowModel) {
+        if sidebarStore.centerMode != .noteEditor {
+            sidebarStore.centerMode = .noteEditor
+        }
         appState.selectedDestination = .folder(folder.id)
         if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
             appState.viewMode = .list
         }
+        focusedFolderId = folder.id
+        isTreeFocused = true
+        keyResponderBridge.focus()
         if folder.hasChildren || folder.noteCount > 0 {
             toggleFolderExpanded(folder.id)
         }
     }
 
+    private func focusFolderWithoutToggling(_ folderId: UUID) {
+        if sidebarStore.centerMode != .noteEditor {
+            sidebarStore.centerMode = .noteEditor
+        }
+        appState.selectedDestination = .folder(folderId)
+        if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
+            appState.viewMode = .list
+        }
+        focusedFolderId = folderId
+        isTreeFocused = true
+        keyResponderBridge.focus()
+    }
+
+    private func handleExplorerKeyAction(_ action: ExplorerKeyAction) {
+        guard renamingFolderId == nil else { return }
+        let snapshot = sidebarStore.snapshot
+
+        switch action {
+        case .beginRename:
+            guard let targetId = focusedFolderId,
+                  snapshot.folderRowsById[targetId] != nil else {
+                return
+            }
+            renamingFolderId = targetId
+
+        case .toggleExpand:
+            guard let targetId = focusedFolderId,
+                  let folder = snapshot.folderRowsById[targetId] else {
+                return
+            }
+            if folder.hasChildren || folder.noteCount > 0 {
+                toggleFolderExpanded(targetId)
+            }
+
+        case .collapseOrSelectParent:
+            guard let targetId = focusedFolderId,
+                  let folder = snapshot.folderRowsById[targetId] else {
+                return
+            }
+            if expandedFolderIds.contains(targetId) && (folder.hasChildren || folder.noteCount > 0) {
+                expandedFolderIds.remove(targetId)
+            } else if let parentId = folder.parentId,
+                      snapshot.folderRowsById[parentId] != nil {
+                focusFolderWithoutToggling(parentId)
+            }
+
+        case .expandFocused:
+            guard let targetId = focusedFolderId,
+                  let folder = snapshot.folderRowsById[targetId] else {
+                return
+            }
+            if (folder.hasChildren || folder.noteCount > 0) && !expandedFolderIds.contains(targetId) {
+                expandedFolderIds.insert(targetId)
+            }
+
+        case .selectPreviousFolder:
+            moveFolderFocus(delta: -1, snapshot: snapshot)
+
+        case .selectNextFolder:
+            moveFolderFocus(delta: 1, snapshot: snapshot)
+
+        case .clearFocus:
+            focusedFolderId = nil
+            isTreeFocused = false
+            keyResponderBridge.resignIfFocused()
+        }
+    }
+
+    private func moveFolderFocus(delta: Int, snapshot: SidebarSnapshot) {
+        let visibleFolders: [FolderRowModel] = buildFolderTreeFlatItems(snapshot: snapshot).compactMap { item in
+            if case .folder(let folder, _, _) = item {
+                return folder
+            }
+            return nil
+        }
+        guard !visibleFolders.isEmpty else { return }
+        guard let currentId = focusedFolderId,
+              let currentIdx = visibleFolders.firstIndex(where: { $0.id == currentId }) else {
+            focusFolderWithoutToggling(visibleFolders[0].id)
+            return
+        }
+        let targetIdx = min(max(currentIdx + delta, 0), visibleFolders.count - 1)
+        if targetIdx != currentIdx {
+            focusFolderWithoutToggling(visibleFolders[targetIdx].id)
+        }
+    }
+
     private func selectNoteRow(_ note: NoteRowModel) {
+        focusedFolderId = nil
+        isTreeFocused = false
+        keyResponderBridge.resignIfFocused()
         appState.selectedNoteId = note.id
         appState.selectedNoteIds = [note.id]
         if sidebarStore.selectedDestination == .recentlyDeleted {
@@ -642,6 +813,7 @@ public struct ExplorerSidebarPanel: View {
             if let parentId {
                 expandedFolderIds.insert(parentId)
             }
+            focusedFolderId = created.id
             renamingFolderId = created.id
         }
     }
@@ -780,17 +952,17 @@ private struct ExplorerFolderRowView: View, Equatable {
     let depth: Int
     let isExpanded: Bool
     let isSelected: Bool
+    let isFocusedFolder: Bool
     let hasSelectedDirectNote: Bool
     let isSplitNotesListVisible: Bool
     let isRenaming: Bool
     let accentColor: Color
     let accentHex: String
 
-    let onToggleExpanded: () -> Void
     let onSelect: () -> Void
     let onBeginRename: () -> Void
-    let onCommitRename: (String) -> Void
-    let onCancelRename: () -> Void
+    let onCommitRename: (String, Bool) -> Void
+    let onCancelRename: (Bool) -> Void
     let onCreateNoteInFolder: () -> Void
     let onCreateSubfolder: () -> Void
     let onCustomize: () -> Void
@@ -801,14 +973,13 @@ private struct ExplorerFolderRowView: View, Equatable {
 
     @State private var isHovered: Bool = false
     @State private var isDropTargeted: Bool = false
-    @State private var renameDraft: String = ""
-    @FocusState private var isRenameFocused: Bool
 
     static func == (lhs: ExplorerFolderRowView, rhs: ExplorerFolderRowView) -> Bool {
         lhs.folder == rhs.folder
             && lhs.depth == rhs.depth
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
+            && lhs.isFocusedFolder == rhs.isFocusedFolder
             && lhs.hasSelectedDirectNote == rhs.hasSelectedDirectNote
             && lhs.isSplitNotesListVisible == rhs.isSplitNotesListVisible
             && lhs.isRenaming == rhs.isRenaming
@@ -827,6 +998,9 @@ private struct ExplorerFolderRowView: View, Equatable {
         if isDropTargeted {
             return accentColor.opacity(0.22)
         }
+        if isFocusedFolder || isRenaming {
+            return AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
+        }
         if isSelected {
             return hasSelectedDirectNote && !isSplitNotesListVisible
                 ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor).opacity(0.45)
@@ -842,6 +1016,9 @@ private struct ExplorerFolderRowView: View, Equatable {
         if isDropTargeted {
             return accentColor
         }
+        if isFocusedFolder && !isRenaming {
+            return accentColor.opacity(0.55)
+        }
         if isSelected && (!hasSelectedDirectNote || isSplitNotesListVisible) {
             return AppleNotesTheme.sidebarSelectedBorder(accent: accentColor)
         }
@@ -850,17 +1027,13 @@ private struct ExplorerFolderRowView: View, Equatable {
 
     var body: some View {
         HStack(spacing: 4) {
-            // Instant disclosure chevron
+            // Instant disclosure chevron (plain indicator; whole row toggles expand/collapse like VS Code)
             if hasExpandableContent {
-                Button(action: onToggleExpanded) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        .frame(width: ExplorerTreeMetrics.chevronWidth, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    .frame(width: ExplorerTreeMetrics.chevronWidth, height: 18)
             } else {
                 Spacer()
                     .frame(width: ExplorerTreeMetrics.chevronWidth)
@@ -872,77 +1045,73 @@ private struct ExplorerFolderRowView: View, Equatable {
                 .frame(width: 17, height: 17)
 
             if isRenaming {
-                TextField("Folder Name", text: $renameDraft)
-                    .textFieldStyle(.plain)
-                    .font(AppleNotesTheme.sidebarRowFont)
-                    .foregroundStyle(AppleNotesTheme.primaryText)
-                    .focused($isRenameFocused)
-                    .onAppear {
-                        renameDraft = folder.name
-                        isRenameFocused = true
-                    }
-                    .onSubmit {
-                        onCommitRename(renameDraft)
-                    }
-                    .onExitCommand {
-                        onCancelRename()
-                    }
-                    .onChange(of: isRenameFocused) { _, focused in
-                        if !focused && isRenaming {
-                            onCommitRename(renameDraft)
-                        }
-                    }
+                ExplorerInlineRenameField(
+                    initialText: folder.name,
+                    onCommit: onCommitRename,
+                    onCancel: onCancelRename
+                )
+                .frame(height: 18)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        .fill(AppleNotesTheme.editorBackground)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        .stroke(accentColor, lineWidth: 1.25)
+                )
             } else {
                 Text(folder.name)
                     .font(AppleNotesTheme.sidebarRowFont)
-                    .fontWeight(isSelected ? .semibold : .medium)
+                    .fontWeight(isSelected || isFocusedFolder ? .semibold : .medium)
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
-            }
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-            // Fixed-width trailing hover action slot prevents layout thrash on hover
-            HStack(spacing: 2) {
-                Button(action: onCreateNoteInFolder) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(AppleNotesTheme.hoverSurface)
-                        )
-                        .contentShape(Rectangle())
+                // Fixed-width trailing hover action slot prevents layout thrash on hover
+                HStack(spacing: 2) {
+                    Button(action: onCreateNoteInFolder) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .frame(width: 18, height: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(AppleNotesTheme.hoverSurface)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Note in \(folder.name)")
+
+                    Button(action: onCreateSubfolder) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .frame(width: 18, height: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(AppleNotesTheme.hoverSurface)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Subfolder in \(folder.name)")
                 }
-                .buttonStyle(.plain)
-                .help("New Note in \(folder.name)")
+                .frame(width: 38, alignment: .trailing)
+                .opacity(isHovered ? 1 : 0)
+                .allowsHitTesting(isHovered)
 
-                Button(action: onCreateSubfolder) {
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(AppleNotesTheme.hoverSurface)
-                        )
-                        .contentShape(Rectangle())
+                if folder.noteCount > 0 {
+                    Text("\(folder.noteCount)")
+                        .font(AppleNotesTheme.compactBadgeFont)
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected || isFocusedFolder ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
+                        .padding(.leading, 2)
                 }
-                .buttonStyle(.plain)
-                .help("New Subfolder in \(folder.name)")
-            }
-            .frame(width: 38, alignment: .trailing)
-            .opacity(isHovered && !isRenaming ? 1 : 0)
-            .allowsHitTesting(isHovered && !isRenaming)
-
-            if folder.noteCount > 0 {
-                Text("\(folder.noteCount)")
-                    .font(AppleNotesTheme.compactBadgeFont)
-                    .monospacedDigit()
-                    .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
-                    .padding(.leading, 2)
             }
         }
         .padding(.leading, ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep)
@@ -955,7 +1124,7 @@ private struct ExplorerFolderRowView: View, Equatable {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                .stroke(rowBorderStroke, lineWidth: isDropTargeted ? 1.5 : 0.75)
+                .stroke(rowBorderStroke, lineWidth: isDropTargeted ? 1.5 : (isFocusedFolder && !isRenaming ? 1.0 : 0.75))
                 .padding(.vertical, 1)
         )
         .overlay(alignment: .leading) {
@@ -964,11 +1133,7 @@ private struct ExplorerFolderRowView: View, Equatable {
         .contentShape(Rectangle())
         .onTapGesture {
             guard !isRenaming else { return }
-            if NSApp.currentEvent?.clickCount == 2 {
-                onBeginRename()
-            } else {
-                onSelect()
-            }
+            onSelect()
         }
         .onHover { isHovered = $0 }
         .draggable("folder:\(folder.id.uuidString)")
@@ -1312,5 +1477,233 @@ private struct ExplorerFolderCustomizationPopover: View {
         }
         .padding(14)
         .frame(width: 266)
+    }
+}
+
+// MARK: - VS Code-Style Explorer Keyboard Responder (AppKit First Responder)
+
+private enum ExplorerKeyAction {
+    case beginRename
+    case toggleExpand
+    case collapseOrSelectParent
+    case expandFocused
+    case selectPreviousFolder
+    case selectNextFolder
+    case clearFocus
+}
+
+@MainActor
+private final class ExplorerKeyResponderBridge: ObservableObject {
+    weak var responderView: ExplorerKeyResponderView?
+
+    func focus() {
+        guard let view = responderView, let window = view.window else { return }
+        if window.firstResponder !== view {
+            window.makeFirstResponder(view)
+        }
+    }
+
+    func resignIfFocused() {
+        guard let view = responderView, let window = view.window else { return }
+        if window.firstResponder === view {
+            window.makeFirstResponder(nil)
+        }
+    }
+}
+
+private final class ExplorerKeyResponderView: NSView {
+    var canHandleExplorerKeys: (() -> Bool)?
+    var onKeyAction: ((ExplorerKeyAction) -> Void)?
+    var onFocusChanged: ((Bool) -> Void)?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            notifyFocusChangeAsync()
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            notifyFocusChangeAsync()
+        }
+        return resigned
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, window?.firstResponder === self {
+            let callback = onFocusChanged
+            DispatchQueue.main.async {
+                callback?(false)
+            }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func notifyFocusChangeAsync() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let isFocused = (self.window?.firstResponder === self)
+            self.onFocusChanged?(isFocused)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard canHandleExplorerKeys?() == true else {
+            super.keyDown(with: event)
+            return
+        }
+        let activeModifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard activeModifiers.isEmpty else {
+            super.keyDown(with: event)
+            return
+        }
+
+        switch event.keyCode {
+        case 36, 76: // Return / Numpad Enter
+            guard !event.isARepeat else { return }
+            onKeyAction?(.beginRename)
+        case 49: // Space
+            guard !event.isARepeat else { return }
+            onKeyAction?(.toggleExpand)
+        case 123: // Left Arrow
+            onKeyAction?(.collapseOrSelectParent)
+        case 124: // Right Arrow
+            onKeyAction?(.expandFocused)
+        case 125: // Down Arrow
+            onKeyAction?(.selectNextFolder)
+        case 126: // Up Arrow
+            onKeyAction?(.selectPreviousFolder)
+        case 53: // Escape
+            guard !event.isARepeat else { return }
+            onKeyAction?(.clearFocus)
+        default:
+            super.keyDown(with: event)
+        }
+    }
+}
+
+private struct ExplorerKeyResponderHost: NSViewRepresentable {
+    let bridge: ExplorerKeyResponderBridge
+    let canHandleExplorerKeys: () -> Bool
+    let onKeyAction: (ExplorerKeyAction) -> Void
+    let onFocusChanged: (Bool) -> Void
+
+    func makeNSView(context: Context) -> ExplorerKeyResponderView {
+        let view = ExplorerKeyResponderView(frame: .zero)
+        view.canHandleExplorerKeys = canHandleExplorerKeys
+        view.onKeyAction = onKeyAction
+        view.onFocusChanged = onFocusChanged
+        bridge.responderView = view
+        return view
+    }
+
+    func updateNSView(_ nsView: ExplorerKeyResponderView, context: Context) {
+        nsView.canHandleExplorerKeys = canHandleExplorerKeys
+        nsView.onKeyAction = onKeyAction
+        nsView.onFocusChanged = onFocusChanged
+        bridge.responderView = nsView
+    }
+}
+
+// MARK: - Native AppKit Inline Rename Field (Auto Select-All + Full IME Support)
+
+private struct ExplorerInlineRenameField: NSViewRepresentable {
+    let initialText: String
+    let onCommit: (String, Bool) -> Void
+    let onCancel: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCommit: onCommit, onCancel: onCancel)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: initialText)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        field.textColor = NSColor.labelColor
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.placeholderString = "Folder Name"
+        field.delegate = context.coordinator
+
+        context.coordinator.textField = field
+        DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+            coordinator?.focusAndSelectAllIfNeeded()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak coordinator = context.coordinator] in
+            coordinator?.focusAndSelectAllIfNeeded()
+        }
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.onCommit = onCommit
+        context.coordinator.onCancel = onCancel
+        context.coordinator.textField = nsView
+        if !context.coordinator.hasFocusedOnce {
+            DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+                coordinator?.focusAndSelectAllIfNeeded()
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        weak var textField: NSTextField?
+        var onCommit: (String, Bool) -> Void
+        var onCancel: (Bool) -> Void
+        var hasFocusedOnce: Bool = false
+        private var didFinish: Bool = false
+
+        init(
+            onCommit: @escaping (String, Bool) -> Void,
+            onCancel: @escaping (Bool) -> Void
+        ) {
+            self.onCommit = onCommit
+            self.onCancel = onCancel
+        }
+
+        func focusAndSelectAllIfNeeded() {
+            guard !didFinish, !hasFocusedOnce, let field = textField, let window = field.window else { return }
+            if window.makeFirstResponder(field) {
+                hasFocusedOnce = true
+                field.currentEditor()?.selectAll(nil)
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:))
+                || commandSelector == #selector(NSResponder.insertLineBreak(_:)) {
+                guard !didFinish else { return true }
+                didFinish = true
+                onCommit(control.stringValue, true)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                guard !didFinish else { return true }
+                didFinish = true
+                onCancel(true)
+                return true
+            }
+            return false
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard !didFinish else { return }
+            didFinish = true
+            let value = textField?.stringValue ?? ""
+            onCommit(value, false)
+        }
     }
 }

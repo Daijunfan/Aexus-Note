@@ -1891,7 +1891,7 @@ public final class AppState: ObservableObject {
 
     public func renameFolder(id: UUID, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, var folder = foldersById[id] else { return }
+        guard !trimmed.isEmpty, var folder = foldersById[id], folder.name != trimmed else { return }
         folder.name = trimmed
         updateFolder(folder)
     }
