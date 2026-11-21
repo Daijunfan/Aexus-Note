@@ -1,6 +1,6 @@
 # Aexus Notes
 
-**Aexus Notes** is a native macOS note-taking and personal knowledge management application built with Swift, SwiftUI, AppKit (TextKit 1), and SQLite FTS5. Designed around the speed, warmth, and polish of Apple Notes on macOS, it combines full Apple Notes parity with bidirectional wiki-linking, an interactive knowledge graph, live Math Notes evaluation, slash commands, version history diffs, and local-first storage with **zero external dependencies**.
+**Aexus Notes** is a native macOS note-taking, task management, and personal knowledge workspace built with Swift, SwiftUI, AppKit (TextKit 1), and SQLite FTS5. Designed around the speed, warmth, and Light Paper polish of Apple Notes on macOS, it combines full Apple Notes parity with bidirectional wiki-linking, an interactive knowledge graph, live Math Notes evaluation, slash commands, version history diffs, **Apple Reminders smart lists**, **Trello-style Kanban boards**, **Notion-style multi-view databases**, and local-first storage with **zero external dependencies**.
 
 ---
 
@@ -18,7 +18,7 @@
 ```bash
 swift test
 ```
-Runs 90 unit tests across `AexusCoreTests` (34), `AexusEditorTests` (38), and `AexusGraphTests` (18).
+Runs 110 unit tests across `AexusCoreTests` (43), `AexusEditorTests` (42), `AexusGraphTests` (18), and `AexusWorkspaceTests` (7).
 
 ### 2. Build & Package `Aexus Notes.app`
 ```bash
@@ -65,16 +65,16 @@ Aexus-Notes/
 │   └── verify-app.sh                  # Tests + packaging + binary/icon/codesign/launch verification
 ├── Sources/
 │   ├── AexusCore/
-│   │   ├── Models/                    # Note, NoteDocument, DocumentSegment, Folder, SmartFolder, Attachment, NoteLink, NoteVersion, NoteTemplate, AppSettings
-│   │   ├── Storage/                   # DatabaseManager (SQLite3 WAL + FTS5), NoteRepository, AttachmentStore, BackupManager
+│   │   ├── Models/                    # Note, NoteDocument, DocumentSegment (incl. .database), Folder, SmartFolder, Attachment, NoteLink, NoteVersion, NoteTemplate, AppSettings, WorkspaceModels
+│   │   ├── Storage/                   # DatabaseManager (SQLite3 WAL v2 + FTS5), NoteRepository, WorkspaceRepository & WorkspaceSeeder, AttachmentStore, BackupManager
 │   │   ├── Security/                  # NoteCryptoService (AES-GCM, PBKDF2-HMAC-SHA256, Keychain, Touch ID)
 │   │   ├── Engines/                   # SearchEngine, SmartFolderEvaluator, LinkAndTagParser, MathNotesEngine, OCRService, ImportExportService
 │   │   └── Seed/                      # SampleDataSeeder (first-launch starter notes, folders, smart folders)
 │   ├── AexusEditor/
-│   │   ├── EditorCommands.swift       # EditorCommand, ActiveFormattingState, EditorCommandController, FocusedValues routing
-│   │   ├── RichNoteConverter.swift    # Lossless NoteDocument <-> NSAttributedString converter + syntax highlighting
-│   │   ├── AppleNotesTextView.swift   # TextKit 1 NSTextView (checklists, collapsible headings, Markdown, Math Notes, drag-drop)
-│   │   ├── NoteEditorView.swift       # Hybrid multi-block canvas, Find & Replace, autocomplete popovers, FormattingPopoverView, AddLinkSheet
+│   │   ├── EditorCommands.swift       # EditorCommand, TextColorPreset, ActiveFormattingState, EditorCommandController, FocusedValues routing
+│   │   ├── RichNoteConverter.swift    # Lossless NoteDocument <-> NSAttributedString converter + syntax highlighting & text color runs
+│   │   ├── AppleNotesTextView.swift   # TextKit 1 NSTextView (checklists + sync hooks, right-click Text Color/Highlight & NSColorPanel, collapsible headings, Markdown, Math Notes, drag-drop)
+│   │   ├── NoteEditorView.swift       # Hybrid multi-block canvas (incl. inline database blocks), Find & Replace, slash/wiki autocomplete popovers, FormattingPopoverView, AddLinkSheet
 │   │   ├── TableEditorView.swift      # Editable Apple Notes grid with sort, row/col menus, Markdown/CSV copy, Convert to Text
 │   │   ├── SketchCanvasView.swift     # SwiftUI Canvas drawing studio + Retina PNG snapshot export
 │   │   ├── AudioRecorderView.swift    # AVAudioRecorder .m4a capture, waveform, variable-speed playback, Speech transcription
@@ -83,18 +83,30 @@ Aexus-Notes/
 │   │   ├── GraphModels.swift          # KnowledgeGraph, ForceDirected/Radial/Mindmap layouts, OutlineExtractor, VersionDiffEngine
 │   │   ├── KnowledgeGraphView.swift   # Interactive SwiftUI Canvas (Global/Local, pan/zoom, drag/pin, Force/Radial/Mindmap)
 │   │   └── NoteInspectorView.swift    # 6-section Inspector (Outline, Stats, Tags, Links/Backlinks, Mini Graph, Version History)
+│   ├── AexusWorkspace/
+│   │   ├── WorkspaceStore.swift       # @MainActor unified store, Smart List counts, filtering/sorting, bi-directional checklist sync callbacks
+│   │   ├── RemindersListView.swift    # Apple Reminders Light Paper checklist with Smart Lists, quick-add presets, priority, flags, due dates & subtasks
+│   │   ├── KanbanBoardView.swift      # Trello-style Kanban board with WIP limits, drag-and-drop columns, 1-click stage moves & Done sync
+│   │   ├── DatabaseTableView.swift    # Notion-style relational table with sortable headers, inline custom property editors & schema popover
+│   │   ├── DatabaseCalendarView.swift # Monthly 7-column calendar grid, overdue/stage chips, day quick-add & unscheduled drawer
+│   │   ├── DatabaseGalleryView.swift  # Responsive card gallery with cover banners, custom property pills, subtask progress & linked notes
+│   │   ├── ItemDetailSheet.swift      # Full item inspector modal (status stage, priority, due date/time, cover, tags, custom properties, subtasks, linked note)
+│   │   └── DatabaseStudioView.swift   # 5-view DatabaseStudioView (Reminders/Board/Table/Calendar/Gallery) & InlineDatabaseBlockView for notes
 │   └── AexusNotesApp/
-│       ├── AexusNotesApp.swift        # App lifecycle, Menu Bar commands, Main / Quick Note / Detached Note / Settings scenes
-│       ├── AppState.swift             # @MainActor state store, 300ms autosave, auto-lock, async Vision/PDFKit OCR, deep links
-│       ├── Theme/AppleNotesTheme.swift# Dynamic Light/Dark palette, Golden Yellow (#E5A900), contrast-aware foregrounds
+│       ├── AexusNotesApp.swift        # App lifecycle, Menu Bar commands (incl. Text Color, Insert Database Blocks, Studio ⌥⌘5), Main / Quick Note / Detached Note / Settings scenes
+│       ├── AppState.swift             # @MainActor state store, 300ms autosave, WorkspaceStore sync wiring, auto-lock, async Vision/PDFKit OCR, deep links
+│       ├── SidebarStore.swift         # Decoupled sidebar & WorkspaceCenterMode (.noteEditor / .databaseStudio) snapshot store
+│       ├── Theme/AppleNotesTheme.swift# Dynamic Light Paper / Dark palette, Golden Yellow (#E5A900), contrast-aware foregrounds
 │       ├── Utilities/WindowManager.swift # Float on Top, Quick Look (QLPreviewPanel), NSOpenPanel/NSSavePanel, Printing
-│       └── Views/                     # MainWorkspaceView, SidebarView, NotesListView, NoteDetailView, NotesGalleryView,
-│                                      # AttachmentBrowserView, QuickNoteWindowView, LockNoteViews, SmartFolderEditorSheet,
+│       └── Views/                     # MainWorkspaceView, ActivityRailView, SidebarView, WorkspaceSidebarPanel, ExplorerSidebarPanel,
+│                                      # SearchSidebarPanel, TagsAndSmartSidebarPanel, UtilitySidebarPanels, NotesListView, NoteDetailView,
+│                                      # NotesGalleryView, AttachmentBrowserView, QuickNoteWindowView, LockNoteViews, SmartFolderEditorSheet,
 │                                      # TemplatePickerSheet, SettingsView
 └── Tests/
-    ├── AexusCoreTests/                # CryptoAndPrivacy, DatabaseAndRepository, EdgeCaseAndAudit, Engines, MathAndImportExport
+    ├── AexusCoreTests/                # CryptoAndPrivacy, DatabaseAndRepository, EdgeCaseAndAudit, Engines, MathAndImportExport, WorkspaceRepositoryTests
     ├── AexusEditorTests/              # RichEditorTests, MediaAndTableTests
-    └── AexusGraphTests/               # GraphAndInspectorTests
+    ├── AexusGraphTests/               # GraphAndInspectorTests
+    └── AexusWorkspaceTests/           # WorkspaceEngineTests
 ```
 
 ---
@@ -102,10 +114,10 @@ Aexus-Notes/
 ## Features
 
 ### Apple Notes Parity
-- **Multi-Mode Workspace**: Switch seamlessly between **List View** (`⌘1`), **Gallery View** (`⌘2`), **Attachments Browser** (`⌘3`), **Knowledge Graph** (`⌘4`), and distraction-free **Focus Mode** (`⌥⌘D`).
+- **Multi-Mode Workspace**: Switch seamlessly between **List View** (`⌘1`), **Gallery View** (`⌘2`), **Attachments Browser** (`⌘3`), **Knowledge Graph** (`⌘4`), **Tasks & Databases Studio** (`⌥⌘5`), and distraction-free **Focus Mode** (`⌥⌘D`).
 - **Multi-Window Support**: Dedicated floating **Quick Note** window (`⌃⌥⌘N`), **Detached Note** windows (double-click any note or **File → Open Note in New Window**), and **Window → Float on Top**.
 - **Hierarchical Folders & Smart Folders**: Nested folders with custom SF Symbol icons, colors, drag-and-drop reparenting (with cycle protection), and per-folder sort preferences (`Date Edited`, `Date Created`, `Title`). Rule-based **Smart Folders** support `All` / `Any` matching across tags, date windows, checklists, attachments, folders, pins, locks, quick notes, links, and text predicates.
-- **Rich Text & Paragraph Styles (TextKit 1)**: `Title`, `Heading`, `Subheading`, `Body`, `Monostyled` (syntax-highlighted code cards for `Swift`, `Python`, `JavaScript`/`TypeScript`, `JSON`, `SQL`, `Rust`, and `Shell` with lightweight auto-detection), `Block Quote`, `Checklist`, `Bulleted List`, `Dashed List`, and `Numbered List`. Inline formatting includes Bold, Italic, Underline, Strikethrough, Inline Code, Clear Formatting, and all 5 Apple Notes Sequoia highlight colors (`Purple`, `Pink`, `Orange`, `Mint`, `Blue`).
+- **Rich Text, Right-Click Font Color & Highlight (TextKit 1)**: `Title`, `Heading`, `Subheading`, `Body`, `Monostyled` (syntax-highlighted code cards for `Swift`, `Python`, `JavaScript`/`TypeScript`, `JSON`, `SQL`, `Rust`, and `Shell` with lightweight auto-detection), `Block Quote`, `Checklist`, `Bulleted List`, `Dashed List`, and `Numbered List`. Inline formatting includes Bold, Italic, Underline, Strikethrough, Inline Code, Clear Formatting, all 5 Apple Notes Sequoia **Highlight** presets (`Purple`, `Pink`, `Orange`, `Mint`, `Blue`), and **Right-Click Font Color** — accessible via the editor context menu (`Text Color` curated swatch presets + native `NSColorPanel` **Custom Color…** + **Reset to Default**), the `Format → Text Color` menu, and `Aa` formatting popover swatches with full undo/redo support.
 - **Interactive Checklists & Collapsible Headings**: Circular golden checkboxes with optional auto-sort of checked items to the bottom plus `Check All`, `Uncheck All`, and `Delete Checked Items`; glyph-level collapsible `Heading` and `Subheading` sections with `Collapse All` / `Expand All`.
 - **Tables**: Structured editable grid with `Tab`/`Shift-Tab`/`Return`/arrow navigation, row and column insert/duplicate/reorder/sort/delete menus, header row toggle, **Copy as Markdown** / **Copy as CSV**, and **Convert to Text**.
 - **Inline Sketches**: SwiftUI `Canvas` studio featuring Pen, Marker, Highlighter, and object-level Eraser, 8 dark-mode-adaptive ink colors, stroke width control, 4 paper styles (`Blank`, `Lined`, `Grid`, `Dotted`), Undo/Redo, resizable height, and Retina PNG snapshot previews.
@@ -116,9 +128,12 @@ Aexus-Notes/
 - **Recently Deleted, Import, Export & Backups**: 30-day soft-delete trash with restore; import `.md`, `.txt`, `.rtf`, `.rtfd`, `.html`, or folder trees; export notes to **Markdown (`.md`)**, **HTML (`.html`)**, **PDF (`.pdf`)**, **Rich Text (`.rtf`)**, **Plain Text (`.txt`)**, or folder Markdown; full `.aexusbackup` archive creation and restoration; native macOS **Print / Save as PDF** (`⌘P`).
 
 ### Beyond Apple Notes
+- **Apple Reminders Smart Lists (`⌥⌘5`)**: Built-in cross-database Smart Lists (**Today**, **Scheduled**, **Flagged**, **All**, **Completed**) in the Tasks & Databases sidebar and Studio, featuring circular completion checkmarks, priority levels (`!` / `!!` / `!!!`), flags, due dates and optional times (with overdue highlighting), quick-add smart presets, and interactive subtasks.
+- **Trello-Style Kanban Boards & Live Note Sync**: Drag-and-drop cards across customizable workflow stages with color accents, optional **WIP limits**, and 1-click **Move to…** stage transitions. Moving a card into/out of a `Done` stage automatically toggles completion — with **live bi-directional sync** between Note checklists (right-click or **Format → Checklist Actions → Send to Reminders & Board**), Reminders lists, and Kanban board columns.
+- **Notion-Style Multi-View Databases & Inline Note Blocks**: View and edit any workspace database across **5 synchronized views** (**Reminders**, **Board**, **Table**, **Calendar**, **Gallery**) backed by SQLite, complete with user-defined typed properties (`Text`, `Number`, `Select`, `Multi-Select`, `Date`, `Checkbox`, `URL`), sortable/filterable headers, an item inspector sheet with linked-note navigation, and **inline embedded database blocks** inside any note via `/database`, `/board`, `/reminders`, or **Format → Insert**.
 - **Bidirectional Wiki Links & Smart Autocomplete**: Type `[[` or `>>` to link existing notes or create a new note inline; type `#` for nested/Unicode tag autocomplete (`#work/swift`, `#中文标签`).
 - **Slash Commands (`/`)**: Type `/` inside any note for quick keyboard-navigable insertion (`↑`/`↓`, `↵`/`Tab`, `Esc`):
-  `/title`, `/heading`, `/subheading`, `/checklist`, `/bullet`, `/dashed`, `/numbered`, `/table`, `/sketch`, `/audio`, `/code`, `/quote`, `/divider`, `/link`.
+  `/title`, `/heading`, `/subheading`, `/checklist`, `/bullet`, `/dashed`, `/numbered`, `/table`, `/sketch`, `/audio`, `/code`, `/quote`, `/divider`, `/database`, `/board`, `/reminders`, `/link`.
 - **6-Section Right-Hand Inspector (`⌥⌘I`)**:
   1. **Outline (TOC)** — clickable heading hierarchy that scrolls directly to the target section
   2. **Stats & Progress** — word/character counts, reading time, checklist completion bar, timestamps
@@ -190,6 +205,7 @@ When **Markdown Shortcuts** are enabled in Settings:
 | **Outline & Lines** | `⌘]` / `⌘[` | Indent / Outdent |
 | | `⌃⌘↑` / `⌃⌘↓` | Move Line Up / Move Line Down |
 | **Views & Panes** | `⌘1` / `⌘2` / `⌘3` / `⌘4` | List / Gallery / Attachments Browser / Knowledge Graph |
+| | `⌥⌘5` | Tasks & Databases Studio (Reminders, Kanban, Multi-View Databases) |
 | | `⌥⌘S` / `⌥⌘I` / `⌥⌘D` | Toggle Sidebar / Toggle Inspector / Focus Mode |
 
 ---
