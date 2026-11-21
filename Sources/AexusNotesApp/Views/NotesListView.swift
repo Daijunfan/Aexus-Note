@@ -1,0 +1,957 @@
+import SwiftUI
+import AppKit
+import AexusCore
+
+/// Authentic macOS Apple Notes middle notes list column featuring Search (`⌥⌘F`) with filter chips,
+/// Pinned + Date-grouped sections, per-folder Sort popover, thumbnails, lock badges, multi-select batch bar,
+/// drag-and-drop, full context menus, and double-click to open in a detached window.
+public struct NotesListView: View {
+    @ObservedObject public var appState: AppState
+    @Environment(\.openWindow) private var openWindow
+
+    @FocusState private var isSearchFieldFocused: Bool
+    @State private var isSortPopoverPresented: Bool = false
+    @State private var isPinnedSectionExpanded: Bool = true
+
+    public init(appState: AppState) {
+        self.appState = appState
+    }
+
+    private var notes: [Note] {
+        appState.displayedNotes
+    }
+
+    private var isInFolderDestination: Bool {
+        if case .folder = appState.selectedDestination { return true }
+        return false
+    }
+
+    private var activeFolder: Folder? {
+        if case .folder(let id) = appState.selectedDestination {
+            return appState.foldersById[id]
+        }
+        return nil
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            listHeader
+            searchAndFilterBar
+            if appState.selectedNoteIds.count > 1 {
+                multiSelectBatchBar
+            }
+            HairlineDivider(axis: .horizontal)
+            notesScrollContent
+        }
+        .background(AppleNotesTheme.notesListBackground)
+        .onChange(of: appState.searchFocusToken) { _, _ in
+            if appState.shouldFocusSearchField {
+                isSearchFieldFocused = true
+                appState.shouldFocusSearchField = false
+            }
+        }
+    }
+
+    // MARK: - Header + Sort Popover
+
+    private var listHeader: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(appState.currentDestinationTitle)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(AppleNotesTheme.primaryText)
+                    .lineLimit(1)
+                Text("\(notes.count) \(notes.count == 1 ? "Note" : "Notes")")
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+            }
+
+            Spacer()
+
+            Button {
+                isSortPopoverPresented.toggle()
+            } label: {
+                Image(systemName: "arrow.up.arrow.down.circle")
+                    .font(.system(size: 15))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+            }
+            .buttonStyle(.plain)
+            .help("Sort & Grouping Options")
+            .popover(isPresented: $isSortPopoverPresented, arrowEdge: .bottom) {
+                SortOptionsPopover(appState: appState, folder: activeFolder)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Search Bar & Apple Notes Filter Chips
+
+    private var searchAndFilterBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+
+                TextField("Search", text: $appState.searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .focused($isSearchFieldFocused)
+
+                if appState.isSearchActive {
+                    Button {
+                        appState.clearSearch()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(AppleNotesTheme.secondarySurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isSearchFieldFocused ? appState.accentColor.opacity(0.7) : Color.clear, lineWidth: 1)
+            )
+
+            // Search scope selector when searching inside a folder
+            if appState.isSearchActive && isInFolderDestination, let folder = activeFolder {
+                HStack(spacing: 6) {
+                    scopePill(title: "All Notes", selected: !appState.searchInCurrentFolderOnly) {
+                        appState.searchInCurrentFolderOnly = false
+                    }
+                    scopePill(title: folder.name, selected: appState.searchInCurrentFolderOnly) {
+                        appState.searchInCurrentFolderOnly = true
+                    }
+                    Spacer()
+                }
+            }
+
+            // Apple Notes Filter Chips (shown when search is focused or filters active)
+            if isSearchFieldFocused || appState.isSearchActive {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(Self.quickFilterChips, id: \.filter) { chip in
+                            let active = appState.activeSearchFilters.contains(chip.filter)
+                            Button {
+                                appState.toggleSearchFilter(chip.filter)
+                            } label: {
+                                Label(chip.label, systemImage: chip.icon)
+                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(
+                                        Capsule()
+                                            .fill(active ? appState.accentColor : AppleNotesTheme.secondarySurface)
+                                    )
+                                    .foregroundStyle(active ? Color.white : AppleNotesTheme.primaryText)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            // Active sidebar tag filters strip
+            if !appState.selectedTags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(appState.selectedTags.sorted(), id: \.self) { tag in
+                            HStack(spacing: 3) {
+                                Text("#\(tag)")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Button {
+                                    appState.toggleTagFilter(tag)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(appState.accentColor.opacity(0.18)))
+                            .foregroundStyle(appState.accentColor)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func scopePill(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule().fill(selected ? appState.accentColor.opacity(0.2) : AppleNotesTheme.secondarySurface)
+                )
+                .foregroundStyle(selected ? appState.accentColor : AppleNotesTheme.secondaryText)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Multi-Select Batch Action Bar
+
+    private var multiSelectBatchBar: some View {
+        HStack(spacing: 8) {
+            Text("\(appState.selectedNoteIds.count) Selected")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(appState.accentColor)
+
+            Spacer()
+
+            if appState.selectedDestination == .recentlyDeleted {
+                Button {
+                    appState.restoreSelectedNotes()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .buttonStyle(.plain)
+                .help("Restore Selected Notes")
+            } else {
+                Button {
+                    appState.batchTogglePinSelected()
+                } label: {
+                    Image(systemName: "pin")
+                }
+                .buttonStyle(.plain)
+                .help("Pin / Unpin Selected")
+
+                Menu {
+                    ForEach(appState.folders) { folder in
+                        Button {
+                            appState.moveSelectedNotes(toFolder: folder.id)
+                        } label: {
+                            Label(folder.name, systemImage: folder.icon)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Move Selected to Folder")
+            }
+
+            Button(role: .destructive) {
+                appState.deleteSelectedNotes()
+            } label: {
+                Image(systemName: "trash")
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.plain)
+            .help(appState.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Delete Selected")
+
+            Button("Done") {
+                if let active = appState.selectedNoteId {
+                    appState.selectedNoteIds = [active]
+                } else {
+                    appState.selectedNoteIds.removeAll()
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(appState.accentColor.opacity(0.10))
+    }
+
+    // MARK: - Notes Scroll Content (Pinned + Date-Grouped Sections)
+
+    @ViewBuilder
+    private var notesScrollContent: some View {
+        if notes.isEmpty {
+            emptyStateView
+        } else {
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(groupedSections) { section in
+                            Section {
+                                if section.isPinnedSection && !isPinnedSectionExpanded {
+                                    EmptyView()
+                                } else {
+                                    ForEach(section.notes) { note in
+                                        noteRow(for: note)
+                                            .id(note.id)
+                                    }
+                                }
+                            } header: {
+                                sectionHeader(section)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .onChange(of: appState.selectedNoteId) { _, newId in
+                    if let newId {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            scrollProxy.scrollTo(newId, anchor: .center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sectionHeader(_ section: NoteListSection) -> some View {
+        HStack(spacing: 5) {
+            if section.isPinnedSection {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        isPinnedSectionExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(appState.accentColor)
+                        Text(section.title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .rotationEffect(.degrees(isPinnedSectionExpanded ? 90 : 0))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(section.title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .background(AppleNotesTheme.notesListBackground.opacity(0.95))
+    }
+
+    private func noteRow(for note: Note) -> some View {
+        let isSelected = appState.selectedNoteId == note.id || appState.selectedNoteIds.contains(note.id)
+        let folderName: String? = {
+            if case .folder = appState.selectedDestination, !appState.isSearchActive {
+                return nil
+            }
+            return appState.foldersById[note.folderId]?.name
+        }()
+        let searchHit = appState.searchResultsByNoteId[note.id]
+
+        return NoteListRowCard(
+            note: note,
+            isSelected: isSelected,
+            accentColor: appState.accentColor,
+            folderName: folderName,
+            searchResult: searchHit,
+            attachmentStore: appState.attachmentStore,
+            allAttachments: appState.allAttachments,
+            sortOption: appState.activeSortOption
+        )
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            selectNote(note, handleModifiers: false)
+            openWindow(id: "detached-note", value: note.id)
+        }
+        .onTapGesture {
+            selectNote(note, handleModifiers: true)
+        }
+        .draggable("note:\(note.id.uuidString)")
+        .contextMenu {
+            contextMenuItems(for: note)
+        }
+    }
+
+    @ViewBuilder
+    private func contextMenuItems(for note: Note) -> some View {
+        if note.isDeleted {
+            Button {
+                appState.restoreNote(noteId: note.id)
+            } label: {
+                Label("Restore Note", systemImage: "arrow.uturn.backward")
+            }
+            Divider()
+            Button(role: .destructive) {
+                appState.deleteNote(noteId: note.id)
+            } label: {
+                Label("Delete Permanently", systemImage: "trash.fill")
+            }
+        } else {
+            Button {
+                openWindow(id: "detached-note", value: note.id)
+            } label: {
+                Label("Open in New Window", systemImage: "macwindow.badge.plus")
+            }
+
+            Divider()
+
+            Button {
+                appState.togglePin(noteId: note.id)
+            } label: {
+                Label(note.isPinned ? "Unpin Note" : "Pin Note", systemImage: note.isPinned ? "pin.slash" : "pin")
+            }
+
+            Button {
+                appState.toggleLock(noteId: note.id)
+            } label: {
+                Label(note.isLocked ? "Remove Lock" : "Lock Note", systemImage: note.isLocked ? "lock.open" : "lock")
+            }
+
+            Button {
+                appState.duplicateNote(noteId: note.id)
+            } label: {
+                Label("Duplicate Note", systemImage: "doc.on.doc")
+            }
+            .disabled(note.isLocked)
+
+            Menu {
+                ForEach(appState.folders) { folder in
+                    Button {
+                        appState.moveNote(noteId: note.id, toFolder: folder.id)
+                    } label: {
+                        Label(folder.name, systemImage: folder.icon)
+                    }
+                    .disabled(folder.id == note.folderId)
+                }
+            } label: {
+                Label("Move to", systemImage: "folder")
+            }
+
+            Menu {
+                ForEach(NoteExportFormat.allCases) { format in
+                    Button(format.displayName) {
+                        if let resolved = appState.note(for: note.id) {
+                            appState.exportNote(resolved, format: format)
+                        }
+                    }
+                }
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+            .disabled(note.isLocked && !appState.isNoteUnlocked(note.id))
+
+            Button {
+                appState.copyDeepLink(for: note.id)
+            } label: {
+                Label("Copy Deep Link", systemImage: "link")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                appState.deleteNote(noteId: note.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: - Selection & Multi-Select Logic
+
+    private func selectNote(_ note: Note, handleModifiers: Bool) {
+        let flags = handleModifiers ? NSEvent.modifierFlags : []
+        if flags.contains(.command) {
+            if appState.selectedNoteIds.contains(note.id) {
+                appState.selectedNoteIds.remove(note.id)
+                if appState.selectedNoteId == note.id {
+                    appState.selectedNoteId = appState.selectedNoteIds.first
+                }
+            } else {
+                appState.selectedNoteIds.insert(note.id)
+                appState.selectedNoteId = note.id
+            }
+        } else if flags.contains(.shift), let anchorId = appState.selectedNoteId {
+            let orderedIds = notes.map(\.id)
+            if let start = orderedIds.firstIndex(of: anchorId),
+               let end = orderedIds.firstIndex(of: note.id) {
+                let range = min(start, end)...max(start, end)
+                appState.selectedNoteIds = Set(orderedIds[range])
+                appState.selectedNoteId = note.id
+            } else {
+                appState.selectedNoteId = note.id
+                appState.selectedNoteIds = [note.id]
+            }
+        } else {
+            appState.selectedNoteId = note.id
+            appState.selectedNoteIds = [note.id]
+        }
+    }
+
+    // MARK: - Grouping Computation
+
+    private var groupedSections: [NoteListSection] {
+        if appState.isSearchActive {
+            return [NoteListSection(id: "search", title: "Top Hits", notes: notes, isPinnedSection: false)]
+        }
+
+        let isDeleted = appState.selectedDestination == .recentlyDeleted
+        let pinned = isDeleted ? [] : notes.filter(\.isPinned)
+        let unpinned = isDeleted ? notes : notes.filter { !$0.isPinned }
+
+        var sections: [NoteListSection] = []
+        if !pinned.isEmpty {
+            sections.append(NoteListSection(id: "pinned", title: "Pinned", notes: pinned, isPinnedSection: true))
+        }
+
+        guard !unpinned.isEmpty else { return sections }
+
+        let shouldGroupByDate = appState.settings.groupByDate && appState.activeSortOption != .title && !isDeleted
+        if !shouldGroupByDate {
+            sections.append(NoteListSection(
+                id: "notes",
+                title: isDeleted ? "Deleted Notes" : "Notes",
+                notes: unpinned,
+                isPinnedSection: false
+            ))
+            return sections
+        }
+
+        let calendar = Calendar.current
+        let now = Date()
+        var buckets: [(id: String, title: String, notes: [Note])] = []
+        var bucketIndexById: [String: Int] = [:]
+
+        for note in unpinned {
+            let refDate = appState.activeSortOption == .dateCreated ? note.createdAt : note.updatedAt
+            let (bucketId, bucketTitle) = dateBucket(for: refDate, calendar: calendar, now: now)
+            if let idx = bucketIndexById[bucketId] {
+                buckets[idx].notes.append(note)
+            } else {
+                bucketIndexById[bucketId] = buckets.count
+                buckets.append((bucketId, bucketTitle, [note]))
+            }
+        }
+
+        for bucket in buckets {
+            sections.append(NoteListSection(id: bucket.id, title: bucket.title, notes: bucket.notes, isPinnedSection: false))
+        }
+        return sections
+    }
+
+    private func dateBucket(for date: Date, calendar: Calendar, now: Date) -> (String, String) {
+        if calendar.isDateInToday(date) {
+            return ("today", "Today")
+        }
+        if calendar.isDateInYesterday(date) {
+            return ("yesterday", "Yesterday")
+        }
+        if let sevenDaysAgo = calendar.date(byAdding: .day, value: -7, to: now), date >= sevenDaysAgo {
+            return ("prev7", "Previous 7 Days")
+        }
+        if let thirtyDaysAgo = calendar.date(byAdding: .day, value: -30, to: now), date >= thirtyDaysAgo {
+            return ("prev30", "Previous 30 Days")
+        }
+        let monthTitle = Self.monthYearFormatter.string(from: date)
+        return ("month-\(monthTitle)", monthTitle)
+    }
+
+    // MARK: - Empty State
+
+    private var emptyStateView: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            Image(systemName: appState.isSearchActive ? "magnifyingglass" : "note.text")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(AppleNotesTheme.tertiaryText)
+            Text(appState.isSearchActive ? "No Matching Notes" : "No Notes")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(AppleNotesTheme.secondaryText)
+            if appState.isSearchActive || !appState.selectedTags.isEmpty {
+                Button("Clear Search & Filters") {
+                    appState.clearSearch()
+                    appState.clearTagFilters()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else if appState.selectedDestination != .recentlyDeleted {
+                Button("New Note") {
+                    _ = appState.createNewNote()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(appState.accentColor)
+                .controlSize(.small)
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding()
+    }
+
+    private static let quickFilterChips: [(filter: SearchFilter, label: String, icon: String)] = [
+        (.locked, "Locked", "lock.fill"),
+        (.checklists, "Checklists", "checklist"),
+        (.attachments, "Attachments", "paperclip"),
+        (.tables, "Tables", "tablecells"),
+        (.drawings, "Drawings", "scribble"),
+        (.links, "Links", "link"),
+        (.math, "Math", "function"),
+        (.pinned, "Pinned", "pin.fill")
+    ]
+
+    private static let monthYearFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MMMM yyyy"
+        return df
+    }()
+}
+
+// MARK: - Note List Section Model
+
+private struct NoteListSection: Identifiable {
+    let id: String
+    let title: String
+    let notes: [Note]
+    let isPinnedSection: Bool
+}
+
+// MARK: - Note List Row Card
+
+private struct NoteListRowCard: View {
+    let note: Note
+    let isSelected: Bool
+    let accentColor: Color
+    let folderName: String?
+    let searchResult: SearchResult?
+    let attachmentStore: AttachmentStore
+    let allAttachments: [Attachment]
+    let sortOption: NoteSortOption
+
+    @State private var isHovered: Bool = false
+
+    private var thumbnailAttachment: Attachment? {
+        guard !note.isLocked, let thumbId = note.thumbnailAttachmentId else { return nil }
+        return allAttachments.first(where: { $0.id == thumbId })
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3.5) {
+                // Title line
+                HStack(spacing: 4) {
+                    if note.isLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                    }
+                    Text(note.title.isEmpty ? "New Note" : note.title)
+                        .font(AppleNotesTheme.listTitleFont)
+                        .foregroundStyle(AppleNotesTheme.primaryText)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 2)
+
+                    if note.isQuickNote {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(accentColor.opacity(0.85))
+                    }
+                }
+
+                // Date + Snippet / Highlighted Search Snippet
+                HStack(spacing: 5) {
+                    Text(compactDateString(for: sortOption == .dateCreated ? note.createdAt : note.updatedAt))
+                        .font(AppleNotesTheme.listMetaFont)
+                        .foregroundStyle(AppleNotesTheme.primaryText.opacity(0.75))
+                        .fixedSize()
+
+                    if note.isLocked {
+                        Text("Locked")
+                            .font(AppleNotesTheme.listMetaFont.italic())
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .lineLimit(1)
+                    } else if let hit = searchResult, !hit.highlightedSnippet.isEmpty {
+                        Text(attributedHighlight(hit.highlightedSnippet, accent: accentColor))
+                            .font(AppleNotesTheme.listMetaFont)
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .lineLimit(1)
+                    } else {
+                        Text(note.snippet.isEmpty ? "No additional text" : note.snippet)
+                            .font(AppleNotesTheme.listMetaFont)
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+
+                // Bottom metadata badges (folder / tags / deleted countdown / feature icons)
+                if shouldShowMetadataRow {
+                    HStack(spacing: 6) {
+                        if let folderName {
+                            HStack(spacing: 3) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 9.5))
+                                Text(folderName)
+                                    .font(.system(size: 11))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        }
+
+                        if note.isDeleted, let deletedAt = note.deletedAt {
+                            let elapsed = Calendar.current.dateComponents([.day], from: deletedAt, to: Date()).day ?? 0
+                            let remaining = max(0, 30 - elapsed)
+                            Text("\(remaining)d left")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.orange)
+                        }
+
+                        if !note.isLocked {
+                            ForEach(note.tags.prefix(2), id: \.self) { tag in
+                                Text("#\(tag)")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(accentColor.opacity(0.9))
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 2)
+
+                            HStack(spacing: 4) {
+                                if note.hasChecklist {
+                                    Image(systemName: "checklist")
+                                }
+                                if note.hasTables {
+                                    Image(systemName: "tablecells")
+                                }
+                                if note.hasMath {
+                                    Image(systemName: "function")
+                                }
+                                if note.hasLinks {
+                                    Image(systemName: "link")
+                                }
+                                if note.hasAttachments || note.hasSketches {
+                                    Image(systemName: "paperclip")
+                                }
+                            }
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        }
+                    }
+                    .padding(.top, 1)
+                }
+            }
+
+            if let thumb = thumbnailAttachment {
+                NoteRowThumbnail(url: attachmentStore.fileURL(for: thumb))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8.5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(
+                    isSelected
+                        ? AppleNotesTheme.noteSelectionFill(accent: accentColor, isFocused: true)
+                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(isSelected ? AppleNotesTheme.selectionBorder(accent: accentColor) : Color.clear, lineWidth: 1)
+        )
+        .onHover { isHovered = $0 }
+    }
+
+    private var shouldShowMetadataRow: Bool {
+        folderName != nil
+            || note.isDeleted
+            || (!note.isLocked && (!note.tags.isEmpty || note.hasChecklist || note.hasTables || note.hasMath || note.hasLinks || note.hasAttachments || note.hasSketches))
+    }
+
+    private func compactDateString(for date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return Self.timeFormatter.string(from: date)
+        }
+        if cal.isDateInYesterday(date) {
+            return "Yesterday"
+        }
+        if let weekAgo = cal.date(byAdding: .day, value: -7, to: Date()), date >= weekAgo {
+            return Self.weekdayFormatter.string(from: date)
+        }
+        return Self.shortDateFormatter.string(from: date)
+    }
+
+    private func attributedHighlight(_ raw: String, accent: Color) -> AttributedString {
+        var result = AttributedString()
+        let parts = raw.components(separatedBy: "<mark>")
+        for (idx, part) in parts.enumerated() {
+            if idx == 0 {
+                result.append(AttributedString(part))
+            } else {
+                let sub = part.components(separatedBy: "</mark>")
+                if let matched = sub.first {
+                    var highlighted = AttributedString(matched)
+                    highlighted.foregroundColor = AppleNotesTheme.primaryText
+                    highlighted.backgroundColor = accent.opacity(0.28)
+                    highlighted.font = .system(size: 12, weight: .semibold)
+                    result.append(highlighted)
+                }
+                if sub.count > 1 {
+                    result.append(AttributedString(sub.dropFirst().joined(separator: "</mark>")))
+                }
+            }
+        }
+        return result
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.timeStyle = .short
+        df.dateStyle = .none
+        return df
+    }()
+
+    private static let weekdayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "EEEE"
+        return df
+    }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return df
+    }()
+}
+
+// MARK: - Thumbnail Loader
+
+private struct NoteRowThumbnail: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    AppleNotesTheme.secondarySurface
+                    Image(systemName: "photo")
+                        .font(.system(size: 14))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                }
+            }
+        }
+        .frame(width: 44, height: 44)
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
+        )
+        .task(id: url) {
+            let loaded = await Task.detached(priority: .utility) { () -> NSImage? in
+                guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+                return NSImage(contentsOf: url)
+            }.value
+            image = loaded
+        }
+    }
+}
+
+// MARK: - Per-Folder Sort Popover
+
+private struct SortOptionsPopover: View {
+    @ObservedObject var appState: AppState
+    let folder: Folder?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(folder.map { "Sort \"\($0.name)\"" } ?? "Sort Notes")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                if let folder {
+                    sortRow(
+                        title: "Default (\(appState.settings.defaultSort.displayName))",
+                        isSelected: folder.sortPreference == nil
+                    ) {
+                        appState.setFolderSortPreference(folderId: folder.id, sort: nil)
+                    }
+                    Divider().padding(.vertical, 2)
+                }
+
+                ForEach(NoteSortOption.allCases, id: \.self) { option in
+                    let isSelected: Bool = {
+                        if let folder {
+                            return folder.sortPreference == option
+                        }
+                        return appState.settings.defaultSort == option
+                    }()
+                    sortRow(title: option.displayName, isSelected: isSelected) {
+                        if let folder {
+                            appState.setFolderSortPreference(folderId: folder.id, sort: option)
+                        } else {
+                            appState.settings.defaultSort = option
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Order")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Order", selection: $appState.settings.sortDirection) {
+                    Text(appState.activeSortOption == .title ? "A → Z" : "Oldest First")
+                        .tag(SortDirection.ascending)
+                    Text(appState.activeSortOption == .title ? "Z → A" : "Newest First")
+                        .tag(SortDirection.descending)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            Divider()
+
+            Toggle("Group by Date", isOn: $appState.settings.groupByDate)
+                .font(.system(size: 12.5))
+        }
+        .padding(14)
+        .frame(width: 240)
+    }
+
+    private func sortRow(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(AppleNotesTheme.primaryText)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(appState.accentColor)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(isSelected ? appState.accentColor.opacity(0.14) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
