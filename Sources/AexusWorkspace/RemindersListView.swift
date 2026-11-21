@@ -17,6 +17,7 @@ public struct RemindersListView: View {
     @State private var quickAddPriority: TaskPriority = .none
     @State private var quickAddFlagged: Bool = false
     @State private var quickAddDueToday: Bool = false
+    @FocusState private var isQuickAddFocused: Bool
 
     public init(
         store: WorkspaceStore,
@@ -140,8 +141,13 @@ public struct RemindersListView: View {
             TextField("New Reminder...", text: $quickAddTitle)
                 .textFieldStyle(.plain)
                 .font(.system(size: compact ? 13 : 13.5))
+                .focused($isQuickAddFocused)
                 .onSubmit {
                     submitQuickAdd()
+                }
+                .onExitCommand {
+                    quickAddTitle = ""
+                    isQuickAddFocused = false
                 }
 
             if !compact {
@@ -282,6 +288,9 @@ public struct RemindersListView: View {
         quickAddPriority = .none
         quickAddFlagged = false
         quickAddDueToday = false
+        DispatchQueue.main.async {
+            isQuickAddFocused = true
+        }
     }
 
     // MARK: - Empty State

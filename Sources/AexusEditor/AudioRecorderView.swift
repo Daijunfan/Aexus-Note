@@ -291,9 +291,7 @@ private final class AudioBlockController: NSObject, ObservableObject {
                 finalDuration = probePlayer.duration
             }
 
-            let formatter = DateFormatter()
-            formatter.dateFormat = "yyyyMMdd-HHmmss"
-            let filename = "Recording-\(formatter.string(from: Date())).m4a"
+            let filename = "Recording-\(Self.recordingFilenameFormatter.string(from: Date())).m4a"
 
             let saved = try attachmentStore.saveData(
                 data,
@@ -318,6 +316,12 @@ private final class AudioBlockController: NSObject, ObservableObject {
             return nil
         }
     }
+
+    private static let recordingFilenameFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
 
     func cancelRecording() {
         recorder?.stop()

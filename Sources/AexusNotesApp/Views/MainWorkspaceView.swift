@@ -46,6 +46,13 @@ public struct MainWorkspaceView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
+
+            if sidebarStore.isQuickSwitcherPresented {
+                QuickSwitcherOverlay(appState: appState) {
+                    sidebarStore.isQuickSwitcherPresented = false
+                }
+                .zIndex(50)
+            }
         }
         .preferredColorScheme(appState.preferredColorScheme)
         .tint(appState.accentColor)

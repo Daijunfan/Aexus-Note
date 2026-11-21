@@ -482,6 +482,8 @@ public final class AppState: ObservableObject {
     private var pendingSaveDocuments: [UUID: NoteDocument] = [:]
     private var cachedNotesById: [UUID: Note] = [:]
     private var lastObservedSelectedNoteId: UUID?
+    private var navigationHistory = NoteNavigationHistory(maxEntries: 50)
+    private var isNavigatingHistory: Bool = false
     private var isBatchingSidebarUpdates: Bool = false
     private var lastAppliedSortOption: NoteSortOption = .dateEdited
     private var lastAppliedSortDirection: SortDirection = .descending
@@ -588,6 +590,8 @@ public final class AppState: ObservableObject {
             lastAppliedSortOption = settings.defaultSort
             lastAppliedSortDirection = settings.sortDirection
             sidebarStore.zoomScale = settings.clampedZoomScale
+            sidebarStore.groupByDate = settings.groupByDate
+            sidebarStore.activeSortOption = activeSortOption
             hasMasterPassword = cryptoService.hasMasterPassword()
             reloadAll()
             if selectedNoteId == nil {
@@ -595,6 +599,8 @@ public final class AppState: ObservableObject {
                 sidebarStore.selectedNoteId = firstId
                 if let firstId {
                     sidebarStore.selectedNoteIds = [firstId]
+                    navigationHistory.visit(firstId)
+                    syncNavigationHistoryFlags()
                 }
                 lastObservedSelectedNoteId = firstId
                 syncEditorStats(forTargetNoteId: firstId, preserveLinkCounts: false)
@@ -618,6 +624,9 @@ public final class AppState: ObservableObject {
                 if self.sidebarStore.zoomScale != clampedZoom {
                     self.sidebarStore.zoomScale = clampedZoom
                 }
+                if self.sidebarStore.groupByDate != newSettings.groupByDate {
+                    self.sidebarStore.groupByDate = newSettings.groupByDate
+                }
                 let sortOrAccentChanged = self.sidebarStore.snapshot.accentHex != newSettings.accentColorHex
                     || self.lastAppliedSortOption != newSettings.defaultSort
                     || self.lastAppliedSortDirection != newSettings.sortDirection
@@ -629,6 +638,10 @@ public final class AppState: ObservableObject {
                         sortDirectionOverride: newSettings.sortDirection,
                         accentHexOverride: newSettings.accentColorHex
                     )
+                }
+                let resolvedSort = self.activeSortOption
+                if self.sidebarStore.activeSortOption != resolvedSort {
+                    self.sidebarStore.activeSortOption = resolvedSort
                 }
             }
             .store(in: &cancellables)
@@ -652,6 +665,10 @@ public final class AppState: ObservableObject {
                 guard newId != self.lastObservedSelectedNoteId else { return }
                 let previousId = self.lastObservedSelectedNoteId
                 self.lastObservedSelectedNoteId = newId
+                if let newId, !self.isNavigatingHistory {
+                    self.navigationHistory.visit(newId)
+                    self.syncNavigationHistoryFlags()
+                }
                 if newId != nil && self.sidebarStore.centerMode == .databaseStudio {
                     self.sidebarStore.centerMode = .noteEditor
                 }
@@ -933,6 +950,13 @@ public final class AppState: ObservableObject {
         if sidebarStore.snapshot != next {
             sidebarStore.snapshot = next
         }
+        let resolvedSort = activeSortOption
+        if sidebarStore.activeSortOption != resolvedSort {
+            sidebarStore.activeSortOption = resolvedSort
+        }
+        if sidebarStore.groupByDate != settings.groupByDate {
+            sidebarStore.groupByDate = settings.groupByDate
+        }
     }
 
     private func syncEditorStatsFromActiveNote() {
@@ -1205,6 +1229,8 @@ public final class AppState: ObservableObject {
             if unlockedNoteCache != filteredUnlocked { unlockedNoteCache = filteredUnlocked }
 
             rebuildNotesByIdCache()
+            navigationHistory.prune(keeping: Set(cachedNotesById.keys))
+            syncNavigationHistoryFlags()
             rebuildSidebarSnapshot()
             syncEditorStatsFromActiveNote()
             if isSearchActive {
@@ -1536,7 +1562,11 @@ public final class AppState: ObservableObject {
     // MARK: - Note CRUD & Organization
 
     @discardableResult
-    public func createNewNote(inFolder explicitFolderId: UUID? = nil, isQuickNote: Bool = false) -> Note? {
+    public func createNewNote(
+        inFolder explicitFolderId: UUID? = nil,
+        isQuickNote: Bool = false,
+        initialTitle: String? = nil
+    ) -> Note? {
         flushPendingSaves()
         let targetFolderId: UUID?
         if let explicitFolderId {
@@ -1548,6 +1578,22 @@ public final class AppState: ObservableObject {
         }
 
         var initialDoc = NoteDocument.empty(defaultParagraphStyle: settings.newNoteStartsWith)
+        if let trimmedTitle = initialTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedTitle.isEmpty,
+           case .richText(let segId, var paragraphs)? = initialDoc.segments.first {
+            if paragraphs.isEmpty {
+                paragraphs = [
+                    RichParagraph(style: .title, runs: [TextRun(text: trimmedTitle)]),
+                    RichParagraph(style: .body, runs: [TextRun(text: "")])
+                ]
+            } else {
+                paragraphs[0].runs = [TextRun(text: trimmedTitle)]
+                if paragraphs.count == 1 {
+                    paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: "")]))
+                }
+            }
+            initialDoc.segments[0] = .richText(id: segId, paragraphs: paragraphs)
+        }
         if !selectedTags.isEmpty, case .richText(let segId, var paragraphs)? = initialDoc.segments.first {
             let tagLine = selectedTags.sorted().map { "#\($0)" }.joined(separator: " ")
             paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: tagLine)]))
@@ -2150,6 +2196,44 @@ public final class AppState: ObservableObject {
         selectedNoteIds = [id]
     }
 
+    public func toggleQuickSwitcher() {
+        sidebarStore.isQuickSwitcherPresented.toggle()
+    }
+
+    public func openQuickSwitcher() {
+        sidebarStore.isQuickSwitcherPresented = true
+    }
+
+    public func navigateBack() {
+        let validIds = Set(cachedNotesById.keys)
+        guard let targetId = navigationHistory.goBack(validIds: validIds) else { return }
+        isNavigatingHistory = true
+        navigateToNote(id: targetId)
+        isNavigatingHistory = false
+        syncNavigationHistoryFlags()
+    }
+
+    public func navigateForward() {
+        let validIds = Set(cachedNotesById.keys)
+        guard let targetId = navigationHistory.goForward(validIds: validIds) else { return }
+        isNavigatingHistory = true
+        navigateToNote(id: targetId)
+        isNavigatingHistory = false
+        syncNavigationHistoryFlags()
+    }
+
+    private func syncNavigationHistoryFlags() {
+        let validIds = Set(cachedNotesById.keys)
+        let back = navigationHistory.canGoBack(validIds: validIds)
+        let forward = navigationHistory.canGoForward(validIds: validIds)
+        if sidebarStore.canNavigateBack != back {
+            sidebarStore.canNavigateBack = back
+        }
+        if sidebarStore.canNavigateForward != forward {
+            sidebarStore.canNavigateForward = forward
+        }
+    }
+
     public func openNoteInMainWindow(id: UUID) {
         navigateToNote(id: id)
         WindowManager.shared.bringMainWindowToFront()
@@ -2433,6 +2517,8 @@ public final class AppState: ObservableObject {
                 cryptoService.storeKeychainSecret(password)
             }
             rebuildNotesByIdCache()
+            navigationHistory.prune(keeping: Set(cachedNotesById.keys))
+            syncNavigationHistoryFlags()
             rebuildSidebarSnapshot()
             syncEditorStatsFromActiveNote()
             refreshActiveNoteContext()

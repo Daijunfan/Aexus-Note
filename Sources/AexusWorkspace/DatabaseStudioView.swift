@@ -319,7 +319,7 @@ public struct DatabaseStudioView: View {
 
             Spacer(minLength: 12)
 
-            // 5-View Switcher Bar
+            // 5-View Switcher Bar (Elevated Light Paper Segmented Control)
             HStack(spacing: 3) {
                 ForEach(DatabaseViewType.allCases) { viewType in
                     let isSelected = store.activeViewType == viewType
@@ -328,28 +328,35 @@ public struct DatabaseStudioView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: viewType.iconName)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                             Text(viewType.displayName)
-                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .foregroundStyle(isSelected ? accentColor : .secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(isSelected ? .primary : .secondary)
                         .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(isSelected ? accentColor.opacity(0.13) : Color.clear)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSelected ? NotionSurfaceStyle.canvasBackground(colorScheme) : Color.clear)
+                                .shadow(
+                                    color: isSelected ? Color.black.opacity(colorScheme == .dark ? 0.25 : 0.07) : .clear,
+                                    radius: 2.5,
+                                    x: 0,
+                                    y: 1
+                                )
                         )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
             }
             .padding(3)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(NotionSurfaceStyle.subtleFill(colorScheme))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .stroke(NotionSurfaceStyle.border(colorScheme), lineWidth: 1)
             )
 
@@ -359,16 +366,17 @@ public struct DatabaseStudioView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .bold))
-                    Text("New Item")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .bold))
+                    Text("New")
+                        .font(.system(size: 12.5, weight: .semibold))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6.5)
                 .foregroundStyle(.white)
-                .background(accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
+            .help("Create a new task or database entry")
             .popover(isPresented: $showNewItemPopover, arrowEdge: .bottom) {
                 QuickNewItemPopover(store: store, database: database, accentColor: accentColor) {
                     showNewItemPopover = false
@@ -386,10 +394,8 @@ public struct DatabaseStudioView: View {
             studioSearchField(placeholder: "Filter items…")
                 .frame(minWidth: 170, maxWidth: 240)
 
-            // Property Filter Menu
-            if !database.properties.isEmpty {
-                propertyFilterMenu(database: database)
-            }
+            // Unified Filter & Visibility Menu
+            propertyFilterMenu(database: database)
 
             if store.selectedFilterPropertyId != nil {
                 Button {
@@ -403,36 +409,34 @@ public struct DatabaseStudioView: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .bold))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
                     .foregroundStyle(accentColor)
                     .background(accentColor.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
 
-            Spacer(minLength: 8)
-
-            // Show Completed Toggle
-            Button {
-                store.showCompletedItems.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: store.showCompletedItems ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(store.showCompletedItems ? accentColor : .secondary)
-                    Text("Completed")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(store.showCompletedItems ? .primary : .secondary)
+            if !store.showCompletedItems {
+                Button {
+                    store.showCompletedItems = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Hiding Completed")
+                            .font(.caption.weight(.medium))
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .foregroundStyle(.secondary)
+                    .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(store.showCompletedItems ? accentColor.opacity(0.09) : NotionSurfaceStyle.subtleFill(colorScheme))
-                )
+                .buttonStyle(.plain)
+                .help("Click to show completed items")
             }
-            .buttonStyle(.plain)
+
+            Spacer(minLength: 8)
 
             // Sort Menu
             Menu {
@@ -465,17 +469,15 @@ public struct DatabaseStudioView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 11))
-                    Text("Sort: \(store.sortKey.displayName)")
+                        .font(.system(size: 11.5))
+                    Text(store.sortKey == .manual ? "Sort" : "Sort: \(store.sortKey.displayName)")
                         .font(.system(size: 12, weight: .medium))
-                    Image(systemName: store.sortAscending ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
                 .foregroundStyle(.primary)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(NotionSurfaceStyle.subtleFill(colorScheme))
                 )
             }
@@ -488,77 +490,89 @@ public struct DatabaseStudioView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11))
-                    Text("Schema & Columns")
+                        .font(.system(size: 11.5))
+                    Text("Schema")
                         .font(.system(size: 12, weight: .medium))
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
                 .foregroundStyle(.primary)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(NotionSurfaceStyle.subtleFill(colorScheme))
                 )
             }
             .buttonStyle(.plain)
+            .help("Manage Custom Properties & Kanban Columns")
             .popover(isPresented: $showSchemaPopover, arrowEdge: .bottom) {
                 DatabaseSchemaManagerPopover(store: store, database: database, accentColor: accentColor)
             }
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
         .background(NotionSurfaceStyle.canvasBackground(colorScheme))
     }
 
     @ViewBuilder
     private func propertyFilterMenu(database: WorkspaceDatabase) -> some View {
         Menu {
-            Button("All Items (Clear Filter)") {
-                store.selectedFilterPropertyId = nil
-                store.selectedFilterValue = nil
+            Button {
+                store.showCompletedItems.toggle()
+            } label: {
+                Label(
+                    "Show Completed Items",
+                    systemImage: store.showCompletedItems ? "checkmark.circle.fill" : "circle"
+                )
             }
-            Divider()
-            ForEach(database.properties) { prop in
-                switch prop.type {
-                case .select, .multiSelect:
-                    if !prop.options.isEmpty {
-                        Menu(prop.name) {
-                            ForEach(prop.options) { opt in
-                                Button(opt.label) {
-                                    store.selectedFilterPropertyId = prop.id
-                                    store.selectedFilterValue = opt.id.uuidString
+
+            if !database.properties.isEmpty {
+                Divider()
+                Button("All Items (Clear Property Filter)") {
+                    store.selectedFilterPropertyId = nil
+                    store.selectedFilterValue = nil
+                }
+                ForEach(database.properties) { prop in
+                    switch prop.type {
+                    case .select, .multiSelect:
+                        if !prop.options.isEmpty {
+                            Menu(prop.name) {
+                                ForEach(prop.options) { opt in
+                                    Button(opt.label) {
+                                        store.selectedFilterPropertyId = prop.id
+                                        store.selectedFilterValue = opt.id.uuidString
+                                    }
                                 }
                             }
                         }
-                    }
-                case .checkbox:
-                    Menu(prop.name) {
-                        Button("Checked (Yes)") {
-                            store.selectedFilterPropertyId = prop.id
-                            store.selectedFilterValue = "Yes"
+                    case .checkbox:
+                        Menu(prop.name) {
+                            Button("Checked (Yes)") {
+                                store.selectedFilterPropertyId = prop.id
+                                store.selectedFilterValue = "Yes"
+                            }
+                            Button("Unchecked (No)") {
+                                store.selectedFilterPropertyId = prop.id
+                                store.selectedFilterValue = "No"
+                            }
                         }
-                        Button("Unchecked (No)") {
-                            store.selectedFilterPropertyId = prop.id
-                            store.selectedFilterValue = "No"
-                        }
+                    default:
+                        EmptyView()
                     }
-                default:
-                    EmptyView()
                 }
             }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5))
                 Text("Filter")
                     .font(.system(size: 12, weight: .medium))
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .foregroundStyle(store.selectedFilterPropertyId != nil ? accentColor : .primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .foregroundStyle(store.selectedFilterPropertyId != nil || !store.showCompletedItems ? accentColor : .primary)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(NotionSurfaceStyle.subtleFill(colorScheme))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(store.selectedFilterPropertyId != nil || !store.showCompletedItems ? accentColor.opacity(0.11) : NotionSurfaceStyle.subtleFill(colorScheme))
             )
         }
         .menuStyle(.borderlessButton)

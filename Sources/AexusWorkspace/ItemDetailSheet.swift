@@ -182,7 +182,8 @@ public struct ItemDetailSheet: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("Close")
+            .keyboardShortcut(.cancelAction)
+            .help("Close (Esc)")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)

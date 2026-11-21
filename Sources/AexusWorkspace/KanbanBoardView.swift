@@ -22,6 +22,7 @@ public struct KanbanBoardView: View {
     @State private var newColumnName: String = ""
     @State private var newColumnColorHex: String = "#007AFF"
     @State private var newColumnIsCompleted: Bool = false
+    @FocusState private var isAddColumnFocused: Bool
 
     public init(
         store: WorkspaceStore,
@@ -113,15 +114,24 @@ public struct KanbanBoardView: View {
                     TextField("Column name...", text: $newColumnName)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
+                        .focused($isAddColumnFocused)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                         .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 7))
                         .overlay(
                             RoundedRectangle(cornerRadius: 7)
-                                .stroke(WorkspaceSurfacePalette.border(colorScheme), lineWidth: 1)
+                                .stroke(isAddColumnFocused ? accentColor.opacity(0.6) : WorkspaceSurfacePalette.border(colorScheme), lineWidth: 1)
                         )
+                        .onAppear {
+                            DispatchQueue.main.async {
+                                isAddColumnFocused = true
+                            }
+                        }
                         .onSubmit {
                             commitAddColumn()
+                        }
+                        .onExitCommand {
+                            resetAddColumn()
                         }
 
                     // Swatch picker
@@ -822,12 +832,17 @@ private struct KanbanCardView: View {
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(
                         isHovering
-                            ? accentColor.opacity(0.35)
+                            ? accentColor.opacity(0.42)
                             : WorkspaceSurfacePalette.border(colorScheme),
                         lineWidth: 1
                     )
             )
-            .shadow(color: WorkspaceSurfacePalette.cardShadow(colorScheme), radius: 2, x: 0, y: 1)
+            .shadow(
+                color: WorkspaceSurfacePalette.cardShadow(colorScheme).opacity(isHovering ? 1.55 : 1.0),
+                radius: isHovering ? 6 : 2,
+                x: 0,
+                y: isHovering ? 2.5 : 1
+            )
             .opacity(draggingItemId == item.id ? 0.55 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: 10))
             .onTapGesture {

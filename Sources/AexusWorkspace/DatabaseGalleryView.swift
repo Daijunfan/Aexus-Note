@@ -13,6 +13,7 @@ public struct DatabaseGalleryView: View {
 
     @State private var isAddingCard = false
     @State private var newCardTitle = ""
+    @FocusState private var isNewCardFocused: Bool
 
     public init(
         store: WorkspaceStore,
@@ -106,7 +107,17 @@ public struct DatabaseGalleryView: View {
                         .foregroundStyle(.secondary)
                     TextField("Card title…", text: $newCardTitle)
                         .textFieldStyle(.roundedBorder)
+                        .focused($isNewCardFocused)
+                        .onAppear {
+                            DispatchQueue.main.async {
+                                isNewCardFocused = true
+                            }
+                        }
                         .onSubmit { createCard() }
+                        .onExitCommand {
+                            newCardTitle = ""
+                            isAddingCard = false
+                        }
                     HStack {
                         Button("Cancel") {
                             newCardTitle = ""

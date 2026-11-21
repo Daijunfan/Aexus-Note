@@ -346,6 +346,13 @@ private struct AexusMenuCommands: Commands {
     var body: some Commands {
         // File -> New / Import / Export / Print
         CommandGroup(replacing: .newItem) {
+            Button("Quick Open…") {
+                appState.toggleQuickSwitcher()
+            }
+            .keyboardShortcut("o", modifiers: .command)
+
+            Divider()
+
             Button("New Note") {
                 _ = appState.createNewNote()
             }
@@ -681,6 +688,20 @@ private struct AexusMenuCommands: Commands {
                 appState.resetZoom()
             }
             .keyboardShortcut("0", modifiers: .command)
+
+            Divider()
+
+            Button("Back") {
+                appState.navigateBack()
+            }
+            .keyboardShortcut(.leftArrow, modifiers: [.option, .command])
+            .disabled(!sidebarStore.canNavigateBack)
+
+            Button("Forward") {
+                appState.navigateForward()
+            }
+            .keyboardShortcut(.rightArrow, modifiers: [.option, .command])
+            .disabled(!sidebarStore.canNavigateForward)
 
             Divider()
 

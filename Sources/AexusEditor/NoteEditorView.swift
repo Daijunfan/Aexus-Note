@@ -1625,10 +1625,10 @@ public struct FormattingPopoverView: View {
                     controller.send(.inlineCode)
                 } label: {
                     Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 30, height: 26)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 32, height: 28)
                         .background(
-                            RoundedRectangle(cornerRadius: 6)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(state.isInlineCode ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
                         )
                 }
@@ -1638,7 +1638,7 @@ public struct FormattingPopoverView: View {
                 Spacer()
 
                 // Alignment Controls
-                HStack(spacing: 2) {
+                HStack(spacing: 3) {
                     alignmentButton(.leading, icon: "text.alignleft")
                     alignmentButton(.center, icon: "text.aligncenter")
                     alignmentButton(.trailing, icon: "text.alignright")
@@ -1647,26 +1647,28 @@ public struct FormattingPopoverView: View {
 
             // 3. Lists & Block Quote & Indent
             HStack(spacing: 6) {
-                listStyleButton(.checklist, icon: "checklist", help: "Checklist")
+                listStyleButton(.checklist, icon: "checklist", help: "Checklist (⇧⌘L)")
                 listStyleButton(.bulletList, icon: "list.bullet", help: "Bulleted List")
                 listStyleButton(.dashedList, icon: "minus", help: "Dashed List")
                 listStyleButton(.numberedList, icon: "list.number", help: "Numbered List")
-                listStyleButton(.blockQuote, icon: "text.quote", help: "Block Quote")
+                listStyleButton(.blockQuote, icon: "text.quote", help: "Block Quote (⌘')")
 
                 Spacer()
 
                 Button { controller.send(.outdent) } label: {
                     Image(systemName: "decrease.indent")
-                        .frame(width: 28, height: 26)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 30, height: 28)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Decrease Indent (⌘[)")
 
                 Button { controller.send(.indent) } label: {
                     Image(systemName: "increase.indent")
-                        .frame(width: 28, height: 26)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 30, height: 28)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Increase Indent (⌘])")
@@ -1791,8 +1793,8 @@ public struct FormattingPopoverView: View {
                 .help("Clear Formatting")
             }
         }
-        .padding(14)
-        .frame(width: 348)
+        .padding(16)
+        .frame(width: 368)
     }
 
     @ViewBuilder
@@ -1804,11 +1806,15 @@ public struct FormattingPopoverView: View {
             Text(title)
                 .font(font)
                 .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
                 .background(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(active ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
                 )
         }
         .buttonStyle(.plain)
@@ -1828,10 +1834,14 @@ public struct FormattingPopoverView: View {
                 .font(font)
                 .underline(underline)
                 .strikethrough(strikethrough)
-                .frame(width: 30, height: 26)
+                .frame(width: 32, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(active ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
                 )
         }
         .buttonStyle(.plain)
@@ -1844,10 +1854,10 @@ public struct FormattingPopoverView: View {
             controller.send(.setParagraphStyle(style))
         } label: {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-                .frame(width: 30, height: 26)
+                .font(.system(size: 12.5, weight: .medium))
+                .frame(width: 32, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
                 )
         }

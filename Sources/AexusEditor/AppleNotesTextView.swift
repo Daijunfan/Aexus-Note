@@ -1102,23 +1102,28 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(in: storage)
 
         var newHoveredChevron: Int?
         var hitInteractiveGutter = false
 
-        for info in infos where !isParagraphHidden(info) {
-            guard let lineRect = firstLineRect(for: info) else { continue }
-            if info.style == .heading || info.style == .subheading {
-                if chevronRect(for: info, lineRect: lineRect).insetBy(dx: -4, dy: -4).contains(point) {
-                    newHoveredChevron = info.index
-                    hitInteractiveGutter = true
-                    break
-                }
-            } else if info.style == .checklist {
-                if checkboxRect(for: info, lineRect: lineRect).insetBy(dx: -5, dy: -5).contains(point) {
-                    hitInteractiveGutter = true
-                    break
+        // Fast-path: heading chevrons and checklist circles live in the left gutter (plus indented checklists up to ~180pt).
+        if point.x <= 200 {
+            let infos = RichNoteConverter.paragraphInfos(in: storage)
+            for info in infos where !isParagraphHidden(info) {
+                guard let lineRect = firstLineRect(for: info) else { continue }
+                if lineRect.minY > point.y + 12 { break }
+                if lineRect.maxY < point.y - 12 { continue }
+                if info.style == .heading || info.style == .subheading {
+                    if chevronRect(for: info, lineRect: lineRect).insetBy(dx: -4, dy: -4).contains(point) {
+                        newHoveredChevron = info.index
+                        hitInteractiveGutter = true
+                        break
+                    }
+                } else if info.style == .checklist {
+                    if checkboxRect(for: info, lineRect: lineRect).insetBy(dx: -5, dy: -5).contains(point) {
+                        hitInteractiveGutter = true
+                        break
+                    }
                 }
             }
         }
@@ -1127,8 +1132,21 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             hoveredChevronParagraphIndex = newHoveredChevron
             needsDisplay = true
         }
+
         if hitInteractiveGutter {
             NSCursor.pointingHand.set()
+            return
+        }
+
+        // Show pointing hand on Command-hover over #tags (or regular hover when read-only)
+        if event.modifierFlags.contains(.command) || !isEditable {
+            let charIdx = characterIndexForInsertion(at: point)
+            if charIdx < storage.length,
+               (storage.attribute(.aexusTagName, at: charIdx, effectiveRange: nil) != nil
+                || storage.attribute(.aexusDetectedTagName, at: charIdx, effectiveRange: nil) != nil) {
+                NSCursor.pointingHand.set()
+                return
+            }
         }
     }
 

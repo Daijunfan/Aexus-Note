@@ -664,10 +664,21 @@ public struct KnowledgeGraphView: View {
                 }
                 .background {
                     if !isMiniMode {
-                        GraphScrollWheelMonitor { deltaY, localPoint in
+                        GraphScrollWheelMonitor { deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localPoint in
                             guard !controller.graph.isEmpty else { return }
-                            let factor: CGFloat = deltaY > 0 ? 1.09 : 0.92
-                            controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                            if isPreciseTrackpad && !isCommandPressed {
+                                // Smooth Figma / draw.io 2-finger trackpad panning with native macOS inertia
+                                controller.viewport.panOffset.width += deltaX
+                                controller.viewport.panOffset.height += deltaY
+                            } else if isPreciseTrackpad && isCommandPressed {
+                                // Smooth cursor-anchored ⌘+scroll zoom
+                                let factor = max(0.86, min(1.16, exp(deltaY * 0.0085)))
+                                controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                            } else {
+                                // Classic discrete mouse wheel cursor-anchored zoom
+                                let factor: CGFloat = deltaY > 0 ? 1.10 : 0.91
+                                controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                            }
                         }
                     }
                 }
@@ -676,298 +687,286 @@ public struct KnowledgeGraphView: View {
         .background(isMiniMode ? Color.clear : palette.canvasBackground)
     }
 
-    // MARK: - Full Mode Draw.io Toolbar
+    // MARK: - Full Mode Draw.io Toolbar (4 Clean, Airy Control Groups)
+
+    private var hasActiveDiagramFilterOrOption: Bool {
+        isLocalScope || folderFilterId != nil || includeSharedTagEdges
+    }
 
     private func fullModeToolbar(palette: DiagramCanvasPalette) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                // Primary Orientation Switch: Left → Right (LR) | Top → Down (TB)
-                HStack(spacing: 3) {
-                    ForEach(DiagramFlowDirection.allCases) { dir in
-                        let isSelected = flowDirection == dir
-                        Button {
-                            flowDirection = dir
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: dir.systemImage)
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(dir.displayName)
-                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isSelected ? Color.accentColor.opacity(palette.isDark ? 0.24 : 0.16) : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? Color.accentColor.opacity(0.75) : Color.clear,
-                                        lineWidth: 1
-                                    )
-                            )
-                            .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
-                            .contentShape(Rectangle())
+        HStack(spacing: 12) {
+            // 1. Primary Orientation Switch: Left → Right (LR) | Top → Down (TB)
+            HStack(spacing: 3) {
+                ForEach(DiagramFlowDirection.allCases) { dir in
+                    let isSelected = flowDirection == dir
+                    Button {
+                        flowDirection = dir
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: dir.systemImage)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(dir.displayName)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                         }
-                        .buttonStyle(.plain)
-                        .help(dir == .leftToRight ? "Horizontal Left-to-Right flow diagram" : "Vertical Top-to-Bottom flow diagram")
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(isSelected ? Color.accentColor.opacity(palette.isDark ? 0.24 : 0.16) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .strokeBorder(
+                                    isSelected ? Color.accentColor.opacity(0.75) : Color.clear,
+                                    lineWidth: 1
+                                )
+                        )
+                        .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(dir == .leftToRight ? "Horizontal Left-to-Right flow diagram" : "Vertical Top-to-Bottom flow diagram")
+                }
+            }
+            .padding(2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .fill(palette.chipFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+            )
+
+            // 2. Clean Search Filter Input
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.tertiaryText)
+                TextField("Filter cards…", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.primaryText)
+                if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5.5)
+            .frame(minWidth: 130, maxWidth: 210)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(palette.chipFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .strokeBorder(
+                        searchQuery.isEmpty ? palette.hudBorder : Color.accentColor.opacity(0.75),
+                        lineWidth: 0.9
+                    )
+            )
+
+            // Compact active scope/folder pill for instant 1-click clearing
+            if let activeFolder = folders.first(where: { $0.id == folderFilterId }) {
+                Button {
+                    folderFilterId = nil
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(GraphTheme.swiftUIColor(hex: GraphTheme.resolvedFolderColorHex(folderId: activeFolder.id, explicitHex: activeFolder.colorHex)))
+                            .frame(width: 7, height: 7)
+                        Text(activeFolder.name)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(palette.tertiaryText)
+                    }
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .help("Clear folder filter")
+            }
+
+            if isLocalScope {
+                Button {
+                    isLocalScope = false
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Local \(localDepth)-Hop")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(palette.tertiaryText)
+                    }
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .help("Return to All Notes scope")
+            }
+
+            Spacer(minLength: 8)
+
+            // 3. Unified Filter & Canvas Options Menu
+            Menu {
+                Section("Scope") {
+                    Button {
+                        isLocalScope = false
+                    } label: {
+                        if !isLocalScope {
+                            Label("All Notes", systemImage: "checkmark")
+                        } else {
+                            Text("All Notes")
+                        }
+                    }
+                    Button {
+                        isLocalScope = true
+                        localDepth = 1
+                    } label: {
+                        if isLocalScope && localDepth == 1 {
+                            Label("Local Neighborhood (1-Hop)", systemImage: "checkmark")
+                        } else {
+                            Text("Local Neighborhood (1-Hop)")
+                        }
+                    }
+                    Button {
+                        isLocalScope = true
+                        localDepth = 2
+                    } label: {
+                        if isLocalScope && localDepth == 2 {
+                            Label("Local Neighborhood (2-Hop)", systemImage: "checkmark")
+                        } else {
+                            Text("Local Neighborhood (2-Hop)")
+                        }
                     }
                 }
-                .padding(2)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(palette.chipFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(palette.hudBorder, lineWidth: 0.75)
-                )
 
-                Divider()
-                    .frame(height: 18)
-
-                // Scope Toggle: All vs Local
-                Picker("Scope", selection: $isLocalScope) {
-                    Text("All").tag(false)
-                    Text("Local").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 112)
-                .help("Show all notes or only the local neighborhood around the focused note")
-
-                if isLocalScope {
-                    Picker("Depth", selection: $localDepth) {
-                        Text("1-Hop").tag(1)
-                        Text("2-Hop").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 108)
-                }
-
-                Divider()
-                    .frame(height: 18)
-
-                // Dashed Tag Links Toggle
-                toolbarTogglePill(
-                    title: "Tag Links",
-                    icon: "number",
-                    isActive: includeSharedTagEdges,
-                    palette: palette,
-                    help: "Show dashed connectors between notes sharing #tags"
-                ) {
-                    includeSharedTagEdges.toggle()
-                }
-
-                // Folder Filter Menu
-                Menu {
+                Menu("Filter by Folder") {
                     Button {
                         folderFilterId = nil
                     } label: {
-                        HStack {
+                        if folderFilterId == nil {
+                            Label("All Folders", systemImage: "checkmark")
+                        } else {
                             Text("All Folders")
-                            if folderFilterId == nil {
-                                Image(systemName: "checkmark")
-                            }
                         }
                     }
-
                     Divider()
-
                     ForEach(folders.sorted(by: { $0.sortOrder < $1.sortOrder })) { folder in
                         Button {
                             folderFilterId = folder.id
                         } label: {
-                            HStack {
-                                Image(systemName: folder.icon)
-                                Text(folder.name)
-                                if folderFilterId == folder.id {
-                                    Image(systemName: "checkmark")
-                                }
+                            if folderFilterId == folder.id {
+                                Label(folder.name, systemImage: "checkmark")
+                            } else {
+                                Label(folder.name, systemImage: folder.icon)
                             }
                         }
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        if let activeFolder = folders.first(where: { $0.id == folderFilterId }) {
-                            Circle()
-                                .fill(GraphTheme.swiftUIColor(hex: GraphTheme.resolvedFolderColorHex(folderId: activeFolder.id, explicitHex: activeFolder.colorHex)))
-                                .frame(width: 7, height: 7)
-                            Text(activeFolder.name)
-                                .lineLimit(1)
-                        } else {
-                            Image(systemName: "folder")
-                                .font(.system(size: 11))
-                            Text("All Folders")
-                        }
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(palette.tertiaryText)
-                    }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(folderFilterId != nil ? Color.accentColor.opacity(0.16) : palette.chipFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.hudBorder, lineWidth: 0.75)
-                    )
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
 
-                // Search Filter Input
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.tertiaryText)
-                    TextField("Filter cards…", text: $searchQuery)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.primaryText)
-                        .frame(width: 118)
-                    if !searchQuery.isEmpty {
+                Divider()
+
+                Button {
+                    includeSharedTagEdges.toggle()
+                } label: {
+                    Label(
+                        "Show #Tag Links",
+                        systemImage: includeSharedTagEdges ? "checkmark.circle.fill" : "number"
+                    )
+                }
+
+                Button {
+                    controller.snapToGrid.toggle()
+                } label: {
+                    Label(
+                        "Snap Cards to Grid",
+                        systemImage: controller.snapToGrid ? "checkmark.circle.fill" : "grid"
+                    )
+                }
+
+                Menu("Canvas Theme (\(canvasThemeMode.displayName))") {
+                    ForEach(DiagramCanvasThemeMode.allCases) { theme in
                         Button {
-                            searchQuery = ""
+                            canvasThemeRaw = theme.rawValue
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.tertiaryText)
+                            if canvasThemeMode == theme {
+                                Label(theme.displayName, systemImage: "checkmark")
+                            } else {
+                                Label(theme.displayName, systemImage: theme.systemImage)
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 12, weight: .medium))
+                    Text("Options")
+                        .font(.system(size: 12, weight: .medium))
+                    if hasActiveDiagramFilterOrOption {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                .foregroundStyle(palette.primaryText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(hasActiveDiagramFilterOrOption ? Color.accentColor.opacity(0.14) : palette.chipFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Scope, Folder Filter, #Tag Links, Snap to Grid, and Canvas Theme")
+
+            // 4. Clean Auto Layout Reset
+            Button {
+                controller.resetAndReheat(centerNoteId: selectedNoteId)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("Auto Layout")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(palette.primaryText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(palette.chipFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(
-                            searchQuery.isEmpty ? palette.hudBorder : Color.accentColor.opacity(0.75),
-                            lineWidth: 0.9
-                        )
+                        .strokeBorder(palette.hudBorder, lineWidth: 0.75)
                 )
-
-                Divider()
-                    .frame(height: 18)
-
-                // Snap to Grid Toggle
-                toolbarTogglePill(
-                    title: "Snap",
-                    icon: "grid",
-                    isActive: controller.snapToGrid,
-                    palette: palette,
-                    help: "Snap dragged note cards to the draw.io dot grid"
-                ) {
-                    controller.snapToGrid.toggle()
-                }
-
-                // Canvas Theme Menu (Auto / Light Paper / Dark Blueprint)
-                Menu {
-                    ForEach(DiagramCanvasThemeMode.allCases) { theme in
-                        Button {
-                            canvasThemeRaw = theme.rawValue
-                        } label: {
-                            HStack {
-                                Label(theme.displayName, systemImage: theme.systemImage)
-                                if canvasThemeMode == theme {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: canvasThemeMode.systemImage)
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(canvasThemeMode.displayName)
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.chipFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.hudBorder, lineWidth: 0.75)
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Switch diagram canvas between Auto, Light Paper, and Dark Blueprint")
-
-                // Auto Layout Reset
-                Button {
-                    controller.resetAndReheat(centerNoteId: selectedNoteId)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("Auto Layout")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(palette.chipFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.hudBorder, lineWidth: 0.75)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Re-align all cards into clean \(flowDirection.displayName) layers and fit view")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .buttonStyle(.plain)
+            .help("Re-align all cards into clean \(flowDirection.displayName) layers and fit view")
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
         .background(palette.toolbarBackground)
-    }
-
-    private func toolbarTogglePill(
-        title: String,
-        icon: String,
-        isActive: Bool,
-        palette: DiagramCanvasPalette,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isActive ? Color.accentColor.opacity(palette.isDark ? 0.22 : 0.15) : palette.chipFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(isActive ? Color.accentColor.opacity(0.75) : palette.hudBorder, lineWidth: 0.8)
-            )
-            .foregroundStyle(isActive ? palette.primaryText : palette.secondaryText)
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     // MARK: - Hybrid GPU-Smooth Interactive Draw.io Canvas
@@ -1047,6 +1046,9 @@ public struct KnowledgeGraphView: View {
                     .onChanged { value in
                         if panStartOffset == nil {
                             panStartOffset = controller.viewport.panOffset
+                            #if canImport(AppKit)
+                            NSCursor.closedHand.set()
+                            #endif
                         }
                         if let start = panStartOffset {
                             controller.viewport.panOffset = CGSize(
@@ -1057,6 +1059,9 @@ public struct KnowledgeGraphView: View {
                     }
                     .onEnded { _ in
                         panStartOffset = nil
+                        #if canImport(AppKit)
+                        NSCursor.arrow.set()
+                        #endif
                     }
             )
 
@@ -1113,6 +1118,9 @@ public struct KnowledgeGraphView: View {
                             if controller.draggingNodeId != node.id {
                                 controller.beginDraggingNode(node.id)
                                 activeCardDragStartWorld = controller.graph.node(for: node.id)?.position ?? node.position
+                                #if canImport(AppKit)
+                                NSCursor.closedHand.set()
+                                #endif
                             }
                             if let startWorld = activeCardDragStartWorld {
                                 controller.updateDraggingCard(
@@ -1125,6 +1133,9 @@ public struct KnowledgeGraphView: View {
                         .onEnded { _ in
                             activeCardDragStartWorld = nil
                             controller.endDraggingNode(node.id, keepPinned: true)
+                            #if canImport(AppKit)
+                            NSCursor.arrow.set()
+                            #endif
                         }
                 )
                 .contextMenu {
@@ -1662,11 +1673,12 @@ public struct KnowledgeGraphView: View {
     }
 }
 
-// MARK: - Non-Blocking AppKit Scroll Wheel Zoom Monitor
+// MARK: - Non-Blocking AppKit Trackpad Pan & Cursor-Anchored Zoom Monitor
 
 #if canImport(AppKit)
 private struct GraphScrollWheelMonitor: NSViewRepresentable {
-    let onScroll: (CGFloat, CGPoint) -> Void
+    /// Callback: `(deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localSwiftUIPoint)`.
+    let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onScroll: onScroll)
@@ -1688,11 +1700,11 @@ private struct GraphScrollWheelMonitor: NSViewRepresentable {
     }
 
     final class Coordinator {
-        var onScroll: (CGFloat, CGPoint) -> Void
+        var onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
         private weak var targetView: NSView?
         private var monitor: Any?
 
-        init(onScroll: @escaping (CGFloat, CGPoint) -> Void) {
+        init(onScroll: @escaping (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void) {
             self.onScroll = onScroll
         }
 
@@ -1714,10 +1726,13 @@ private struct GraphScrollWheelMonitor: NSViewRepresentable {
                 guard view.bounds.contains(pointInView) else {
                     return event
                 }
-                let delta = event.scrollingDeltaY
-                if abs(delta) > 0.01 {
+                let deltaX = event.scrollingDeltaX
+                let deltaY = event.scrollingDeltaY
+                if abs(deltaX) > 0.01 || abs(deltaY) > 0.01 {
                     let swiftUIPoint = CGPoint(x: pointInView.x, y: view.bounds.height - pointInView.y)
-                    self.onScroll(delta, swiftUIPoint)
+                    let isPrecise = event.hasPreciseScrollingDeltas
+                    let isCmd = event.modifierFlags.contains(.command)
+                    self.onScroll(deltaX, deltaY, isPrecise, isCmd, swiftUIPoint)
                     return nil
                 }
                 return event
@@ -1735,7 +1750,7 @@ private struct GraphScrollWheelMonitor: NSViewRepresentable {
 }
 #else
 private struct GraphScrollWheelMonitor: View {
-    let onScroll: (CGFloat, CGPoint) -> Void
+    let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
     var body: some View { Color.clear }
 }
 #endif

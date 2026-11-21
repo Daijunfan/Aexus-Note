@@ -411,6 +411,11 @@ public final class SidebarStore: ObservableObject {
     @Published public var shouldFocusSearchField: Bool = false
     @Published public var selectedAttachmentKindFilter: AttachmentKind? = nil
     @Published public var isTemplatePickerPresented: Bool = false
+    @Published public var isQuickSwitcherPresented: Bool = false
+    @Published public var canNavigateBack: Bool = false
+    @Published public var canNavigateForward: Bool = false
+    @Published public var groupByDate: Bool = true
+    @Published public var activeSortOption: NoteSortOption = .dateEdited
     @Published public var viewMode: WorkspaceViewMode = .list
     @Published public var zoomScale: CGFloat = 1.0
 

@@ -18,7 +18,7 @@
 ```bash
 swift test
 ```
-Runs 124 unit tests across `AexusCoreTests` (46), `AexusEditorTests` (47), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
+Runs 129 unit tests across `AexusCoreTests` (51), `AexusEditorTests` (47), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
 
 ### 2. Build & Package `Aexus Notes.app`
 ```bash
@@ -141,7 +141,8 @@ Aexus-Notes/
   4. **Links & Backlinks** — outgoing links and backlinks with context snippets
   5. **Local Graph** — embedded 1-hop neighborhood preview with one-click **Open Full Graph**
   6. **Version History** — manual/automatic snapshots, expandable LCS line diffs, and 1-click Restore
-- **Draw.io-Style Notes Flow Diagram (`⌘4`)**: Structured multi-zone note cards on an infinite dot-grid canvas supporting both **Left → Right (`LR`)** and **Top → Down (`TB`)** Sugiyama layered layouts, Manhattan orthogonal rounded-elbow connectors with glowing edge ports and pill labels, spotlight focus dimming on selection, drag-and-drop card positioning with Snap-to-Grid, optional dashed `#tag` connectors, Light Paper / Dark Blueprint canvas theme switch, and 1-click Auto Layout.
+- **Draw.io-Style Notes Flow Diagram (`⌘4`)**: Structured multi-zone note cards on an infinite dot-grid canvas supporting both **Left → Right (`LR`)** and **Top → Down (`TB`)** Sugiyama layered layouts, native 2-finger trackpad panning + pinch/`⌘`-scroll cursor-anchored zoom, Manhattan orthogonal rounded-elbow connectors with glowing edge ports and pill labels, spotlight focus dimming on selection, drag-and-drop card positioning with Snap-to-Grid, optional dashed `#tag` connectors, Light Paper / Dark Blueprint canvas theme switch, and 1-click Auto Layout.
+- **Quick Open (`⌘O`) & Navigation History (`⌥⌘←` / `⌥⌘→`)**: Instant Raycast/Obsidian-style floating Quick Switcher fuzzy-searching notes, folders, Reminders smart lists, Kanban boards/databases, and workspace commands (`↑`/`↓`/`↵`/`Esc`), paired with a Back/Forward note history stack for effortless wiki-link exploration.
 - **Global & Context-Aware Zoom (`⌘+` / `⌘-` / `⌘0`)**: Smoothly scales typography across the Note Editor (including Quick Note & Detached windows), checklists, inline tables, and sidebar/list chrome (75%–180%, persisted in Settings), and directly zooms the Draw.io Flow Diagram canvas when viewing `⌘4`.
 - **Built-in & Custom Templates**: Ships with 6 built-in templates (*Meeting Notes*, *Daily Journal*, *Project Brief*, *Cornell Notes*, *Bug Report*, *Weekly Review*) plus saving any note as a custom template.
 
@@ -196,9 +197,11 @@ When **Markdown Shortcuts** are enabled in Settings:
 
 | Category | Shortcut | Action |
 | --- | --- | --- |
-| **File & Windows** | `⌘N` / `⌃⌥⌘N` / `⇧⌘N` | New Note / New Quick Note / New Folder |
+| **File & Windows** | `⌘O` | Quick Open (Fuzzy Jump to Notes, Folders, Boards & Commands) |
+| | `⌘N` / `⌃⌥⌘N` / `⇧⌘N` | New Note / New Quick Note / New Folder |
 | | `⌘L` / `⌘P` / `⌘,` | Close All Locked Notes / Print or Save as PDF / Settings |
 | **Search & Find** | `⌘F` / `⌥⌘F` / `⇧⌘F` | Find in Note / Search Notes / Search All Notes |
+| **Navigation** | `⌥⌘←` / `⌥⌘→` | Navigate Back / Forward in Note History |
 | **Paragraph Styles** | `⇧⌘T` / `⇧⌘H` / `⇧⌘J` | Title / Heading / Subheading |
 | | `⇧⌘B` / `⇧⌘M` / `⌘'` / `⇧⌘L` | Body / Monostyled / Block Quote / Checklist |
 | **Inline & Insert** | `⌘B` / `⌘I` / `⌘U` | Bold / Italic / Underline |

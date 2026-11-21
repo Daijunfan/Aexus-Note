@@ -6,7 +6,7 @@ import AexusCore
 /// Pinned + Date-grouped sections, per-folder Sort popover, thumbnails, lock badges, multi-select batch bar,
 /// drag-and-drop, full context menus, and double-click to open in a detached window.
 public struct NotesListView: View {
-    @ObservedObject public var appState: AppState
+    public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
     public let isEmbeddedInSidebar: Bool
     @Environment(\.openWindow) private var openWindow
@@ -452,13 +452,15 @@ public struct NotesListView: View {
             isSelected: isSelected,
             accentColor: sidebarStore.accentColor,
             accessibleAccentColor: sidebarStore.accessibleAccentColor,
+            accentHex: sidebarStore.snapshot.accentHex,
             folderName: folderName,
             searchResult: searchHit,
             thumbnailURL: thumbnailURL,
-            sortOption: appState.activeSortOption,
+            sortOption: sidebarStore.activeSortOption,
             isCompact: isEmbeddedInSidebar,
             uiZoomScale: sidebarStore.uiZoomScale
         )
+        .equatable()
         .padding(.horizontal, isEmbeddedInSidebar ? 6 : 8)
         .padding(.vertical, isEmbeddedInSidebar ? 1.5 : 2)
         .contentShape(Rectangle())
@@ -609,7 +611,7 @@ public struct NotesListView: View {
 
         guard !unpinned.isEmpty else { return sections }
 
-        let shouldGroupByDate = appState.settings.groupByDate && appState.activeSortOption != .title && !isDeleted
+        let shouldGroupByDate = sidebarStore.groupByDate && sidebarStore.activeSortOption != .title && !isDeleted
         if !shouldGroupByDate {
             sections.append(NoteListSection(
                 id: "notes",
@@ -626,7 +628,7 @@ public struct NotesListView: View {
         var bucketIndexById: [String: Int] = [:]
 
         for note in unpinned {
-            let refDate = appState.activeSortOption == .dateCreated ? note.createdAt : note.updatedAt
+            let refDate = sidebarStore.activeSortOption == .dateCreated ? note.createdAt : note.updatedAt
             let (bucketId, bucketTitle) = dateBucket(for: refDate, calendar: calendar, now: now)
             if let idx = bucketIndexById[bucketId] {
                 buckets[idx].notes.append(note)
@@ -720,11 +722,12 @@ private struct NoteListSection: Identifiable {
 
 // MARK: - Note List Row Card
 
-private struct NoteListRowCard: View {
+private struct NoteListRowCard: View, Equatable {
     let note: Note
     let isSelected: Bool
     let accentColor: Color
     let accessibleAccentColor: Color
+    let accentHex: String
     let folderName: String?
     let searchResult: SearchResult?
     let thumbnailURL: URL?
@@ -733,6 +736,34 @@ private struct NoteListRowCard: View {
     var uiZoomScale: CGFloat = 1.0
 
     @State private var isHovered: Bool = false
+
+    static func == (lhs: NoteListRowCard, rhs: NoteListRowCard) -> Bool {
+        lhs.note.id == rhs.note.id
+            && lhs.note.title == rhs.note.title
+            && lhs.note.snippet == rhs.note.snippet
+            && lhs.note.updatedAt == rhs.note.updatedAt
+            && lhs.note.createdAt == rhs.note.createdAt
+            && lhs.note.isPinned == rhs.note.isPinned
+            && lhs.note.isLocked == rhs.note.isLocked
+            && lhs.note.isQuickNote == rhs.note.isQuickNote
+            && lhs.note.isDeleted == rhs.note.isDeleted
+            && lhs.note.deletedAt == rhs.note.deletedAt
+            && lhs.note.tags == rhs.note.tags
+            && lhs.note.hasChecklist == rhs.note.hasChecklist
+            && lhs.note.hasTables == rhs.note.hasTables
+            && lhs.note.hasMath == rhs.note.hasMath
+            && lhs.note.hasLinks == rhs.note.hasLinks
+            && lhs.note.hasAttachments == rhs.note.hasAttachments
+            && lhs.note.hasSketches == rhs.note.hasSketches
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+            && lhs.folderName == rhs.folderName
+            && lhs.searchResult == rhs.searchResult
+            && lhs.thumbnailURL == rhs.thumbnailURL
+            && lhs.sortOption == rhs.sortOption
+            && lhs.isCompact == rhs.isCompact
+            && lhs.uiZoomScale == rhs.uiZoomScale
+    }
 
     private var titleFontSize: CGFloat {
         (isCompact ? 12.5 : 13.5) * uiZoomScale

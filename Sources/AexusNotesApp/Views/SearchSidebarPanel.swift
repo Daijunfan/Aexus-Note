@@ -10,6 +10,8 @@ public struct SearchSidebarPanel: View {
     @ObservedObject private var sidebarStore: SidebarStore
     @Environment(\.openWindow) private var openWindow
     @FocusState private var isSearchFieldFocused: Bool
+    @State private var isFiltersExpanded: Bool = false
+    @State private var keyboardResultIndex: Int = 0
 
     public init(appState: AppState) {
         self.appState = appState
@@ -119,6 +121,22 @@ public struct SearchSidebarPanel: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .focused($isSearchFieldFocused)
+                    .onSubmit {
+                        openHighlightedSearchResult()
+                    }
+                    .onKeyPress(.downArrow) {
+                        moveSearchResultHighlight(delta: 1)
+                    }
+                    .onKeyPress(.upArrow) {
+                        moveSearchResultHighlight(delta: -1)
+                    }
+                    .onKeyPress(.escape) {
+                        if sidebarStore.isSearchActive {
+                            appState.clearSearch()
+                            return .handled
+                        }
+                        return .ignored
+                    }
 
                 if !sidebarStore.searchQuery.isEmpty {
                     Button {
@@ -131,6 +149,39 @@ public struct SearchSidebarPanel: View {
                     .buttonStyle(.plain)
                     .help("Clear query text")
                 }
+
+                // Compact filter chips disclosure button
+                Button {
+                    isFiltersExpanded.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 11, weight: .semibold))
+                        if !sidebarStore.activeSearchFilters.isEmpty {
+                            Text("\(sidebarStore.activeSearchFilters.count)")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(
+                        !sidebarStore.activeSearchFilters.isEmpty || isFiltersExpanded
+                            ? accentColor
+                            : AppleNotesTheme.secondaryText
+                    )
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(
+                                !sidebarStore.activeSearchFilters.isEmpty || isFiltersExpanded
+                                    ? accentColor.opacity(0.14)
+                                    : Color.clear
+                            )
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Search Filter Chips")
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6.5)
@@ -148,8 +199,8 @@ public struct SearchSidebarPanel: View {
                     )
             )
 
-            // Active folder scope switcher
-            if let folder = activeFolder {
+            // Active folder scope switcher (shown when searching or when filters are expanded)
+            if let folder = activeFolder, (sidebarStore.isSearchActive || isFiltersExpanded) {
                 HStack(spacing: 4) {
                     scopeButton(
                         title: "All Notes",
@@ -176,19 +227,21 @@ public struct SearchSidebarPanel: View {
                 )
             }
 
-            // Interactive Search Filter Chips (wrapped cleanly)
-            SearchChipFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
-                ForEach(Self.filterChips) { chip in
-                    let isActive = sidebarStore.activeSearchFilters.contains(chip.filter)
-                    SearchFilterChipButton(
-                        chip: chip,
-                        isActive: isActive,
-                        accentColor: accentColor,
-                        accentHex: accentHex
-                    ) {
-                        appState.toggleSearchFilter(chip.filter)
+            // Collapsible Search Filter Chips (calm when idle, auto-visible when any filter is active)
+            if isFiltersExpanded || !sidebarStore.activeSearchFilters.isEmpty {
+                SearchChipFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                    ForEach(Self.filterChips) { chip in
+                        let isActive = sidebarStore.activeSearchFilters.contains(chip.filter)
+                        SearchFilterChipButton(
+                            chip: chip,
+                            isActive: isActive,
+                            accentColor: accentColor,
+                            accentHex: accentHex
+                        ) {
+                            appState.toggleSearchFilter(chip.filter)
+                        }
+                        .equatable()
                     }
-                    .equatable()
                 }
             }
         }
@@ -463,50 +516,82 @@ public struct SearchSidebarPanel: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(results) { result in
-                            let folder = foldersById[result.note.folderId]
-                            SearchResultRowCard(
-                                result: result,
-                                folderName: folder?.name ?? "Notes",
-                                folderColorHex: folder?.colorHex,
-                                isSelected: selectedId == result.note.id,
-                                accentColor: accentColor,
-                                accessibleAccentColor: accessibleAccent,
-                                accentHex: accentHex
-                            ) {
-                                appState.navigateToNote(id: result.note.id)
-                            }
-                            .equatable()
-                            .contextMenu {
-                                Button {
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            let safeHighlightIdx = results.isEmpty ? -1 : min(max(0, keyboardResultIndex), results.count - 1)
+                            ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+                                let folder = foldersById[result.note.folderId]
+                                SearchResultRowCard(
+                                    result: result,
+                                    folderName: folder?.name ?? "Notes",
+                                    folderColorHex: folder?.colorHex,
+                                    isSelected: selectedId == result.note.id || (isSearchFieldFocused && index == safeHighlightIdx),
+                                    accentColor: accentColor,
+                                    accessibleAccentColor: accessibleAccent,
+                                    accentHex: accentHex
+                                ) {
+                                    keyboardResultIndex = index
                                     appState.navigateToNote(id: result.note.id)
-                                } label: {
-                                    Label("Open Note", systemImage: "doc.text")
                                 }
-                                Button {
-                                    openWindow(id: "detached-note", value: result.note.id)
-                                } label: {
-                                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
-                                }
-                                Divider()
-                                Button {
-                                    appState.copyDeepLink(for: result.note.id)
-                                } label: {
-                                    Label("Copy Deep Link", systemImage: "link")
+                                .equatable()
+                                .id(result.note.id)
+                                .contextMenu {
+                                    Button {
+                                        appState.navigateToNote(id: result.note.id)
+                                    } label: {
+                                        Label("Open Note", systemImage: "doc.text")
+                                    }
+                                    Button {
+                                        openWindow(id: "detached-note", value: result.note.id)
+                                    } label: {
+                                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                                    }
+                                    Divider()
+                                    Button {
+                                        appState.copyDeepLink(for: result.note.id)
+                                    } label: {
+                                        Label("Copy Deep Link", systemImage: "link")
+                                    }
                                 }
                             }
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 12)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 12)
+                    .onChange(of: keyboardResultIndex) { _, newIdx in
+                        if !results.isEmpty {
+                            let clamped = min(max(0, newIdx), results.count - 1)
+                            scrollProxy.scrollTo(results[clamped].note.id, anchor: .center)
+                        }
+                    }
+                    .onChange(of: results.count) { _, _ in
+                        keyboardResultIndex = 0
+                    }
                 }
             }
         }
     }
 
     // MARK: - Helpers
+
+    private func moveSearchResultHighlight(delta: Int) -> KeyPress.Result {
+        let count = sidebarStore.searchResults.count
+        guard count > 0 else { return .ignored }
+        let current = min(max(0, keyboardResultIndex), count - 1)
+        keyboardResultIndex = (current + delta + count) % count
+        return .handled
+    }
+
+    private func openHighlightedSearchResult() {
+        let results = sidebarStore.searchResults
+        guard !results.isEmpty else { return }
+        let idx = min(max(0, keyboardResultIndex), results.count - 1)
+        appState.navigateToNote(id: results[idx].note.id)
+        Task { @MainActor in
+            appState.editorCommandController.send(.focusEditor)
+        }
+    }
 
     private func focusSearchFieldIfRequested() {
         guard sidebarStore.shouldFocusSearchField else { return }
