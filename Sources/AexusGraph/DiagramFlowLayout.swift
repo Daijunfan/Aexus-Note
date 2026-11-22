@@ -4,15 +4,18 @@ import AexusCore
 
 // MARK: - Xmind & Draw.io Flow Diagram Structures, Ports & Card Metrics
 
-/// Supported Xmind & draw.io diagram structures for the Notes Canvas.
+/// Supported Xmind & draw.io diagram structures for the Notes Canvas (all 10 Xmind structures).
 public enum DiagramFlowDirection: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
     case mindMap
     case leftToRight
     case rightToLeft
     case topToBottom
+    case bottomToTop
+    case braceMap
     case treeChart
     case fishbone
     case timeline
+    case matrix
 
     public var id: String { rawValue }
 
@@ -21,22 +24,28 @@ public enum DiagramFlowDirection: String, Codable, CaseIterable, Hashable, Senda
         case .mindMap: return "Mind Map"
         case .leftToRight: return "Logic Chart (L → R)"
         case .rightToLeft: return "Logic Chart (R → L)"
-        case .topToBottom: return "Org Chart (Top → Down)"
+        case .topToBottom: return "Org Chart (Down)"
+        case .bottomToTop: return "Org Chart (Up)"
+        case .braceMap: return "Brace Map"
         case .treeChart: return "Tree Chart"
         case .fishbone: return "Fishbone"
         case .timeline: return "Timeline"
+        case .matrix: return "Matrix Grid"
         }
     }
 
     public var compactMenuLabel: String {
         switch self {
         case .mindMap: return "Mind Map"
-        case .leftToRight: return "Left → Right"
-        case .rightToLeft: return "Right → Left"
-        case .topToBottom: return "Top → Down"
+        case .leftToRight: return "Logic (L → R)"
+        case .rightToLeft: return "Logic (R → L)"
+        case .topToBottom: return "Org (Down)"
+        case .bottomToTop: return "Org (Up)"
+        case .braceMap: return "Brace Map"
         case .treeChart: return "Tree Chart"
         case .fishbone: return "Fishbone"
         case .timeline: return "Timeline"
+        case .matrix: return "Matrix"
         }
     }
 
@@ -45,10 +54,13 @@ public enum DiagramFlowDirection: String, Codable, CaseIterable, Hashable, Senda
         case .mindMap: return "Map"
         case .leftToRight: return "LR"
         case .rightToLeft: return "RL"
-        case .topToBottom: return "TB"
+        case .topToBottom: return "Org ↓"
+        case .bottomToTop: return "Org ↑"
+        case .braceMap: return "Brace"
         case .treeChart: return "Tree"
         case .fishbone: return "Fishbone"
         case .timeline: return "Timeline"
+        case .matrix: return "Matrix"
         }
     }
 
@@ -58,9 +70,12 @@ public enum DiagramFlowDirection: String, Codable, CaseIterable, Hashable, Senda
         case .leftToRight: return "arrow.right.square"
         case .rightToLeft: return "arrow.left.square"
         case .topToBottom: return "arrow.down.square"
+        case .bottomToTop: return "arrow.up.square"
+        case .braceMap: return "curlybraces"
         case .treeChart: return "list.bullet.indent"
         case .fishbone: return "arrow.triangle.branch"
         case .timeline: return "timeline.selection"
+        case .matrix: return "square.grid.2x2"
         }
     }
 
@@ -70,9 +85,12 @@ public enum DiagramFlowDirection: String, Codable, CaseIterable, Hashable, Senda
         case .leftToRight: return .flowLeftToRight
         case .rightToLeft: return .flowRightToLeft
         case .topToBottom: return .flowTopToBottom
+        case .bottomToTop: return .flowBottomToTop
+        case .braceMap: return .flowBraceMap
         case .treeChart: return .flowTreeChart
         case .fishbone: return .flowFishbone
         case .timeline: return .flowTimeline
+        case .matrix: return .flowMatrix
         }
     }
 }
@@ -91,6 +109,8 @@ public enum DiagramConnectorCurveStyle: String, Codable, Hashable, Sendable {
     case orthogonal
     /// Signature Xmind organic cubic Bézier branch curve (Mind Map).
     case smoothBezier
+    /// Xmind curly-brace `{` connector (Brace Map).
+    case curlyBrace
     /// Direct angled rib polyline (Fishbone).
     case polyline
 }
@@ -141,6 +161,14 @@ public struct DiagramCardMetrics: Equatable, Sendable {
         gridSnapStep: 16
     )
 
+    /// Sleek compact Xmind Topic capsule metrics (crisp, dense, airy mind-map proportions).
+    public static let topic = DiagramCardMetrics(
+        cardSize: CGSize(width: 214, height: 64),
+        layerGap: 92,
+        siblingGap: 24,
+        gridSnapStep: 16
+    )
+
     public static let mini = DiagramCardMetrics(
         cardSize: CGSize(width: 148, height: 60),
         layerGap: 52,
@@ -148,8 +176,9 @@ public struct DiagramCardMetrics: Equatable, Sendable {
         gridSnapStep: 8
     )
 
-    public static func metrics(for isMiniMode: Bool) -> DiagramCardMetrics {
-        isMiniMode ? .mini : .full
+    public static func metrics(for isMiniMode: Bool, nodeStyle: XmindNodeVisualStyle = .card) -> DiagramCardMetrics {
+        if isMiniMode { return .mini }
+        return nodeStyle == .topic ? .topic : .full
     }
 }
 
@@ -445,6 +474,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
 
     private var targets: [UUID: CGPoint] = [:]
     private var branchSides: [UUID: Int] = [:]
+    private var branchColorIndices: [UUID: Int] = [:]
 
     public var mode: GraphVisualizationMode {
         direction.visualizationMode
@@ -489,6 +519,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         bounds = Self.sanitizedSize(size)
         targets.removeAll()
         branchSides.removeAll()
+        branchColorIndices.removeAll()
         backEdgeIds.removeAll()
         layerCount = 0
         structuralGuide = nil
@@ -589,11 +620,22 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             return lhs.id.uuidString < rhs.id.uuidString
         }
 
+        // Compute deterministic spanning forest & rainbow branch color propagation for all structures!
+        let forest = buildSpanningForest(
+            connectedNodes: connectedNodes,
+            dfsOrder: dfsOrder,
+            dagOut: dagOut,
+            dagIn: dagIn,
+            nodeById: nodeById,
+            centerNoteId: centerNoteId
+        )
+        assignBranchColorIndices(roots: forest.roots, children: forest.children, sortedOrphans: sortedOrphans)
+
         // 3. Dispatch to the active Xmind / draw.io structure layout algorithm.
         var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
 
         switch direction {
-        case .leftToRight, .rightToLeft, .topToBottom:
+        case .leftToRight, .rightToLeft, .topToBottom, .bottomToTop:
             rankInfoById = computeLayeredSugiyama(
                 connectedNodes: connectedNodes,
                 sortedOrphans: sortedOrphans,
@@ -605,29 +647,20 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             )
 
         case .mindMap:
-            let forest = buildSpanningForest(
-                connectedNodes: connectedNodes,
-                dfsOrder: dfsOrder,
-                dagOut: dagOut,
-                dagIn: dagIn,
-                nodeById: nodeById,
-                centerNoteId: centerNoteId
-            )
             rankInfoById = computeBalancedMindMap(
                 roots: forest.roots,
                 children: forest.children,
                 sortedOrphans: sortedOrphans
             )
 
-        case .treeChart:
-            let forest = buildSpanningForest(
-                connectedNodes: connectedNodes,
-                dfsOrder: dfsOrder,
-                dagOut: dagOut,
-                dagIn: dagIn,
-                nodeById: nodeById,
-                centerNoteId: centerNoteId
+        case .braceMap:
+            rankInfoById = computeBraceMap(
+                roots: forest.roots,
+                children: forest.children,
+                sortedOrphans: sortedOrphans
             )
+
+        case .treeChart:
             rankInfoById = computeTreeChart(
                 roots: forest.roots,
                 children: forest.children,
@@ -635,14 +668,6 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             )
 
         case .fishbone:
-            let forest = buildSpanningForest(
-                connectedNodes: connectedNodes,
-                dfsOrder: dfsOrder,
-                dagOut: dagOut,
-                dagIn: dagIn,
-                nodeById: nodeById,
-                centerNoteId: centerNoteId
-            )
             rankInfoById = computeFishbone(
                 roots: forest.roots,
                 children: forest.children,
@@ -650,22 +675,21 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             )
 
         case .timeline:
-            let forest = buildSpanningForest(
-                connectedNodes: connectedNodes,
-                dfsOrder: dfsOrder,
-                dagOut: dagOut,
-                dagIn: dagIn,
-                nodeById: nodeById,
-                centerNoteId: centerNoteId
-            )
             rankInfoById = computeTimeline(
+                roots: forest.roots,
+                children: forest.children,
+                sortedOrphans: sortedOrphans
+            )
+
+        case .matrix:
+            rankInfoById = computeMatrixGrid(
                 roots: forest.roots,
                 children: forest.children,
                 sortedOrphans: sortedOrphans
             )
         }
 
-        // 4. Apply positions, branch sides & structural metadata to nodes.
+        // 4. Apply positions, branch sides, rainbow color indices & structural metadata to nodes.
         for idx in graph.nodes.indices {
             let id = graph.nodes[idx].id
             if let info = rankInfoById[id] {
@@ -676,6 +700,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 graph.nodes[idx].nodeCode = info.code
             }
             graph.nodes[idx].branchSide = branchSides[id] ?? 0
+            graph.nodes[idx].branchColorIndex = branchColorIndices[id] ?? 0
 
             let existing = graph.nodes[idx].position
             let keepFixed = preserveFixedPositions
@@ -916,10 +941,200 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 }
             }
 
+        case .bottomToTop:
+            let stepY = cardH + metrics.layerGap
+            let stepX = cardW + metrics.siblingGap
+            let totalH = CGFloat(max(0, layers.count - 1)) * stepY
+            let startY = centerY + totalH * 0.5
+
+            for (layerIdx, layerIds) in layers.enumerated() {
+                let y = startY - CGFloat(layerIdx) * stepY
+                let totalW = CGFloat(max(0, layerIds.count - 1)) * stepX
+                let startX = centerX - totalW * 0.5
+                for (orderIdx, id) in layerIds.enumerated() {
+                    targets[id] = CGPoint(x: startX + CGFloat(orderIdx) * stepX, y: y)
+                    branchSides[id] = layerIdx == 0 ? 0 : -1
+                    rankInfoById[id] = (layerIdx, orderIdx, layerIds.count, "N\(runningCode)")
+                    runningCode += 1
+                }
+            }
+
         default:
             break
         }
 
+        return rankInfoById
+    }
+
+    // MARK: - Rainbow Branch Color Index Propagation
+
+    private mutating func assignBranchColorIndices(
+        roots: [UUID],
+        children: [UUID: [UUID]],
+        sortedOrphans: [GraphNode]
+    ) {
+        var nextBranchSlot = 0
+        func propagate(_ id: UUID, slot: Int) {
+            branchColorIndices[id] = slot
+            for child in children[id] ?? [] {
+                propagate(child, slot: slot)
+            }
+        }
+        for (rootIdx, rootId) in roots.enumerated() {
+            branchColorIndices[rootId] = rootIdx
+            for child in children[rootId] ?? [] {
+                propagate(child, slot: nextBranchSlot)
+                nextBranchSlot += 1
+            }
+        }
+        for orphan in sortedOrphans {
+            branchColorIndices[orphan.id] = nextBranchSlot
+            nextBranchSlot += 1
+        }
+    }
+
+    // MARK: - Structure 8: Xmind Brace Map (Curly-Brace `{` Hierarchical Expansion)
+
+    private mutating func computeBraceMap(
+        roots: [UUID],
+        children: [UUID: [UUID]],
+        sortedOrphans: [GraphNode]
+    ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
+        let stepX = metrics.cardSize.width + metrics.layerGap
+        let stepY = metrics.cardSize.height + metrics.siblingGap
+        let centerX = bounds.width * 0.5
+        let centerY = bounds.height * 0.5
+
+        var unitCache: [UUID: Int] = [:]
+        func subtreeUnits(_ id: UUID) -> Int {
+            if let cached = unitCache[id] { return cached }
+            let kids = children[id] ?? []
+            let total = kids.isEmpty ? 1 : kids.reduce(0) { $0 + subtreeUnits($1) }
+            unitCache[id] = total
+            return total
+        }
+
+        var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
+        var runningCode = 1
+        var maxDepthSeen = 0
+
+        let totalRootUnits = roots.reduce(0) { $0 + subtreeUnits($1) }
+        var maxUsedY: CGFloat = centerY - CGFloat(max(1, totalRootUnits)) * stepY * 0.5
+        let startX = centerX - stepX * 0.6
+
+        func placeBraceSubtree(_ id: UUID, x: CGFloat, topY: CGFloat, depth: Int, order: Int, siblingCount: Int) {
+            maxDepthSeen = max(maxDepthSeen, depth)
+            let units = subtreeUnits(id)
+            let spanH = CGFloat(units) * stepY
+            let nodeY = topY + spanH * 0.5
+            targets[id] = CGPoint(x: x, y: nodeY)
+            branchSides[id] = depth == 0 ? 0 : 1
+            rankInfoById[id] = (depth, order, siblingCount, "N\(runningCode)")
+            runningCode += 1
+            maxUsedY = max(maxUsedY, nodeY + metrics.cardSize.height * 0.5)
+
+            let kids = children[id] ?? []
+            var cursorY = topY
+            for (idx, childId) in kids.enumerated() {
+                let u = subtreeUnits(childId)
+                placeBraceSubtree(childId, x: x + stepX, topY: cursorY, depth: depth + 1, order: idx, siblingCount: kids.count)
+                cursorY += CGFloat(u) * stepY
+            }
+        }
+
+        var cursorRootY = centerY - CGFloat(max(1, totalRootUnits)) * stepY * 0.5
+        for (rIdx, rootId) in roots.enumerated() {
+            let u = subtreeUnits(rootId)
+            placeBraceSubtree(rootId, x: startX, topY: cursorRootY, depth: 0, order: rIdx, siblingCount: roots.count)
+            cursorRootY += CGFloat(u) * stepY + metrics.siblingGap
+        }
+
+        if !sortedOrphans.isEmpty {
+            placeTrailingGrid(
+                nodeIds: sortedOrphans.map(\.id),
+                belowY: roots.isEmpty ? (centerY - metrics.cardSize.height * 0.5) : (maxUsedY + metrics.siblingGap + 36),
+                centerX: centerX,
+                rankInfoById: &rankInfoById,
+                runningCode: &runningCode
+            )
+        }
+
+        layerCount = max(1, maxDepthSeen + 1)
+        return rankInfoById
+    }
+
+    // MARK: - Structure 9: Xmind Matrix Grid (Structured Branch Columns)
+
+    private mutating func computeMatrixGrid(
+        roots: [UUID],
+        children: [UUID: [UUID]],
+        sortedOrphans: [GraphNode]
+    ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
+        let cardW = metrics.cardSize.width
+        let cardH = metrics.cardSize.height
+        let colStepX = cardW + 48.0
+        let rowStepY = cardH + metrics.siblingGap
+        let centerX = bounds.width * 0.5
+        let centerY = bounds.height * 0.5
+
+        // Build clean matrix columns: root header row + branch columns below!
+        var columns: [[(id: UUID, depth: Int)]] = []
+
+        func collectFlat(_ root: UUID, depth: Int) -> [(UUID, Int)] {
+            var res: [(UUID, Int)] = [(root, depth)]
+            for c in children[root] ?? [] {
+                res.append(contentsOf: collectFlat(c, depth: depth + 1))
+            }
+            return res
+        }
+
+        var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
+        var runningCode = 1
+
+        if let primaryRoot = roots.first, let kids = children[primaryRoot], !kids.isEmpty {
+            for kid in kids {
+                columns.append(collectFlat(kid, depth: 1))
+            }
+            for extraRoot in roots.dropFirst() {
+                columns.append(collectFlat(extraRoot, depth: 0))
+            }
+            if !sortedOrphans.isEmpty {
+                columns.append(sortedOrphans.map { ($0.id, 0) })
+            }
+
+            let totalW = CGFloat(max(0, columns.count - 1)) * colStepX
+            let startX = centerX - totalW * 0.5
+            let maxRows = columns.map(\.count).max() ?? 1
+            let totalH = CGFloat(maxRows) * rowStepY
+            let rootY = centerY - totalH * 0.5
+
+            targets[primaryRoot] = CGPoint(x: centerX, y: rootY)
+            branchSides[primaryRoot] = 0
+            rankInfoById[primaryRoot] = (0, 0, 1, "N\(runningCode)")
+            runningCode += 1
+
+            for (colIdx, colItems) in columns.enumerated() {
+                let x = startX + CGFloat(colIdx) * colStepX
+                for (rowIdx, item) in colItems.enumerated() {
+                    let y = rootY + CGFloat(rowIdx + 1) * rowStepY + 18.0
+                    targets[item.id] = CGPoint(x: x, y: y)
+                    branchSides[item.id] = 0
+                    rankInfoById[item.id] = (item.depth, rowIdx, colItems.count, "N\(runningCode)")
+                    runningCode += 1
+                }
+            }
+            layerCount = max(1, maxRows + 1)
+        } else {
+            let allIds = roots + sortedOrphans.map(\.id)
+            placeTrailingGrid(
+                nodeIds: allIds,
+                belowY: centerY - cardH * 0.5,
+                centerX: centerX,
+                rankInfoById: &rankInfoById,
+                runningCode: &runningCode
+            )
+            layerCount = 1
+        }
         return rankInfoById
     }
 
@@ -1530,10 +1745,14 @@ public enum DiagramEdgeRouter {
                 isForward = !markedBack && (srcRect.maxX + 18.0 < dstRect.minX)
             case .rightToLeft:
                 isForward = !markedBack && (dstRect.maxX + 18.0 < srcRect.minX)
-            case .topToBottom:
+            case .topToBottom, .matrix:
                 isForward = !markedBack && (srcRect.maxY + 18.0 < dstRect.minY)
+            case .bottomToTop:
+                isForward = !markedBack && (dstRect.maxY + 18.0 < srcRect.minY)
             case .mindMap:
                 isForward = !markedBack && (srcRect.maxX + 12.0 < dstRect.minX || dstRect.maxX + 12.0 < srcRect.minX)
+            case .braceMap:
+                isForward = !markedBack && (srcRect.maxX + 12.0 < dstRect.minX)
             case .treeChart:
                 isForward = !markedBack && (dstRect.midY > srcRect.maxY + 6.0 && dstRect.minX > srcRect.minX + 16.0)
             case .fishbone:
@@ -1565,11 +1784,11 @@ public enum DiagramEdgeRouter {
             forwardOutOrder[srcId] = edgeIds.sorted { lhs, rhs in
                 guard let a = slotByEdgeId[lhs], let b = slotByEdgeId[rhs] else { return lhs < rhs }
                 switch direction {
-                case .leftToRight, .rightToLeft, .mindMap, .treeChart:
+                case .leftToRight, .rightToLeft, .mindMap, .braceMap, .treeChart:
                     if abs(a.target.position.y - b.target.position.y) > 0.5 {
                         return a.target.position.y < b.target.position.y
                     }
-                case .topToBottom, .fishbone, .timeline:
+                case .topToBottom, .bottomToTop, .fishbone, .timeline, .matrix:
                     if abs(a.target.position.x - b.target.position.x) > 0.5 {
                         return a.target.position.x < b.target.position.x
                     }
@@ -1646,7 +1865,7 @@ public enum DiagramEdgeRouter {
                         labelAnchor = CGPoint(x: midX, y: (sourcePort.y + targetPort.y) * 0.5)
                     }
 
-                case .topToBottom:
+                case .topToBottom, .matrix:
                     sourceSide = .bottom
                     targetSide = .top
                     sourcePort = CGPoint(x: srcRect.midX, y: srcRect.maxY)
@@ -1665,6 +1884,47 @@ public enum DiagramEdgeRouter {
                             targetPort
                         ]
                         labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: midY)
+                    }
+
+                case .bottomToTop:
+                    sourceSide = .top
+                    targetSide = .bottom
+                    sourcePort = CGPoint(x: srcRect.midX, y: srcRect.minY)
+                    targetPort = CGPoint(x: dstRect.midX, y: dstRect.maxY)
+                    let gapY = sourcePort.y - targetPort.y
+                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(16.0, gapY * 0.22))
+                    let midY = sourcePort.y - gapY * 0.5 - laneShift
+                    if abs(sourcePort.x - targetPort.x) < 1.0 {
+                        rawWaypoints = [sourcePort, targetPort]
+                        labelAnchor = CGPoint(x: sourcePort.x, y: (sourcePort.y + targetPort.y) * 0.5)
+                    } else {
+                        rawWaypoints = [
+                            sourcePort,
+                            CGPoint(x: sourcePort.x, y: midY),
+                            CGPoint(x: targetPort.x, y: midY),
+                            targetPort
+                        ]
+                        labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: midY)
+                    }
+
+                case .braceMap:
+                    curveStyle = .curlyBrace
+                    sourceSide = .right
+                    targetSide = .left
+                    sourcePort = CGPoint(x: srcRect.maxX, y: srcRect.midY)
+                    targetPort = CGPoint(x: dstRect.minX, y: dstRect.midY)
+                    let braceX = sourcePort.x + (targetPort.x - sourcePort.x) * 0.45
+                    if abs(sourcePort.y - targetPort.y) < 1.0 {
+                        rawWaypoints = [sourcePort, targetPort]
+                        labelAnchor = CGPoint(x: braceX, y: sourcePort.y)
+                    } else {
+                        rawWaypoints = [
+                            sourcePort,
+                            CGPoint(x: braceX, y: sourcePort.y),
+                            CGPoint(x: braceX, y: targetPort.y),
+                            targetPort
+                        ]
+                        labelAnchor = CGPoint(x: braceX, y: (sourcePort.y + targetPort.y) * 0.5)
                     }
 
                 case .mindMap:
@@ -1768,7 +2028,7 @@ public enum DiagramEdgeRouter {
                 bypassLaneCounter += 1
 
                 switch direction {
-                case .leftToRight, .rightToLeft, .mindMap, .treeChart, .fishbone, .timeline:
+                case .leftToRight, .rightToLeft, .mindMap, .braceMap, .treeChart, .fishbone, .timeline:
                     let sameColumn = abs(item.source.position.x - item.target.position.x) < cardSize.width * 0.45
                     if sameColumn {
                         sourceSide = .right
@@ -1807,7 +2067,7 @@ public enum DiagramEdgeRouter {
                         labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: channelY)
                     }
 
-                case .topToBottom:
+                case .topToBottom, .bottomToTop, .matrix:
                     let sameRow = abs(item.source.position.y - item.target.position.y) < cardSize.height * 0.45
                     if sameRow {
                         sourceSide = .bottom
@@ -1900,6 +2160,106 @@ public enum DiagramEdgeRouter {
         let c1 = CGPoint(x: start.x + c1Off.width, y: start.y + c1Off.height)
         let c2 = CGPoint(x: end.x + c2Off.width, y: end.y + c2Off.height)
         path.addCurve(to: end, control1: c1, control2: c2)
+        return path
+    }
+
+    /// Builds a crisp Xmind curly-brace `{` arm curving out from parent midpoint to child target.
+    public static func curlyBracePath(from start: CGPoint, to end: CGPoint) -> CGPath {
+        let path = CGMutablePath()
+        path.move(to: start)
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        if abs(dy) < 2.0 {
+            path.addLine(to: end)
+            return path
+        }
+        let midX = start.x + dx * 0.48
+        let c1 = CGPoint(x: start.x + dx * 0.36, y: start.y)
+        let c2 = CGPoint(x: midX - dx * 0.14, y: start.y + dy * 0.22)
+        let knee = CGPoint(x: midX, y: start.y + dy * 0.5)
+        let c3 = CGPoint(x: midX + dx * 0.04, y: end.y - dy * 0.14)
+        let c4 = CGPoint(x: end.x - dx * 0.32, y: end.y)
+        path.addCurve(to: knee, control1: c1, control2: c2)
+        path.addCurve(to: end, control1: c3, control2: c4)
+        return path
+    }
+
+    /// Builds a genuine Xmind tapered organic branch polygon (thick & grounded at parent, smoothly tapering to child).
+    public static func taperedBezierPolygonPath(
+        from start: CGPoint,
+        to end: CGPoint,
+        sourceSide: DiagramPortSide,
+        targetSide: DiagramPortSide,
+        startWidth: CGFloat,
+        endWidth: CGFloat,
+        steps: Int = 18
+    ) -> CGPath {
+        let dx = abs(end.x - start.x)
+        let dy = abs(end.y - start.y)
+        let handleH = max(36.0, dx * 0.52)
+        let handleV = max(36.0, dy * 0.52)
+
+        func controlOffset(for side: DiagramPortSide) -> CGSize {
+            switch side {
+            case .right: return CGSize(width: handleH, height: 0)
+            case .left: return CGSize(width: -handleH, height: 0)
+            case .bottom: return CGSize(width: 0, height: handleV)
+            case .top: return CGSize(width: 0, height: -handleV)
+            }
+        }
+
+        let c1Off = controlOffset(for: sourceSide)
+        let c2Off = controlOffset(for: targetSide)
+        let p0 = start
+        let p1 = CGPoint(x: start.x + c1Off.width, y: start.y + c1Off.height)
+        let p2 = CGPoint(x: end.x + c2Off.width, y: end.y + c2Off.height)
+        let p3 = end
+
+        func cubicPoint(_ t: CGFloat) -> CGPoint {
+            let mt = 1 - t
+            let a = mt * mt * mt
+            let b = 3 * mt * mt * t
+            let c = 3 * mt * t * t
+            let d = t * t * t
+            return CGPoint(
+                x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+                y: a * p0.y + b * p1.y + c * p2.y + d * p3.y
+            )
+        }
+
+        func cubicTangent(_ t: CGFloat) -> CGVector {
+            let mt = 1 - t
+            let tx = 3 * mt * mt * (p1.x - p0.x) + 6 * mt * t * (p2.x - p1.x) + 3 * t * t * (p3.x - p2.x)
+            let ty = 3 * mt * mt * (p1.y - p0.y) + 6 * mt * t * (p2.y - p1.y) + 3 * t * t * (p3.y - p2.y)
+            return CGVector(dx: tx, dy: ty)
+        }
+
+        let count = max(6, steps)
+        var upper: [CGPoint] = []
+        var lower: [CGPoint] = []
+        upper.reserveCapacity(count + 1)
+        lower.reserveCapacity(count + 1)
+
+        for i in 0...count {
+            let t = CGFloat(i) / CGFloat(count)
+            let pt = cubicPoint(t)
+            let tan = cubicTangent(t)
+            let mag = max(0.001, hypot(tan.dx, tan.dy))
+            let nx = -tan.dy / mag
+            let ny = tan.dx / mag
+            // Smooth cubic ease taper from root to leaf
+            let ease = pow(1 - t, 1.35)
+            let halfW = (endWidth + (startWidth - endWidth) * ease) * 0.5
+            upper.append(CGPoint(x: pt.x + nx * halfW, y: pt.y + ny * halfW))
+            lower.append(CGPoint(x: pt.x - nx * halfW, y: pt.y - ny * halfW))
+        }
+
+        let path = CGMutablePath()
+        guard let first = upper.first else { return path }
+        path.move(to: first)
+        for pt in upper.dropFirst() { path.addLine(to: pt) }
+        for pt in lower.reversed() { path.addLine(to: pt) }
+        path.closeSubpath()
         return path
     }
 

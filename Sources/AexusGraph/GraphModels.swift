@@ -113,15 +113,18 @@ public enum DeterministicHash {
 
 // MARK: - Visualization Modes & Layout Protocol (Phase 2 Mindmap Foundation)
 
-/// Extensible visualization modes supporting Xmind structures & draw.io directional flow diagrams plus legacy layouts.
+/// Extensible visualization modes supporting all 10 Xmind structures & draw.io directional flow diagrams plus legacy layouts.
 public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
     case flowMindMap
     case flowLeftToRight
     case flowRightToLeft
     case flowTopToBottom
+    case flowBottomToTop
+    case flowBraceMap
     case flowTreeChart
     case flowFishbone
     case flowTimeline
+    case flowMatrix
     case forceGraph
     case radialLocal
     case mindmapReady
@@ -134,9 +137,12 @@ public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sen
         .flowLeftToRight,
         .flowRightToLeft,
         .flowTopToBottom,
+        .flowBottomToTop,
+        .flowBraceMap,
         .flowTreeChart,
         .flowFishbone,
-        .flowTimeline
+        .flowTimeline,
+        .flowMatrix
     ]
 
     public var isDiagramFlowMode: Bool {
@@ -149,9 +155,12 @@ public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sen
         case .flowLeftToRight: return .leftToRight
         case .flowRightToLeft: return .rightToLeft
         case .flowTopToBottom: return .topToBottom
+        case .flowBottomToTop: return .bottomToTop
+        case .flowBraceMap: return .braceMap
         case .flowTreeChart: return .treeChart
         case .flowFishbone: return .fishbone
         case .flowTimeline: return .timeline
+        case .flowMatrix: return .matrix
         default: return nil
         }
     }
@@ -252,6 +261,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
     public var layerCountInRank: Int
     /// Branch orientation relative to central root/spine: `-1` = left/top, `0` = center/neutral, `+1` = right/bottom.
     public var branchSide: Int
+    /// Deterministic main-branch color slot (`0...N`) inherited down each subtree for Xmind rainbow branch coloring.
+    public var branchColorIndex: Int
 
     public init(
         id: UUID,
@@ -282,7 +293,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         layerIndex: Int = 0,
         orderInLayer: Int = 0,
         layerCountInRank: Int = 1,
-        branchSide: Int = 0
+        branchSide: Int = 0,
+        branchColorIndex: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -313,6 +325,7 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         self.orderInLayer = orderInLayer
         self.layerCountInRank = layerCountInRank
         self.branchSide = branchSide
+        self.branchColorIndex = branchColorIndex
     }
 
     /// Display-friendly title falling back when a note title is blank.
@@ -359,7 +372,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         lhs.layerIndex == rhs.layerIndex &&
         lhs.orderInLayer == rhs.orderInLayer &&
         lhs.layerCountInRank == rhs.layerCountInRank &&
-        lhs.branchSide == rhs.branchSide
+        lhs.branchSide == rhs.branchSide &&
+        lhs.branchColorIndex == rhs.branchColorIndex
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -383,6 +397,7 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         hasher.combine(orderInLayer)
         hasher.combine(layerCountInRank)
         hasher.combine(branchSide)
+        hasher.combine(branchColorIndex)
     }
 }
 

@@ -61,6 +61,56 @@ struct DiagramCanvasPalette: Equatable {
     let hudBackground: Color
     let hudBorder: Color
 
+    static func from(theme: XmindColorTheme) -> DiagramCanvasPalette {
+        let isDark = theme.isDark
+        let bg = GraphTheme.swiftUIColor(hex: theme.canvasBackgroundHex)
+        let toolbar = GraphTheme.swiftUIColor(hex: theme.toolbarBackgroundHex)
+        let card = GraphTheme.swiftUIColor(hex: theme.cardFillHex)
+        if isDark {
+            return DiagramCanvasPalette(
+                isDark: true,
+                canvasBackground: bg,
+                dotGridColor: Color.white.opacity(0.11),
+                toolbarBackground: toolbar,
+                cardFill: card,
+                insetFill: Color.black.opacity(0.22),
+                insetBorder: Color.white.opacity(0.10),
+                idleCardBorder: Color.white.opacity(0.16),
+                chipFill: Color.white.opacity(0.09),
+                primaryText: Color(red: 0.95, green: 0.97, blue: 1.0),
+                secondaryText: Color(red: 0.68, green: 0.74, blue: 0.84),
+                tertiaryText: Color(red: 0.48, green: 0.55, blue: 0.66),
+                idleEdgeColor: Color.white.opacity(0.32),
+                edgeLabelFill: card,
+                edgeLabelBorder: Color.white.opacity(0.18),
+                edgeLabelText: Color(red: 0.88, green: 0.92, blue: 0.98),
+                hudBackground: toolbar.opacity(0.94),
+                hudBorder: Color.white.opacity(0.14)
+            )
+        } else {
+            return DiagramCanvasPalette(
+                isDark: false,
+                canvasBackground: bg,
+                dotGridColor: Color.black.opacity(0.11),
+                toolbarBackground: toolbar,
+                cardFill: card,
+                insetFill: bg.opacity(0.72),
+                insetBorder: Color.black.opacity(0.07),
+                idleCardBorder: Color.black.opacity(0.12),
+                chipFill: Color.black.opacity(0.055),
+                primaryText: Color(red: 0.08, green: 0.10, blue: 0.16),
+                secondaryText: Color(red: 0.31, green: 0.37, blue: 0.46),
+                tertiaryText: Color(red: 0.47, green: 0.53, blue: 0.62),
+                idleEdgeColor: Color.black.opacity(0.26),
+                edgeLabelFill: card,
+                edgeLabelBorder: Color.black.opacity(0.13),
+                edgeLabelText: Color(red: 0.22, green: 0.28, blue: 0.36),
+                hudBackground: toolbar.opacity(0.95),
+                hudBorder: Color.black.opacity(0.09)
+            )
+        }
+    }
+
     static func palette(isDark: Bool) -> DiagramCanvasPalette {
         if isDark {
             return DiagramCanvasPalette(
@@ -331,12 +381,241 @@ struct DiagramBranchCollapsePill: View, Equatable {
     }
 }
 
+// MARK: - Sleek Xmind Topic Capsule (Central Hero / Main Branch / Subtopic, 214 × 64 pt)
+
+/// Authentic Xmind topic node with crisp visual hierarchy:
+/// - Central Topic (Depth 0 root): rich dual-stop gradient hero capsule with bold white title.
+/// - Main Branch (Depth 1): vibrant branch-tinted rounded pill with accent border & soft glow.
+/// - Subtopic (Depth 2+ / floating): ultra-clean capsule with vivid branch-colored accent bar.
+struct XmindTopicNodeView: View, Equatable {
+    let node: GraphNode
+    let theme: XmindColorTheme
+    let accentHex: String
+    let marker: XmindTopicMarker?
+    let isFocused: Bool
+    let isSelectedNote: Bool
+    let isConnectedNeighbor: Bool
+    let isDimmed: Bool
+    let isHovered: Bool
+    let isDragging: Bool
+    let isWireSnapTarget: Bool
+    let isReparentDropTarget: Bool
+    let isReparentReverseTarget: Bool
+    let isDraggingOverDropTarget: Bool
+    let palette: DiagramCanvasPalette
+    let onOpenNote: () -> Void
+
+    static func == (lhs: XmindTopicNodeView, rhs: XmindTopicNodeView) -> Bool {
+        lhs.node == rhs.node
+            && lhs.theme == rhs.theme
+            && lhs.accentHex == rhs.accentHex
+            && lhs.marker == rhs.marker
+            && lhs.isFocused == rhs.isFocused
+            && lhs.isSelectedNote == rhs.isSelectedNote
+            && lhs.isConnectedNeighbor == rhs.isConnectedNeighbor
+            && lhs.isDimmed == rhs.isDimmed
+            && lhs.isHovered == rhs.isHovered
+            && lhs.isDragging == rhs.isDragging
+            && lhs.isWireSnapTarget == rhs.isWireSnapTarget
+            && lhs.isReparentDropTarget == rhs.isReparentDropTarget
+            && lhs.isReparentReverseTarget == rhs.isReparentReverseTarget
+            && lhs.isDraggingOverDropTarget == rhs.isDraggingOverDropTarget
+            && lhs.palette.isDark == rhs.palette.isDark
+    }
+
+    private var accentColor: Color {
+        GraphTheme.swiftUIColor(hex: accentHex)
+    }
+
+    private var isCentralHero: Bool {
+        node.layerIndex == 0 && node.outDegree > 0
+    }
+
+    private var isMainBranch: Bool {
+        node.layerIndex == 1
+    }
+
+    private var reparentColor: Color {
+        isReparentReverseTarget
+            ? Color(red: 0.56, green: 0.34, blue: 0.96)
+            : Color(red: 0.14, green: 0.77, blue: 0.45)
+    }
+
+    private var cornerRadius: CGFloat {
+        isCentralHero ? 16 : (isMainBranch ? 12 : 10)
+    }
+
+    private var borderColor: Color {
+        if isReparentDropTarget { return reparentColor }
+        if isWireSnapTarget { return Color(red: 0.14, green: 0.77, blue: 0.45) }
+        if isFocused || isDragging { return isCentralHero ? Color.white.opacity(0.92) : accentColor }
+        if isHovered || isConnectedNeighbor { return accentColor.opacity(0.88) }
+        if isCentralHero { return Color.white.opacity(0.18) }
+        if isMainBranch { return accentColor.opacity(palette.isDark ? 0.62 : 0.48) }
+        return accentColor.opacity(palette.isDark ? 0.34 : 0.28)
+    }
+
+    private var borderWidth: CGFloat {
+        if isReparentDropTarget { return 2.8 }
+        if isWireSnapTarget { return 2.3 }
+        if isFocused || isDragging { return 2.1 }
+        if isHovered { return 1.6 }
+        return isMainBranch ? 1.35 : 1.1
+    }
+
+    private var shadowColor: Color {
+        if isReparentDropTarget { return reparentColor.opacity(0.45) }
+        if isWireSnapTarget { return Color(red: 0.14, green: 0.77, blue: 0.45).opacity(0.38) }
+        if isCentralHero { return GraphTheme.swiftUIColor(hex: theme.centralTopicHex).opacity(palette.isDark ? 0.48 : 0.30) }
+        if isFocused || isDragging { return accentColor.opacity(palette.isDark ? 0.46 : 0.28) }
+        if isHovered { return accentColor.opacity(palette.isDark ? 0.30 : 0.18) }
+        return Color.black.opacity(palette.isDark ? 0.32 : 0.07)
+    }
+
+    private var shadowRadius: CGFloat {
+        if isReparentDropTarget { return 18 }
+        if isFocused || isDragging { return 14 }
+        if isCentralHero { return 12 }
+        if isHovered { return 9 }
+        return 4.5
+    }
+
+    var body: some View {
+        let size = DiagramCardMetrics.topic.cardSize
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        HStack(spacing: 8) {
+            if !isCentralHero {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .fill(accentColor)
+                    .frame(width: isMainBranch ? 4.5 : 3.5, height: isMainBranch ? 30 : 26)
+            }
+
+            if let marker {
+                Image(systemName: marker.systemImage)
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(isCentralHero ? Color.white : GraphTheme.swiftUIColor(hex: marker.colorHex))
+            }
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(node.displayTitle)
+                    .font(.system(
+                        size: isCentralHero ? 15 : (isMainBranch ? 13.5 : 12.5),
+                        weight: isCentralHero ? .bold : (isMainBranch ? .semibold : .medium)
+                    ))
+                    .foregroundStyle(isCentralHero ? Color.white : palette.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if let subtitle = compactSubtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(isCentralHero ? Color.white.opacity(0.78) : palette.tertiaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+
+            Spacer(minLength: 2)
+
+            if isHovered || isFocused {
+                Button(action: onOpenNote) {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(isCentralHero ? Color.white : accentColor)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            Circle().fill(
+                                isCentralHero
+                                    ? Color.white.opacity(0.20)
+                                    : accentColor.opacity(palette.isDark ? 0.22 : 0.12)
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    #if canImport(AppKit)
+                    if hovering {
+                        NSCursor.pointingHand.set()
+                    } else if !isDragging {
+                        NSCursor.openHand.set()
+                    }
+                    #endif
+                }
+                .help("Open \"\(node.displayTitle)\" in Editor")
+                .transition(.scale(scale: 0.7).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, isCentralHero ? 16 : 12)
+        .padding(.vertical, 8)
+        .frame(width: size.width, height: size.height, alignment: .leading)
+        .background(
+            Group {
+                if isCentralHero {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [
+                                GraphTheme.swiftUIColor(hex: theme.centralTopicHex),
+                                GraphTheme.swiftUIColor(hex: theme.centralTopicSecondaryHex)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                } else if isMainBranch {
+                    shape.fill(palette.cardFill)
+                        .overlay(shape.fill(accentColor.opacity(palette.isDark ? 0.16 : 0.08)))
+                } else {
+                    shape.fill(palette.cardFill)
+                }
+            }
+        )
+        .overlay(
+            shape
+                .fill(isReparentDropTarget ? reparentColor.opacity(palette.isDark ? 0.18 : 0.11) : Color.clear)
+                .allowsHitTesting(false)
+        )
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+        .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: isHovered || isDragging || isCentralHero ? 4 : 2)
+        .scaleEffect(isDraggingOverDropTarget ? 0.94 : (isReparentDropTarget ? 1.035 : (isHovered && !isDragging ? 1.02 : 1.0)))
+        .opacity(isDraggingOverDropTarget ? 0.84 : (isDimmed ? 0.30 : 1.0))
+        .animation(.spring(response: 0.24, dampingFraction: 0.80), value: isHovered)
+        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isReparentDropTarget)
+        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isFocused)
+        .animation(.easeOut(duration: 0.18), value: isDimmed)
+        .contentShape(shape)
+        .onHover { hovering in
+            #if canImport(AppKit)
+            if !isDragging {
+                if hovering {
+                    NSCursor.openHand.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            #endif
+        }
+    }
+
+    private var compactSubtitle: String? {
+        if node.isLocked { return "Locked" }
+        let trimmed = node.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if node.checklistTotal > 0 { return "\(node.checklistCompleted)/\(node.checklistTotal) tasks" }
+        if !node.tags.isEmpty { return node.tags.prefix(2).map { "#\($0)" }.joined(separator: " ") }
+        return node.folderName
+    }
+}
+
 // MARK: - Architectural Xmind & Draw.io Note Card (Full Mode, 268 × 138 pt)
 
 /// Clean architectural draw.io / Xmind note card — retains the crisp hatched header, recessed surface,
-/// tactile focus border, hand-grab cursor, drop-to-reparent highlight, and connection ports.
+/// tactile focus border, hand-grab cursor, drop-to-reparent highlight, theme accent colors, markers, and ports.
 struct DiagramNoteCardView: View, Equatable {
     let node: GraphNode
+    let overrideAccentHex: String?
+    let marker: XmindTopicMarker?
     let isFocused: Bool
     let isSelectedNote: Bool
     let isConnectedNeighbor: Bool
@@ -352,6 +631,8 @@ struct DiagramNoteCardView: View, Equatable {
 
     init(
         node: GraphNode,
+        overrideAccentHex: String? = nil,
+        marker: XmindTopicMarker? = nil,
         isFocused: Bool,
         isSelectedNote: Bool,
         isConnectedNeighbor: Bool,
@@ -366,6 +647,8 @@ struct DiagramNoteCardView: View, Equatable {
         onOpenNote: @escaping () -> Void
     ) {
         self.node = node
+        self.overrideAccentHex = overrideAccentHex
+        self.marker = marker
         self.isFocused = isFocused
         self.isSelectedNote = isSelectedNote
         self.isConnectedNeighbor = isConnectedNeighbor
@@ -382,6 +665,8 @@ struct DiagramNoteCardView: View, Equatable {
 
     static func == (lhs: DiagramNoteCardView, rhs: DiagramNoteCardView) -> Bool {
         lhs.node == rhs.node
+            && lhs.overrideAccentHex == rhs.overrideAccentHex
+            && lhs.marker == rhs.marker
             && lhs.isFocused == rhs.isFocused
             && lhs.isSelectedNote == rhs.isSelectedNote
             && lhs.isConnectedNeighbor == rhs.isConnectedNeighbor
@@ -396,7 +681,7 @@ struct DiagramNoteCardView: View, Equatable {
     }
 
     private var accentColor: Color {
-        GraphTheme.swiftUIColor(hex: node.folderColorHex)
+        GraphTheme.swiftUIColor(hex: overrideAccentHex ?? node.folderColorHex)
     }
 
     private var contentSymbolName: String {
@@ -521,8 +806,12 @@ struct DiagramNoteCardView: View, Equatable {
                 .strokeBorder(effectiveBorderColor, lineWidth: effectiveBorderWidth)
         )
         .shadow(color: glowColor, radius: glowRadius, x: 0, y: isFocused || isDragging ? 4 : 3)
-        .scaleEffect(isDraggingOverDropTarget ? 0.94 : (isReparentDropTarget ? 1.02 : 1.0))
+        .scaleEffect(isDraggingOverDropTarget ? 0.94 : (isReparentDropTarget ? 1.025 : (isHovered && !isDragging ? 1.015 : 1.0)))
         .opacity(isDraggingOverDropTarget ? 0.84 : (isDimmed ? 0.34 : 1.0))
+        .animation(.spring(response: 0.24, dampingFraction: 0.80), value: isHovered)
+        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isReparentDropTarget)
+        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isFocused)
+        .animation(.easeOut(duration: 0.18), value: isDimmed)
         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .onHover { hovering in
             #if canImport(AppKit)
@@ -556,6 +845,12 @@ struct DiagramNoteCardView: View, Equatable {
                     .foregroundStyle(palette.primaryText.opacity(palette.isDark ? 0.90 : 0.80))
                     .lineLimit(1)
                     .truncationMode(.tail)
+
+                if let marker {
+                    Image(systemName: marker.systemImage)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(GraphTheme.swiftUIColor(hex: marker.colorHex))
+                }
 
                 if node.isPinned {
                     Image(systemName: "pin.fill")

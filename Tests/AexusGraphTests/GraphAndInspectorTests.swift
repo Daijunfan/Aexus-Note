@@ -889,6 +889,8 @@ final class GraphAndInspectorTests: XCTestCase {
                         sourceSide: item.sourceSide,
                         targetSide: item.targetSide
                     )
+                } else if item.curveStyle == .curlyBrace {
+                    cgPath = DiagramEdgeRouter.curlyBracePath(from: item.sourcePort, to: item.targetPort)
                 } else {
                     cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: item.waypoints, cornerRadius: 10)
                 }
@@ -1049,7 +1051,7 @@ final class GraphAndInspectorTests: XCTestCase {
         ]
         let allNotes = [root, b1, b2, b3, b4, sub1, sub2, orphan]
 
-        XCTAssertEqual(DiagramFlowDirection.allCases.count, 7)
+        XCTAssertEqual(DiagramFlowDirection.allCases.count, 10)
 
         for structure in DiagramFlowDirection.allCases {
             var graph = KnowledgeGraph.build(notes: allNotes, folders: [folder], links: links)
@@ -1058,6 +1060,15 @@ final class GraphAndInspectorTests: XCTestCase {
             _ = layout.step(graph: &graph, iterations: 1)
 
             assertNoCardOverlap(nodes: graph.nodes, cardSize: DiagramCardMetrics.full.cardSize)
+
+            // Verify deterministic rainbow branch color inheritance: sub1 inherits b1's color, sub2 inherits b2's color!
+            let b1Node = try XCTUnwrap(graph.node(for: b1.id))
+            let sub1Node = try XCTUnwrap(graph.node(for: sub1.id))
+            let b2Node = try XCTUnwrap(graph.node(for: b2.id))
+            let sub2Node = try XCTUnwrap(graph.node(for: sub2.id))
+            XCTAssertEqual(sub1Node.branchColorIndex, b1Node.branchColorIndex)
+            XCTAssertEqual(sub2Node.branchColorIndex, b2Node.branchColorIndex)
+            XCTAssertNotEqual(b1Node.branchColorIndex, b2Node.branchColorIndex)
 
             let routed = DiagramEdgeRouter.routeEdges(
                 graph: graph,
@@ -1075,11 +1086,33 @@ final class GraphAndInspectorTests: XCTestCase {
                 XCTAssertFalse(leftBranches.isEmpty, "Mind Map must balance branches onto the left side")
                 XCTAssertFalse(rightBranches.isEmpty, "Mind Map must balance branches onto the right side")
                 XCTAssertTrue(routed.allSatisfy { $0.curveStyle == .smoothBezier })
+                for item in routed {
+                    let tapered = DiagramEdgeRouter.taperedBezierPolygonPath(
+                        from: item.sourcePort,
+                        to: item.targetPort,
+                        sourceSide: item.sourceSide,
+                        targetSide: item.targetSide,
+                        startWidth: 6.5,
+                        endWidth: 2.0
+                    )
+                    XCTAssertFalse(tapered.isEmpty)
+                }
 
             case .rightToLeft:
                 let rNode = try XCTUnwrap(graph.node(for: root.id))
                 let childNode = try XCTUnwrap(graph.node(for: b1.id))
                 XCTAssertGreaterThan(rNode.position.x, childNode.position.x, "Right-to-Left flow must place children to the left of root")
+
+            case .bottomToTop:
+                let rNode = try XCTUnwrap(graph.node(for: root.id))
+                let childNode = try XCTUnwrap(graph.node(for: b1.id))
+                XCTAssertGreaterThan(rNode.position.y, childNode.position.y, "Bottom-to-Top Org Chart must place children above root")
+
+            case .braceMap:
+                XCTAssertTrue(routed.allSatisfy { $0.curveStyle == .curlyBrace })
+                for item in routed {
+                    XCTAssertFalse(DiagramEdgeRouter.curlyBracePath(from: item.sourcePort, to: item.targetPort).isEmpty)
+                }
 
             case .treeChart:
                 let rNode = try XCTUnwrap(graph.node(for: root.id))
@@ -1103,10 +1136,93 @@ final class GraphAndInspectorTests: XCTestCase {
                 XCTAssertEqual(layout.structuralGuide?.kind, .timelineRail)
                 XCTAssertGreaterThanOrEqual(layout.structuralGuide?.anchorPoints.count ?? 0, 5)
 
+            case .matrix:
+                let rNode = try XCTUnwrap(graph.node(for: root.id))
+                let childNode = try XCTUnwrap(graph.node(for: b1.id))
+                XCTAssertLessThan(rNode.position.y, childNode.position.y)
+
             case .leftToRight, .topToBottom:
                 break
             }
         }
+    }
+
+    @MainActor
+    func testXmindColorThemesStylePersistenceAndSmoothSpringTransitionConvergence() async throws {
+        XCTAssertEqual(XmindColorTheme.allCases.count, 8)
+        for theme in XmindColorTheme.allCases {
+            XCTAssertGreaterThanOrEqual(theme.branchPaletteHexes.count, 6)
+            let palette = DiagramCanvasPalette.from(theme: theme)
+            XCTAssertEqual(palette.isDark, theme.isDark)
+        }
+
+        // Verify per-node custom color & marker persistence in isolated UserDefaults suite
+        let suiteName = "com.aexus.tests.xmindStyle.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let noteId = makeUUID(50)
+        let store1 = XmindNodeStyleStore(defaults: defaults)
+        store1.setCustomColor("#EC4899", for: noteId)
+        store1.setMarker(.star, for: noteId)
+
+        let store2 = XmindNodeStyleStore(defaults: defaults)
+        XCTAssertEqual(store2.customColorByNodeId[noteId], "#EC4899")
+        XCTAssertEqual(store2.markerByNodeId[noteId], .star)
+
+        // Verify 120Hz smooth layout morph transitions cleanly from Mind Map -> Fishbone and settles accurately
+        let folder = Folder(id: makeUUID(750), name: "Anim")
+        let n1 = Note(id: makeUUID(1), folderId: folder.id, title: "Root")
+        let n2 = Note(id: makeUUID(2), folderId: folder.id, title: "Child A")
+        let n3 = Note(id: makeUUID(3), folderId: folder.id, title: "Child B")
+        let links = [
+            NoteLink(sourceNoteId: n1.id, targetNoteId: n2.id, targetTitle: "Child A"),
+            NoteLink(sourceNoteId: n1.id, targetNoteId: n3.id, targetTitle: "Child B")
+        ]
+
+        let controller = KnowledgeGraphController(isMiniMode: false)
+        controller.nodeVisualStyle = .topic
+        controller.updateCanvasSize(CGSize(width: 1200, height: 800))
+        controller.rebuild(
+            notes: [n1, n2, n3],
+            folders: [folder],
+            links: links,
+            selectedNoteId: n1.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowMindMap,
+            preservePositions: false,
+            fitCamera: true,
+            animateTransition: false
+        )
+        let mindMapPos = try XCTUnwrap(controller.graph.node(for: n2.id)?.position)
+
+        // Trigger smooth animated morph to Fishbone
+        controller.rebuild(
+            notes: [n1, n2, n3],
+            folders: [folder],
+            links: links,
+            selectedNoteId: n1.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowFishbone,
+            preservePositions: false,
+            fitCamera: true,
+            animateTransition: true
+        )
+        // Wait for 0.42s spring morph to settle cleanly
+        try await Task.sleep(nanoseconds: 560_000_000)
+        let fishbonePos = try XCTUnwrap(controller.graph.node(for: n2.id)?.position)
+        XCTAssertTrue(fishbonePos.x.isFinite && fishbonePos.y.isFinite)
+        XCTAssertGreaterThan(hypot(fishbonePos.x - mindMapPos.x, fishbonePos.y - mindMapPos.y), 10.0)
+        XCTAssertEqual(controller.routedEdges.count, 2)
+        controller.stopSimulation()
     }
 
     func testXmindDragOntoNodeReparentingAndFatherOntoSonReversal() {
