@@ -332,6 +332,8 @@ private struct BottomStatsStripView: View {
                     Text("\(readingMinutes) min read")
                 }
             }
+            .lineLimit(1)
+            .fixedSize()
             .font(AppleNotesTheme.statusStripFont)
             .foregroundStyle(AppleNotesTheme.secondaryText)
             .monospacedDigit()
@@ -409,10 +411,12 @@ private struct BottomStatsStripView: View {
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                     }
                 }
-                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+                .fixedSize()
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(statsStore.backlinksCount == 0 ? AppleNotesTheme.secondaryText : accessibleAccent)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
                 .background(
                     Capsule().fill(
                         statsStore.backlinksCount == 0
@@ -422,6 +426,7 @@ private struct BottomStatsStripView: View {
                 )
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help("Show Backlinks & Inspector (⌥⌘I)")
 
             // Focus Mode toggle button
@@ -432,16 +437,19 @@ private struct BottomStatsStripView: View {
                     Image(systemName: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 10.5))
                     Text(isFocusMode ? "Exit Focus" : "Focus")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                 }
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundStyle(isFocusMode ? accessibleAccent : AppleNotesTheme.secondaryText)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
                 .background(
                     Capsule().fill(isFocusMode ? accentColor.opacity(0.15) : AppleNotesTheme.secondarySurface)
                 )
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .help("Toggle Focus Mode (⌥⌘D)")
         }
         .padding(.horizontal, 14)

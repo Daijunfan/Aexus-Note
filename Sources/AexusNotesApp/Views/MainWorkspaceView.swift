@@ -371,11 +371,14 @@ public struct MainWorkspaceView: View {
         HStack(spacing: 12) {
             Text(sidebarStore.currentDestinationTitle)
                 .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
             Text("\(sidebarStore.snapshot.displayedFullNotes.count) notes")
                 .font(.system(size: 12))
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundStyle(AppleNotesTheme.secondaryText)
 
-            Spacer()
+            Spacer(minLength: 8)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -384,7 +387,7 @@ public struct MainWorkspaceView: View {
                 TextField("Search Gallery", text: $sidebarStore.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
-                    .frame(width: 190)
+                    .frame(minWidth: 120, idealWidth: 180, maxWidth: 210)
                     .focused($isGallerySearchFocused)
                 if sidebarStore.isSearchActive {
                     Button {
@@ -411,6 +414,7 @@ public struct MainWorkspaceView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
             }
         }
         .padding(.horizontal, 16)

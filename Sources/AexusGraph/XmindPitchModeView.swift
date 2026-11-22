@@ -575,139 +575,161 @@ struct XmindPitchModeView: View {
     }
 
     private func presenterTopBar(deckCount: Int, accent: Color) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "play.rectangle.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(accent)
-                Text("PITCH MODE")
-                    .font(.system(size: 10.5, weight: .bold, design: fontFamily.swiftUIDesign))
-                    .tracking(1.1)
-                    .foregroundStyle(secondaryTextColor)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(cardSurfaceColor))
-
-            Text(timerString)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(secondaryTextColor)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4.5)
-                .background(Capsule().fill(cardSurfaceColor))
-
-            Spacer()
-
-            // Pitch Theme Picker Pills
-            HStack(spacing: 4) {
-                ForEach(XmindPitchTheme.allCases) { t in
-                    let active = t == pitchTheme
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            pitchThemeRaw = t.rawValue
-                        }
-                    } label: {
-                        Text(t.displayName)
-                            .font(.system(size: 10.5, weight: active ? .bold : .medium))
-                            .foregroundStyle(active ? primaryTextColor : secondaryTextColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(active ? accent.opacity(0.28) : Color.clear))
+        GeometryReader { geo in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(accent)
+                        Text("PITCH MODE")
+                            .font(.system(size: 10.5, weight: .bold, design: fontFamily.swiftUIDesign))
+                            .tracking(1.1)
+                            .foregroundStyle(secondaryTextColor)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(3)
-            .background(Capsule().fill(cardSurfaceColor))
-
-            // Map Overview Peek (M)
-            Button {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                    showMapPeek.toggle()
-                }
-            } label: {
-                Label("Map", systemImage: "map")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(showMapPeek ? .white : primaryTextColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(showMapPeek ? accent : cardSurfaceColor))
-            }
-            .buttonStyle(.plain)
-            .help("Toggle Live Mind Map Peek (M)")
-
-            // Laser Pointer Toggle (L)
-            Button {
-                laserMode.toggle()
-                if !laserMode { laserLocation = nil }
-            } label: {
-                Image(systemName: "laser.burst")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(laserMode ? .white : primaryTextColor)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(laserMode ? Color.red : cardSurfaceColor))
-            }
-            .buttonStyle(.plain)
-            .help("Laser Pointer (L)")
-
-            // Slide Overview Strip (O)
-            Button {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    showSlideStrip.toggle()
-                }
-            } label: {
-                Image(systemName: "square.grid.3x1.below.line.grid.1x2")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(showSlideStrip ? .white : primaryTextColor)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(showSlideStrip ? accent : cardSurfaceColor))
-            }
-            .buttonStyle(.plain)
-            .help("Slide Strip (O)")
-
-            // Export Interactive Standalone HTML5 Deck (Surpasses Xmind SVIP!)
-            #if canImport(AppKit)
-            Button {
-                let html = XmindPitchDeckCompiler.exportInteractiveHTML(slides: slides, pitchTheme: pitchTheme)
-                let panel = NSSavePanel()
-                panel.canCreateDirectories = true
-                panel.nameFieldStringValue = "\(slides.first?.title ?? "Aexus Presentation").html"
-                panel.allowedContentTypes = [.html]
-                panel.begin { response in
-                    guard response == .OK, let url = panel.url else { return }
-                    try? html.data(using: .utf8)?.write(to: url, options: .atomic)
-                }
-            } label: {
-                Label("HTML5", systemImage: "square.and.arrow.up")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(primaryTextColor)
+                    .fixedSize()
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(Capsule().fill(cardSurfaceColor))
-            }
-            .buttonStyle(.plain)
-            .help("Export Offline Interactive HTML5 Presentation Deck (.html)")
-            #endif
 
-            // Exit Pitch Mode (Esc)
-            Button(action: onDismiss) {
-                HStack(spacing: 4) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .bold))
-                    Text("Exit")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(timerString)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(secondaryTextColor)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(Capsule().fill(cardSurfaceColor))
+
+                    Spacer(minLength: 8)
+
+                    // Pitch Theme Picker Pills
+                    HStack(spacing: 4) {
+                        ForEach(XmindPitchTheme.allCases) { t in
+                            let active = t == pitchTheme
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    pitchThemeRaw = t.rawValue
+                                }
+                            } label: {
+                                Text(t.displayName)
+                                    .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .foregroundStyle(active ? primaryTextColor : secondaryTextColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(active ? accent.opacity(0.28) : Color.clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .fixedSize()
+                    .padding(3)
+                    .background(Capsule().fill(cardSurfaceColor))
+
+                    // Map Overview Peek (M)
+                    Button {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                            showMapPeek.toggle()
+                        }
+                    } label: {
+                        Label("Map", systemImage: "map")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .foregroundStyle(showMapPeek ? .white : primaryTextColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(showMapPeek ? accent : cardSurfaceColor))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Toggle Live Mind Map Peek (M)")
+
+                    // Laser Pointer Toggle (L)
+                    Button {
+                        laserMode.toggle()
+                        if !laserMode { laserLocation = nil }
+                    } label: {
+                        Image(systemName: "laser.burst")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(laserMode ? .white : primaryTextColor)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(laserMode ? Color.red : cardSurfaceColor))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Laser Pointer (L)")
+
+                    // Slide Overview Strip (O)
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            showSlideStrip.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "square.grid.3x1.below.line.grid.1x2")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(showSlideStrip ? .white : primaryTextColor)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(showSlideStrip ? accent : cardSurfaceColor))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Slide Strip (O)")
+
+                    // Export Interactive Standalone HTML5 Deck (Surpasses Xmind SVIP!)
+                    #if canImport(AppKit)
+                    Button {
+                        let html = XmindPitchDeckCompiler.exportInteractiveHTML(slides: slides, pitchTheme: pitchTheme)
+                        let panel = NSSavePanel()
+                        panel.canCreateDirectories = true
+                        panel.nameFieldStringValue = "\(slides.first?.title ?? "Aexus Presentation").html"
+                        panel.allowedContentTypes = [.html]
+                        panel.begin { response in
+                            guard response == .OK, let url = panel.url else { return }
+                            try? html.data(using: .utf8)?.write(to: url, options: .atomic)
+                        }
+                    } label: {
+                        Label("HTML5", systemImage: "square.and.arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .foregroundStyle(primaryTextColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(cardSurfaceColor))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Export Offline Interactive HTML5 Presentation Deck (.html)")
+                    #endif
+
+                    // Exit Pitch Mode (Esc)
+                    Button(action: onDismiss) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("Exit")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .fixedSize()
+                        .foregroundStyle(primaryTextColor)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(Capsule().fill(cardSurfaceColor))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Exit Pitch Mode (Esc)")
                 }
-                .foregroundStyle(primaryTextColor)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5.5)
-                .background(Capsule().fill(cardSurfaceColor))
+                .padding(.horizontal, 24)
+                .frame(minWidth: geo.size.width, minHeight: 54, alignment: .leading)
             }
-            .buttonStyle(.plain)
-            .help("Exit Pitch Mode (Esc)")
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
-        .padding(.bottom, 10)
+        .frame(height: 54)
     }
 
     private func slideStage(slide: XmindPitchSlide, accent: Color) -> some View {
@@ -989,9 +1011,10 @@ struct XmindPitchModeView: View {
             HStack {
                 Text("Space / → Next · ← Back · M Map · O Slides · Esc Exit")
                     .font(.system(size: 11))
+                    .lineLimit(1)
                     .foregroundStyle(secondaryTextColor.opacity(0.8))
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 HStack(spacing: 10) {
                     Button {
@@ -1009,6 +1032,8 @@ struct XmindPitchModeView: View {
 
                     Text("\(min(currentIndex + 1, max(1, deckCount))) / \(max(1, deckCount))")
                         .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(primaryTextColor)
 
                     Button {

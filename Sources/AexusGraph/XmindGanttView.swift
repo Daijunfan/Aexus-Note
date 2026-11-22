@@ -558,120 +558,139 @@ struct XmindGanttView: View {
     }
 
     private func ganttTopBar(schedule: XmindGanttEngine.Schedule) -> some View {
-        HStack(spacing: 10) {
-            // Filter Pills
-            HStack(spacing: 3) {
-                ForEach(XmindGanttFilter.allCases) { f in
-                    let active = filter == f
+        GeometryReader { geo in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    // Filter Pills
+                    HStack(spacing: 3) {
+                        ForEach(XmindGanttFilter.allCases) { f in
+                            let active = filter == f
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) { filter = f }
+                            } label: {
+                                Text(f.displayName)
+                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .foregroundStyle(active ? palette.primaryText : palette.secondaryText)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? palette.cardFill : Color.clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .fixedSize()
+                    .padding(2.5)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
+
+                    // Quick Auto-Schedule All Topics Button (1-click Xmind Pro starter!)
+                    if schedule.scheduledCount == 0 && !graph.nodes.isEmpty {
+                        Button {
+                            autoScheduleHierarchy()
+                        } label: {
+                            Label("Auto-Schedule Timeline", systemImage: "calendar.badge.plus")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(Color.accentColor))
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                    }
+
+                    Spacer(minLength: 8)
+
+                    // Live Task Metrics Pill
+                    HStack(spacing: 10) {
+                        Label("\(schedule.scheduledCount) Scheduled", systemImage: "calendar")
+                        Label("\(schedule.averageProgress)%", systemImage: "chart.pie.fill")
+                        if schedule.overdueCount > 0 {
+                            Label("\(schedule.overdueCount) Overdue", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .lineLimit(1)
+                    .fixedSize()
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4.5)
+                    .background(Capsule().fill(palette.chipFill))
+
+                    // Critical Path Toggle + Export CSV / ICS Menu (Surpasses Xmind SVIP!)
                     Button {
-                        withAnimation(.easeInOut(duration: 0.16)) { filter = f }
+                        withAnimation(.easeInOut(duration: 0.16)) { showCriticalPath.toggle() }
                     } label: {
-                        Text(f.displayName)
-                            .font(.system(size: 11, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? palette.primaryText : palette.secondaryText)
+                        Label("Critical Path", systemImage: "flame.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .foregroundStyle(showCriticalPath ? .white : palette.secondaryText)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4.5)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? palette.cardFill : Color.clear))
+                            .background(Capsule().fill(showCriticalPath ? Color(red: 0.93, green: 0.30, blue: 0.24) : palette.chipFill))
                     }
                     .buttonStyle(.plain)
-                }
-            }
-            .padding(2.5)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
+                    .fixedSize()
+                    .help("Highlight CPM Critical Path tasks on timeline")
 
-            // Quick Auto-Schedule All Topics Button (1-click Xmind Pro starter!)
-            if schedule.scheduledCount == 0 && !graph.nodes.isEmpty {
-                Button {
-                    autoScheduleHierarchy()
-                } label: {
-                    Label("Auto-Schedule Timeline", systemImage: "calendar.badge.plus")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.accentColor))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Spacer()
-
-            // Live Task Metrics Pill
-            HStack(spacing: 10) {
-                Label("\(schedule.scheduledCount) Scheduled", systemImage: "calendar")
-                Label("\(schedule.averageProgress)%", systemImage: "chart.pie.fill")
-                if schedule.overdueCount > 0 {
-                    Label("\(schedule.overdueCount) Overdue", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                }
-            }
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(palette.secondaryText)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4.5)
-            .background(Capsule().fill(palette.chipFill))
-
-            // Critical Path Toggle + Export CSV / ICS Menu (Surpasses Xmind SVIP!)
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) { showCriticalPath.toggle() }
-            } label: {
-                Label("Critical Path", systemImage: "flame.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(showCriticalPath ? .white : palette.secondaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4.5)
-                    .background(Capsule().fill(showCriticalPath ? Color(red: 0.93, green: 0.30, blue: 0.24) : palette.chipFill))
-            }
-            .buttonStyle(.plain)
-            .help("Highlight CPM Critical Path tasks on timeline")
-
-            #if canImport(AppKit)
-            Menu {
-                Button {
-                    saveGanttText(XmindGanttEngine.exportCSV(schedule: schedule), ext: "csv", defaultName: "Aexus Gantt Schedule")
-                } label: {
-                    Label("Export CSV (Excel / Jira)", systemImage: "tablecells")
-                }
-                Button {
-                    saveGanttText(XmindGanttEngine.exportICS(schedule: schedule), ext: "ics", defaultName: "Aexus Mind Map Schedule")
-                } label: {
-                    Label("Export iCalendar (.ics)", systemImage: "calendar.badge.plus")
-                }
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                    .frame(width: 26, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(palette.chipFill))
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("Export Gantt to CSV or iCalendar (.ics)")
-            #endif
-
-            // Day / Week / Month Scale Switcher
-            HStack(spacing: 2) {
-                ForEach(XmindGanttScale.allCases) { s in
-                    let active = scale == s
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { scale = s }
+                    #if canImport(AppKit)
+                    Menu {
+                        Button {
+                            saveGanttText(XmindGanttEngine.exportCSV(schedule: schedule), ext: "csv", defaultName: "Aexus Gantt Schedule")
+                        } label: {
+                            Label("Export CSV (Excel / Jira)", systemImage: "tablecells")
+                        }
+                        Button {
+                            saveGanttText(XmindGanttEngine.exportICS(schedule: schedule), ext: "ics", defaultName: "Aexus Mind Map Schedule")
+                        } label: {
+                            Label("Export iCalendar (.ics)", systemImage: "calendar.badge.plus")
+                        }
                     } label: {
-                        Text(s.displayName)
-                            .font(.system(size: 11, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? palette.primaryText : palette.secondaryText)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? palette.cardFill : Color.clear))
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.primaryText)
+                            .frame(width: 26, height: 24)
+                            .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(palette.chipFill))
                     }
+                    .menuStyle(.button)
                     .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Export Gantt to CSV or iCalendar (.ics)")
+                    #endif
+
+                    // Day / Week / Month Scale Switcher
+                    HStack(spacing: 2) {
+                        ForEach(XmindGanttScale.allCases) { s in
+                            let active = scale == s
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) { scale = s }
+                            } label: {
+                                Text(s.displayName)
+                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .foregroundStyle(active ? palette.primaryText : palette.secondaryText)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? palette.cardFill : Color.clear))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .fixedSize()
+                    .padding(2.5)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
                 }
+                .padding(.horizontal, 14)
+                .frame(minWidth: geo.size.width, minHeight: 44, alignment: .leading)
             }
-            .padding(2.5)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .frame(height: 44)
         .background(palette.toolbarBackground)
     }
 

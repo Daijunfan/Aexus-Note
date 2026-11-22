@@ -2077,500 +2077,516 @@ public struct KnowledgeGraphView: View {
     }
 
     private func fullModeToolbar(palette: DiagramCanvasPalette) -> some View {
-        HStack(spacing: 10) {
-            // 1. Sleek Xmind View Switch: Map | Outliner
-            HStack(spacing: 2) {
-                ForEach(XmindCanvasViewMode.allCases) { mode in
-                    let isSelected = activeViewMode == mode
-                    Button {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            viewModeRaw = mode.rawValue
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: mode.systemImage)
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(mode.displayName)
-                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                                .fill(isSelected ? palette.cardFill : Color.clear)
-                                .shadow(color: isSelected ? Color.black.opacity(palette.isDark ? 0.25 : 0.08) : .clear, radius: 2, y: 1)
-                        )
-                        .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(2.5)
-            .background(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                    .fill(palette.chipFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                    .strokeBorder(palette.hudBorder, lineWidth: 0.75)
-            )
-
-            // 2. All 10 Xmind Structures Picker (visible in Map mode)
-            if activeViewMode == .map {
-                Menu {
-                    ForEach(DiagramFlowDirection.allCases) { dir in
-                        Button {
-                            setFlowDirection(dir)
-                        } label: {
-                            if flowDirection == dir {
-                                Label(dir.displayName, systemImage: "checkmark")
-                            } else {
-                                Label(dir.displayName, systemImage: dir.systemImage)
+        GeometryReader { geo in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    // 1. Sleek Xmind View Switch: Map | Outliner | Gantt (locked single-line, never wraps)
+                    HStack(spacing: 2) {
+                        ForEach(XmindCanvasViewMode.allCases) { mode in
+                            let isSelected = activeViewMode == mode
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    viewModeRaw = mode.rawValue
+                                }
+                            } label: {
+                                HStack(spacing: 4.5) {
+                                    Image(systemName: mode.systemImage)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(mode.displayName)
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .fixedSize()
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .fill(isSelected ? palette.cardFill : Color.clear)
+                                        .shadow(color: isSelected ? Color.black.opacity(palette.isDark ? 0.25 : 0.08) : .clear, radius: 2, y: 1)
+                                )
+                                .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: flowDirection.systemImage)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(GraphTheme.swiftUIColor(hex: activeTheme.branchColorHex(at: 0)))
-                        Text(flowDirection.compactMenuLabel)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(palette.primaryText)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(palette.tertiaryText)
+                    .fixedSize()
+                    .padding(2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(palette.chipFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                    )
+
+                    // 2. All 10 Xmind Structures Picker (visible in Map mode)
+                    if activeViewMode == .map {
+                        Menu {
+                            ForEach(DiagramFlowDirection.allCases) { dir in
+                                Button {
+                                    setFlowDirection(dir)
+                                } label: {
+                                    if flowDirection == dir {
+                                        Label(dir.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Label(dir.displayName, systemImage: dir.systemImage)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: flowDirection.systemImage)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(GraphTheme.swiftUIColor(hex: activeTheme.branchColorHex(at: 0)))
+                                Text(flowDirection.compactMenuLabel)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(palette.tertiaryText)
+                            }
+                            .fixedSize()
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(palette.chipFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("Switch Xmind structure (10 structures: Mind Map, Logic, Org, Brace Map, Tree, Fishbone, Timeline, Matrix)")
                     }
-                    .padding(.horizontal, 11)
+
+                    // 3. Clean Search Filter Input
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.tertiaryText)
+                        TextField("Filter cards…", text: $searchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.primaryText)
+                        if !searchQuery.isEmpty {
+                            Button {
+                                searchQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(palette.tertiaryText)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 6.5)
+                    .frame(minWidth: 110, idealWidth: 135, maxWidth: 180)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(palette.chipFill)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                            .strokeBorder(
+                                searchQuery.isEmpty ? palette.hudBorder : Color.accentColor.opacity(0.75),
+                                lineWidth: 0.9
+                            )
                     )
-                    .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("Switch Xmind structure (10 structures: Mind Map, Logic, Org, Brace Map, Tree, Fishbone, Timeline, Matrix)")
-            }
 
-            // 2. Clean Search Filter Input
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.tertiaryText)
-                TextField("Filter cards…", text: $searchQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.primaryText)
-                if !searchQuery.isEmpty {
+                    // Compact active scope/folder pill for instant 1-click clearing
+                    if let activeFolder = folders.first(where: { $0.id == folderFilterId }) {
+                        Button {
+                            folderFilterId = nil
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(GraphTheme.swiftUIColor(hex: GraphTheme.resolvedFolderColorHex(folderId: activeFolder.id, explicitHex: activeFolder.colorHex)))
+                                    .frame(width: 7, height: 7)
+                                Text(activeFolder.name)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(palette.tertiaryText)
+                            }
+                            .fixedSize()
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("Clear folder filter")
+                    }
+
+                    if isLocalScope {
+                        Button {
+                            isLocalScope = false
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("Local \(localDepth)-Hop")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(palette.tertiaryText)
+                            }
+                            .fixedSize()
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("Return to All Notes scope")
+                    }
+
+                    Spacer(minLength: 8)
+
+                    // 4. + Add Existing Notes & + New Note Node directly onto THIS Map
                     Button {
-                        searchQuery = ""
+                        pendingExistingNodeSpawnWorld = nil
+                        isAddExistingNotePopoverPresented = true
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(palette.tertiaryText)
+                        HStack(spacing: 5.5) {
+                            Image(systemName: "doc.badge.plus")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text("Add Note")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .fixedSize()
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(palette.chipFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(palette.hudBorder, lineWidth: 0.85)
+                        )
                     }
                     .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .frame(minWidth: 150, maxWidth: 230)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.chipFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        searchQuery.isEmpty ? palette.hudBorder : Color.accentColor.opacity(0.75),
-                        lineWidth: 0.9
-                    )
-            )
+                    .fixedSize()
+                    .help("Add existing notes from your library as nodes on \"\(activeMapSheet.title)\"")
+                    .popover(isPresented: $isAddExistingNotePopoverPresented, arrowEdge: .bottom) {
+                        mapNotePickerPopover(onDismiss: { isAddExistingNotePopoverPresented = false })
+                    }
 
-            // Compact active scope/folder pill for instant 1-click clearing
-            if let activeFolder = folders.first(where: { $0.id == folderFilterId }) {
-                Button {
-                    folderFilterId = nil
-                } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(GraphTheme.swiftUIColor(hex: GraphTheme.resolvedFolderColorHex(folderId: activeFolder.id, explicitHex: activeFolder.colorHex)))
-                            .frame(width: 7, height: 7)
-                        Text(activeFolder.name)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(palette.tertiaryText)
-                    }
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                }
-                .buttonStyle(.plain)
-                .help("Clear folder filter")
-            }
-
-            if isLocalScope {
-                Button {
-                    isLocalScope = false
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("Local \(localDepth)-Hop")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(palette.tertiaryText)
-                    }
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                }
-                .buttonStyle(.plain)
-                .help("Return to All Notes scope")
-            }
-
-            Spacer(minLength: 8)
-
-            // 3. + Add Existing Notes & + New Note Node directly onto THIS Map
-            Button {
-                pendingExistingNodeSpawnWorld = nil
-                isAddExistingNotePopoverPresented = true
-            } label: {
-                HStack(spacing: 5.5) {
-                    Image(systemName: "doc.badge.plus")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Add Note")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundStyle(palette.primaryText)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(palette.chipFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(palette.hudBorder, lineWidth: 0.85)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Add existing notes from your library as nodes on \"\(activeMapSheet.title)\"")
-            .popover(isPresented: $isAddExistingNotePopoverPresented, arrowEdge: .bottom) {
-                mapNotePickerPopover(onDismiss: { isAddExistingNotePopoverPresented = false })
-            }
-
-            if onCreateNote != nil {
-                Button {
-                    pendingNewNodeSpawnWorld = nil
-                    newNodeTitleDraft = ""
-                    isNewNodePopoverPresented = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13.5, weight: .bold))
-                        Text("New Note")
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.accentColor)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Create a brand-new note and add it directly to \"\(activeMapSheet.title)\"")
-                .popover(isPresented: $isNewNodePopoverPresented, arrowEdge: .bottom) {
-                    newNodePopoverContent(isPresented: $isNewNodePopoverPresented)
-                }
-            }
-
-            // 4. Right-Edge Sliding Xmind Format Inspector Toggle (Themes, Structures, Styles & Filters)
-            Button {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                    isFormatInspectorVisible.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "paintbrush.pointed")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isFormatInspectorVisible ? Color.accentColor : palette.secondaryText)
-                    Text("Format")
-                        .font(.system(size: 12.5, weight: isFormatInspectorVisible ? .semibold : .medium))
-                    if hasActiveDiagramFilterOrOption {
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 6, height: 6)
-                    }
-                }
-                .foregroundStyle(palette.primaryText)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isFormatInspectorVisible || hasActiveDiagramFilterOrOption ? Color.accentColor.opacity(0.14) : palette.chipFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isFormatInspectorVisible ? Color.accentColor.opacity(0.65) : palette.hudBorder, lineWidth: 0.8)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Toggle Xmind Format Inspector (10 Structures, 8 Themes, Topic & Branch Styles, Filters)")
-
-            // 5. Xmind Pro Pitch Mode (演说模式), ZEN Mode (专注模式), Fold-to-Level & Smart Filter Controls
-            if !controller.graph.isEmpty {
-                // Smart Filter Menu (Priority / Task Status / Labels / Annotated)
-                Menu {
-                    Button {
-                        activeSmartFilter = .none
-                    } label: {
-                        if activeSmartFilter == .none { Label("Show All Topics", systemImage: "checkmark") }
-                        else { Text("Show All Topics") }
-                    }
-                    Divider()
-                    Menu("By Priority") {
-                        ForEach(XmindTopicMarker.markers(in: .priority)) { p in
-                            Button {
-                                activeSmartFilter = .priority(p)
-                            } label: {
-                                Label(p.displayName, systemImage: p.systemImage)
-                            }
-                        }
-                    }
-                    Menu("By Task Status") {
-                        Button("Active Tasks") { activeSmartFilter = .incompleteTasks }
-                        Button("Completed Tasks (100%)") { activeSmartFilter = .completedTasks }
-                        Button("Overdue Tasks") { activeSmartFilter = .overdueTasks }
-                    }
-                    if !styleStore.allUniqueLabels.isEmpty {
-                        Menu("By Label") {
-                            ForEach(styleStore.allUniqueLabels, id: \.self) { lbl in
-                                Button("#\(lbl)") { activeSmartFilter = .label(lbl) }
-                            }
-                        }
-                    }
-                    Button {
-                        activeSmartFilter = .hasAnnotations
-                    } label: {
-                        Label("Has Callout / Equation / Boundary", systemImage: "sparkles")
-                    }
-                    Divider()
-                    Menu("Fold to Level") {
-                        Button("Level 1 (Main Branches)") {
-                            controller.foldToLevel(1)
-                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
-                        }
-                        Button("Level 2 (Subtopics)") {
-                            controller.foldToLevel(2)
-                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
-                        }
-                        Button("Level 3") {
-                            controller.foldToLevel(3)
-                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
-                        }
-                        Divider()
-                        Button("Expand All") {
-                            controller.expandAllBranches()
-                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(activeSmartFilter != .none ? Color.accentColor : palette.secondaryText)
-                        if activeSmartFilter != .none {
-                            Text(activeSmartFilter.displayLabel)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    .padding(.horizontal, activeSmartFilter != .none ? 9 : 8)
-                    .frame(height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(activeSmartFilter != .none ? Color.accentColor.opacity(0.14) : palette.chipFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(activeSmartFilter != .none ? Color.accentColor.opacity(0.6) : palette.hudBorder, lineWidth: 0.75)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("Smart Filter (Priority / Tasks / Labels) & Fold to Level")
-
-                // Xmind Pro Pitch Mode Play Button (⌥⌘P)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.24)) {
-                        isPitchModePresented = true
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("Pitch")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(LinearGradient(colors: [Color(red: 0.35, green: 0.34, blue: 0.92), Color(red: 0.56, green: 0.27, blue: 0.93)], startPoint: .leading, endPoint: .trailing))
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Launch Xmind Pro Pitch Presentation Mode (⌥⌘P)")
-
-                // Xmind SVIP Map Health & Insights Dashboard Button
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        isInsightsPresented.toggle()
-                    }
-                } label: {
-                    Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isInsightsPresented ? Color.accentColor : palette.primaryText)
-                        .frame(width: 30, height: 30)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isInsightsPresented ? Color.accentColor.opacity(0.14) : palette.chipFill))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isInsightsPresented ? Color.accentColor.opacity(0.55) : palette.hudBorder, lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .help("Mind Map Health & Executive Insights Dashboard")
-
-                // Xmind Pro ZEN Focus Mode Toggle (⇧⌘F)
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        isZenMode.toggle()
-                        if isZenMode { isFormatInspectorVisible = false }
-                    }
-                } label: {
-                    Image(systemName: "sparkles.rectangle.stack")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .frame(width: 30, height: 30)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hudBorder, lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .help("Enter Distraction-Free ZEN Mode with Focus Timer (⇧⌘F)")
-            }
-
-            // SVIP Executive Templates Gallery & Spotlight Command Palette (⌘⇧P)
-            if onImportWorkbook != nil || onCreateNote != nil {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        isTemplateGalleryPresented.toggle()
-                    }
-                } label: {
-                    Image(systemName: "rectangle.3.group.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isTemplateGalleryPresented ? Color.accentColor : palette.primaryText)
-                        .frame(width: 30, height: 30)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isTemplateGalleryPresented ? Color.accentColor.opacity(0.14) : palette.chipFill))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isTemplateGalleryPresented ? Color.accentColor.opacity(0.55) : palette.hudBorder, lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .help("Xmind SVIP Executive Template Gallery (8 One-Click Templates)")
-            }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    isCommandPalettePresented.toggle()
-                }
-            } label: {
-                Image(systemName: "command")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isCommandPalettePresented ? Color.accentColor : palette.primaryText)
-                    .frame(width: 30, height: 30)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isCommandPalettePresented ? Color.accentColor.opacity(0.14) : palette.chipFill))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isCommandPalettePresented ? Color.accentColor.opacity(0.55) : palette.hudBorder, lineWidth: 0.75))
-            }
-            .buttonStyle(.plain)
-            .help("SVIP Spotlight Command Palette (⌘⇧P)")
-
-            // 6. Clean Animated Auto Layout Reset & Quick Export/Import Menu
-            if activeViewMode == .map {
-                Button {
-                    styleStore.saveNodePositions([:], forSheet: styleStore.activeSheetId)
-                    controller.resetAndReheat(centerNoteId: drillDownRootId ?? selectedNoteId, animated: true)
-                } label: {
-                    Image(systemName: "wand.and.stars")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .frame(width: 32, height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(palette.chipFill)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.hudBorder, lineWidth: 0.75)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("Auto Layout: cleanly re-align all topics into \(flowDirection.displayName) and fit view")
-            }
-
-            if !controller.graph.isEmpty || onImportWorkbook != nil {
-                Menu {
-                    if !controller.graph.isEmpty {
-                        ForEach(XmindExportFormat.allCases) { fmt in
-                            Button {
-                                exportCurrentMindMap(format: fmt)
-                            } label: {
-                                Label("Export as \(fmt.displayName)", systemImage: fmt.systemImage)
-                            }
-                        }
-                    }
-                    if onImportWorkbook != nil {
-                        Divider()
+                    if onCreateNote != nil {
                         Button {
-                            presentWorkbookImport()
+                            pendingNewNodeSpawnWorld = nil
+                            newNodeTitleDraft = ""
+                            isNewNodePopoverPresented = true
                         } label: {
-                            Label("Import .xmind / .opml…", systemImage: "square.and.arrow.down")
+                            HStack(spacing: 5.5) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("New Note")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .fixedSize()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.accentColor)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("Create a brand-new note and add it directly to \"\(activeMapSheet.title)\"")
+                        .popover(isPresented: $isNewNodePopoverPresented, arrowEdge: .bottom) {
+                            newNodePopoverContent(isPresented: $isNewNodePopoverPresented)
                         }
                     }
-                } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 12.5, weight: .semibold))
+
+                    // 5. Right-Edge Sliding Xmind Format Inspector Toggle
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                            isFormatInspectorVisible.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 5.5) {
+                            Image(systemName: "paintbrush.pointed")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(isFormatInspectorVisible ? Color.accentColor : palette.secondaryText)
+                            Text("Format")
+                                .font(.system(size: 12.5, weight: isFormatInspectorVisible ? .semibold : .medium))
+                                .lineLimit(1)
+                            if hasActiveDiagramFilterOrOption {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 6, height: 6)
+                            }
+                        }
+                        .fixedSize()
                         .foregroundStyle(palette.primaryText)
-                        .frame(width: 32, height: 30)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6.5)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(palette.chipFill)
+                                .fill(isFormatInspectorVisible || hasActiveDiagramFilterOrOption ? Color.accentColor.opacity(0.14) : palette.chipFill)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                                .strokeBorder(isFormatInspectorVisible ? Color.accentColor.opacity(0.65) : palette.hudBorder, lineWidth: 0.8)
                         )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("Toggle Xmind Format Inspector (10 Structures, 8 Themes, Topic & Branch Styles, Filters)")
+
+                    // 6. Pitch Mode Play Button (⌥⌘P)
+                    if !controller.graph.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.24)) {
+                                isPitchModePresented = true
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                Text("Pitch")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .fixedSize()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10.5)
+                            .padding(.vertical, 6.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(LinearGradient(colors: [Color(red: 0.35, green: 0.34, blue: 0.92), Color(red: 0.56, green: 0.27, blue: 0.93)], startPoint: .leading, endPoint: .trailing))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("Launch Xmind Pro Pitch Presentation Mode (⌥⌘P)")
+                    }
+
+                    // 7. Auto Layout Reset
+                    if activeViewMode == .map {
+                        Button {
+                            styleStore.saveNodePositions([:], forSheet: styleStore.activeSheetId)
+                            controller.resetAndReheat(centerNoteId: drillDownRootId ?? selectedNoteId, animated: true)
+                        } label: {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .frame(width: 30, height: 30)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(palette.chipFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("Auto Layout: cleanly re-align all topics into \(flowDirection.displayName) and fit view")
+                    }
+
+                    // 8. Export / Import Menu
+                    if !controller.graph.isEmpty || onImportWorkbook != nil {
+                        Menu {
+                            if !controller.graph.isEmpty {
+                                ForEach(XmindExportFormat.allCases) { fmt in
+                                    Button {
+                                        exportCurrentMindMap(format: fmt)
+                                    } label: {
+                                        Label("Export as \(fmt.displayName)", systemImage: fmt.systemImage)
+                                    }
+                                }
+                            }
+                            if onImportWorkbook != nil {
+                                Divider()
+                                Button {
+                                    presentWorkbookImport()
+                                } label: {
+                                    Label("Import .xmind / .opml…", systemImage: "square.and.arrow.down")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .frame(width: 30, height: 30)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(palette.chipFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("Export (PNG 2x/3x, Vector PDF, SVG, .xmind, OPML, Markdown) or Import .xmind/.opml")
+                    }
+
+                    // 9. Compact More Tools Menu (Smart Filter, Fold to Level, Insights, ZEN Mode, Templates, Command Palette)
+                    Menu {
+                        if !controller.graph.isEmpty {
+                            Menu {
+                                Button {
+                                    activeSmartFilter = .none
+                                } label: {
+                                    if activeSmartFilter == .none { Label("Show All Topics", systemImage: "checkmark") }
+                                    else { Text("Show All Topics") }
+                                }
+                                Divider()
+                                Menu("By Priority") {
+                                    ForEach(XmindTopicMarker.markers(in: .priority)) { p in
+                                        Button {
+                                            activeSmartFilter = .priority(p)
+                                        } label: {
+                                            Label(p.displayName, systemImage: p.systemImage)
+                                        }
+                                    }
+                                }
+                                Menu("By Task Status") {
+                                    Button("Active Tasks") { activeSmartFilter = .incompleteTasks }
+                                    Button("Completed Tasks (100%)") { activeSmartFilter = .completedTasks }
+                                    Button("Overdue Tasks") { activeSmartFilter = .overdueTasks }
+                                }
+                                if !styleStore.allUniqueLabels.isEmpty {
+                                    Menu("By Label") {
+                                        ForEach(styleStore.allUniqueLabels, id: \.self) { lbl in
+                                            Button("#\(lbl)") { activeSmartFilter = .label(lbl) }
+                                        }
+                                    }
+                                }
+                                Button {
+                                    activeSmartFilter = .hasAnnotations
+                                } label: {
+                                    Label("Has Callout / Equation / Boundary", systemImage: "sparkles")
+                                }
+                            } label: {
+                                Label(
+                                    activeSmartFilter == .none ? "Smart Filter" : "Filter: \(activeSmartFilter.displayLabel)",
+                                    systemImage: "line.3.horizontal.decrease.circle"
+                                )
+                            }
+
+                            Menu {
+                                Button("Level 1 (Main Branches)") {
+                                    controller.foldToLevel(1)
+                                    triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                                }
+                                Button("Level 2 (Subtopics)") {
+                                    controller.foldToLevel(2)
+                                    triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                                }
+                                Button("Level 3") {
+                                    controller.foldToLevel(3)
+                                    triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                                }
+                                Divider()
+                                Button("Expand All") {
+                                    controller.expandAllBranches()
+                                    triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                                }
+                            } label: {
+                                Label("Fold to Level", systemImage: "rectangle.compress.vertical")
+                            }
+
+                            Divider()
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    isInsightsPresented.toggle()
+                                }
+                            } label: {
+                                Label("Map Health & Insights", systemImage: "chart.xyaxis.line")
+                            }
+
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    isZenMode.toggle()
+                                    if isZenMode { isFormatInspectorVisible = false }
+                                }
+                            } label: {
+                                Label("ZEN Focus Mode (⇧⌘F)", systemImage: "sparkles.rectangle.stack")
+                            }
+                        }
+
+                        if onImportWorkbook != nil || onCreateNote != nil {
+                            Divider()
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    isTemplateGalleryPresented.toggle()
+                                }
+                            } label: {
+                                Label("Templates Gallery", systemImage: "rectangle.3.group.fill")
+                            }
+                        }
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                isCommandPalettePresented.toggle()
+                            }
+                        } label: {
+                            Label("Command Palette (⌘⇧P)", systemImage: "command")
+                        }
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(
+                                    activeSmartFilter != .none || isInsightsPresented || isTemplateGalleryPresented || isCommandPalettePresented
+                                        ? Color.accentColor
+                                        : palette.primaryText
+                                )
+                                .frame(width: 30, height: 30)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(activeSmartFilter != .none ? Color.accentColor.opacity(0.14) : palette.chipFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(activeSmartFilter != .none ? Color.accentColor.opacity(0.6) : palette.hudBorder, lineWidth: 0.75)
+                                )
+                            if activeSmartFilter != .none {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 6.5, height: 6.5)
+                                    .offset(x: -3, y: 3)
+                            }
+                        }
                         .contentShape(Rectangle())
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("More Map Tools (Smart Filter, Fold to Level, Insights, ZEN Mode, Templates, Command Palette)")
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("Export (PNG 2x/3x, Vector PDF, SVG, .xmind, OPML, Markdown) or Import .xmind/.opml")
+                .padding(.horizontal, 14)
+                .frame(minWidth: geo.size.width, minHeight: 50, alignment: .leading)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .frame(height: 50)
         .background(palette.toolbarBackground)
     }
 
@@ -6325,6 +6341,8 @@ public struct KnowledgeGraphView: View {
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(palette.primaryText)
                     }
+                    .lineLimit(1)
+                    .fixedSize()
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
                     .padding(.horizontal, 14)
