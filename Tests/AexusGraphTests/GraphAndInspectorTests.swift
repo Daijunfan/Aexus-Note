@@ -2099,7 +2099,7 @@ final class GraphAndInspectorTests: XCTestCase {
     }
 
     @MainActor
-    func testXmindSVIPSuiteCopilotTemplatesStickersHyperlinksCoverImagesSheetsSnapshotsGanttCPMAndHTMLDeck() throws {
+    func testXmindSVIPSuiteTemplatesStickersHyperlinksCoverImagesSheetsSnapshotsGanttCPMAndHTMLDeck() throws {
         let suiteName = "com.aexus.tests.xmindSVIP.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -2114,8 +2114,8 @@ final class GraphAndInspectorTests: XCTestCase {
 
         // 2. Create a realistic bilingual SVIP showcase mind map + real temporary cover image PNG!
         let folder = Folder(id: makeUUID(950), name: "SVIP", colorHex: "#8B5CF6")
-        let root = Note(id: makeUUID(101), folderId: folder.id, title: "Aexus SVIP 超级架构", snippet: "全面超越 Xmind 高级 SVIP 会员")
-        let b1 = Note(id: makeUUID(102), folderId: folder.id, title: "AI Copilot 智能脑暴", snippet: "本地离线 + BYOK 大模型双引擎")
+        let root = Note(id: makeUUID(101), folderId: folder.id, title: "Aexus SVIP 超级架构", snippet: "100% 本地离线全面超越 Xmind 高级 SVIP 会员")
+        let b1 = Note(id: makeUUID(102), folderId: folder.id, title: "模板库与命令面板", snippet: "8 套高管模板 + ⌘⇧P 全局指令速搜")
         let b2 = Note(id: makeUUID(103), folderId: folder.id, title: "甘特关键路径 (CPM)", snippet: "正交依赖箭头 + CSV/ICS 导出")
         let b3 = Note(id: makeUUID(104), folderId: folder.id, title: "贴纸、封面图与超链接", snippet: "24 枚双色贴纸 + 可点击外链")
         let b4 = Note(id: makeUUID(105), folderId: folder.id, title: "多画布与时间机器", snippet: "独立工作区 + 一键快照回滚")
@@ -2179,13 +2179,13 @@ final class GraphAndInspectorTests: XCTestCase {
         store.setImagePath(coverURL.path, for: b3.id)
         store.setMarker(.priority1, for: b1.id)
         store.setMarker(.star, for: b2.id)
-        store.setLabels(["SVIP", "Copilot"], for: b1.id)
+        store.setLabels(["SVIP", "Local"], for: b1.id)
         store.setLabels(["CPM", "Gantt"], for: b2.id)
         store.setEquation(#"L(N) = \left(\frac{N_c}{N}\right)^{\alpha}"#, for: s4.id)
-        store.toggleBoundary(for: b1.id, defaultTitle: "AI 引擎区", colorHex: "#8B5CF6")
+        store.toggleBoundary(for: b1.id, defaultTitle: "效率模板区", colorHex: "#8B5CF6")
         store.toggleSummary(for: b2.id, defaultTitle: "关键路径里程碑", colorHex: "#10B981")
         store.toggleCallout(for: b4.id, defaultText: "随时回滚任意快照", colorHex: "#F59E0B")
-        let rel = try XCTUnwrap(store.addRelationship(from: b1.id, to: b2.id, label: "AI → 排期", colorHex: "#EC4899"))
+        let rel = try XCTUnwrap(store.addRelationship(from: b1.id, to: b2.id, label: "模板 → 排期", colorHex: "#EC4899"))
         store.setRelationshipBendLive(id: rel.id, bendOffset: CGSize(width: 24, height: -48), recordUndo: true, persist: true)
 
         // 3. Test Multi-Select Batch Styling + Single-Step Undo
@@ -2218,7 +2218,7 @@ final class GraphAndInspectorTests: XCTestCase {
         XCTAssertNotNil(restored)
         XCTAssertNil(store.customColorByNodeId[b4.id], "Restoring saved snapshot must roll back styles cleanly")
 
-        // 5. Test All 6 AI Copilot Local Actions (Bilingual CJK + English) + Insights Analytics
+        // 5. Build Graph & Schedule Tasks for Insights Analytics & Gantt CPM
         var graph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
@@ -2227,26 +2227,6 @@ final class GraphAndInspectorTests: XCTestCase {
         store.setTask(XmindTaskInfo(startDate: today, endDate: t1End, progress: 50, assignee: "PM"), for: b1.id)
         store.setTask(XmindTaskInfo(startDate: t1End, endDate: t2End, progress: 25, assignee: "Eng"), for: b2.id)
         store.setTask(XmindTaskInfo(startDate: today, endDate: cal.date(byAdding: .day, value: 1, to: today)!, progress: 100), for: s2.id)
-
-        for action in XmindCopilotAction.allCases {
-            let res = XmindCopilotEngine.runLocal(action: action, focusNode: graph.node(for: b1.id), graph: graph, existingTasks: store.taskByNodeId)
-            XCTAssertFalse(res.headline.isEmpty, "Copilot \(action.rawValue) must produce a headline")
-            if action == .expandIdeas || action == .actionPlanGantt {
-                XCTAssertEqual(res.generatedTopics.count, 4)
-            }
-            if action == .summarizeBranch {
-                XCTAssertNotNil(res.summaryText)
-            }
-            if action == .enrichTopic {
-                XCTAssertNotNil(res.calloutText)
-            }
-            if action == .recommendStructure {
-                XCTAssertNotNil(res.recommendedDirection)
-            }
-            if action == .mapDigest {
-                XCTAssertGreaterThanOrEqual(res.digestBullets.count, 3)
-            }
-        }
 
         // 6. Dynamic Sizing & Layout with Stickers + Hyperlinks + Real Cover Image -> ZERO Overlap!
         let numbers = XmindNumberingEngine.computeNumbers(in: graph, style: .decimal)
@@ -2292,7 +2272,7 @@ final class GraphAndInspectorTests: XCTestCase {
 
         let csv = XmindGanttEngine.exportCSV(schedule: schedule)
         XCTAssertTrue(csv.contains("Number,Topic,Start Date,Due Date,Duration (Days),Progress %,Assignee,Milestone,Critical Path"))
-        XCTAssertTrue(csv.contains("AI Copilot 智能脑暴"))
+        XCTAssertTrue(csv.contains("模板库与命令面板"))
         let prettyScaling = XmindLaTeXFormatter.prettyMath(#"L(N) = \left(\frac{N_c}{N}\right)^{\alpha}"#)
         XCTAssertFalse(prettyScaling.contains("≤ft"), "LaTeX \\left must never collide with \\le!")
         XCTAssertFalse(prettyScaling.contains("\\right"), "LaTeX \\right must be stripped cleanly!")

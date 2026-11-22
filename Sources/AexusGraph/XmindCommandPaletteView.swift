@@ -37,7 +37,7 @@ struct XmindCommandPaletteView: View {
                 Image(systemName: "command")
                     .font(.system(size: 13.5, weight: .bold))
                     .foregroundStyle(Color.accentColor)
-                TextField("Type a command (Pitch, Gantt, AI, SWOT, Sketch, Fishbone, Export…)", text: $query)
+                TextField("Type a command (Pitch, Gantt, SWOT, Sketch, Fishbone, Export…)", text: $query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.primaryText)
@@ -304,7 +304,6 @@ struct XmindMapInsightsView: View {
     let palette: DiagramCanvasPalette
     @ObservedObject var styleStore: XmindNodeStyleStore
     let onFocusTopic: (UUID) -> Void
-    let onOpenCopilot: () -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -400,20 +399,17 @@ struct XmindMapInsightsView: View {
             }
 
             HStack {
-                Text("\(stats.annotationCount) SVIP annotations · \(stats.totalConnections) links")
+                Text("\(stats.annotationCount) annotations · \(stats.totalConnections) links")
                     .font(.system(size: 11))
                     .foregroundStyle(palette.secondaryText)
                 Spacer()
-                Button {
-                    onClose()
-                    onOpenCopilot()
-                } label: {
-                    Label("Ask AI Copilot", systemImage: "sparkles")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(.white)
+                Button(action: onClose) {
+                    Text("Done")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color(red: 0.52, green: 0.32, blue: 0.94)))
+                        .padding(.vertical, 5.5)
+                        .background(Capsule().fill(palette.chipFill))
                 }
                 .buttonStyle(.plain)
             }

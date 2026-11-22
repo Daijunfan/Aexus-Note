@@ -1295,7 +1295,6 @@ public struct KnowledgeGraphView: View {
     @State private var activeSmartFilter: XmindSmartFilter = .none
 
     // Xmind SVIP flagship studio overlays, multi-select marquee & live relationship bend state
-    @State private var isCopilotPresented: Bool = false
     @State private var isTemplateGalleryPresented: Bool = false
     @State private var isInsightsPresented: Bool = false
     @State private var isCommandPalettePresented: Bool = false
@@ -1716,32 +1715,6 @@ public struct KnowledgeGraphView: View {
                                 .zIndex(110)
                         }
 
-                        // Xmind SVIP AI Copilot Studio Overlay (⌘K — Zero external windows!)
-                        if !isMiniMode && isCopilotPresented && !isPitchModePresented {
-                            ZStack {
-                                Color.black.opacity(palette.isDark ? 0.40 : 0.16)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = false }
-                                    }
-                                let focusNode = controller.focusedNodeId.flatMap { controller.unfoldedGraphSnapshot.node(for: $0) }
-                                XmindCopilotStudioView(
-                                    focusNode: focusNode,
-                                    graph: controller.unfoldedGraphSnapshot,
-                                    palette: palette,
-                                    styleStore: styleStore,
-                                    onApplyResult: { res, targetId in
-                                        applyCopilotResult(res, targetNodeId: targetId)
-                                    },
-                                    onClose: {
-                                        withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = false }
-                                    }
-                                )
-                            }
-                            .transition(.opacity)
-                            .zIndex(125)
-                        }
-
                         // Xmind SVIP Executive Template Gallery Overlay
                         if !isMiniMode && isTemplateGalleryPresented && !isPitchModePresented {
                             ZStack {
@@ -1779,9 +1752,6 @@ public struct KnowledgeGraphView: View {
                                     onFocusTopic: { nodeId in
                                         controller.focusedNodeId = nodeId
                                         controller.centerCamera(on: nodeId, animated: true)
-                                    },
-                                    onOpenCopilot: {
-                                        withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = true }
                                     },
                                     onClose: {
                                         withAnimation(.easeInOut(duration: 0.18)) { isInsightsPresented = false }
@@ -1842,7 +1812,6 @@ public struct KnowledgeGraphView: View {
                             GraphCanvasEventMonitor(
                                 isPreviewOpen: previewingNodeId != nil
                                     || isPitchModePresented
-                                    || isCopilotPresented
                                     || isTemplateGalleryPresented
                                     || isInsightsPresented
                                     || isCommandPalettePresented,
@@ -2338,29 +2307,6 @@ public struct KnowledgeGraphView: View {
                 .buttonStyle(.plain)
                 .fixedSize()
                 .help("Smart Filter (Priority / Tasks / Labels) & Fold to Level")
-
-                // Xmind SVIP AI Copilot Button (⌘K)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        isCopilotPresented.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4.5) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11, weight: .bold))
-                        Text("AI")
-                            .font(.system(size: 12, weight: .bold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(LinearGradient(colors: [Color(red: 0.56, green: 0.29, blue: 0.96), Color(red: 0.88, green: 0.28, blue: 0.62)], startPoint: .leading, endPoint: .trailing))
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Open Xmind SVIP AI Copilot (⌘K — Expand Ideas, Summarize, Action Plan → Gantt)")
 
                 // Xmind Pro Pitch Mode Play Button (⌥⌘P)
                 Button {
@@ -3502,15 +3448,6 @@ public struct KnowledgeGraphView: View {
 
             Button {
                 controller.focusedNodeId = node.id
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    isCopilotPresented = true
-                }
-            } label: {
-                Label("Ask AI Copilot (⌘K)", systemImage: "sparkles")
-            }
-
-            Button {
-                controller.focusedNodeId = node.id
                 inspectorTab = .topic
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                     isFormatInspectorVisible = true
@@ -4287,13 +4224,6 @@ public struct KnowledgeGraphView: View {
             }
             return false
         }
-        if isCopilotPresented {
-            if case .escape = action {
-                withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = false }
-                return true
-            }
-            return false
-        }
         if isTemplateGalleryPresented {
             if case .escape = action {
                 withAnimation(.easeInOut(duration: 0.18)) { isTemplateGalleryPresented = false }
@@ -4431,10 +4361,6 @@ public struct KnowledgeGraphView: View {
         case .foldLevel(let depth):
             controller.foldToLevel(depth)
             triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
-            return true
-
-        case .openCopilot:
-            withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented.toggle() }
             return true
 
         case .openCommandPalette:
@@ -5589,7 +5515,7 @@ public struct KnowledgeGraphView: View {
         #endif
     }
 
-    // MARK: - Xmind SVIP Multi-Sheet, Copilot, Templates & Command Palette Handlers
+    // MARK: - Xmind SVIP Multi-Sheet, Templates & Command Palette Handlers
 
     private func applyCanvasSheet(_ sheet: XmindCanvasSheet) {
         isApplyingSheetState = true
@@ -5604,85 +5530,6 @@ public struct KnowledgeGraphView: View {
         }
         DispatchQueue.main.async {
             isApplyingSheetState = false
-        }
-    }
-
-    private func applyCopilotResult(_ result: XmindCopilotResult, targetNodeId: UUID?) {
-        let effectiveTargetId = targetNodeId
-            ?? controller.focusedNodeId
-            ?? controller.unfoldedGraphSnapshot.nodes.first(where: { $0.layerIndex == 0 })?.id
-            ?? controller.unfoldedGraphSnapshot.nodes.first?.id
-
-        if let recDir = result.recommendedDirection {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                setFlowDirection(recDir)
-            }
-        }
-
-        if let summary = result.summaryText, let tid = effectiveTargetId {
-            let hex = controller.unfoldedGraphSnapshot.node(for: tid).map {
-                styleStore.resolvedAccentHex(for: $0, theme: activeTheme, branchColorMode: branchColorMode)
-            } ?? activeTheme.branchColorHex(at: 0)
-            if let existing = styleStore.summary(for: tid) {
-                styleStore.updateSummary(id: existing.id, title: summary)
-            } else {
-                styleStore.toggleSummary(for: tid, defaultTitle: summary, colorHex: hex)
-            }
-        }
-
-        if let callout = result.calloutText, let tid = effectiveTargetId {
-            let hex = controller.unfoldedGraphSnapshot.node(for: tid).map {
-                styleStore.resolvedAccentHex(for: $0, theme: activeTheme, branchColorMode: branchColorMode)
-            } ?? activeTheme.branchColorHex(at: 1)
-            if let existing = styleStore.callout(for: tid) {
-                styleStore.updateCallout(id: existing.id, text: callout)
-            } else {
-                styleStore.toggleCallout(for: tid, defaultText: callout, colorHex: hex)
-            }
-        }
-
-        if !result.suggestedLabels.isEmpty, let tid = effectiveTargetId {
-            for lbl in result.suggestedLabels {
-                styleStore.addLabel(lbl, to: tid)
-            }
-        }
-
-        if !result.generatedTopics.isEmpty, let onCreateNote {
-            if let tid = effectiveTargetId, controller.collapsedNodeIds.contains(tid) {
-                controller.collapsedNodeIds.remove(tid)
-            }
-            controller.unpinAllNodesForCleanReflow()
-            let cal = Calendar.current
-            var cursorDay = cal.startOfDay(for: Date())
-            var prevTaskId: UUID? = nil
-
-            for item in result.generatedTopics {
-                suppressNextSelectionFocus = true
-                if let newId = onCreateNote(item.title) {
-                    suppressNextSelectionFocusNoteId = newId
-                    if let tid = effectiveTargetId {
-                        onConnectNotes?(tid, newId)
-                    }
-                    if let pri = item.priority {
-                        styleStore.setMarker(pri, for: newId)
-                    }
-                    if result.action == .actionPlanGantt {
-                        let start = cursorDay
-                        let end = cal.date(byAdding: .day, value: max(1, item.daysDuration), to: start) ?? start
-                        styleStore.setTask(XmindTaskInfo(startDate: start, endDate: end, progress: 0), for: newId)
-                        if let prev = prevTaskId {
-                            _ = styleStore.addRelationship(from: prev, to: newId, label: "Next", colorHex: "#10B981")
-                        }
-                        prevTaskId = newId
-                        cursorDay = end
-                    }
-                }
-            }
-            if result.action == .actionPlanGantt {
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    viewModeRaw = XmindCanvasViewMode.gantt.rawValue
-                }
-            }
         }
     }
 
@@ -5753,9 +5600,6 @@ public struct KnowledgeGraphView: View {
 
     private func buildPaletteCommands() -> [XmindPaletteCommand] {
         var cmds: [XmindPaletteCommand] = [
-            XmindPaletteCommand(id: "svip.ai", title: "Open AI Copilot Studio", category: "SVIP AI", systemImage: "sparkles", shortcutHint: "⌘K") {
-                withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = true }
-            },
             XmindPaletteCommand(id: "svip.templates", title: "Open Executive Template Gallery (8 Templates)", category: "SVIP Studio", systemImage: "rectangle.3.group.fill", shortcutHint: "") {
                 withAnimation(.easeInOut(duration: 0.18)) { isTemplateGalleryPresented = true }
             },
@@ -6600,7 +6444,6 @@ private enum DiagramCanvasKeyAction {
     case copyTopicStyle
     case pasteTopicStyle
     case foldLevel(Int)
-    case openCopilot
     case openCommandPalette
     case navigate(CGFloat, CGFloat)
 }
@@ -6732,8 +6575,6 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                             if self.onKeyAction(.undoStyle) { return nil }
                         case 18: // ⌘1 -> Reset zoom to 100%
                             if self.onKeyAction(.resetZoom100) { return nil }
-                        case 40: // ⌘K -> Xmind SVIP AI Copilot
-                            if self.onKeyAction(.openCopilot) { return nil }
                         default:
                             break
                         }
