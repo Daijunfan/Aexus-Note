@@ -144,7 +144,12 @@ final class KnowledgeGraphController: ObservableObject {
         animateTransition: Bool = false,
         siblingOrderByNodeId: [UUID: Int] = [:],
         shapesByNodeId: [UUID: XmindTopicShape] = [:],
-        markersByNodeId: [UUID: XmindTopicMarker] = [:]
+        markersByNodeId: [UUID: XmindTopicMarker] = [:],
+        numbersByNodeId: [UUID: String] = [:],
+        labelsByNodeId: [UUID: [String]] = [:],
+        equationsByNodeId: [UUID: String] = [:],
+        branchStructureByNodeId: [UUID: DiagramFlowDirection] = [:],
+        drillDownRootId: UUID? = nil
     ) {
         cancelSmoothTransition()
         let directionChanged = visualizationMode.flowDirection != nil && visualizationMode.flowDirection != lastFlowDirection
@@ -211,6 +216,16 @@ final class KnowledgeGraphController: ObservableObject {
 
         fullUnfoldedGraph = workingGraph
 
+        // Xmind Pro "Show Branch Only" (Drill-Down Focus): isolate selected subtree cleanly!
+        if !isMiniMode, let drillId = drillDownRootId, workingGraph.node(for: drillId) != nil {
+            let subtreeIds = XmindAnnotationsEngine.visibleSubtreeIds(rootId: drillId, in: workingGraph)
+            if !subtreeIds.isEmpty {
+                let subNodes = workingGraph.nodes.filter { subtreeIds.contains($0.id) }
+                let subEdges = workingGraph.edges.filter { subtreeIds.contains($0.sourceId) && subtreeIds.contains($0.targetId) }
+                workingGraph = KnowledgeGraph(nodes: subNodes, edges: subEdges)
+            }
+        }
+
         // Apply Xmind branch folding cleanly (hiding descendants of collapsed nodes without mutating SQLite).
         if !isMiniMode && !collapsedNodeIds.isEmpty {
             let fold = DiagramReparentEngine.hiddenDescendants(collapsedNodeIds: collapsedNodeIds, in: workingGraph)
@@ -255,9 +270,13 @@ final class KnowledgeGraphController: ObservableObject {
             flowLayout.siblingOrderByNodeId = siblingOrderByNodeId
             flowLayout.shapesByNodeId = shapesByNodeId
             flowLayout.markersByNodeId = markersByNodeId
+            flowLayout.numbersByNodeId = numbersByNodeId
+            flowLayout.labelsByNodeId = labelsByNodeId
+            flowLayout.equationsByNodeId = equationsByNodeId
+            flowLayout.branchStructureByNodeId = branchStructureByNodeId
             flowLayout.prepare(
                 graph: &workingGraph,
-                centerNoteId: selectedNoteId,
+                centerNoteId: drillDownRootId ?? selectedNoteId,
                 in: effectiveSize,
                 preserveFixedPositions: effectivePreserve || !appliedPendingSpawns.isEmpty
             )
@@ -878,6 +897,21 @@ final class KnowledgeGraphController: ObservableObject {
         hiddenCountByParent.removeAll()
     }
 
+    /// Xmind Pro "Fold to Level": collapses all branches at or deeper than `maxVisibleDepth` (1 = main branches only, 2 = up to subtopics, etc.).
+    func foldToLevel(_ maxVisibleDepth: Int) {
+        if maxVisibleDepth >= 99 {
+            expandAllBranches()
+            return
+        }
+        var nextCollapsed = Set<UUID>()
+        for node in fullUnfoldedGraph.nodes {
+            if node.layerIndex >= maxVisibleDepth && hasExplicitChildren(node.id) {
+                nextCollapsed.insert(node.id)
+            }
+        }
+        collapsedNodeIds = nextCollapsed
+    }
+
     /// Spatial arrow-key navigation (Xmind-style ↑↓←→ focus traversal between visible cards).
     func nearestNode(from nodeId: UUID, direction: CGVector) -> UUID? {
         guard let origin = graph.node(for: nodeId) else { return nil }
@@ -1104,18 +1138,26 @@ public struct KnowledgeGraphView: View {
     public let notePreviewBuilder: ((UUID, @escaping (UUID) -> Void, @escaping () -> Void) -> AnyView)?
     /// Optional hook invoked right when the in-canvas floating preview closes (e.g. flush pending saves).
     public let onDismissNotePreview: (() -> Void)?
+    /// Optional hook invoked when user imports an `.xmind` or `.opml` workbook; returns mapping `[importedSourceId: createdNoteUUID]`.
+    public let onImportWorkbook: ((XmindImportedWorkbook) -> [String: UUID])?
 
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var controller: KnowledgeGraphController
     @StateObject private var styleStore: XmindNodeStyleStore = XmindNodeStyleStore()
 
-    // Xmind views, structures, color themes & visual styles (all persisted across restarts)
+    // Xmind Pro views, structures, color themes, typography, numbering, sketch & export settings (all persisted!)
     @AppStorage("aexus.diagramViewMode") private var viewModeRaw: String = XmindCanvasViewMode.map.rawValue
     @AppStorage("aexus.diagramFlowDirection") private var flowDirectionRaw: String = DiagramFlowDirection.mindMap.rawValue
     @AppStorage("aexus.xmindColorTheme") private var xmindThemeRaw: String = XmindColorTheme.rainbow.rawValue
     @AppStorage("aexus.xmindNodeStyle") private var nodeVisualStyleRaw: String = XmindNodeVisualStyle.topic.rawValue
     @AppStorage("aexus.xmindBranchColorMode") private var branchColorModeRaw: String = XmindBranchColorMode.rainbow.rawValue
     @AppStorage("aexus.xmindLineStyle") private var lineStyleRaw: String = XmindLineStyle.automatic.rawValue
+    @AppStorage("aexus.xmindFontFamily") private var fontFamilyRaw: String = XmindFontFamily.system.rawValue
+    @AppStorage("aexus.xmindNumberingStyle") private var numberingStyleRaw: String = XmindNumberingStyle.none.rawValue
+    @AppStorage("aexus.xmindBranchWeight") private var branchWeightRaw: String = XmindBranchWeight.regular.rawValue
+    @AppStorage("aexus.xmindHandDrawnStyle") private var handDrawnStyle: Bool = false
+    @AppStorage("aexus.xmindExportScale") private var exportScale: Double = 2.0
+    @AppStorage("aexus.xmindExportTransparentPNG") private var exportTransparentPNG: Bool = false
     @AppStorage("aexus.xmindShowDotGrid") private var showDotGrid: Bool = true
     @AppStorage("aexus.xmindShowMiniMap") private var showMiniMap: Bool = false
     @State private var isLocalScope: Bool = false
@@ -1126,11 +1168,20 @@ public struct KnowledgeGraphView: View {
     @State private var isFormatInspectorVisible: Bool = false
     @State private var inspectorTab: XmindFormatInspectorView.InspectorTab = .map
 
-    // Xmind Pro structural annotations editing state (Relationships, Boundaries & Summaries)
+    // Xmind Pro flagship modes: Pitch Presentation, ZEN Distraction-Free Mode, Show Branch Only Drill-Down & Smart Filter
+    @State private var isPitchModePresented: Bool = false
+    @State private var isZenMode: Bool = false
+    @State private var zenElapsedSeconds: Int = 0
+    @State private var zenPomodoroActive: Bool = false
+    @State private var drillDownRootId: UUID? = nil
+    @State private var activeSmartFilter: XmindSmartFilter = .none
+
+    // Xmind Pro structural annotations editing state (Relationships, Boundaries, Summaries & Callouts)
     private enum EditingAnnotationKind: Equatable {
         case boundary(UUID)
         case summary(UUID)
         case relationship(UUID)
+        case callout(UUID)
     }
 
     @State private var relationshipOriginNodeId: UUID? = nil
@@ -1185,7 +1236,8 @@ public struct KnowledgeGraphView: View {
         onDeleteNote: ((UUID) -> Void)? = nil,
         onMoveNoteToFolder: ((UUID, UUID) -> Void)? = nil,
         notePreviewBuilder: ((UUID, @escaping (UUID) -> Void, @escaping () -> Void) -> AnyView)? = nil,
-        onDismissNotePreview: (() -> Void)? = nil
+        onDismissNotePreview: (() -> Void)? = nil,
+        onImportWorkbook: ((XmindImportedWorkbook) -> [String: UUID])? = nil
     ) {
         self.notes = notes
         self.folders = folders
@@ -1202,6 +1254,7 @@ public struct KnowledgeGraphView: View {
         self.onMoveNoteToFolder = onMoveNoteToFolder
         self.notePreviewBuilder = notePreviewBuilder
         self.onDismissNotePreview = onDismissNotePreview
+        self.onImportWorkbook = onImportWorkbook
         _controller = StateObject(wrappedValue: KnowledgeGraphController(isMiniMode: isMiniMode))
     }
 
@@ -1231,6 +1284,27 @@ public struct KnowledgeGraphView: View {
 
     private var activeLineStyle: XmindLineStyle {
         XmindLineStyle(rawValue: lineStyleRaw) ?? .automatic
+    }
+
+    private var activeFontFamily: XmindFontFamily {
+        XmindFontFamily(rawValue: fontFamilyRaw) ?? .system
+    }
+
+    private var activeNumberingStyle: XmindNumberingStyle {
+        XmindNumberingStyle(rawValue: numberingStyleRaw) ?? .none
+    }
+
+    private var activeBranchWeight: XmindBranchWeight {
+        XmindBranchWeight(rawValue: branchWeightRaw) ?? .regular
+    }
+
+    private var currentNumbersByNodeId: [UUID: String] {
+        guard !isMiniMode, activeNumberingStyle != .none else { return [:] }
+        return XmindNumberingEngine.computeNumbers(
+            in: controller.graph,
+            style: activeNumberingStyle,
+            customOrder: styleStore.siblingOrderByNodeId
+        )
     }
 
     private var resolvedPalette: DiagramCanvasPalette {
@@ -1280,6 +1354,8 @@ public struct KnowledgeGraphView: View {
         hasher.combine(includeSharedTagEdges)
         hasher.combine(folderFilterId)
         hasher.combine(searchQuery)
+        hasher.combine(drillDownRootId)
+        hasher.combine(activeNumberingStyle)
         return hasher.finalize()
     }
 
@@ -1296,6 +1372,18 @@ public struct KnowledgeGraphView: View {
         for key in styleStore.markerByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
             hasher.combine(key)
             hasher.combine(styleStore.markerByNodeId[key])
+        }
+        for key in styleStore.labelsByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.labelsByNodeId[key])
+        }
+        for key in styleStore.equationByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.equationByNodeId[key])
+        }
+        for key in styleStore.branchStructureByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.branchStructureByNodeId[key])
         }
         return hasher.finalize()
     }
@@ -1324,7 +1412,7 @@ public struct KnowledgeGraphView: View {
         let palette = resolvedPalette
 
         VStack(spacing: 0) {
-            if !isMiniMode {
+            if !isMiniMode && !isZenMode {
                 fullModeToolbar(palette: palette)
                 Rectangle()
                     .fill(palette.hudBorder)
@@ -1342,6 +1430,8 @@ public struct KnowledgeGraphView: View {
                                 theme: activeTheme,
                                 branchColorMode: branchColorMode,
                                 palette: palette,
+                                fontFamily: activeFontFamily,
+                                numberingStyle: activeNumberingStyle,
                                 styleStore: styleStore,
                                 collapsedNodeIds: $controller.collapsedNodeIds,
                                 focusedNodeId: $controller.focusedNodeId,
@@ -1371,6 +1461,32 @@ public struct KnowledgeGraphView: View {
                             }
                             .onChange(of: scopeAndFilterSignature) { _, _ in
                                 controller.nodeVisualStyle = nodeVisualStyle
+                                triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
+                            }
+                        } else if !isMiniMode && activeViewMode == .gantt {
+                            XmindGanttView(
+                                graph: controller.unfoldedGraphSnapshot,
+                                theme: activeTheme,
+                                branchColorMode: branchColorMode,
+                                palette: palette,
+                                fontFamily: activeFontFamily,
+                                numberingStyle: activeNumberingStyle,
+                                styleStore: styleStore,
+                                collapsedNodeIds: $controller.collapsedNodeIds,
+                                focusedNodeId: $controller.focusedNodeId,
+                                onSelectNote: onSelectNote,
+                                onPreviewNote: { noteId in
+                                    openNodePreview(noteId)
+                                }
+                            )
+                            .transition(.opacity)
+                            .onAppear {
+                                controller.nodeVisualStyle = nodeVisualStyle
+                                if controller.graph.isEmpty && !notes.isEmpty {
+                                    triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
+                                }
+                            }
+                            .onChange(of: dataSignature) { _, _ in
                                 triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
                             }
                         } else {
@@ -1450,11 +1566,38 @@ public struct KnowledgeGraphView: View {
                             inCanvasNotePreviewOverlay(noteId: previewId, canvasSize: size, palette: palette)
                                 .zIndex(100)
                         }
+
+                        // Xmind Pro ZEN Mode Floating Focus Capsule (Hides chrome + Pomodoro/Stopwatch Timer!)
+                        if !isMiniMode && isZenMode && !isPitchModePresented {
+                            zenModeFloatingBar(palette: palette)
+                                .zIndex(110)
+                        }
+
+                        // Xmind Pro Full-Canvas Pitch Mode Presentation Deck (Zero external windows!)
+                        if !isMiniMode && isPitchModePresented {
+                            XmindPitchModeView(
+                                graph: controller.graph,
+                                routedEdges: controller.routedEdges,
+                                theme: activeTheme,
+                                branchColorMode: branchColorMode,
+                                fontFamily: activeFontFamily,
+                                numberingStyle: activeNumberingStyle == .none ? .decimal : activeNumberingStyle,
+                                styleStore: styleStore,
+                                onOpenNote: onSelectNote,
+                                onDismiss: {
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        isPitchModePresented = false
+                                    }
+                                }
+                            )
+                            .transition(.opacity)
+                            .zIndex(150)
+                        }
                     }
                     .background {
                         if !isMiniMode {
                             GraphCanvasEventMonitor(
-                                isPreviewOpen: previewingNodeId != nil,
+                                isPreviewOpen: previewingNodeId != nil || isPitchModePresented,
                                 onScroll: { deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localPoint in
                                     guard activeViewMode == .map, !controller.graph.isEmpty else { return }
                                     controller.cancelSmoothTransition()
@@ -1481,7 +1624,7 @@ public struct KnowledgeGraphView: View {
                 }
 
                 // Sleek Right-Edge Sliding Xmind Pro Format Inspector (Map | Topic Tabs, zero popovers covering nodes!)
-                if !isMiniMode && isFormatInspectorVisible {
+                if !isMiniMode && isFormatInspectorVisible && !isPitchModePresented {
                     XmindFormatInspectorView(
                         folders: folders,
                         palette: palette,
@@ -1493,6 +1636,12 @@ public struct KnowledgeGraphView: View {
                         nodeVisualStyleRaw: $nodeVisualStyleRaw,
                         branchColorModeRaw: $branchColorModeRaw,
                         lineStyleRaw: $lineStyleRaw,
+                        fontFamilyRaw: $fontFamilyRaw,
+                        numberingStyleRaw: $numberingStyleRaw,
+                        branchWeightRaw: $branchWeightRaw,
+                        handDrawnStyle: $handDrawnStyle,
+                        exportScale: $exportScale,
+                        exportTransparentPNG: $exportTransparentPNG,
                         showDotGrid: $showDotGrid,
                         showMiniMap: $showMiniMap,
                         isLocalScope: $isLocalScope,
@@ -1510,9 +1659,17 @@ public struct KnowledgeGraphView: View {
                             controller.toggleCollapseBranch(nodeId)
                             triggerRebuild(preservePositions: true, fitCamera: false, animate: true)
                         },
+                        onDrillDownBranch: { nodeId in
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                drillDownRootId = nodeId
+                            }
+                        },
                         onExport: { format in
                             exportCurrentMindMap(format: format)
                         },
+                        onImportWorkbook: onImportWorkbook != nil ? {
+                            presentWorkbookImport()
+                        } : nil,
                         onClose: {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                                 isFormatInspectorVisible = false
@@ -1791,43 +1948,171 @@ public struct KnowledgeGraphView: View {
             .buttonStyle(.plain)
             .help("Toggle Xmind Format Inspector (10 Structures, 8 Themes, Topic & Branch Styles, Filters)")
 
-            // 5. Clean Animated Auto Layout Reset & Quick Export Menu
-            if activeViewMode == .map {
-                Button {
-                    controller.resetAndReheat(centerNoteId: selectedNoteId, animated: true)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text("Auto Layout")
-                            .font(.system(size: 12.5, weight: .medium))
+            // 5. Xmind Pro Pitch Mode (演说模式), ZEN Mode (专注模式), Fold-to-Level & Smart Filter Controls
+            if !controller.graph.isEmpty {
+                // Smart Filter Menu (Priority / Task Status / Labels / Annotated)
+                Menu {
+                    Button {
+                        activeSmartFilter = .none
+                    } label: {
+                        if activeSmartFilter == .none { Label("Show All Topics", systemImage: "checkmark") }
+                        else { Text("Show All Topics") }
                     }
-                    .foregroundStyle(palette.primaryText)
+                    Divider()
+                    Menu("By Priority") {
+                        ForEach(XmindTopicMarker.markers(in: .priority)) { p in
+                            Button {
+                                activeSmartFilter = .priority(p)
+                            } label: {
+                                Label(p.displayName, systemImage: p.systemImage)
+                            }
+                        }
+                    }
+                    Menu("By Task Status") {
+                        Button("Active Tasks") { activeSmartFilter = .incompleteTasks }
+                        Button("Completed Tasks (100%)") { activeSmartFilter = .completedTasks }
+                        Button("Overdue Tasks") { activeSmartFilter = .overdueTasks }
+                    }
+                    if !styleStore.allUniqueLabels.isEmpty {
+                        Menu("By Label") {
+                            ForEach(styleStore.allUniqueLabels, id: \.self) { lbl in
+                                Button("#\(lbl)") { activeSmartFilter = .label(lbl) }
+                            }
+                        }
+                    }
+                    Button {
+                        activeSmartFilter = .hasAnnotations
+                    } label: {
+                        Label("Has Callout / Equation / Boundary", systemImage: "sparkles")
+                    }
+                    Divider()
+                    Menu("Fold to Level") {
+                        Button("Level 1 (Main Branches)") {
+                            controller.foldToLevel(1)
+                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                        }
+                        Button("Level 2 (Subtopics)") {
+                            controller.foldToLevel(2)
+                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                        }
+                        Button("Level 3") {
+                            controller.foldToLevel(3)
+                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                        }
+                        Divider()
+                        Button("Expand All") {
+                            controller.expandAllBranches()
+                            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(activeSmartFilter != .none ? Color.accentColor : palette.secondaryText)
+                        if activeSmartFilter != .none {
+                            Text(activeSmartFilter.displayLabel)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.horizontal, activeSmartFilter != .none ? 9 : 8)
+                    .frame(height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(activeSmartFilter != .none ? Color.accentColor.opacity(0.14) : palette.chipFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(activeSmartFilter != .none ? Color.accentColor.opacity(0.6) : palette.hudBorder, lineWidth: 0.75)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Smart Filter (Priority / Tasks / Labels) & Fold to Level")
+
+                // Xmind Pro Pitch Mode Play Button (⌥⌘P)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.24)) {
+                        isPitchModePresented = true
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("Pitch")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 6.5)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(palette.chipFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                            .fill(LinearGradient(colors: [Color(red: 0.35, green: 0.34, blue: 0.92), Color(red: 0.56, green: 0.27, blue: 0.93)], startPoint: .leading, endPoint: .trailing))
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Smoothly re-align all topics into \(flowDirection.displayName) and fit view")
+                .help("Launch Xmind Pro Pitch Presentation Mode (⌥⌘P)")
+
+                // Xmind Pro ZEN Focus Mode Toggle (⇧⌘F)
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        isZenMode.toggle()
+                        if isZenMode { isFormatInspectorVisible = false }
+                    }
+                } label: {
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.hudBorder, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .help("Enter Distraction-Free ZEN Mode with Focus Timer (⇧⌘F)")
             }
 
-            if !controller.graph.isEmpty {
+            // 6. Clean Animated Auto Layout Reset & Quick Export/Import Menu
+            if activeViewMode == .map {
+                Button {
+                    controller.resetAndReheat(centerNoteId: drillDownRootId ?? selectedNoteId, animated: true)
+                } label: {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .frame(width: 32, height: 30)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(palette.chipFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Auto Layout: cleanly re-align all topics into \(flowDirection.displayName) and fit view")
+            }
+
+            if !controller.graph.isEmpty || onImportWorkbook != nil {
                 Menu {
-                    ForEach(XmindExportFormat.allCases) { fmt in
+                    if !controller.graph.isEmpty {
+                        ForEach(XmindExportFormat.allCases) { fmt in
+                            Button {
+                                exportCurrentMindMap(format: fmt)
+                            } label: {
+                                Label("Export as \(fmt.displayName)", systemImage: fmt.systemImage)
+                            }
+                        }
+                    }
+                    if onImportWorkbook != nil {
+                        Divider()
                         Button {
-                            exportCurrentMindMap(format: fmt)
+                            presentWorkbookImport()
                         } label: {
-                            Label(
-                                "Export as \(fmt.displayName)",
-                                systemImage: fmt == .png ? "photo" : (fmt == .pdf ? "doc.richtext" : (fmt == .svg ? "scribble.variable" : "list.bullet.rectangle"))
-                            )
+                            Label("Import .xmind / .opml…", systemImage: "square.and.arrow.down")
                         }
                     }
                 } label: {
@@ -1848,7 +2133,7 @@ public struct KnowledgeGraphView: View {
                 .menuStyle(.button)
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help("Export Mind Map (PNG 2x, Vector PDF, SVG, Markdown Outline)")
+                .help("Export (PNG 2x/3x, Vector PDF, SVG, .xmind, OPML, Markdown) or Import .xmind/.opml")
             }
         }
         .padding(.horizontal, 16)
@@ -1869,7 +2154,7 @@ public struct KnowledgeGraphView: View {
         let nodeById = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
         let fallbackSize = controller.activeCardMetrics.cardSize
 
-        // Live world-space structural annotations (Boundaries, Summaries & Relationships)
+        // Live world-space structural annotations (Boundaries, Summaries, Relationships & Callouts)
         let resolvedBoundaries: [ResolvedXmindBoundary] = isMiniMode
             ? []
             : XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries, in: graph, fallbackCardSize: fallbackSize)
@@ -1879,6 +2164,10 @@ public struct KnowledgeGraphView: View {
         let resolvedRelationships: [ResolvedXmindRelationship] = isMiniMode
             ? []
             : XmindAnnotationsEngine.resolveRelationships(styleStore.relationships, in: graph, fallbackCardSize: fallbackSize)
+        let resolvedCallouts: [ResolvedXmindCallout] = isMiniMode
+            ? []
+            : XmindAnnotationsEngine.resolveCallouts(styleStore.callouts, in: graph, fallbackCardSize: fallbackSize)
+        let numbersMap: [UUID: String] = currentNumbersByNodeId
 
         return ZStack {
             // Layer 1 & 2: Dot-Grid + Boundaries + Structural Guides + Connectors + Summary Braces + Relationship Curves
@@ -1946,6 +2235,11 @@ public struct KnowledgeGraphView: View {
                 for resolved in resolvedRelationships {
                     drawRelationshipCurve(resolved, in: &context, viewport: viewport, canvasSize: canvasRectSize)
                 }
+
+                // 5. Xmind Pro Callout Speech Bubbles (with curved pointer tails!)
+                for resolved in resolvedCallouts {
+                    drawCalloutBubble(resolved, in: &context, viewport: viewport, canvasSize: canvasRectSize)
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .named("diagramCanvasSpace")) { tapPoint in
@@ -1966,8 +2260,22 @@ public struct KnowledgeGraphView: View {
                     controller.focusedNodeId = nil
                     controller.hoveredNodeId = nil
                 } else if clickCount == 2 {
-                    clearCanvasSelection()
-                    controller.fitToViewport(padding: 64, animated: true)
+                    if let onCreateNote {
+                        // Xmind Pro muscle-memory: Double-click empty canvas spawns an instant Floating Topic right there!
+                        let worldPt = viewport.screenToWorld(tapPoint, viewportSize: size)
+                        if let newId = onCreateNote("Floating Topic") {
+                            controller.registerPendingSpawnPosition(worldPt, for: newId, pinExistingNodes: true)
+                            suppressNextSelectionFocus = true
+                            suppressNextSelectionFocusNoteId = newId
+                            controller.focusedNodeId = newId
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                startInlineRename(for: newId)
+                            }
+                        }
+                    } else {
+                        clearCanvasSelection()
+                        controller.fitToViewport(padding: 64, animated: true)
+                    }
                 } else {
                     clearCanvasSelection()
                 }
@@ -2028,7 +2336,8 @@ public struct KnowledgeGraphView: View {
                 let screenCenter = viewport.worldToScreen(node.position, viewportSize: size)
                 let isFocused = (node.id == focusedId)
                 let isNeighbor = (spotlightId != nil) && spotlightNeighbors.contains(node.id) && (node.id != spotlightId)
-                let isDimmed = (focusedId != nil) && !spotlightNeighbors.contains(node.id)
+                let matchesSmart = nodeMatchesSmartFilter(node.id)
+                let isDimmed = ((focusedId != nil) && !spotlightNeighbors.contains(node.id)) || (activeSmartFilter != .none && !matchesSmart)
                 let isHovered = (node.id == hoveredId)
                 let isDragging = (node.id == controller.draggingNodeId)
                 let isWireSnapTarget = pendingWire?.snappedTargetNodeId == node.id
@@ -2047,6 +2356,7 @@ public struct KnowledgeGraphView: View {
                 ZStack {
                     cardOverlay(
                         for: node,
+                        numberingPrefix: numbersMap[node.id],
                         draggedSubtreeCount: draggedSubtreeCount,
                         isFocused: isFocused,
                         isNeighbor: isNeighbor,
@@ -2271,7 +2581,7 @@ public struct KnowledgeGraphView: View {
                 .zIndex(Double(zPriority + 4))
             }
 
-            // Layer 3.5: Interactive Relationship Label Pills (floating on top of curves, click to edit / right-click to delete)
+            // Layer 3.5: Interactive Relationship Label Pills & Callout Text Overlays (click to edit / right-click to delete)
             if !isMiniMode {
                 ForEach(resolvedRelationships) { resolved in
                     let labelPos = viewport.worldToScreen(resolved.labelAnchor, viewportSize: size)
@@ -2279,6 +2589,15 @@ public struct KnowledgeGraphView: View {
                         .scaleEffect(viewport.zoomScale)
                         .position(labelPos)
                         .zIndex(16)
+                }
+
+                ForEach(resolvedCallouts) { resolved in
+                    let center = CGPoint(x: resolved.bubbleRect.midX, y: resolved.bubbleRect.midY)
+                    let pos = viewport.worldToScreen(center, viewportSize: size)
+                    calloutTextOverlay(resolved: resolved)
+                        .scaleEffect(viewport.zoomScale)
+                        .position(pos)
+                        .zIndex(17)
                 }
             }
 
@@ -2336,6 +2655,7 @@ public struct KnowledgeGraphView: View {
     @ViewBuilder
     private func cardOverlay(
         for node: GraphNode,
+        numberingPrefix: String? = nil,
         draggedSubtreeCount: Int = 0,
         isFocused: Bool,
         isNeighbor: Bool,
@@ -2372,6 +2692,12 @@ public struct KnowledgeGraphView: View {
                     accentHex: accentHex,
                     marker: marker,
                     customShape: customShape,
+                    fontFamily: activeFontFamily,
+                    numberingPrefix: numberingPrefix,
+                    labels: styleStore.labels(for: node.id),
+                    equation: styleStore.equation(for: node.id),
+                    taskInfo: styleStore.task(for: node.id),
+                    handDrawnStyle: handDrawnStyle,
                     draggedSubtreeCount: draggedSubtreeCount,
                     isFocused: isFocused,
                     isSelectedNote: node.id == selectedNoteId,
@@ -2635,6 +2961,8 @@ public struct KnowledgeGraphView: View {
             let accentHex = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
             let hasBoundary = styleStore.boundary(for: node.id) != nil
             let hasSummary = styleStore.summary(for: node.id) != nil
+            let hasCallout = styleStore.callout(for: node.id) != nil
+            let hasTask = styleStore.task(for: node.id) != nil
 
             Button {
                 styleStore.toggleBoundary(for: node.id, defaultTitle: node.displayTitle, colorHex: accentHex)
@@ -2649,9 +2977,51 @@ public struct KnowledgeGraphView: View {
             }
 
             Button {
+                styleStore.toggleCallout(for: node.id, defaultText: "Key note", colorHex: accentHex)
+            } label: {
+                Label(hasCallout ? "Remove Callout" : "Add Callout (标注气泡)", systemImage: "bubble.left.and.text.bubble.right")
+            }
+
+            Button {
                 startRelationshipMode(from: node.id)
             } label: {
                 Label("Draw Relationship (关联线)", systemImage: "arrow.triangle.swap")
+            }
+
+            Button {
+                if hasTask {
+                    styleStore.setTask(nil, for: node.id)
+                } else {
+                    _ = styleStore.ensureDefaultTask(for: node.id)
+                }
+            } label: {
+                Label(hasTask ? "Remove from Gantt" : "Schedule in Gantt (甘特排期)", systemImage: "chart.bar.xaxis")
+            }
+
+            if hasChildren {
+                Button {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                        drillDownRootId = node.id
+                    }
+                } label: {
+                    Label("Show Branch Only (专注此分支)", systemImage: "scope")
+                }
+            }
+
+            Divider()
+
+            Button {
+                styleStore.copyStyle(from: node.id)
+            } label: {
+                Label("Copy Topic Style (⌥⌘C)", systemImage: "paintbrush")
+            }
+
+            if styleStore.styleClipboard != nil {
+                Button {
+                    _ = styleStore.pasteStyle(to: node.id)
+                } label: {
+                    Label("Paste Topic Style (⌥⌘V)", systemImage: "doc.on.clipboard")
+                }
             }
 
             Button {
@@ -3484,6 +3854,49 @@ public struct KnowledgeGraphView: View {
             controller.resetZoomTo100(animated: true)
             return true
 
+        case .togglePitchMode:
+            guard !controller.graph.isEmpty else { return false }
+            withAnimation(.easeInOut(duration: 0.24)) { isPitchModePresented.toggle() }
+            return true
+
+        case .toggleZenMode:
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                isZenMode.toggle()
+                if isZenMode { isFormatInspectorVisible = false }
+            }
+            return true
+
+        case .drillDownFocused:
+            if drillDownRootId != nil && controller.focusedNodeId == nil {
+                drillDownRootId = nil
+                return true
+            }
+            guard let focusId = controller.focusedNodeId else { return false }
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                drillDownRootId = (drillDownRootId == focusId) ? nil : focusId
+            }
+            return true
+
+        case .toggleCallout:
+            guard let focusId = controller.focusedNodeId, let node = controller.graph.node(for: focusId) else { return false }
+            let hex = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
+            styleStore.toggleCallout(for: focusId, defaultText: "Key note", colorHex: hex)
+            return true
+
+        case .copyTopicStyle:
+            guard let focusId = controller.focusedNodeId else { return false }
+            styleStore.copyStyle(from: focusId)
+            return true
+
+        case .pasteTopicStyle:
+            guard let focusId = controller.focusedNodeId else { return false }
+            return styleStore.pasteStyle(to: focusId)
+
+        case .foldLevel(let depth):
+            controller.foldToLevel(depth)
+            triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+            return true
+
         case .navigate(let dx, let dy):
             guard let focusId = controller.focusedNodeId else {
                 if let first = controller.graph.nodes.first {
@@ -4021,20 +4434,32 @@ public struct KnowledgeGraphView: View {
 
         let isRootBranch = (sourceNode?.layerIndex == 0)
         let depthBoost: CGFloat = isRootBranch ? 1.35 : 1.0
-        let baseLineWidth: CGFloat = isMiniMode ? 1.15 : max(1.4, min(2.9, 1.85 * viewport.zoomScale)) * depthBoost
+        let weightScale: CGFloat = isMiniMode ? 1.0 : activeBranchWeight.scaleFactor
+        let baseLineWidth: CGFloat = isMiniMode ? 1.15 : max(1.4, min(3.4, 1.85 * viewport.zoomScale)) * depthBoost * weightScale
         let lineWidth: CGFloat = isHighlighted ? baseLineWidth * 1.35 : baseLineWidth
         let dashPattern: [CGFloat] = routed.isDashed
             ? [max(4, 6 * viewport.zoomScale), max(3, 4.5 * viewport.zoomScale)]
             : []
 
-        // Determine effective curve style (respecting user Line Style override while honoring Brace/Fishbone)
+        // Determine effective curve style (respecting user Line Style override & Hand-Drawn Sketch Mode)
+        let useHandDrawn = !isMiniMode && handDrawnStyle && !routed.isBackEdge && routed.curveStyle != .orthogonal
         let useTaperedPolygon: Bool = !isMiniMode
+            && !useHandDrawn
             && !routed.isDashed
             && !routed.isBackEdge
             && (activeLineStyle == .tapered || (activeLineStyle == .automatic && routed.curveStyle == .smoothBezier && isRootBranch))
 
         let cgPath: CGPath
-        if activeLineStyle == .straight && !routed.isBackEdge {
+        if useHandDrawn {
+            cgPath = XmindSketchEngine.sketchyBranchPath(
+                from: srcScreen,
+                to: dstScreen,
+                sourceSide: routed.sourceSide,
+                targetSide: routed.targetSide,
+                seed: routed.id.hashValue,
+                roughness: 2.0 * min(1.3, max(0.6, viewport.zoomScale))
+            )
+        } else if activeLineStyle == .straight && !routed.isBackEdge {
             let p = CGMutablePath()
             p.move(to: srcScreen)
             p.addLine(to: dstScreen)
@@ -4077,8 +4502,8 @@ public struct KnowledgeGraphView: View {
         }
 
         if useTaperedPolygon {
-            let startW = max(3.8, min(8.6, (isRootBranch ? 7.2 : 4.6) * viewport.zoomScale))
-            let endW = max(1.6, min(3.2, 2.2 * viewport.zoomScale))
+            let startW = max(3.8, min(9.8, (isRootBranch ? 7.2 : 4.6) * weightScale * viewport.zoomScale))
+            let endW = max(1.6, min(3.8, 2.2 * weightScale * viewport.zoomScale))
             let taperedCG = DiagramEdgeRouter.taperedBezierPolygonPath(
                 from: srcScreen,
                 to: dstScreen,
@@ -4094,6 +4519,21 @@ public struct KnowledgeGraphView: View {
                 with: .color(strokeColor),
                 style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round, dash: dashPattern)
             )
+            if useHandDrawn {
+                let secondPass = Path(XmindSketchEngine.sketchyBranchPath(
+                    from: srcScreen,
+                    to: dstScreen,
+                    sourceSide: routed.sourceSide,
+                    targetSide: routed.targetSide,
+                    seed: routed.id.hashValue ^ 0x4D4D,
+                    roughness: 1.4 * min(1.3, max(0.6, viewport.zoomScale))
+                ))
+                context.stroke(
+                    secondPass,
+                    with: .color(strokeColor.opacity(0.36)),
+                    style: StrokeStyle(lineWidth: max(0.8, lineWidth * 0.52), lineCap: .round, lineJoin: .round, dash: dashPattern)
+                )
+            }
         }
 
         // Directional arrowhead for flowchart / org / tree / fishbone / timeline / back-edges
@@ -4386,6 +4826,61 @@ public struct KnowledgeGraphView: View {
         }
     }
 
+    private func drawCalloutBubble(
+        _ resolved: ResolvedXmindCallout,
+        in context: inout GraphicsContext,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize
+    ) {
+        let topLeft = viewport.worldToScreen(resolved.bubbleRect.origin, viewportSize: canvasSize)
+        let scaledRect = CGRect(
+            x: topLeft.x,
+            y: topLeft.y,
+            width: resolved.bubbleRect.width * viewport.zoomScale,
+            height: resolved.bubbleRect.height * viewport.zoomScale
+        )
+        let anchor = viewport.worldToScreen(resolved.anchorPoint, viewportSize: canvasSize)
+        let path = Path(XmindAnnotationsEngine.calloutBubblePath(bubbleRect: scaledRect, anchorPoint: anchor))
+        let color = GraphTheme.swiftUIColor(hex: resolved.callout.colorHex)
+        context.fill(path, with: .color(color))
+    }
+
+    @ViewBuilder
+    private func calloutTextOverlay(resolved: ResolvedXmindCallout) -> some View {
+        let isEditing = (editingAnnotation == .callout(resolved.id))
+        Group {
+            if isEditing {
+                TextField("Callout…", text: $editingAnnotationDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: max(110, resolved.bubbleRect.width))
+                    .focused($isAnnotationDraftFocused)
+                    .onSubmit { commitAnnotationEditIfNeeded() }
+            } else {
+                Text(resolved.callout.text.isEmpty ? "Callout" : resolved.callout.text)
+                    .font(.system(size: 11, weight: .semibold, design: activeFontFamily.swiftUIDesign))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .frame(width: max(60, resolved.bubbleRect.width - 14), height: resolved.bubbleRect.height)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        beginEditingAnnotation(.callout(resolved.id), currentText: resolved.callout.text)
+                    }
+            }
+        }
+        .contextMenu {
+            Button("Edit Callout") {
+                beginEditingAnnotation(.callout(resolved.id), currentText: resolved.callout.text)
+            }
+            Divider()
+            Button(role: .destructive) {
+                styleStore.removeCallout(id: resolved.id)
+            } label: {
+                Label("Remove Callout", systemImage: "trash")
+            }
+        }
+    }
+
     private func beginEditingAnnotation(_ kind: EditingAnnotationKind, currentText: String) {
         editingAnnotation = kind
         editingAnnotationDraft = currentText
@@ -4406,6 +4901,8 @@ public struct KnowledgeGraphView: View {
             styleStore.updateSummary(id: id, title: trimmed.isEmpty ? "Summary" : trimmed)
         case .relationship(let id):
             styleStore.updateRelationship(id: id, label: trimmed.isEmpty ? "Related" : trimmed)
+        case .callout(let id):
+            styleStore.updateCallout(id: id, text: trimmed.isEmpty ? "Key note" : trimmed)
         }
     }
 
@@ -4445,11 +4942,192 @@ public struct KnowledgeGraphView: View {
             boundaries: XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries, in: controller.graph, fallbackCardSize: fallback),
             summaries: XmindAnnotationsEngine.resolveSummaries(styleStore.summaries, in: controller.graph, fallbackCardSize: fallback),
             relationships: XmindAnnotationsEngine.resolveRelationships(styleStore.relationships, in: controller.graph, fallbackCardSize: fallback),
-            showDotGrid: showDotGrid
+            callouts: XmindAnnotationsEngine.resolveCallouts(styleStore.callouts, in: controller.graph, fallbackCardSize: fallback),
+            numbersByNodeId: currentNumbersByNodeId,
+            labelsByNodeId: styleStore.labelsByNodeId,
+            equationByNodeId: styleStore.equationByNodeId,
+            fontFamily: activeFontFamily,
+            branchWeight: activeBranchWeight,
+            handDrawnStyle: handDrawnStyle,
+            showDotGrid: showDotGrid,
+            transparentBackground: format == .png ? exportTransparentPNG : false
         )
         let rootTitle = controller.graph.nodes.first(where: { $0.layerIndex == 0 })?.displayTitle ?? "Aexus Mind Map"
-        XmindCanvasExporter.presentSavePanel(format: format, snapshot: snapshot, defaultName: rootTitle)
+        XmindCanvasExporter.presentSavePanel(
+            format: format,
+            snapshot: snapshot,
+            scale: CGFloat(exportScale),
+            defaultName: rootTitle
+        )
         #endif
+    }
+
+    private func presentWorkbookImport() {
+        #if canImport(AppKit)
+        guard let onImportWorkbook else { return }
+        XmindCanvasExporter.presentImportPanel { workbook in
+            let idMap = onImportWorkbook(workbook)
+            @MainActor func applyImportedMetadata(_ topic: XmindImportedTopic) {
+                if let createdId = idMap[topic.sourceId] {
+                    if let marker = topic.marker {
+                        styleStore.setMarker(marker, for: createdId)
+                    }
+                    if !topic.labels.isEmpty {
+                        styleStore.setLabels(topic.labels, for: createdId)
+                    }
+                    if let callout = topic.calloutText, !callout.isEmpty {
+                        styleStore.toggleCallout(for: createdId, defaultText: callout, colorHex: activeTheme.branchColorHex(at: 1))
+                    }
+                    if let bTitle = topic.boundaryTitle, !bTitle.isEmpty {
+                        styleStore.toggleBoundary(for: createdId, defaultTitle: bTitle, colorHex: activeTheme.branchColorHex(at: 0))
+                    }
+                    if let sTitle = topic.summaryTitle, !sTitle.isEmpty {
+                        styleStore.toggleSummary(for: createdId, defaultTitle: sTitle, colorHex: activeTheme.branchColorHex(at: 3))
+                    }
+                }
+                for child in topic.children {
+                    applyImportedMetadata(child)
+                }
+            }
+            applyImportedMetadata(workbook.rootTopic)
+            for rel in workbook.relationships {
+                if let src = idMap[rel.sourceTopicId], let dst = idMap[rel.targetTopicId] {
+                    _ = styleStore.addRelationship(from: src, to: dst, label: rel.title, colorHex: activeTheme.branchColorHex(at: 1))
+                }
+            }
+        }
+        #endif
+    }
+
+    private func nodeMatchesSmartFilter(_ nodeId: UUID) -> Bool {
+        switch activeSmartFilter {
+        case .none:
+            return true
+        case .priority(let target):
+            return styleStore.markerByNodeId[nodeId] == target
+        case .incompleteTasks:
+            if let t = styleStore.task(for: nodeId) { return t.progress < 100 }
+            if let m = styleStore.markerByNodeId[nodeId], m.category == .progress { return m != .task100 }
+            return false
+        case .completedTasks:
+            if let t = styleStore.task(for: nodeId) { return t.progress >= 100 }
+            return styleStore.markerByNodeId[nodeId] == .task100 || styleStore.markerByNodeId[nodeId] == .check
+        case .overdueTasks:
+            return styleStore.task(for: nodeId)?.isOverdue == true
+        case .label(let lbl):
+            return styleStore.labels(for: nodeId).contains { $0.caseInsensitiveCompare(lbl) == .orderedSame }
+        case .hasAnnotations:
+            return styleStore.callout(for: nodeId) != nil
+                || styleStore.equation(for: nodeId) != nil
+                || styleStore.boundary(for: nodeId) != nil
+                || styleStore.summary(for: nodeId) != nil
+        }
+    }
+
+    private func zenModeFloatingBar(palette: DiagramCanvasPalette) -> some View {
+        let formattedTimer: String = {
+            if zenPomodoroActive {
+                let remaining = max(0, 25 * 60 - zenElapsedSeconds)
+                return String(format: "%02d:%02d", remaining / 60, remaining % 60)
+            }
+            return String(format: "%02d:%02d", zenElapsedSeconds / 60, zenElapsedSeconds % 60)
+        }()
+        let topicCount = controller.graph.nodes.count
+        let taskCount = styleStore.taskByNodeId.count
+
+        return VStack {
+            HStack(spacing: 12) {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("ZEN")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(1.0)
+                        .foregroundStyle(palette.primaryText)
+                }
+
+                Button {
+                    zenPomodoroActive.toggle()
+                    zenElapsedSeconds = 0
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: zenPomodoroActive ? "timer" : "stopwatch")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(formattedTimer)
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    }
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Capsule().fill(palette.chipFill))
+                }
+                .buttonStyle(.plain)
+                .help("Click to toggle 25-min Pomodoro / Stopwatch")
+
+                Text(taskCount > 0 ? "\(topicCount) Topics · \(taskCount) Tasks" : "\(topicCount) Topics")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+
+                Divider().frame(height: 14)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.24)) { isPitchModePresented = true }
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help("Launch Pitch Mode (⌥⌘P)")
+
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                        isFormatInspectorVisible.toggle()
+                    }
+                } label: {
+                    Image(systemName: "paintbrush.pointed")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Format Inspector")
+
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        isZenMode = false
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Exit Zen")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.accentColor))
+                }
+                .buttonStyle(.plain)
+                .help("Exit ZEN Mode (⇧⌘F)")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(palette.hudBackground))
+            .overlay(Capsule().strokeBorder(palette.hudBorder, lineWidth: 0.9))
+            .shadow(color: Color.black.opacity(palette.isDark ? 0.38 : 0.12), radius: 14, y: 4)
+            .padding(.top, 14)
+
+            Spacer()
+        }
+        .task(id: isZenMode) {
+            zenElapsedSeconds = 0
+            while isZenMode && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                zenElapsedSeconds += 1
+            }
+        }
     }
 
     private func isEdgeSpotlightActive(_ edge: GraphEdge, spotlightId: UUID?) -> Bool {
@@ -4475,6 +5153,53 @@ public struct KnowledgeGraphView: View {
 
     private func fullModeHUD(size: CGSize, palette: DiagramCanvasPalette) -> some View {
         ZStack {
+            // Top-left "Show Branch Only" Drill-Down Breadcrumb Bar
+            if previewingNodeId == nil, let drillId = drillDownRootId {
+                let branchTitle = controller.unfoldedGraphSnapshot.node(for: drillId)?.displayTitle ?? "Branch"
+                VStack {
+                    HStack {
+                        HStack(spacing: 6) {
+                            Button {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                    drillDownRootId = nil
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                    Text("All Map")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                }
+                                .foregroundStyle(Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(palette.tertiaryText)
+
+                            Image(systemName: "scope")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.secondaryText)
+
+                            Text(branchTitle)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(palette.hudBackground))
+                        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1.0))
+                        .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.10), radius: 8, y: 2)
+                        .padding(.leading, 16)
+                        .padding(.top, isZenMode ? 60 : 14)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+            }
+
             // Top-center Relationship Creation Banner when user is picking a target topic
             if previewingNodeId == nil, let relOriginId = relationshipOriginNodeId {
                 let originTitle = controller.graph.node(for: relOriginId)?.displayTitle ?? "Topic"
@@ -4923,6 +5648,23 @@ public struct KnowledgeGraphView: View {
 
     private func triggerRebuild(preservePositions: Bool, fitCamera: Bool, animate: Bool = false) {
         let mode: GraphVisualizationMode = isMiniMode ? .flowLeftToRight : flowDirection.visualizationMode
+        let preNumbers: [UUID: String] = {
+            guard !isMiniMode, activeNumberingStyle != .none else { return [:] }
+            let previewGraph = KnowledgeGraph.build(
+                notes: notes,
+                folders: folders,
+                links: links,
+                includeSharedTagEdges: includeSharedTagEdges,
+                includeDeletedNotes: false,
+                folderFilterId: folderFilterId,
+                searchQuery: searchQuery
+            )
+            return XmindNumberingEngine.computeNumbers(
+                in: previewGraph,
+                style: activeNumberingStyle,
+                customOrder: styleStore.siblingOrderByNodeId
+            )
+        }()
         controller.rebuild(
             notes: notes,
             folders: folders,
@@ -4939,7 +5681,12 @@ public struct KnowledgeGraphView: View {
             animateTransition: animate,
             siblingOrderByNodeId: isMiniMode ? [:] : styleStore.siblingOrderByNodeId,
             shapesByNodeId: isMiniMode ? [:] : styleStore.shapeByNodeId,
-            markersByNodeId: isMiniMode ? [:] : styleStore.markerByNodeId
+            markersByNodeId: isMiniMode ? [:] : styleStore.markerByNodeId,
+            numbersByNodeId: preNumbers,
+            labelsByNodeId: isMiniMode ? [:] : styleStore.labelsByNodeId,
+            equationsByNodeId: isMiniMode ? [:] : styleStore.equationByNodeId,
+            branchStructureByNodeId: isMiniMode ? [:] : styleStore.branchStructureByNodeId,
+            drillDownRootId: isMiniMode ? nil : drillDownRootId
         )
     }
 }
@@ -4989,6 +5736,13 @@ private enum DiagramCanvasKeyAction {
     case undoStyle
     case redoStyle
     case resetZoom100
+    case togglePitchMode
+    case toggleZenMode
+    case drillDownFocused
+    case toggleCallout
+    case copyTopicStyle
+    case pasteTopicStyle
+    case foldLevel(Int)
     case navigate(CGFloat, CGFloat)
 }
 
@@ -5124,8 +5878,40 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                         }
                         return event
                     }
-                    if mods == [.command, .shift] && event.keyCode == 6 { // ⇧⌘Z -> Redo style / annotation
-                        if self.onKeyAction(.redoStyle) { return nil }
+                    if mods == [.command, .shift] {
+                        switch event.keyCode {
+                        case 6: // ⇧⌘Z -> Redo style / annotation
+                            if self.onKeyAction(.redoStyle) { return nil }
+                        case 3: // ⇧⌘F -> Toggle ZEN Mode
+                            if self.onKeyAction(.toggleZenMode) { return nil }
+                        case 8: // ⇧⌘C -> Toggle Callout
+                            if self.onKeyAction(.toggleCallout) { return nil }
+                        default:
+                            break
+                        }
+                        return event
+                    }
+                    if mods == [.command, .option] {
+                        switch event.keyCode {
+                        case 35: // ⌥⌘P -> Pitch Mode
+                            if self.onKeyAction(.togglePitchMode) { return nil }
+                        case 3: // ⌥⌘F -> Show Branch Only (Drill-Down)
+                            if self.onKeyAction(.drillDownFocused) { return nil }
+                        case 8: // ⌥⌘C -> Copy Topic Style
+                            if self.onKeyAction(.copyTopicStyle) { return nil }
+                        case 9: // ⌥⌘V -> Paste Topic Style
+                            if self.onKeyAction(.pasteTopicStyle) { return nil }
+                        case 18: // ⌥⌘1 -> Fold Level 1
+                            if self.onKeyAction(.foldLevel(1)) { return nil }
+                        case 19: // ⌥⌘2 -> Fold Level 2
+                            if self.onKeyAction(.foldLevel(2)) { return nil }
+                        case 20: // ⌥⌘3 -> Fold Level 3
+                            if self.onKeyAction(.foldLevel(3)) { return nil }
+                        case 21: // ⌥⌘4 -> Expand All
+                            if self.onKeyAction(.foldLevel(99)) { return nil }
+                        default:
+                            break
+                        }
                         return event
                     }
                     if mods == .option {

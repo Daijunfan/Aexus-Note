@@ -301,6 +301,9 @@ public struct MainWorkspaceView: View {
                     },
                     onDismissNotePreview: {
                         appState.flushPendingSaves()
+                    },
+                    onImportWorkbook: { workbook in
+                        appState.importXmindWorkbook(workbook)
                     }
                 )
             }

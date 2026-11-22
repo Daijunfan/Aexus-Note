@@ -2526,6 +2526,62 @@ public final class AppState: ObservableObject {
         }
     }
 
+    /// Imports a parsed `.xmind` or `.opml` workbook hierarchy as real linked Notes inside the active folder.
+    /// Returns a mapping from imported `sourceId` to created `Note.id` so Xmind markers, labels, callouts,
+    /// boundaries, summaries, and relationships attach automatically.
+    @discardableResult
+    public func importXmindWorkbook(_ workbook: XmindImportedWorkbook) -> [String: UUID] {
+        flushPendingSaves()
+        let targetFolderId: UUID? = {
+            if case .folder(let id) = selectedDestination { return id }
+            return defaultFolderId
+        }()
+        var idMap: [String: UUID] = [:]
+        var parentChildPairs: [(UUID, UUID)] = []
+
+        func createRecursive(_ topic: XmindImportedTopic, parentId: UUID?) {
+            let trimmedTitle = topic.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            var paragraphs: [RichParagraph] = [
+                RichParagraph(style: .title, runs: [TextRun(text: trimmedTitle.isEmpty ? "Untitled Topic" : trimmedTitle)])
+            ]
+            let body = topic.noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty {
+                for line in body.components(separatedBy: .newlines) {
+                    paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: line)]))
+                }
+            } else {
+                paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: "")]))
+            }
+            let doc = NoteDocument(segments: [.richText(id: UUID(), paragraphs: paragraphs)])
+            guard let created = try? requireRepository().createNote(
+                inFolder: targetFolderId,
+                document: doc,
+                isPinned: false,
+                isQuickNote: false
+            ) else { return }
+
+            idMap[topic.sourceId] = created.id
+            if let parentId {
+                parentChildPairs.append((parentId, created.id))
+            }
+            for child in topic.children {
+                createRecursive(child, parentId: created.id)
+            }
+        }
+
+        createRecursive(workbook.rootTopic, parentId: nil)
+        reloadAll()
+        for (parentId, childId) in parentChildPairs {
+            connectNotes(sourceId: parentId, targetId: childId)
+        }
+        if let rootUUID = idMap[workbook.rootTopic.sourceId] {
+            selectedNoteId = rootUUID
+            selectedNoteIds = [rootUUID]
+        }
+        showToast("Imported \"\(workbook.sheetTitle)\" (\(idMap.count) topics)", icon: "square.and.arrow.down")
+        return idMap
+    }
+
     public func copyDeepLink(for noteId: UUID) {
         let urlString = "aexus-notes://note/\(noteId.uuidString)"
         NSPasteboard.general.clearContents()

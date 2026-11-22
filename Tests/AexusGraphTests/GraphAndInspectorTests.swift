@@ -1150,7 +1150,7 @@ final class GraphAndInspectorTests: XCTestCase {
 
     @MainActor
     func testXmindColorThemesStylePersistenceAndSmoothSpringTransitionConvergence() async throws {
-        XCTAssertEqual(XmindColorTheme.allCases.count, 8)
+        XCTAssertEqual(XmindColorTheme.allCases.count, 10)
         for theme in XmindColorTheme.allCases {
             XCTAssertGreaterThanOrEqual(theme.branchPaletteHexes.count, 6)
             let palette = DiagramCanvasPalette.from(theme: theme)
@@ -1852,6 +1852,250 @@ final class GraphAndInspectorTests: XCTestCase {
             orgS3.position.x - orgS3.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize).width * 0.5
         )
         XCTAssertLessThan(b1SubtreeRight, b3SubtreeLeft, "Sibling Org Chart subtrees must stay horizontally disjoint so buses never cross")
+    }
+
+    @MainActor
+    func testXmindProPremiumSuitePitchGanttCalloutsNumberingLaTeXSketchAndWorkbookInterop() throws {
+        let suiteName = "com.aexus.tests.xmindProPremium.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let folder = Folder(id: makeUUID(910), name: "Xmind Pro", colorHex: "#3B82F6")
+        let root = Note(id: makeUUID(1), folderId: folder.id, title: "Xmind 高级会员架构", snippet: "完整演说模式、甘特排期、手绘风格与公式引擎")
+        let b1 = Note(id: makeUUID(2), folderId: folder.id, title: "Pitch 演说模式", snippet: "自动生成电影级演示幻灯片")
+        let b2 = Note(id: makeUUID(3), folderId: folder.id, title: "Gantt 甘特任务排期", snippet: "父节点自动汇总起止时间与进度")
+        let b3 = Note(id: makeUUID(4), folderId: folder.id, title: "公式与手绘美学", snippet: "LaTeX 渲染与确定性手绘笔触")
+        let s1 = Note(id: makeUUID(5), folderId: folder.id, title: "渐进揭示与地图总览")
+        let s2 = Note(id: makeUUID(6), folderId: folder.id, title: "拖拽调期与里程碑 ◆")
+        let s3 = Note(id: makeUUID(7), folderId: folder.id, title: "质能与求和公式")
+        let s4 = Note(id: makeUUID(8), folderId: folder.id, title: "原生 .xmind / OPML 互通")
+        let notes = [root, b1, b2, b3, s1, s2, s3, s4]
+        let links = [
+            NoteLink(sourceNoteId: root.id, targetNoteId: b1.id, targetTitle: b1.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b2.id, targetTitle: b2.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b3.id, targetTitle: b3.title),
+            NoteLink(sourceNoteId: b1.id, targetNoteId: s1.id, targetTitle: s1.title),
+            NoteLink(sourceNoteId: b2.id, targetNoteId: s2.id, targetTitle: s2.title),
+            NoteLink(sourceNoteId: b3.id, targetNoteId: s3.id, targetTitle: s3.title),
+            NoteLink(sourceNoteId: b3.id, targetNoteId: s4.id, targetTitle: s4.title)
+        ]
+
+        // 1. Verify Xmind Pro enums & StyleStore persistence for Callouts, Labels, LaTeX Equations, Tasks, Branch Mixed Structures & Copy/Paste Style
+        XCTAssertEqual(XmindCanvasViewMode.allCases, [.map, .outline, .gantt])
+        XCTAssertEqual(XmindExportFormat.allCases.count, 6)
+        XCTAssertEqual(XmindPitchTheme.allCases.count, 5)
+        XCTAssertEqual(XmindFontFamily.allCases.count, 4)
+        XCTAssertEqual(XmindNumberingStyle.allCases.count, 4)
+
+        let store = XmindNodeStyleStore(defaults: defaults)
+        store.setMarker(.priority1, for: b1.id)
+        store.setLabels(["Pro", "Slides"], for: b1.id)
+        store.toggleCallout(for: b1.id, defaultText: "一键 ⌥⌘P 演说!", colorHex: "#F59E0B")
+        store.setEquation(#"E = mc^2, \sum_{i=1}^n x_i"#, for: s3.id)
+        store.setLabels(["LaTeX", "Math"], for: s3.id)
+        store.setBranchStructure(.treeChart, for: b3.id)
+
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let dayStart = cal.date(byAdding: .day, value: -1, to: today)!
+        let dayEnd = cal.date(byAdding: .day, value: 5, to: today)!
+        store.setTask(XmindTaskInfo(startDate: dayStart, endDate: dayEnd, progress: 75, assignee: "Alice", isMilestone: false), for: s2.id)
+        store.setTask(XmindTaskInfo(startDate: today, endDate: today, progress: 100, assignee: "Bob", isMilestone: true), for: s1.id)
+        XCTAssertEqual(store.markerByNodeId[s2.id], .task75, "Task progress must bi-directionally sync to progress marker")
+
+        // Copy & Paste Style (Format Painter)
+        store.setShape(.capsule, for: b1.id)
+        store.setCustomColor("#EC4899", for: b1.id)
+        store.copyStyle(from: b1.id)
+        XCTAssertTrue(store.pasteStyle(to: b2.id))
+        XCTAssertEqual(store.shapeByNodeId[b2.id], .capsule)
+        XCTAssertEqual(store.customColorByNodeId[b2.id], "#EC4899")
+        store.undo()
+        XCTAssertNil(store.shapeByNodeId[b2.id], "Undo must cleanly revert pasted topic style")
+
+        // Reload persistence check
+        let reloaded = XmindNodeStyleStore(defaults: defaults)
+        XCTAssertEqual(reloaded.callout(for: b1.id)?.text, "一键 ⌥⌘P 演说!")
+        XCTAssertEqual(reloaded.labels(for: b1.id), ["Pro", "Slides"])
+        XCTAssertEqual(reloaded.equation(for: s3.id), #"E = mc^2, \sum_{i=1}^n x_i"#)
+        XCTAssertEqual(reloaded.task(for: s2.id)?.progress, 75)
+        XCTAssertEqual(reloaded.branchStructure(for: b3.id), .treeChart)
+
+        // 2. Verify LaTeX Formatter & Smart Hierarchical Numbering
+        let prettyEq = XmindLaTeXFormatter.prettyMath(#"E = mc^2, \sum_{i=1}^n x_i + \frac{\alpha}{\beta}"#)
+        XCTAssertTrue(prettyEq.contains("mc²"))
+        XCTAssertTrue(prettyEq.contains("∑"))
+        XCTAssertTrue(prettyEq.contains("α"))
+        XCTAssertTrue(prettyEq.contains("β"))
+
+        var graph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+        let decimalNums = XmindNumberingEngine.computeNumbers(in: graph, style: .decimal)
+        let romanNums = XmindNumberingEngine.computeNumbers(in: graph, style: .roman)
+        XCTAssertEqual(decimalNums.count, 7)
+        XCTAssertTrue(decimalNums.values.contains("1."))
+        XCTAssertTrue(decimalNums.values.contains("1.1"))
+        XCTAssertTrue(romanNums.values.contains("I."))
+        XCTAssertTrue(romanNums.values.contains("A."))
+
+        // 3. Layout with Dynamic Pro Sizing (Numbering + Labels + LaTeX + Mixed Branch Structure!) -> ZERO Overlap!
+        var layout = DiagramFlowLayout(direction: .mindMap, bounds: CGSize(width: 1600, height: 960), metrics: .topic)
+        layout.shapesByNodeId = reloaded.shapeByNodeId
+        layout.markersByNodeId = reloaded.markerByNodeId
+        layout.numbersByNodeId = decimalNums
+        layout.labelsByNodeId = reloaded.labelsByNodeId
+        layout.equationsByNodeId = reloaded.equationByNodeId
+        layout.branchStructureByNodeId = reloaded.branchStructureByNodeId
+        layout.prepare(graph: &graph, centerNoteId: root.id, in: CGSize(width: 1600, height: 960))
+        _ = layout.step(graph: &graph, iterations: 1)
+        assertNoDynamicCardOverlap(nodes: graph.nodes, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+
+        let routed = DiagramEdgeRouter.routeEdges(graph: graph, direction: .mindMap, cardSize: DiagramCardMetrics.topic.cardSize, backEdgeIds: layout.backEdgeIds)
+        let resolvedCallouts = XmindAnnotationsEngine.resolveCallouts(reloaded.callouts, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+        XCTAssertEqual(resolvedCallouts.count, 1)
+        XCTAssertFalse(XmindAnnotationsEngine.calloutBubblePath(bubbleRect: resolvedCallouts[0].bubbleRect, anchorPoint: resolvedCallouts[0].anchorPoint).isEmpty)
+        for node in graph.nodes where node.id != resolvedCallouts[0].callout.nodeId {
+            let sz = node.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize)
+            let nodeRect = CGRect(x: node.position.x - sz.width * 0.5, y: node.position.y - sz.height * 0.5, width: sz.width, height: sz.height)
+            XCTAssertFalse(resolvedCallouts[0].bubbleRect.intersects(nodeRect), "Callout bubble must automatically avoid colliding with neighboring topic '\(node.title)'")
+        }
+
+        // 4. Verify Pitch Mode Deck Compiler (Title + Branch Slides + Detail Slides + Closing Slide)
+        let slides = XmindPitchDeckCompiler.compile(
+            graph: graph,
+            styleStore: reloaded,
+            theme: .paperSketch,
+            branchColorMode: .rainbow,
+            numberingStyle: .decimal
+        )
+        XCTAssertGreaterThanOrEqual(slides.count, 5)
+        XCTAssertEqual(slides.first?.kind, .title)
+        XCTAssertEqual(slides.first?.title, root.title)
+        XCTAssertEqual(slides.last?.kind, .closing)
+        XCTAssertTrue(slides.contains { $0.calloutText == "一键 ⌥⌘P 演说!" })
+        XCTAssertTrue(slides.contains { ($0.equation ?? "").contains("mc²") })
+
+        // 5. Verify Interactive Gantt Schedule Engine & Parent Summary Rollup!
+        let schedule = XmindGanttEngine.buildSchedule(
+            graph: graph,
+            tasks: reloaded.taskByNodeId,
+            markers: reloaded.markerByNodeId,
+            customColors: reloaded.customColorByNodeId,
+            customOrder: reloaded.siblingOrderByNodeId,
+            collapsedNodeIds: [],
+            theme: .rainbow,
+            branchColorMode: .rainbow,
+            numberingStyle: .decimal,
+            filter: .all,
+            referenceDate: today
+        )
+        XCTAssertEqual(schedule.scheduledCount, 2)
+        let b2Row = try XCTUnwrap(schedule.rows.first(where: { $0.id == b2.id }))
+        XCTAssertTrue(b2Row.isSummaryRollup, "Parent branch with scheduled child must auto-compute a Gantt summary rollup bar")
+        XCTAssertEqual(b2Row.startDate, dayStart)
+        XCTAssertEqual(b2Row.endDate, dayEnd)
+        XCTAssertEqual(b2Row.progress, 75)
+
+        // 6. Verify Authentic `.xmind` ZIP Export -> Import Round-Trip AND `.opml` 2.0 Export -> Import Round-Trip!
+        let snap = XmindExportSnapshot(
+            graph: graph,
+            routedEdges: routed,
+            direction: .mindMap,
+            theme: .paperSketch,
+            nodeVisualStyle: .topic,
+            branchColorMode: .rainbow,
+            lineStyle: .automatic,
+            fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+            customColorByNodeId: reloaded.customColorByNodeId,
+            markerByNodeId: reloaded.markerByNodeId,
+            shapeByNodeId: reloaded.shapeByNodeId,
+            callouts: resolvedCallouts,
+            numbersByNodeId: decimalNums,
+            labelsByNodeId: reloaded.labelsByNodeId,
+            equationByNodeId: reloaded.equationByNodeId,
+            fontFamily: .rounded,
+            branchWeight: .regular,
+            handDrawnStyle: true,
+            showDotGrid: true,
+            transparentBackground: false
+        )
+
+        let xmindArchive = try XCTUnwrap(XmindWorkbookInterop.renderXmindArchiveData(snapshot: snap))
+        XCTAssertGreaterThan(xmindArchive.count, 300)
+        // ZIP magic header `PK\x03\x04`
+        XCTAssertEqual(Array(xmindArchive.prefix(2)), [0x50, 0x4B])
+        let importedXmind = try XCTUnwrap(XmindWorkbookInterop.importXmindArchive(data: xmindArchive))
+        XCTAssertEqual(importedXmind.rootTopic.title, root.title)
+        XCTAssertEqual(importedXmind.rootTopic.totalNodeCount, notes.count)
+        let importedB1 = importedXmind.rootTopic.children.first(where: { $0.title == b1.title })
+        XCTAssertEqual(importedB1?.marker, .priority1)
+        XCTAssertEqual(importedB1?.calloutText, "一键 ⌥⌘P 演说!")
+        XCTAssertTrue(importedB1?.labels.contains("Pro") == true)
+
+        let opmlXML = XmindWorkbookInterop.renderOPML(snapshot: snap, title: root.title)
+        XCTAssertTrue(opmlXML.contains("<opml version=\"2.0\">"))
+        let importedOPML = try XCTUnwrap(XmindWorkbookInterop.importOPML(data: Data(opmlXML.utf8)))
+        XCTAssertEqual(importedOPML.rootTopic.title, root.title)
+        XCTAssertEqual(importedOPML.rootTopic.totalNodeCount, notes.count)
+
+        // 7. Verify 3x Ultra-HD Transparent PNG Export + Hand-Drawn Sketch Audit PNG!
+        let transparentSnap = XmindExportSnapshot(
+            graph: graph,
+            routedEdges: routed,
+            direction: .mindMap,
+            theme: .executiveSlate,
+            nodeVisualStyle: .topic,
+            branchColorMode: .rainbow,
+            lineStyle: .automatic,
+            fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+            customColorByNodeId: reloaded.customColorByNodeId,
+            markerByNodeId: reloaded.markerByNodeId,
+            shapeByNodeId: reloaded.shapeByNodeId,
+            callouts: resolvedCallouts,
+            numbersByNodeId: decimalNums,
+            labelsByNodeId: reloaded.labelsByNodeId,
+            equationByNodeId: reloaded.equationByNodeId,
+            fontFamily: .serif,
+            branchWeight: .bold,
+            handDrawnStyle: false,
+            showDotGrid: false,
+            transparentBackground: true
+        )
+        let transparentPNG = try XCTUnwrap(XmindCanvasExporter.renderPNG(snapshot: transparentSnap, scale: 3.0))
+        XCTAssertGreaterThan(transparentPNG.count, 8000)
+
+        let sketchPNG = try XCTUnwrap(XmindCanvasExporter.renderPNG(snapshot: snap, scale: 2.0))
+        XCTAssertGreaterThan(sketchPNG.count, 5000)
+
+        if let dumpDir = ProcessInfo.processInfo.environment["AEXUS_DUMP_XMIND_AUDIT_DIR"], !dumpDir.isEmpty {
+            let dirURL = URL(fileURLWithPath: dumpDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try? sketchPNG.write(to: dirURL.appendingPathComponent("audit_pro_handdrawn_sketch.png"), options: .atomic)
+            let darkExecSnap = XmindExportSnapshot(
+                graph: graph,
+                routedEdges: routed,
+                direction: .mindMap,
+                theme: .executiveSlate,
+                nodeVisualStyle: .topic,
+                branchColorMode: .rainbow,
+                lineStyle: .automatic,
+                fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+                customColorByNodeId: reloaded.customColorByNodeId,
+                markerByNodeId: reloaded.markerByNodeId,
+                shapeByNodeId: reloaded.shapeByNodeId,
+                callouts: resolvedCallouts,
+                numbersByNodeId: decimalNums,
+                labelsByNodeId: reloaded.labelsByNodeId,
+                equationByNodeId: reloaded.equationByNodeId,
+                fontFamily: .serif,
+                branchWeight: .bold,
+                handDrawnStyle: false,
+                showDotGrid: true,
+                transparentBackground: false
+            )
+            if let darkExecPNG = XmindCanvasExporter.renderPNG(snapshot: darkExecSnap, scale: 2.0) {
+                try? darkExecPNG.write(to: dirURL.appendingPathComponent("audit_pro_executive_dark.png"), options: .atomic)
+            }
+        }
     }
 
     private func assertNoDynamicCardOverlap(nodes: [GraphNode], fallbackCardSize: CGSize) {

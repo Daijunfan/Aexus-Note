@@ -5,10 +5,11 @@ import AexusCore
 
 // MARK: - Xmind Canvas View Mode, Visual Styles, Shapes, Markers & Annotations
 
-/// Primary top-level view mode matching Xmind's Map vs Outliner workflow.
+/// Primary top-level view mode matching Xmind Pro's Map / Outliner / Gantt workflow.
 public enum XmindCanvasViewMode: String, CaseIterable, Hashable, Sendable, Identifiable {
     case map
     case outline
+    case gantt
 
     public var id: String { rawValue }
 
@@ -16,6 +17,7 @@ public enum XmindCanvasViewMode: String, CaseIterable, Hashable, Sendable, Ident
         switch self {
         case .map: return "Map"
         case .outline: return "Outliner"
+        case .gantt: return "Gantt"
         }
     }
 
@@ -23,6 +25,79 @@ public enum XmindCanvasViewMode: String, CaseIterable, Hashable, Sendable, Ident
         switch self {
         case .map: return "point.3.connected.trianglepath.dotted"
         case .outline: return "list.bullet.indent"
+        case .gantt: return "chart.bar.xaxis"
+        }
+    }
+}
+
+/// Global typography family for Xmind Pro theme customization.
+public enum XmindFontFamily: String, CaseIterable, Hashable, Sendable, Identifiable, Codable {
+    case system
+    case rounded
+    case serif
+    case monospaced
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .system: return "Sans"
+        case .rounded: return "Rounded"
+        case .serif: return "Editorial"
+        case .monospaced: return "Mono"
+        }
+    }
+
+    public var swiftUIDesign: Font.Design {
+        switch self {
+        case .system: return .default
+        case .rounded: return .rounded
+        case .serif: return .serif
+        case .monospaced: return .monospaced
+        }
+    }
+}
+
+/// Xmind Pro automatic hierarchical topic numbering format.
+public enum XmindNumberingStyle: String, CaseIterable, Hashable, Sendable, Identifiable, Codable {
+    case none
+    case decimal
+    case roman
+    case legal
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .none: return "Off"
+        case .decimal: return "1.1.2"
+        case .roman: return "I.A.1"
+        case .legal: return "1.a.i"
+        }
+    }
+}
+
+/// Global branch line stroke weight preset.
+public enum XmindBranchWeight: String, CaseIterable, Hashable, Sendable, Identifiable, Codable {
+    case thin
+    case regular
+    case bold
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .thin: return "Fine"
+        case .regular: return "Medium"
+        case .bold: return "Bold"
+        }
+    }
+
+    public var scaleFactor: CGFloat {
+        switch self {
+        case .thin: return 0.76
+        case .regular: return 1.0
+        case .bold: return 1.38
         }
     }
 }
@@ -354,9 +429,104 @@ public struct XmindRelationship: Identifiable, Equatable, Hashable, Codable, Sen
     }
 }
 
-// MARK: - Curated Xmind Color Themes
+/// Xmind Pro Callout (标注气泡): pointed speech-bubble note attached directly to any topic.
+public struct XmindCallout: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public let id: UUID
+    public let nodeId: UUID
+    public var text: String
+    public var colorHex: String
 
-/// Curated Xmind-grade color themes covering luminous editorial paper palettes and rich dark studio palettes.
+    public init(
+        id: UUID = UUID(),
+        nodeId: UUID,
+        text: String = "Key insight",
+        colorHex: String = "#F59E0B"
+    ) {
+        self.id = id
+        self.nodeId = nodeId
+        self.text = text
+        self.colorHex = colorHex
+    }
+}
+
+/// Xmind Pro Task & Gantt metadata synced bi-directionally with progress markers & interactive Gantt view.
+public struct XmindTaskInfo: Equatable, Hashable, Codable, Sendable {
+    public var startDate: Date
+    public var endDate: Date
+    /// Completion percentage from 0 to 100.
+    public var progress: Int
+    public var assignee: String
+    public var isMilestone: Bool
+
+    public init(
+        startDate: Date = Calendar.current.startOfDay(for: Date()),
+        endDate: Date? = nil,
+        progress: Int = 0,
+        assignee: String = "",
+        isMilestone: Bool = false
+    ) {
+        let safeStart = Calendar.current.startOfDay(for: startDate)
+        let defaultEnd = Calendar.current.date(byAdding: .day, value: isMilestone ? 0 : 4, to: safeStart) ?? safeStart
+        self.startDate = safeStart
+        self.endDate = max(safeStart, Calendar.current.startOfDay(for: endDate ?? defaultEnd))
+        self.progress = max(0, min(100, progress))
+        self.assignee = assignee
+        self.isMilestone = isMilestone
+    }
+
+    public var durationDays: Int {
+        if isMilestone { return 1 }
+        let days = Calendar.current.dateComponents([.day], from: startDate, to: endDate).day ?? 0
+        return max(1, days + 1)
+    }
+
+    public var isOverdue: Bool {
+        progress < 100 && endDate < Calendar.current.startOfDay(for: Date())
+    }
+
+    public var matchingProgressMarker: XmindTopicMarker {
+        if progress >= 100 { return .task100 }
+        if progress >= 75 { return .task75 }
+        if progress >= 50 { return .task50 }
+        if progress >= 25 { return .task25 }
+        return .task0
+    }
+}
+
+/// Copied Xmind Pro topic style payload for `⌥⌘C` / `⌥⌘V` Format Painter.
+public struct XmindTopicStyleClipboard: Equatable, Sendable {
+    public let shape: XmindTopicShape?
+    public let customColorHex: String?
+    public let marker: XmindTopicMarker?
+    public let labels: [String]
+}
+
+/// Quick smart-filter criterion for Xmind Pro Filter & Spotlight Bar.
+public enum XmindSmartFilter: Equatable, Hashable, Sendable {
+    case none
+    case priority(XmindTopicMarker)
+    case incompleteTasks
+    case completedTasks
+    case overdueTasks
+    case label(String)
+    case hasAnnotations
+
+    public var displayLabel: String {
+        switch self {
+        case .none: return "All"
+        case .priority(let m): return m.shortBadgeText
+        case .incompleteTasks: return "Active Tasks"
+        case .completedTasks: return "Done Tasks"
+        case .overdueTasks: return "Overdue"
+        case .label(let tag): return "#\(tag)"
+        case .hasAnnotations: return "Annotated"
+        }
+    }
+}
+
+// MARK: - Curated Xmind Pro Color Themes (10 Editorial & Dark Studio Palettes)
+
+/// Curated Xmind-grade color themes covering luminous editorial paper palettes, hand-drawn sketch notebooks, and rich dark studio palettes.
 public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifiable {
     case rainbow
     case dawnPaper
@@ -364,8 +534,10 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
     case botanicalSage
     case sunsetCoral
     case minimalMono
+    case paperSketch
     case midnightAurora
     case obsidianStudio
+    case executiveSlate
 
     public var id: String { rawValue }
 
@@ -377,14 +549,16 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
         case .botanicalSage: return "Botanical Sage"
         case .sunsetCoral: return "Sunset Coral"
         case .minimalMono: return "Minimal Ink"
+        case .paperSketch: return "Atelier Sketch"
         case .midnightAurora: return "Midnight Aurora"
         case .obsidianStudio: return "Obsidian Gold"
+        case .executiveSlate: return "Executive Navy"
         }
     }
 
     public var isDark: Bool {
         switch self {
-        case .midnightAurora, .obsidianStudio: return true
+        case .midnightAurora, .obsidianStudio, .executiveSlate: return true
         default: return false
         }
     }
@@ -397,8 +571,10 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
         case .botanicalSage: return "#F4F8F5"
         case .sunsetCoral: return "#FDF7F5"
         case .minimalMono: return "#FAFAFA"
+        case .paperSketch: return "#FBF8F1"
         case .midnightAurora: return "#0D1321"
         case .obsidianStudio: return "#14161A"
+        case .executiveSlate: return "#0B1622"
         }
     }
 
@@ -410,8 +586,10 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
         case .botanicalSage: return "#F8FBF9"
         case .sunsetCoral: return "#FFFBF9"
         case .minimalMono: return "#FFFFFF"
+        case .paperSketch: return "#FDFBF7"
         case .midnightAurora: return "#121A2C"
         case .obsidianStudio: return "#1B1E24"
+        case .executiveSlate: return "#101E2E"
         }
     }
 
@@ -423,8 +601,10 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
         case .botanicalSage: return "#FFFFFF"
         case .sunsetCoral: return "#FFFFFF"
         case .minimalMono: return "#FFFFFF"
+        case .paperSketch: return "#FFFDF7"
         case .midnightAurora: return "#162036"
         case .obsidianStudio: return "#1E222B"
+        case .executiveSlate: return "#15263B"
         }
     }
 
@@ -437,8 +617,10 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
         case .botanicalSage: return "#1B4332"
         case .sunsetCoral: return "#9D174D"
         case .minimalMono: return "#18181B"
+        case .paperSketch: return "#2D3142"
         case .midnightAurora: return "#4F46E5"
         case .obsidianStudio: return "#D97706"
+        case .executiveSlate: return "#0EA5E9"
         }
     }
 
@@ -451,8 +633,10 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
         case .botanicalSage: return "#2D6A4F"
         case .sunsetCoral: return "#BE185D"
         case .minimalMono: return "#27272A"
+        case .paperSketch: return "#4F5D75"
         case .midnightAurora: return "#7C3AED"
         case .obsidianStudio: return "#F59E0B"
+        case .executiveSlate: return "#2563EB"
         }
     }
 
@@ -471,10 +655,14 @@ public enum XmindColorTheme: String, CaseIterable, Hashable, Sendable, Identifia
             return ["#E11D48", "#F97316", "#EC4899", "#D97706", "#9333EA", "#F43F5E"]
         case .minimalMono:
             return ["#27272A", "#3F3F46", "#52525B", "#18181B", "#4B5563", "#334155"]
+        case .paperSketch:
+            return ["#E07A5F", "#3D405B", "#81B29A", "#E9C46A", "#457B9D", "#9B5DE5"]
         case .midnightAurora:
             return ["#38BDF8", "#34D399", "#A78BFA", "#FB7185", "#FBBF24", "#22D3EE"]
         case .obsidianStudio:
             return ["#F59E0B", "#60A5FA", "#34D399", "#C084FC", "#F472B6", "#2DD4BF"]
+        case .executiveSlate:
+            return ["#38BDF8", "#2DD4BF", "#818CF8", "#F59E0B", "#FB7185", "#34D399"]
         }
     }
 
@@ -512,6 +700,11 @@ public final class XmindNodeStyleStore: ObservableObject {
         public var boundaries: [XmindBoundary]
         public var summaries: [XmindSummary]
         public var relationships: [XmindRelationship]
+        public var callouts: [XmindCallout]
+        public var labelsByNodeId: [UUID: [String]]
+        public var equationByNodeId: [UUID: String]
+        public var taskByNodeId: [UUID: XmindTaskInfo]
+        public var branchStructureByNodeId: [UUID: DiagramFlowDirection]
 
         public init(
             customColorByNodeId: [UUID: String] = [:],
@@ -520,7 +713,12 @@ public final class XmindNodeStyleStore: ObservableObject {
             siblingOrderByNodeId: [UUID: Int] = [:],
             boundaries: [XmindBoundary] = [],
             summaries: [XmindSummary] = [],
-            relationships: [XmindRelationship] = []
+            relationships: [XmindRelationship] = [],
+            callouts: [XmindCallout] = [],
+            labelsByNodeId: [UUID: [String]] = [:],
+            equationByNodeId: [UUID: String] = [:],
+            taskByNodeId: [UUID: XmindTaskInfo] = [:],
+            branchStructureByNodeId: [UUID: DiagramFlowDirection] = [:]
         ) {
             self.customColorByNodeId = customColorByNodeId
             self.markerByNodeId = markerByNodeId
@@ -529,6 +727,11 @@ public final class XmindNodeStyleStore: ObservableObject {
             self.boundaries = boundaries
             self.summaries = summaries
             self.relationships = relationships
+            self.callouts = callouts
+            self.labelsByNodeId = labelsByNodeId
+            self.equationByNodeId = equationByNodeId
+            self.taskByNodeId = taskByNodeId
+            self.branchStructureByNodeId = branchStructureByNodeId
         }
     }
 
@@ -539,6 +742,12 @@ public final class XmindNodeStyleStore: ObservableObject {
     @Published public private(set) var boundaries: [XmindBoundary] = []
     @Published public private(set) var summaries: [XmindSummary] = []
     @Published public private(set) var relationships: [XmindRelationship] = []
+    @Published public private(set) var callouts: [XmindCallout] = []
+    @Published public private(set) var labelsByNodeId: [UUID: [String]] = [:]
+    @Published public private(set) var equationByNodeId: [UUID: String] = [:]
+    @Published public private(set) var taskByNodeId: [UUID: XmindTaskInfo] = [:]
+    @Published public private(set) var branchStructureByNodeId: [UUID: DiagramFlowDirection] = [:]
+    @Published public private(set) var styleClipboard: XmindTopicStyleClipboard? = nil
 
     @Published public private(set) var canUndo: Bool = false
     @Published public private(set) var canRedo: Bool = false
@@ -554,6 +763,11 @@ public final class XmindNodeStyleStore: ObservableObject {
     private let boundaryKey: String
     private let summaryKey: String
     private let relationshipKey: String
+    private let calloutKey: String
+    private let labelsKey: String
+    private let equationKey: String
+    private let taskKey: String
+    private let branchStructureKey: String
     private let defaults: UserDefaults
 
     public init(
@@ -564,7 +778,12 @@ public final class XmindNodeStyleStore: ObservableObject {
         orderKey: String = "aexus.xmind.siblingOrders",
         boundaryKey: String = "aexus.xmind.boundaries",
         summaryKey: String = "aexus.xmind.summaries",
-        relationshipKey: String = "aexus.xmind.relationships"
+        relationshipKey: String = "aexus.xmind.relationships",
+        calloutKey: String = "aexus.xmind.callouts",
+        labelsKey: String = "aexus.xmind.topicLabels",
+        equationKey: String = "aexus.xmind.topicEquations",
+        taskKey: String = "aexus.xmind.topicTasks",
+        branchStructureKey: String = "aexus.xmind.branchStructures"
     ) {
         self.defaults = defaults
         self.colorKey = colorKey
@@ -574,6 +793,11 @@ public final class XmindNodeStyleStore: ObservableObject {
         self.boundaryKey = boundaryKey
         self.summaryKey = summaryKey
         self.relationshipKey = relationshipKey
+        self.calloutKey = calloutKey
+        self.labelsKey = labelsKey
+        self.equationKey = equationKey
+        self.taskKey = taskKey
+        self.branchStructureKey = branchStructureKey
         load()
     }
 
@@ -585,7 +809,12 @@ public final class XmindNodeStyleStore: ObservableObject {
             siblingOrderByNodeId: siblingOrderByNodeId,
             boundaries: boundaries,
             summaries: summaries,
-            relationships: relationships
+            relationships: relationships,
+            callouts: callouts,
+            labelsByNodeId: labelsByNodeId,
+            equationByNodeId: equationByNodeId,
+            taskByNodeId: taskByNodeId,
+            branchStructureByNodeId: branchStructureByNodeId
         )
     }
 
@@ -607,6 +836,11 @@ public final class XmindNodeStyleStore: ObservableObject {
         boundaries = snap.boundaries
         summaries = snap.summaries
         relationships = snap.relationships
+        callouts = snap.callouts
+        labelsByNodeId = snap.labelsByNodeId
+        equationByNodeId = snap.equationByNodeId
+        taskByNodeId = snap.taskByNodeId
+        branchStructureByNodeId = snap.branchStructureByNodeId
         saveAll()
     }
 
@@ -781,6 +1015,200 @@ public final class XmindNodeStyleStore: ObservableObject {
         saveRelationships()
     }
 
+    // MARK: - Callouts (标注气泡 — Xmind Pro)
+
+    public func callout(for nodeId: UUID) -> XmindCallout? {
+        callouts.first(where: { $0.nodeId == nodeId })
+    }
+
+    public func toggleCallout(for nodeId: UUID, defaultText: String = "Key note", colorHex: String = "#F59E0B") {
+        recordUndoSnapshot()
+        if let idx = callouts.firstIndex(where: { $0.nodeId == nodeId }) {
+            callouts.remove(at: idx)
+        } else {
+            callouts.append(XmindCallout(nodeId: nodeId, text: defaultText, colorHex: colorHex))
+        }
+        saveCallouts()
+    }
+
+    public func updateCallout(id: UUID, text: String? = nil, colorHex: String? = nil) {
+        guard let idx = callouts.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        if let text { callouts[idx].text = text }
+        if let colorHex { callouts[idx].colorHex = colorHex }
+        saveCallouts()
+    }
+
+    public func removeCallout(id: UUID) {
+        guard let idx = callouts.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        callouts.remove(at: idx)
+        saveCallouts()
+    }
+
+    // MARK: - Topic Labels (主题彩色标签 — Xmind Pro)
+
+    public var allUniqueLabels: [String] {
+        Array(Set(labelsByNodeId.values.flatMap { $0 })).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    public func labels(for nodeId: UUID) -> [String] {
+        labelsByNodeId[nodeId] ?? []
+    }
+
+    public func addLabel(_ rawLabel: String, to nodeId: UUID) {
+        let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var current = labelsByNodeId[nodeId] ?? []
+        guard !current.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else { return }
+        recordUndoSnapshot()
+        current.append(trimmed)
+        labelsByNodeId[nodeId] = current
+        saveLabels()
+    }
+
+    public func removeLabel(_ label: String, from nodeId: UUID) {
+        guard var current = labelsByNodeId[nodeId] else { return }
+        let before = current.count
+        current.removeAll { $0 == label }
+        guard current.count != before else { return }
+        recordUndoSnapshot()
+        if current.isEmpty {
+            labelsByNodeId.removeValue(forKey: nodeId)
+        } else {
+            labelsByNodeId[nodeId] = current
+        }
+        saveLabels()
+    }
+
+    public func setLabels(_ labels: [String], for nodeId: UUID) {
+        let cleaned = labels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard (labelsByNodeId[nodeId] ?? []) != cleaned else { return }
+        recordUndoSnapshot()
+        if cleaned.isEmpty {
+            labelsByNodeId.removeValue(forKey: nodeId)
+        } else {
+            labelsByNodeId[nodeId] = cleaned
+        }
+        saveLabels()
+    }
+
+    // MARK: - Topic LaTeX Equations (主题公式 — Xmind Pro)
+
+    public func equation(for nodeId: UUID) -> String? {
+        equationByNodeId[nodeId]
+    }
+
+    public func setEquation(_ rawEquation: String?, for nodeId: UUID) {
+        let trimmed = rawEquation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: String? = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard equationByNodeId[nodeId] != target else { return }
+        recordUndoSnapshot()
+        if let target {
+            equationByNodeId[nodeId] = target
+        } else {
+            equationByNodeId.removeValue(forKey: nodeId)
+        }
+        saveEquations()
+    }
+
+    // MARK: - Topic Tasks & Gantt Schedule (任务与甘特图 — Xmind Pro Exclusive)
+
+    public func task(for nodeId: UUID) -> XmindTaskInfo? {
+        taskByNodeId[nodeId]
+    }
+
+    public func setTask(_ task: XmindTaskInfo?, for nodeId: UUID, syncProgressMarker: Bool = true) {
+        guard taskByNodeId[nodeId] != task else { return }
+        recordUndoSnapshot()
+        if let task {
+            taskByNodeId[nodeId] = task
+            if syncProgressMarker {
+                let existing = markerByNodeId[nodeId]
+                if existing == nil || existing?.category == .progress {
+                    markerByNodeId[nodeId] = task.matchingProgressMarker
+                    saveMarkers()
+                }
+            }
+        } else {
+            taskByNodeId.removeValue(forKey: nodeId)
+        }
+        saveTasks()
+    }
+
+    public func ensureDefaultTask(for nodeId: UUID, offsetDays: Int = 0) -> XmindTaskInfo {
+        if let existing = taskByNodeId[nodeId] { return existing }
+        let start = Calendar.current.date(byAdding: .day, value: offsetDays, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+        let end = Calendar.current.date(byAdding: .day, value: 4, to: start) ?? start
+        let initialProgress: Int = {
+            switch markerByNodeId[nodeId] {
+            case .task100, .check: return 100
+            case .task75: return 75
+            case .task50: return 50
+            case .task25: return 25
+            default: return 0
+            }
+        }()
+        let info = XmindTaskInfo(startDate: start, endDate: end, progress: initialProgress)
+        setTask(info, for: nodeId)
+        return info
+    }
+
+    // MARK: - Per-Branch Mixed Structure Override (混合结构 — Xmind Pro Exclusive)
+
+    public func branchStructure(for nodeId: UUID) -> DiagramFlowDirection? {
+        branchStructureByNodeId[nodeId]
+    }
+
+    public func setBranchStructure(_ structure: DiagramFlowDirection?, for nodeId: UUID) {
+        guard branchStructureByNodeId[nodeId] != structure else { return }
+        recordUndoSnapshot()
+        if let structure {
+            branchStructureByNodeId[nodeId] = structure
+        } else {
+            branchStructureByNodeId.removeValue(forKey: nodeId)
+        }
+        saveBranchStructures()
+    }
+
+    // MARK: - Format Painter: Copy & Paste Topic Style (⌥⌘C / ⌥⌘V)
+
+    public func copyStyle(from nodeId: UUID) {
+        styleClipboard = XmindTopicStyleClipboard(
+            shape: shapeByNodeId[nodeId],
+            customColorHex: customColorByNodeId[nodeId],
+            marker: markerByNodeId[nodeId],
+            labels: labelsByNodeId[nodeId] ?? []
+        )
+    }
+
+    @discardableResult
+    public func pasteStyle(to nodeId: UUID) -> Bool {
+        guard let clip = styleClipboard else { return false }
+        recordUndoSnapshot()
+        if let shape = clip.shape { shapeByNodeId[nodeId] = shape } else { shapeByNodeId.removeValue(forKey: nodeId) }
+        if let hex = clip.customColorHex { customColorByNodeId[nodeId] = hex } else { customColorByNodeId.removeValue(forKey: nodeId) }
+        if let marker = clip.marker { markerByNodeId[nodeId] = marker } else { markerByNodeId.removeValue(forKey: nodeId) }
+        if !clip.labels.isEmpty { labelsByNodeId[nodeId] = clip.labels } else { labelsByNodeId.removeValue(forKey: nodeId) }
+        saveColors()
+        saveMarkers()
+        saveShapes()
+        saveLabels()
+        return true
+    }
+
+    /// Resets all custom styling on a single topic back to clean theme defaults.
+    public func resetTopicStyle(for nodeId: UUID) {
+        recordUndoSnapshot()
+        customColorByNodeId.removeValue(forKey: nodeId)
+        shapeByNodeId.removeValue(forKey: nodeId)
+        markerByNodeId.removeValue(forKey: nodeId)
+        labelsByNodeId.removeValue(forKey: nodeId)
+        equationByNodeId.removeValue(forKey: nodeId)
+        branchStructureByNodeId.removeValue(forKey: nodeId)
+        saveAll()
+    }
+
     // MARK: - Color Resolution
 
     public func resolvedAccentHex(
@@ -843,6 +1271,38 @@ public final class XmindNodeStyleStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([XmindRelationship].self, from: data) {
             relationships = decoded
         }
+        if let data = defaults.data(forKey: calloutKey),
+           let decoded = try? JSONDecoder().decode([XmindCallout].self, from: data) {
+            callouts = decoded
+        }
+        if let data = defaults.data(forKey: labelsKey),
+           let raw = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            var map: [UUID: [String]] = [:]
+            for (k, v) in raw { if let id = UUID(uuidString: k) { map[id] = v } }
+            labelsByNodeId = map
+        }
+        if let data = defaults.data(forKey: equationKey),
+           let raw = try? JSONDecoder().decode([String: String].self, from: data) {
+            var map: [UUID: String] = [:]
+            for (k, v) in raw { if let id = UUID(uuidString: k) { map[id] = v } }
+            equationByNodeId = map
+        }
+        if let data = defaults.data(forKey: taskKey),
+           let raw = try? JSONDecoder().decode([String: XmindTaskInfo].self, from: data) {
+            var map: [UUID: XmindTaskInfo] = [:]
+            for (k, v) in raw { if let id = UUID(uuidString: k) { map[id] = v } }
+            taskByNodeId = map
+        }
+        if let data = defaults.data(forKey: branchStructureKey),
+           let raw = try? JSONDecoder().decode([String: String].self, from: data) {
+            var map: [UUID: DiagramFlowDirection] = [:]
+            for (k, v) in raw {
+                if let id = UUID(uuidString: k), let dir = DiagramFlowDirection(rawValue: v) {
+                    map[id] = dir
+                }
+            }
+            branchStructureByNodeId = map
+        }
     }
 
     private func saveAll() {
@@ -853,6 +1313,11 @@ public final class XmindNodeStyleStore: ObservableObject {
         saveBoundaries()
         saveSummaries()
         saveRelationships()
+        saveCallouts()
+        saveLabels()
+        saveEquations()
+        saveTasks()
+        saveBranchStructures()
     }
 
     private func saveColors() {
@@ -885,5 +1350,29 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     private func saveRelationships() {
         if let data = try? JSONEncoder().encode(relationships) { defaults.set(data, forKey: relationshipKey) }
+    }
+
+    private func saveCallouts() {
+        if let data = try? JSONEncoder().encode(callouts) { defaults.set(data, forKey: calloutKey) }
+    }
+
+    private func saveLabels() {
+        let raw = Dictionary(uniqueKeysWithValues: labelsByNodeId.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: labelsKey) }
+    }
+
+    private func saveEquations() {
+        let raw = Dictionary(uniqueKeysWithValues: equationByNodeId.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: equationKey) }
+    }
+
+    private func saveTasks() {
+        let raw = Dictionary(uniqueKeysWithValues: taskByNodeId.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: taskKey) }
+    }
+
+    private func saveBranchStructures() {
+        let raw = Dictionary(uniqueKeysWithValues: branchStructureByNodeId.map { ($0.key.uuidString, $0.value.rawValue) })
+        if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: branchStructureKey) }
     }
 }

@@ -450,6 +450,12 @@ struct XmindTopicNodeView: View, Equatable {
     let accentHex: String
     let marker: XmindTopicMarker?
     let customShape: XmindTopicShape?
+    let fontFamily: XmindFontFamily
+    let numberingPrefix: String?
+    let labels: [String]
+    let equation: String?
+    let taskInfo: XmindTaskInfo?
+    let handDrawnStyle: Bool
     let draggedSubtreeCount: Int
     let isFocused: Bool
     let isSelectedNote: Bool
@@ -471,6 +477,12 @@ struct XmindTopicNodeView: View, Equatable {
         accentHex: String,
         marker: XmindTopicMarker?,
         customShape: XmindTopicShape? = nil,
+        fontFamily: XmindFontFamily = .system,
+        numberingPrefix: String? = nil,
+        labels: [String] = [],
+        equation: String? = nil,
+        taskInfo: XmindTaskInfo? = nil,
+        handDrawnStyle: Bool = false,
         draggedSubtreeCount: Int = 0,
         isFocused: Bool,
         isSelectedNote: Bool,
@@ -491,6 +503,12 @@ struct XmindTopicNodeView: View, Equatable {
         self.accentHex = accentHex
         self.marker = marker
         self.customShape = customShape
+        self.fontFamily = fontFamily
+        self.numberingPrefix = numberingPrefix
+        self.labels = labels
+        self.equation = equation
+        self.taskInfo = taskInfo
+        self.handDrawnStyle = handDrawnStyle
         self.draggedSubtreeCount = draggedSubtreeCount
         self.isFocused = isFocused
         self.isSelectedNote = isSelectedNote
@@ -513,6 +531,12 @@ struct XmindTopicNodeView: View, Equatable {
             && lhs.accentHex == rhs.accentHex
             && lhs.marker == rhs.marker
             && lhs.customShape == rhs.customShape
+            && lhs.fontFamily == rhs.fontFamily
+            && lhs.numberingPrefix == rhs.numberingPrefix
+            && lhs.labels == rhs.labels
+            && lhs.equation == rhs.equation
+            && lhs.taskInfo == rhs.taskInfo
+            && lhs.handDrawnStyle == rhs.handDrawnStyle
             && lhs.draggedSubtreeCount == rhs.draggedSubtreeCount
             && lhs.isFocused == rhs.isFocused
             && lhs.isSelectedNote == rhs.isSelectedNote
@@ -645,32 +669,93 @@ struct XmindTopicNodeView: View, Equatable {
         let shadowRadius: CGFloat = isDragging ? 18 : (isReparentDropTarget ? 16 : (isCentralHero ? 12 : (isHovered ? 8 : 4)))
         let hPad: CGFloat = (effectiveShape == .diamond) ? 26 : ((effectiveShape == .hexagon) ? 20 : (isCentralHero ? 18 : 13))
 
-        let content = HStack(spacing: 6) {
-            if let marker {
-                Image(systemName: marker.systemImage)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(isCentralHero || useSolidBranchFill ? Color.white.opacity(0.96) : GraphTheme.swiftUIColor(hex: marker.colorHex))
+        let prettyEquation: String? = equation.flatMap { raw in
+            let p = XmindLaTeXFormatter.prettyMath(raw)
+            return p.isEmpty ? nil : p
+        }
+        let isSolidFill = isCentralHero || useSolidBranchFill
+
+        let content = VStack(alignment: isCentralHero || effectiveShape == .diamond ? .center : .leading, spacing: 3) {
+            HStack(spacing: 5.5) {
+                if let marker {
+                    Image(systemName: marker.systemImage)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(isSolidFill ? Color.white.opacity(0.96) : GraphTheme.swiftUIColor(hex: marker.colorHex))
+                }
+                if let num = numberingPrefix, !num.isEmpty {
+                    Text(num)
+                        .font(.system(size: isCentralHero ? 14 : 12.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(isSolidFill ? Color.white.opacity(0.86) : accentColor)
+                }
+
+                Text(node.displayTitle)
+                    .font(.system(
+                        size: isCentralHero ? 15.5 : 13.5,
+                        weight: isCentralHero ? .bold : .semibold,
+                        design: fontFamily.swiftUIDesign
+                    ))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(2)
+                    .multilineTextAlignment(isCentralHero || effectiveShape == .diamond ? .center : .leading)
+                    .truncationMode(.tail)
+
+                if node.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(titleColor.opacity(0.75))
+                } else if hasRealNoteBody {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(titleColor.opacity(0.68))
+                        .help("Click topic to preview note")
+                }
             }
 
-            Text(node.displayTitle)
-                .font(.system(
-                    size: isCentralHero ? 15.5 : 13.5,
-                    weight: isCentralHero ? .bold : .semibold
-                ))
-                .foregroundStyle(titleColor)
-                .lineLimit(2)
-                .multilineTextAlignment(isCentralHero || effectiveShape == .diamond ? .center : .leading)
-                .truncationMode(.tail)
+            if let eq = prettyEquation {
+                Text(eq)
+                    .font(.system(size: 11.5, weight: .medium, design: .serif))
+                    .foregroundStyle(isSolidFill ? Color.white.opacity(0.92) : accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(isSolidFill ? Color.white.opacity(0.16) : accentColor.opacity(0.11)))
+                    .lineLimit(1)
+            }
 
-            if node.isLocked {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(titleColor.opacity(0.75))
-            } else if hasRealNoteBody {
-                Image(systemName: "doc.text")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(titleColor.opacity(0.68))
-                    .help("Click topic to preview note")
+            if !labels.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(labels.prefix(3), id: \.self) { label in
+                        Text(label)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(isSolidFill ? Color.white.opacity(0.95) : accentColor)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(isSolidFill ? Color.black.opacity(0.20) : accentColor.opacity(0.12)))
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            if let task = taskInfo {
+                HStack(spacing: 4) {
+                    if task.isMilestone {
+                        Image(systemName: "diamond.fill")
+                            .font(.system(size: 7.5))
+                            .foregroundStyle(isSolidFill ? Color.white : accentColor)
+                    } else {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(isSolidFill ? Color.white.opacity(0.26) : accentColor.opacity(0.18))
+                                Capsule()
+                                    .fill(task.isOverdue ? Color.red : (isSolidFill ? Color.white : accentColor))
+                                    .frame(width: max(3, geo.size.width * CGFloat(task.progress) / 100.0))
+                            }
+                        }
+                        .frame(width: 44, height: 3.5)
+                    }
+                    Text("\(task.progress)%")
+                        .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(isSolidFill ? Color.white.opacity(0.85) : palette.secondaryText)
+                }
             }
         }
         .padding(.horizontal, hPad)
@@ -717,7 +802,22 @@ struct XmindTopicNodeView: View, Equatable {
                     .background(shape.fill(fillStyle))
                     .overlay(shape.fill(isReparentDropTarget ? reparentColor.opacity(0.18) : Color.clear).allowsHitTesting(false))
                     .clipShape(shape)
-                    .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+                    .overlay {
+                        if handDrawnStyle {
+                            Canvas(opaque: false, rendersAsynchronously: false) { ctx, sz in
+                                let seed = node.id.hashValue
+                                let r = CGRect(origin: .zero, size: sz).insetBy(dx: 1.2, dy: 1.2)
+                                let p1 = Path(XmindSketchEngine.sketchyRoundedRect(in: r, cornerRadius: min(cornerRadius, sz.height * 0.45), seed: seed, roughness: 1.5))
+                                let p2 = Path(XmindSketchEngine.sketchyRoundedRect(in: r, cornerRadius: min(cornerRadius, sz.height * 0.45), seed: seed ^ 0x5A5A, roughness: 1.1))
+                                let inkColor = isSolidFill ? Color.white.opacity(0.55) : (isFocused ? accentColor : palette.primaryText.opacity(0.75))
+                                ctx.stroke(p1, with: .color(inkColor), style: StrokeStyle(lineWidth: max(1.4, borderWidth), lineCap: .round, lineJoin: .round))
+                                ctx.stroke(p2, with: .color(inkColor.opacity(0.45)), style: StrokeStyle(lineWidth: 0.85, lineCap: .round, lineJoin: .round))
+                            }
+                            .allowsHitTesting(false)
+                        } else {
+                            shape.strokeBorder(borderColor, lineWidth: borderWidth)
+                        }
+                    }
                     .contentShape(shape)
             }
         }
@@ -731,8 +831,12 @@ struct XmindTopicNodeView: View, Equatable {
         let activeHighlight = isRelationshipOrigin
             ? Color(red: 0.98, green: 0.45, blue: 0.09)
             : (isReparentDropTarget ? reparentColor : (isWireSnapTarget ? Color(red: 0.14, green: 0.77, blue: 0.45) : accentColor))
+        let prettyEquation: String? = equation.flatMap { raw in
+            let p = XmindLaTeXFormatter.prettyMath(raw)
+            return p.isEmpty ? nil : p
+        }
 
-        return VStack(spacing: 0) {
+        return VStack(alignment: .leading, spacing: 2) {
             Spacer(minLength: 0)
             HStack(spacing: 5.5) {
                 if let marker {
@@ -740,8 +844,13 @@ struct XmindTopicNodeView: View, Equatable {
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(GraphTheme.swiftUIColor(hex: marker.colorHex))
                 }
+                if let num = numberingPrefix, !num.isEmpty {
+                    Text(num)
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(accentColor)
+                }
                 Text(node.displayTitle)
-                    .font(.system(size: 13, weight: isFocused || isHovered ? .semibold : .medium))
+                    .font(.system(size: 13, weight: isFocused || isHovered ? .semibold : .medium, design: fontFamily.swiftUIDesign))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -754,12 +863,35 @@ struct XmindTopicNodeView: View, Equatable {
                 }
             }
             .padding(.horizontal, 9)
-            .padding(.bottom, 5)
+
+            if let eq = prettyEquation {
+                Text(eq)
+                    .font(.system(size: 11, weight: .medium, design: .serif))
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 9)
+                    .lineLimit(1)
+            }
+
+            if !labels.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(labels.prefix(3), id: \.self) { label in
+                        Text(label)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(accentColor.opacity(0.12)))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 9)
+            }
 
             // Signature Xmind branch-colored underline continuing the organic curve!
             Capsule(style: .continuous)
                 .fill(activeHighlight.opacity(showSurface ? 1.0 : 0.86))
-                .frame(height: showSurface ? 2.6 : 2.0)
+                .frame(height: showSurface ? 2.6 : (handDrawnStyle ? 2.4 : 2.0))
+                .padding(.top, 2)
         }
         .frame(width: size.width, height: size.height)
         .background(

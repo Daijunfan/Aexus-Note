@@ -492,6 +492,14 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
     public var shapesByNodeId: [UUID: XmindTopicShape] = [:]
     /// Optional per-node markers used when computing dynamic content-aware Xmind Topic sizes.
     public var markersByNodeId: [UUID: XmindTopicMarker] = [:]
+    /// Optional smart hierarchical numbering prefixes (e.g. "1.", "1.1") used when measuring dynamic sizes.
+    public var numbersByNodeId: [UUID: String] = [:]
+    /// Optional per-node colored topic labels used when measuring dynamic sizes.
+    public var labelsByNodeId: [UUID: [String]] = [:]
+    /// Optional per-node LaTeX math equations used when measuring dynamic sizes.
+    public var equationsByNodeId: [UUID: String] = [:]
+    /// Optional per-branch Xmind Pro mixed-structure overrides (e.g., an Org Chart or Tree branch inside a Mind Map).
+    public var branchStructureByNodeId: [UUID: DiagramFlowDirection] = [:]
     /// When true (automatically enabled for `.topic` metrics), measures each node's natural CJK/Latin width & height.
     public var useDynamicTopicSizing: Bool = true
 
@@ -691,7 +699,10 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                     nodeStyle: .topic,
                     isMiniMode: false,
                     shape: shapesByNodeId[node.id],
-                    hasMarker: markersByNodeId[node.id] != nil
+                    hasMarker: markersByNodeId[node.id] != nil,
+                    numberingPrefix: numbersByNodeId[node.id],
+                    labels: labelsByNodeId[node.id] ?? [],
+                    equation: equationsByNodeId[node.id]
                 )
             }
         } else {
@@ -1393,10 +1404,22 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             if let cached = spanCache[id] { return cached }
             let ownH = nodeSize(for: id).height
             let kids = children[id] ?? []
-            let kidsH: CGFloat = kids.isEmpty
-                ? 0
-                : kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(kids.count - 1) * metrics.siblingGap
-            let total = max(ownH, kidsH)
+            let overrideDir = branchStructureByNodeId[id]
+            let total: CGFloat
+            if overrideDir == .treeChart && !kids.isEmpty {
+                // Indented vertical tree branch inside Mind Map (Xmind Pro Mixed Structure!)
+                let kidsSumH = kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(kids.count) * metrics.siblingGap
+                total = ownH + kidsSumH
+            } else if overrideDir == .topToBottom && !kids.isEmpty {
+                // Vertical Org Chart branch inside Mind Map (Xmind Pro Mixed Structure!)
+                let maxKidH = kids.map { subtreeSpanH($0) }.max() ?? 0
+                total = ownH + metrics.layerGap * 0.72 + maxKidH
+            } else {
+                let kidsH: CGFloat = kids.isEmpty
+                    ? 0
+                    : kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(kids.count - 1) * metrics.siblingGap
+                total = max(ownH, kidsH)
+            }
             spanCache[id] = total
             return total
         }
@@ -1407,11 +1430,55 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         var maxUsedY: CGFloat = centerY + metrics.cardSize.height * 0.5
 
         /// Places `id` so its inner edge sits at `innerEdgeX` (left edge if `side > 0`, right edge if `side < 0`),
-        /// growing outward naturally by each topic's exact measured width!
+        /// growing outward naturally by each topic's exact measured width! Supports Xmind Pro per-branch Mixed Structures.
         func placeSubtree(_ id: UUID, innerEdgeX: CGFloat, topY: CGFloat, depth: Int, order: Int, siblingCount: Int, side: Int) {
             maxDepthSeen = max(maxDepthSeen, depth)
             let sz = nodeSize(for: id)
             let spanH = subtreeSpanH(id)
+            let kids = children[id] ?? []
+            let overrideDir = branchStructureByNodeId[id]
+
+            if overrideDir == .treeChart && !kids.isEmpty {
+                let nodeX = innerEdgeX + CGFloat(side) * (sz.width * 0.5)
+                let nodeY = topY + sz.height * 0.5
+                targets[id] = CGPoint(x: nodeX, y: nodeY)
+                branchSides[id] = side
+                rankInfoById[id] = (depth, order, siblingCount, "N\(runningCode)")
+                runningCode += 1
+                maxUsedY = max(maxUsedY, nodeY + sz.height * 0.5)
+
+                var cursorY = topY + sz.height + metrics.siblingGap
+                let indentInnerX = innerEdgeX + CGFloat(side) * 44.0
+                for (idx, childId) in kids.enumerated() {
+                    let cSpan = subtreeSpanH(childId)
+                    placeSubtree(childId, innerEdgeX: indentInnerX, topY: cursorY, depth: depth + 1, order: idx, siblingCount: kids.count, side: side)
+                    cursorY += cSpan + metrics.siblingGap
+                }
+                return
+            }
+
+            if overrideDir == .topToBottom && !kids.isEmpty {
+                let kidsW = kids.reduce(0) { $0 + nodeSize(for: $1).width } + CGFloat(max(0, kids.count - 1)) * (metrics.siblingGap * 0.9)
+                let groupW = max(sz.width, kidsW)
+                let groupCenterX = innerEdgeX + CGFloat(side) * (groupW * 0.5)
+                let nodeY = topY + sz.height * 0.5
+                targets[id] = CGPoint(x: groupCenterX, y: nodeY)
+                branchSides[id] = side
+                rankInfoById[id] = (depth, order, siblingCount, "N\(runningCode)")
+                runningCode += 1
+                maxUsedY = max(maxUsedY, nodeY + sz.height * 0.5)
+
+                let childTopY = topY + sz.height + metrics.layerGap * 0.72
+                var cursorX = groupCenterX - kidsW * 0.5
+                for (idx, childId) in kids.enumerated() {
+                    let cSz = nodeSize(for: childId)
+                    let childInnerX = side > 0 ? cursorX : (cursorX + cSz.width)
+                    placeSubtree(childId, innerEdgeX: childInnerX, topY: childTopY, depth: depth + 1, order: idx, siblingCount: kids.count, side: side)
+                    cursorX += cSz.width + metrics.siblingGap * 0.9
+                }
+                return
+            }
+
             let nodeX = innerEdgeX + CGFloat(side) * (sz.width * 0.5)
             let nodeY = topY + spanH * 0.5
             targets[id] = CGPoint(x: nodeX, y: nodeY)
@@ -1420,7 +1487,6 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             runningCode += 1
             maxUsedY = max(maxUsedY, nodeY + sz.height * 0.5)
 
-            let kids = children[id] ?? []
             let kidsTotalH = kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(max(0, kids.count - 1)) * metrics.siblingGap
             var cursorY = nodeY - kidsTotalH * 0.5
             // Deeper subtopics use sleek compact Xmind horizontal spacing
@@ -2235,8 +2301,36 @@ public enum DiagramEdgeRouter {
                             ]
                             labelAnchor = CGPoint(x: midX, y: (sourcePort.y + targetPort.y) * 0.5)
                         }
+                    } else if dstRect.minY > srcRect.maxY + 4.0 && dstRect.minX >= srcRect.minX + 16.0 {
+                        // Mixed-Structure right-indented Tree Chart branch inside Mind Map: crisp outer-left L-trunk!
+                        curveStyle = .orthogonal
+                        sourceSide = .bottom
+                        targetSide = .left
+                        let trunkX = min(dstRect.minX - 18.0, srcRect.minX + 20.0)
+                        sourcePort = CGPoint(x: max(srcRect.minX + 12.0, trunkX), y: srcRect.maxY)
+                        targetPort = CGPoint(x: dstRect.minX, y: dstRect.midY)
+                        rawWaypoints = [
+                            sourcePort,
+                            CGPoint(x: sourcePort.x, y: targetPort.y),
+                            targetPort
+                        ]
+                        labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: targetPort.y)
+                    } else if dstRect.minY > srcRect.maxY + 4.0 && dstRect.maxX <= srcRect.maxX - 16.0 {
+                        // Mixed-Structure left-indented Tree Chart branch inside Mind Map: crisp outer-right L-trunk!
+                        curveStyle = .orthogonal
+                        sourceSide = .bottom
+                        targetSide = .right
+                        let trunkX = max(dstRect.maxX + 18.0, srcRect.maxX - 20.0)
+                        sourcePort = CGPoint(x: min(srcRect.maxX - 12.0, trunkX), y: srcRect.maxY)
+                        targetPort = CGPoint(x: dstRect.maxX, y: dstRect.midY)
+                        rawWaypoints = [
+                            sourcePort,
+                            CGPoint(x: sourcePort.x, y: targetPort.y),
+                            targetPort
+                        ]
+                        labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: targetPort.y)
                     } else {
-                        // Cards are vertically stacked (e.g. during manual drag): route smoothly top↔bottom with zero ugly S-kink!
+                        // Cards are vertically stacked (e.g. Org override or manual drag): route cleanly top↔bottom with zero ugly S-kink!
                         let targetBelow = item.target.position.y >= item.source.position.y
                         sourceSide = targetBelow ? .bottom : .top
                         targetSide = targetBelow ? .top : .bottom

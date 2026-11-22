@@ -8,20 +8,24 @@ import UniformTypeIdentifiers
 
 // MARK: - Xmind Pro Headless High-DPI Export Engine (2x PNG, Vector PDF, Pure Vector SVG, Markdown Outline)
 
-/// Supported Xmind Pro export formats.
+/// Supported Xmind Pro export formats (including native `.xmind` Zen/2024 ZIP & OPML 2.0).
 public enum XmindExportFormat: String, CaseIterable, Identifiable, Sendable {
     case png
     case pdf
     case svg
+    case xmind
+    case opml
     case markdown
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .png: return "PNG (2x)"
-        case .pdf: return "PDF"
-        case .svg: return "SVG"
+        case .png: return "PNG (Retina)"
+        case .pdf: return "PDF (Vector)"
+        case .svg: return "SVG (Vector)"
+        case .xmind: return "Xmind (.xmind)"
+        case .opml: return "OPML (.opml)"
         case .markdown: return "Markdown"
         }
     }
@@ -31,12 +35,25 @@ public enum XmindExportFormat: String, CaseIterable, Identifiable, Sendable {
         case .png: return "png"
         case .pdf: return "pdf"
         case .svg: return "svg"
+        case .xmind: return "xmind"
+        case .opml: return "opml"
         case .markdown: return "md"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .png: return "photo"
+        case .pdf: return "doc.richtext"
+        case .svg: return "scribble.variable"
+        case .xmind: return "point.3.connected.trianglepath.dotted"
+        case .opml: return "chevron.left.forwardslash.chevron.right"
+        case .markdown: return "list.bullet.rectangle"
         }
     }
 }
 
-/// Complete immutable snapshot of an Xmind canvas ready for deterministic headless rendering & export.
+/// Complete immutable snapshot of an Xmind Pro canvas ready for deterministic headless rendering & export.
 public struct XmindExportSnapshot: Sendable {
     public let graph: KnowledgeGraph
     public let routedEdges: [RoutedDiagramEdge]
@@ -53,7 +70,15 @@ public struct XmindExportSnapshot: Sendable {
     public let boundaries: [ResolvedXmindBoundary]
     public let summaries: [ResolvedXmindSummary]
     public let relationships: [ResolvedXmindRelationship]
+    public let callouts: [ResolvedXmindCallout]
+    public let numbersByNodeId: [UUID: String]
+    public let labelsByNodeId: [UUID: [String]]
+    public let equationByNodeId: [UUID: String]
+    public let fontFamily: XmindFontFamily
+    public let branchWeight: XmindBranchWeight
+    public let handDrawnStyle: Bool
     public let showDotGrid: Bool
+    public let transparentBackground: Bool
 
     public init(
         graph: KnowledgeGraph,
@@ -71,7 +96,15 @@ public struct XmindExportSnapshot: Sendable {
         boundaries: [ResolvedXmindBoundary] = [],
         summaries: [ResolvedXmindSummary] = [],
         relationships: [ResolvedXmindRelationship] = [],
-        showDotGrid: Bool = false
+        callouts: [ResolvedXmindCallout] = [],
+        numbersByNodeId: [UUID: String] = [:],
+        labelsByNodeId: [UUID: [String]] = [:],
+        equationByNodeId: [UUID: String] = [:],
+        fontFamily: XmindFontFamily = .system,
+        branchWeight: XmindBranchWeight = .regular,
+        handDrawnStyle: Bool = false,
+        showDotGrid: Bool = false,
+        transparentBackground: Bool = false
     ) {
         self.graph = graph
         self.routedEdges = routedEdges
@@ -88,7 +121,15 @@ public struct XmindExportSnapshot: Sendable {
         self.boundaries = boundaries
         self.summaries = summaries
         self.relationships = relationships
+        self.callouts = callouts
+        self.numbersByNodeId = numbersByNodeId
+        self.labelsByNodeId = labelsByNodeId
+        self.equationByNodeId = equationByNodeId
+        self.fontFamily = fontFamily
+        self.branchWeight = branchWeight
+        self.handDrawnStyle = handDrawnStyle
         self.showDotGrid = showDotGrid
+        self.transparentBackground = transparentBackground
     }
 }
 
@@ -130,6 +171,12 @@ public enum XmindCanvasExporter {
             maxX = max(maxX, r.startPoint.x, r.endPoint.x, r.controlPoint.x, r.labelAnchor.x + 50)
             minY = min(minY, r.startPoint.y, r.endPoint.y, r.controlPoint.y, r.labelAnchor.y - 20)
             maxY = max(maxY, r.startPoint.y, r.endPoint.y, r.controlPoint.y, r.labelAnchor.y + 20)
+        }
+        for c in snapshot.callouts {
+            minX = min(minX, c.bubbleRect.minX, c.anchorPoint.x)
+            maxX = max(maxX, c.bubbleRect.maxX, c.anchorPoint.x)
+            minY = min(minY, c.bubbleRect.minY, c.anchorPoint.y)
+            maxY = max(maxY, c.bubbleRect.maxY, c.anchorPoint.y)
         }
         if let guide = snapshot.structuralGuide {
             minX = min(minX, guide.startPoint.x, guide.endPoint.x)
@@ -408,7 +455,12 @@ public enum XmindCanvasExporter {
 
     #if canImport(AppKit)
     @MainActor
-    public static func presentSavePanel(format: XmindExportFormat, snapshot: XmindExportSnapshot, defaultName: String = "Aexus Mind Map") {
+    public static func presentSavePanel(
+        format: XmindExportFormat,
+        snapshot: XmindExportSnapshot,
+        scale: CGFloat = 2.0,
+        defaultName: String = "Aexus Mind Map"
+    ) {
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(defaultName).\(format.fileExtension)"
@@ -416,13 +468,23 @@ public enum XmindCanvasExporter {
         case .png: panel.allowedContentTypes = [.png]
         case .pdf: panel.allowedContentTypes = [.pdf]
         case .svg: panel.allowedContentTypes = [.svg]
+        case .xmind:
+            if let xmindType = UTType(filenameExtension: "xmind") {
+                panel.allowedContentTypes = [xmindType]
+            }
+        case .opml:
+            if let opmlType = UTType(filenameExtension: "opml") {
+                panel.allowedContentTypes = [opmlType]
+            } else {
+                panel.allowedContentTypes = [.xml]
+            }
         case .markdown: panel.allowedContentTypes = [.plainText]
         }
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             switch format {
             case .png:
-                if let data = renderPNG(snapshot: snapshot, scale: 2.0) {
+                if let data = renderPNG(snapshot: snapshot, scale: scale) {
                     try? data.write(to: url, options: .atomic)
                 }
             case .pdf:
@@ -432,9 +494,44 @@ public enum XmindCanvasExporter {
             case .svg:
                 let svg = renderSVG(snapshot: snapshot)
                 try? svg.data(using: .utf8)?.write(to: url, options: .atomic)
+            case .xmind:
+                if let data = XmindWorkbookInterop.renderXmindArchiveData(snapshot: snapshot) {
+                    try? data.write(to: url, options: .atomic)
+                }
+            case .opml:
+                let opml = XmindWorkbookInterop.renderOPML(snapshot: snapshot, title: defaultName)
+                try? opml.data(using: .utf8)?.write(to: url, options: .atomic)
             case .markdown:
                 let md = renderMarkdownOutline(snapshot: snapshot)
                 try? md.data(using: .utf8)?.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    @MainActor
+    public static func presentImportPanel(onImported: @escaping @MainActor (XmindImportedWorkbook) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.title = "Import Xmind (.xmind) or OPML (.opml)"
+        var types: [UTType] = [.xml]
+        if let x = UTType(filenameExtension: "xmind") { types.insert(x, at: 0) }
+        if let o = UTType(filenameExtension: "opml") { types.insert(o, at: 0) }
+        panel.allowedContentTypes = types
+        panel.begin { response in
+            guard response == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
+            let ext = url.pathExtension.lowercased()
+            let workbook: XmindImportedWorkbook?
+            if ext == "xmind" {
+                workbook = XmindWorkbookInterop.importXmindArchive(data: data)
+            } else {
+                workbook = XmindWorkbookInterop.importOPML(data: data)
+            }
+            if let workbook {
+                Task { @MainActor in
+                    onImported(workbook)
+                }
             }
         }
     }
@@ -471,21 +568,23 @@ public enum XmindCanvasExporter {
         let oy = bounds.minY
         let nodeById = Dictionary(uniqueKeysWithValues: snapshot.graph.nodes.map { ($0.id, $0) })
 
-        // 1. Background Fill + Optional Subtle Editorial Dot Grid
-        cg.setFillColor(cgColor(hex: snapshot.theme.canvasBackgroundHex))
-        cg.fill(CGRect(origin: .zero, size: bounds.size))
+        // 1. Background Fill (Skipped when Xmind Pro Transparent PNG export is enabled!) + Optional Dot Grid
+        if !snapshot.transparentBackground {
+            cg.setFillColor(cgColor(hex: snapshot.theme.canvasBackgroundHex))
+            cg.fill(CGRect(origin: .zero, size: bounds.size))
 
-        if snapshot.showDotGrid {
-            cg.setFillColor(snapshot.theme.isDark ? NSColor.white.withAlphaComponent(0.07).cgColor : NSColor.black.withAlphaComponent(0.065).cgColor)
-            let step: CGFloat = 28.0
-            var x: CGFloat = step * 0.5
-            while x < bounds.width {
-                var y: CGFloat = step * 0.5
-                while y < bounds.height {
-                    cg.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
-                    y += step
+            if snapshot.showDotGrid {
+                cg.setFillColor(snapshot.theme.isDark ? NSColor.white.withAlphaComponent(0.07).cgColor : NSColor.black.withAlphaComponent(0.065).cgColor)
+                let step: CGFloat = 28.0
+                var x: CGFloat = step * 0.5
+                while x < bounds.width {
+                    var y: CGFloat = step * 0.5
+                    while y < bounds.height {
+                        cg.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
+                        y += step
+                    }
+                    x += step
                 }
-                x += step
             }
         }
 
@@ -602,17 +701,33 @@ public enum XmindCanvasExporter {
                 }
             }
 
-            let useTapered = !routed.isDashed && !routed.isBackEdge
+            let weightScale = snapshot.branchWeight.scaleFactor
+            let useTapered = !snapshot.handDrawnStyle && !routed.isDashed && !routed.isBackEdge
                 && (snapshot.lineStyle == .tapered || (snapshot.lineStyle == .automatic && routed.curveStyle == .smoothBezier && isRoot))
             cg.saveGState()
-            if useTapered {
+            if snapshot.handDrawnStyle && !routed.isBackEdge && routed.curveStyle != .orthogonal {
+                // Authentic Xmind Pro Hand-Drawn double-pass organic branch stroke!
+                let seed = routed.id.hashValue
+                let sketch1 = XmindSketchEngine.sketchyBranchPath(from: srcPt, to: dstPt, sourceSide: routed.sourceSide, targetSide: routed.targetSide, seed: seed, roughness: 2.2)
+                let sketch2 = XmindSketchEngine.sketchyBranchPath(from: srcPt, to: dstPt, sourceSide: routed.sourceSide, targetSide: routed.targetSide, seed: seed ^ 0x3C3C, roughness: 1.5)
+                cg.setStrokeColor(cgColor(hex: hex, alpha: 0.88))
+                cg.setLineWidth((isRoot ? 2.8 : 2.0) * weightScale)
+                cg.setLineCap(.round)
+                if routed.isDashed { cg.setLineDash(phase: 0, lengths: [6, 4]) }
+                cg.addPath(sketch1)
+                cg.strokePath()
+                cg.setStrokeColor(cgColor(hex: hex, alpha: 0.36))
+                cg.setLineWidth((isRoot ? 1.5 : 1.0) * weightScale)
+                cg.addPath(sketch2)
+                cg.strokePath()
+            } else if useTapered {
                 let tapered = DiagramEdgeRouter.taperedBezierPolygonPath(
                     from: srcPt,
                     to: dstPt,
                     sourceSide: routed.sourceSide,
                     targetSide: routed.targetSide,
-                    startWidth: isRoot ? 7.2 : 4.4,
-                    endWidth: 2.1
+                    startWidth: (isRoot ? 7.2 : 4.4) * weightScale,
+                    endWidth: 2.1 * weightScale
                 )
                 cg.setFillColor(cgColor(hex: hex, alpha: 0.88))
                 cg.addPath(tapered)
@@ -644,7 +759,7 @@ public enum XmindCanvasExporter {
                     }
                 }
                 cg.setStrokeColor(cgColor(hex: hex, alpha: 0.85))
-                cg.setLineWidth(isRoot ? 2.5 : 1.9)
+                cg.setLineWidth((isRoot ? 2.5 : 1.9) * weightScale)
                 cg.setLineCap(.round)
                 cg.setLineJoin(.round)
                 if routed.isDashed { cg.setLineDash(phase: 0, lengths: [6, 4]) }
@@ -726,6 +841,11 @@ public enum XmindCanvasExporter {
                 drawTopicText(
                     node: node,
                     marker: snapshot.markerByNodeId[node.id],
+                    numberingPrefix: snapshot.numbersByNodeId[node.id],
+                    labels: snapshot.labelsByNodeId[node.id] ?? [],
+                    equation: snapshot.equationByNodeId[node.id],
+                    accentHex: hex,
+                    fontFamily: snapshot.fontFamily,
                     in: rect.insetBy(dx: 8, dy: 4),
                     fontSize: 13.0,
                     weight: .medium,
@@ -734,7 +854,14 @@ public enum XmindCanvasExporter {
                     onSolidBackground: false
                 )
             } else {
-                let cgShape = topicCGPath(shape: shape, in: rect, isCentral: isCentral, isMain: isMain)
+                let cgShape = snapshot.handDrawnStyle && (shape == .roundedRect || shape == .rectangle || shape == .capsule)
+                    ? XmindSketchEngine.sketchyRoundedRect(
+                        in: rect,
+                        cornerRadius: shape == .capsule ? min(rect.width, rect.height) * 0.45 : (shape == .rectangle ? 4 : (isCentral ? 14 : 10)),
+                        seed: node.id.hashValue,
+                        roughness: 1.6
+                    )
+                    : topicCGPath(shape: shape, in: rect, isCentral: isCentral, isMain: isMain)
                 cg.saveGState()
                 cg.setShadow(
                     offset: CGSize(width: 0, height: isCentral ? -4 : -2),
@@ -756,16 +883,31 @@ public enum XmindCanvasExporter {
                 cg.restoreGState()
 
                 cg.saveGState()
-                cg.setStrokeColor(isCentral || useSolidFill ? NSColor.white.withAlphaComponent(0.16).cgColor : (snapshot.theme.isDark ? NSColor.white.withAlphaComponent(0.18).cgColor : NSColor.black.withAlphaComponent(0.12).cgColor))
-                cg.setLineWidth(1.0)
-                cg.addPath(cgShape)
-                cg.strokePath()
+                if snapshot.handDrawnStyle {
+                    let ink = (isCentral || useSolidFill)
+                        ? NSColor.white.withAlphaComponent(0.55).cgColor
+                        : primaryNSColor.withAlphaComponent(0.70).cgColor
+                    cg.setStrokeColor(ink)
+                    cg.setLineWidth(1.5)
+                    cg.addPath(cgShape)
+                    cg.strokePath()
+                } else {
+                    cg.setStrokeColor(isCentral || useSolidFill ? NSColor.white.withAlphaComponent(0.16).cgColor : (snapshot.theme.isDark ? NSColor.white.withAlphaComponent(0.18).cgColor : NSColor.black.withAlphaComponent(0.12).cgColor))
+                    cg.setLineWidth(1.0)
+                    cg.addPath(cgShape)
+                    cg.strokePath()
+                }
                 cg.restoreGState()
 
                 let insetX: CGFloat = (shape == .diamond) ? 22 : (shape == .hexagon ? 18 : (isCentral ? 16 : 12))
                 drawTopicText(
                     node: node,
                     marker: snapshot.markerByNodeId[node.id],
+                    numberingPrefix: snapshot.numbersByNodeId[node.id],
+                    labels: snapshot.labelsByNodeId[node.id] ?? [],
+                    equation: snapshot.equationByNodeId[node.id],
+                    accentHex: hex,
+                    fontFamily: snapshot.fontFamily,
                     in: rect.insetBy(dx: insetX, dy: 4),
                     fontSize: isCentral ? 15.5 : 13.5,
                     weight: isCentral ? .bold : .semibold,
@@ -774,6 +916,35 @@ public enum XmindCanvasExporter {
                     onSolidBackground: isCentral || useSolidFill
                 )
             }
+        }
+
+        // 6.5. Xmind Pro Callout Speech Bubbles!
+        for resolved in snapshot.callouts {
+            let bRect = CGRect(
+                x: resolved.bubbleRect.minX - ox,
+                y: resolved.bubbleRect.minY - oy,
+                width: resolved.bubbleRect.width,
+                height: resolved.bubbleRect.height
+            )
+            let anchor = CGPoint(x: resolved.anchorPoint.x - ox, y: resolved.anchorPoint.y - oy)
+            let bubblePath = XmindAnnotationsEngine.calloutBubblePath(bubbleRect: bRect, anchorPoint: anchor)
+
+            cg.saveGState()
+            cg.setShadow(offset: CGSize(width: 0, height: -2), blur: 6, color: cgColor(hex: resolved.callout.colorHex, alpha: 0.28))
+            cg.setFillColor(cgColor(hex: resolved.callout.colorHex))
+            cg.addPath(bubblePath)
+            cg.fillPath()
+            cg.restoreGState()
+
+            let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+            let txt = resolved.callout.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let display = txt.isEmpty ? "Callout" : txt
+            let textSz = (display as NSString).size(withAttributes: attrs)
+            (display as NSString).draw(
+                at: CGPoint(x: bRect.midX - textSz.width * 0.5, y: bRect.midY - textSz.height * 0.5),
+                withAttributes: attrs
+            )
         }
 
         // 7. Relationships (Labeled Curved Dashed Callout Arrows on Top!)
@@ -871,9 +1042,30 @@ public enum XmindCanvasExporter {
         }
     }
 
+    private static func resolveNSFont(family: XmindFontFamily, size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        switch family {
+        case .system:
+            return base
+        case .rounded:
+            if let desc = base.fontDescriptor.withDesign(.rounded), let f = NSFont(descriptor: desc, size: size) { return f }
+            return base
+        case .serif:
+            if let desc = base.fontDescriptor.withDesign(.serif), let f = NSFont(descriptor: desc, size: size) { return f }
+            return base
+        case .monospaced:
+            return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
+        }
+    }
+
     private static func drawTopicText(
         node: GraphNode,
         marker: XmindTopicMarker?,
+        numberingPrefix: String?,
+        labels: [String],
+        equation: String?,
+        accentHex: String,
+        fontFamily: XmindFontFamily,
         in rect: CGRect,
         fontSize: CGFloat,
         weight: NSFont.Weight,
@@ -884,22 +1076,34 @@ public enum XmindCanvasExporter {
         let paraStyle = NSMutableParagraphStyle()
         paraStyle.alignment = centered ? .center : .left
         paraStyle.lineBreakMode = .byTruncatingTail
-        let font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        let font = resolveNSFont(family: fontFamily, size: fontSize, weight: weight)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: textColor,
             .paragraphStyle: paraStyle
         ]
 
-        var textRect = rect
+        let fullTitle: String = {
+            if let num = numberingPrefix, !num.isEmpty {
+                return "\(num) \(node.displayTitle)"
+            }
+            return node.displayTitle
+        }()
+        let prettyEq = equation.map { XmindLaTeXFormatter.prettyMath($0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasEq = !prettyEq.isEmpty
+        let hasLabels = !labels.isEmpty
+        let extraRowsH: CGFloat = (hasEq ? 19.0 : 0.0) + (hasLabels ? 18.0 : 0.0)
+        let titleRegion = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(18.0, rect.height - extraRowsH))
+
+        var textRect = titleRegion
         // Draw crisp compact 15pt vector marker badge matching live SwiftUI SF Symbol proportions (zero title truncation!)
         if let marker, let cg = NSGraphicsContext.current?.cgContext {
             let iconDiameter: CGFloat = 15.0
             let iconGap: CGFloat = 5.5
-            let titleWidth = (node.displayTitle as NSString).size(withAttributes: [.font: font]).width
-            let totalClusterW = min(rect.width, iconDiameter + iconGap + titleWidth)
-            let startX = centered ? (rect.midX - totalClusterW * 0.5) : rect.minX
-            let badgeRect = CGRect(x: startX, y: rect.midY - iconDiameter * 0.5, width: iconDiameter, height: iconDiameter)
+            let titleWidth = (fullTitle as NSString).size(withAttributes: [.font: font]).width
+            let totalClusterW = min(titleRegion.width, iconDiameter + iconGap + titleWidth)
+            let startX = centered ? (titleRegion.midX - totalClusterW * 0.5) : titleRegion.minX
+            let badgeRect = CGRect(x: startX, y: titleRegion.midY - iconDiameter * 0.5, width: iconDiameter, height: iconDiameter)
 
             cg.saveGState()
             let badgeFill = onSolidBackground ? NSColor.white.withAlphaComponent(0.24).cgColor : cgColor(hex: marker.colorHex)
@@ -941,11 +1145,10 @@ public enum XmindCanvasExporter {
             cg.restoreGState()
 
             let shift = iconDiameter + iconGap
-            textRect = CGRect(x: startX + shift, y: rect.minY, width: max(18, rect.maxX - (startX + shift)), height: rect.height)
+            textRect = CGRect(x: startX + shift, y: titleRegion.minY, width: max(18, titleRegion.maxX - (startX + shift)), height: titleRegion.height)
             paraStyle.alignment = .left
         }
 
-        let fullTitle = node.displayTitle
         let bounding = (fullTitle as NSString).boundingRect(
             with: CGSize(width: max(20, textRect.width), height: textRect.height),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -954,6 +1157,48 @@ public enum XmindCanvasExporter {
         let drawY = textRect.midY - min(textRect.height, bounding.height) * 0.5
         let drawRect = CGRect(x: textRect.minX, y: drawY, width: textRect.width, height: min(textRect.height, ceil(bounding.height) + 2))
         (fullTitle as NSString).draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
+
+        var nextRowY = titleRegion.maxY + 1.0
+        if hasEq, let cg = NSGraphicsContext.current?.cgContext {
+            let eqFont = resolveNSFont(family: .serif, size: 11.0, weight: .medium)
+            let eqColor = onSolidBackground ? NSColor.white.withAlphaComponent(0.95) : nsColor(hex: accentHex)
+            let eqAttrs: [NSAttributedString.Key: Any] = [.font: eqFont, .foregroundColor: eqColor]
+            let eqSz = (prettyEq as NSString).size(withAttributes: eqAttrs)
+            let pillW = min(rect.width, eqSz.width + 12.0)
+            let pillX = centered ? (rect.midX - pillW * 0.5) : rect.minX
+            let pillRect = CGRect(x: pillX, y: nextRowY, width: pillW, height: 16.0)
+            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
+            cg.setFillColor(onSolidBackground ? NSColor.white.withAlphaComponent(0.18).cgColor : cgColor(hex: accentHex, alpha: 0.12))
+            cg.addPath(pillPath)
+            cg.fillPath()
+            (prettyEq as NSString).draw(
+                at: CGPoint(x: pillRect.minX + 6.0, y: pillRect.midY - eqSz.height * 0.5),
+                withAttributes: eqAttrs
+            )
+            nextRowY += 18.0
+        }
+
+        if hasLabels, let cg = NSGraphicsContext.current?.cgContext {
+            let lFont = NSFont.systemFont(ofSize: 9.0, weight: .semibold)
+            let lColor = onSolidBackground ? NSColor.white.withAlphaComponent(0.95) : nsColor(hex: accentHex)
+            let lAttrs: [NSAttributedString.Key: Any] = [.font: lFont, .foregroundColor: lColor]
+            var curX = rect.minX
+            for label in labels.prefix(3) {
+                let sz = (label as NSString).size(withAttributes: lAttrs)
+                let pw = sz.width + 10.0
+                if curX + pw > rect.maxX + 2.0 { break }
+                let lr = CGRect(x: curX, y: nextRowY, width: pw, height: 15.0)
+                let lp = CGPath(roundedRect: lr, cornerWidth: 7.5, cornerHeight: 7.5, transform: nil)
+                cg.setFillColor(onSolidBackground ? NSColor.black.withAlphaComponent(0.22).cgColor : cgColor(hex: accentHex, alpha: 0.14))
+                cg.addPath(lp)
+                cg.fillPath()
+                (label as NSString).draw(
+                    at: CGPoint(x: lr.minX + 5.0, y: lr.midY - sz.height * 0.5),
+                    withAttributes: lAttrs
+                )
+                curX += pw + 4.0
+            }
+        }
     }
     #endif
 }

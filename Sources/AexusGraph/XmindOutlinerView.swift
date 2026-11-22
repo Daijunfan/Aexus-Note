@@ -13,6 +13,8 @@ struct XmindOutlinerView: View {
     let theme: XmindColorTheme
     let branchColorMode: XmindBranchColorMode
     let palette: DiagramCanvasPalette
+    let fontFamily: XmindFontFamily
+    let numberingStyle: XmindNumberingStyle
     @ObservedObject var styleStore: XmindNodeStyleStore
     @Binding var collapsedNodeIds: Set<UUID>
     @Binding var focusedNodeId: UUID?
@@ -230,10 +232,54 @@ struct XmindOutlinerView: View {
                         }
                 } else {
                     HStack(spacing: 8) {
+                        let numbersMap = XmindNumberingEngine.computeNumbers(in: graph, style: numberingStyle, customOrder: styleStore.siblingOrderByNodeId)
+                        if let num = numbersMap[node.id], !num.isEmpty {
+                            Text(num)
+                                .font(.system(size: isRootHero ? 15 : 13, weight: .bold, design: .rounded))
+                                .foregroundStyle(isRootHero ? Color.white.opacity(0.9) : accent)
+                        }
+
                         Text(node.displayTitle)
-                            .font(.system(size: isRootHero ? 16.5 : (row.depth == 1 ? 14.5 : 13.5), weight: isRootHero ? .bold : (row.depth == 1 ? .semibold : .medium)))
+                            .font(.system(size: isRootHero ? 16.5 : (row.depth == 1 ? 14.5 : 13.5), weight: isRootHero ? .bold : (row.depth == 1 ? .semibold : .medium), design: fontFamily.swiftUIDesign))
                             .foregroundStyle(isRootHero ? Color.white : palette.primaryText)
                             .lineLimit(1)
+
+                        if let eqRaw = styleStore.equation(for: node.id), !eqRaw.isEmpty {
+                            Text(XmindLaTeXFormatter.prettyMath(eqRaw))
+                                .font(.system(size: 11.5, weight: .medium, design: .serif))
+                                .foregroundStyle(isRootHero ? Color.white.opacity(0.9) : accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(isRootHero ? Color.white.opacity(0.18) : accent.opacity(0.12)))
+                        }
+
+                        ForEach(styleStore.labels(for: node.id).prefix(2), id: \.self) { lbl in
+                            Text(lbl)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(isRootHero ? Color.white : accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(isRootHero ? Color.white.opacity(0.18) : accent.opacity(0.12)))
+                        }
+
+                        if let task = styleStore.task(for: node.id) {
+                            Text("\(task.progress)%")
+                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                .foregroundStyle(task.isOverdue ? Color.red : (isRootHero ? Color.white : accent))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(task.isOverdue ? Color.red.opacity(0.14) : (isRootHero ? Color.white.opacity(0.18) : accent.opacity(0.12))))
+                        }
+
+                        if let c = styleStore.callout(for: node.id) {
+                            Text("💬 \(c.text)")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(GraphTheme.swiftUIColor(hex: c.colorHex))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(GraphTheme.swiftUIColor(hex: c.colorHex).opacity(0.14)))
+                                .lineLimit(1)
+                        }
 
                         if let b = styleStore.boundary(for: node.id) {
                             Text(b.title)

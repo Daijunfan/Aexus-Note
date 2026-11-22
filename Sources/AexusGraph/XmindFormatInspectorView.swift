@@ -39,6 +39,12 @@ struct XmindFormatInspectorView: View {
     @Binding var nodeVisualStyleRaw: String
     @Binding var branchColorModeRaw: String
     @Binding var lineStyleRaw: String
+    @Binding var fontFamilyRaw: String
+    @Binding var numberingStyleRaw: String
+    @Binding var branchWeightRaw: String
+    @Binding var handDrawnStyle: Bool
+    @Binding var exportScale: Double
+    @Binding var exportTransparentPNG: Bool
     @Binding var showDotGrid: Bool
     @Binding var showMiniMap: Bool
     @Binding var isLocalScope: Bool
@@ -49,11 +55,17 @@ struct XmindFormatInspectorView: View {
     let onStartRelationship: (UUID) -> Void
     let onReorderSibling: (UUID, Int) -> Void
     let onToggleCollapse: (UUID) -> Void
+    let onDrillDownBranch: (UUID) -> Void
     let onExport: (XmindExportFormat) -> Void
+    let onImportWorkbook: (() -> Void)?
     let onClose: () -> Void
 
     @State private var boundaryTitleDraft: String = ""
     @State private var summaryTitleDraft: String = ""
+    @State private var calloutTextDraft: String = ""
+    @State private var newLabelDraft: String = ""
+    @State private var equationDraft: String = ""
+    @State private var assigneeDraft: String = ""
 
     private var activeDirection: DiagramFlowDirection {
         DiagramFlowDirection(rawValue: flowDirectionRaw) ?? .mindMap
@@ -73,6 +85,18 @@ struct XmindFormatInspectorView: View {
 
     private var activeLineStyle: XmindLineStyle {
         XmindLineStyle(rawValue: lineStyleRaw) ?? .automatic
+    }
+
+    private var activeFontFamily: XmindFontFamily {
+        XmindFontFamily(rawValue: fontFamilyRaw) ?? .system
+    }
+
+    private var activeNumberingStyle: XmindNumberingStyle {
+        XmindNumberingStyle(rawValue: numberingStyleRaw) ?? .none
+    }
+
+    private var activeBranchWeight: XmindBranchWeight {
+        XmindBranchWeight(rawValue: branchWeightRaw) ?? .regular
     }
 
     var body: some View {
@@ -203,10 +227,18 @@ struct XmindFormatInspectorView: View {
         guard let nodeId else {
             boundaryTitleDraft = ""
             summaryTitleDraft = ""
+            calloutTextDraft = ""
+            newLabelDraft = ""
+            equationDraft = ""
+            assigneeDraft = ""
             return
         }
         boundaryTitleDraft = styleStore.boundary(for: nodeId)?.title ?? ""
         summaryTitleDraft = styleStore.summary(for: nodeId)?.title ?? ""
+        calloutTextDraft = styleStore.callout(for: nodeId)?.text ?? ""
+        equationDraft = styleStore.equation(for: nodeId) ?? ""
+        assigneeDraft = styleStore.task(for: nodeId)?.assignee ?? ""
+        newLabelDraft = ""
     }
 
     private var sectionDivider: some View {
@@ -393,6 +425,100 @@ struct XmindFormatInspectorView: View {
                     }
                 }
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeader("TYPOGRAPHY (PRO)")
+                HStack(spacing: 5) {
+                    ForEach(XmindFontFamily.allCases) { fam in
+                        let selected = activeFontFamily == fam
+                        Button {
+                            fontFamilyRaw = fam.rawValue
+                        } label: {
+                            Text(fam.displayName)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium, design: fam.swiftUIDesign))
+                                .foregroundStyle(selected ? palette.primaryText : palette.secondaryText)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .fill(selected ? Color.accentColor.opacity(palette.isDark ? 0.22 : 0.12) : palette.chipFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeader("SMART NUMBERING")
+                HStack(spacing: 5) {
+                    ForEach(XmindNumberingStyle.allCases) { num in
+                        let selected = activeNumberingStyle == num
+                        Button {
+                            numberingStyleRaw = num.rawValue
+                        } label: {
+                            Text(num.displayName)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium, design: .rounded))
+                                .foregroundStyle(selected ? palette.primaryText : palette.secondaryText)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .fill(selected ? Color.accentColor.opacity(palette.isDark ? 0.22 : 0.12) : palette.chipFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                sectionHeader("BRANCH WEIGHT")
+                HStack(spacing: 5) {
+                    ForEach(XmindBranchWeight.allCases) { w in
+                        let selected = activeBranchWeight == w
+                        Button {
+                            branchWeightRaw = w.rawValue
+                        } label: {
+                            Text(w.displayName)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? palette.primaryText : palette.secondaryText)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .fill(selected ? Color.accentColor.opacity(palette.isDark ? 0.22 : 0.12) : palette.chipFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Toggle(isOn: $handDrawnStyle) {
+                HStack(spacing: 6) {
+                    Image(systemName: "pencil.and.scribble")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(handDrawnStyle ? Color.accentColor : palette.secondaryText)
+                    Text("Hand-Drawn Style (手绘)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.primaryText)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
         }
     }
 
@@ -445,30 +571,77 @@ struct XmindFormatInspectorView: View {
         }
     }
 
-    // MARK: - MAP TAB: 5. Export Mind Map (PNG 2x / Vector PDF / SVG / Markdown)
+    // MARK: - MAP TAB: 5. Pro Export & Import Studio (1x/2x/3x PNG, Transparent PNG, PDF, SVG, .xmind, OPML, MD)
 
     private var exportSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("EXPORT MIND MAP")
+        VStack(alignment: .leading, spacing: 9) {
+            sectionHeader("EXPORT & INTEROP (PRO)")
+
+            HStack(spacing: 5) {
+                Text("PNG Scale")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                Spacer()
+                ForEach([1.0, 2.0, 3.0], id: \.self) { s in
+                    let active = abs(exportScale - s) < 0.05
+                    Button {
+                        exportScale = s
+                    } label: {
+                        Text("\(Int(s))x")
+                            .font(.system(size: 10.5, weight: active ? .bold : .medium).monospacedDigit())
+                            .foregroundStyle(active ? .white : palette.secondaryText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule().fill(active ? Color.accentColor : palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Toggle("Transparent PNG Background", isOn: $exportTransparentPNG)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.primaryText)
+
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                 ForEach(XmindExportFormat.allCases) { fmt in
                     Button {
                         onExport(fmt)
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: fmt == .png ? "photo" : (fmt == .pdf ? "doc.richtext" : (fmt == .svg ? "scribble.variable" : "list.bullet.rectangle")))
-                                .font(.system(size: 11, weight: .semibold))
+                            Image(systemName: fmt.systemImage)
+                                .font(.system(size: 10.5, weight: .semibold))
                             Text(fmt.displayName)
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .lineLimit(1)
                         }
                         .foregroundStyle(palette.primaryText)
                         .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 6.5)
                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
                         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(palette.hudBorder, lineWidth: 0.75))
                     }
                     .buttonStyle(.plain)
                 }
+            }
+
+            if let onImportWorkbook {
+                Button(action: onImportWorkbook) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Import .xmind / .opml…")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(Color.accentColor.opacity(palette.isDark ? 0.18 : 0.10)))
+                    .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.9))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -710,6 +883,293 @@ struct XmindFormatInspectorView: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(palette.primaryText)
+
+                        Button {
+                            onDrillDownBranch(topic.id)
+                        } label: {
+                            Label("Show Branch Only (专注此分支)", systemImage: "scope")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6.5)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.accentColor.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+
+                        // Per-Branch Mixed Structure Override (Xmind Pro Exclusive!)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Branch Structure Override")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            let overrideDir = styleStore.branchStructure(for: topic.id)
+                            HStack(spacing: 4) {
+                                scopePill("Inherit", active: overrideDir == nil) {
+                                    styleStore.setBranchStructure(nil, for: topic.id)
+                                }
+                                scopePill("Org", active: overrideDir == .topToBottom) {
+                                    styleStore.setBranchStructure(.topToBottom, for: topic.id)
+                                }
+                                scopePill("Tree", active: overrideDir == .treeChart) {
+                                    styleStore.setBranchStructure(.treeChart, for: topic.id)
+                                }
+                            }
+                        }
+                    }
+
+                    // Format Painter: Copy Style / Paste Style / Reset
+                    HStack(spacing: 5) {
+                        Button {
+                            styleStore.copyStyle(from: topic.id)
+                        } label: {
+                            Label("Copy", systemImage: "paintbrush")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Copy Topic Style (⌥⌘C)")
+
+                        Button {
+                            _ = styleStore.pasteStyle(to: topic.id)
+                        } label: {
+                            Label("Paste", systemImage: "doc.on.clipboard")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(styleStore.styleClipboard == nil)
+                        .opacity(styleStore.styleClipboard == nil ? 0.42 : 1.0)
+                        .help("Paste Topic Style (⌥⌘V)")
+
+                        Button {
+                            styleStore.resetTopicStyle(for: topic.id)
+                            syncAnnotationDrafts(for: topic.id)
+                        } label: {
+                            Text("Reset")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .foregroundStyle(palette.primaryText)
+                }
+
+                sectionDivider
+
+                // 3.5. Xmind Pro Topic Rich Elements: Callout, Labels, LaTeX Equation & Gantt Task
+                VStack(alignment: .leading, spacing: 9) {
+                    sectionHeader("PRO ELEMENTS")
+
+                    // Callout (标注气泡)
+                    let activeCallout = styleStore.callout(for: topic.id)
+                    Button {
+                        styleStore.toggleCallout(for: topic.id, defaultText: "Key note", colorHex: topic.accentHex)
+                        syncAnnotationDrafts(for: topic.id)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "bubble.left.and.text.bubble.right")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(activeCallout == nil ? "Add Callout (标注气泡)" : "Remove Callout")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                            if activeCallout != nil {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(activeCallout != nil ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+
+                    if let c = activeCallout {
+                        TextField("Callout text…", text: $calloutTextDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
+                            .onSubmit {
+                                styleStore.updateCallout(id: c.id, text: calloutTextDraft)
+                            }
+                    }
+
+                    // Topic Labels (彩色标签)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Topic Labels (标签)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.secondaryText)
+                        let currentLabels = styleStore.labels(for: topic.id)
+                        if !currentLabels.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 5) {
+                                    ForEach(currentLabels, id: \.self) { lbl in
+                                        HStack(spacing: 4) {
+                                            Text(lbl)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                            Button {
+                                                styleStore.removeLabel(lbl, from: topic.id)
+                                            } label: {
+                                                Image(systemName: "xmark")
+                                                    .font(.system(size: 8, weight: .bold))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .foregroundStyle(GraphTheme.swiftUIColor(hex: topic.accentHex))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3)
+                                        .background(Capsule().fill(GraphTheme.swiftUIColor(hex: topic.accentHex).opacity(0.14)))
+                                    }
+                                }
+                            }
+                        }
+                        HStack(spacing: 5) {
+                            TextField("Add label (e.g. MVP, Q1)…", text: $newLabelDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5))
+                                .onSubmit {
+                                    styleStore.addLabel(newLabelDraft, to: topic.id)
+                                    newLabelDraft = ""
+                                }
+                            Button {
+                                styleStore.addLabel(newLabelDraft, to: topic.id)
+                                newLabelDraft = ""
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 24, height: 22)
+                                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.accentColor))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // Topic LaTeX Equation (公式)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("LaTeX Equation (公式)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            if styleStore.equation(for: topic.id) != nil {
+                                Button("Clear") {
+                                    equationDraft = ""
+                                    styleStore.setEquation(nil, for: topic.id)
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        TextField(#"e.g. E = mc^2 or \sum_{i=1}^n x_i"#, text: $equationDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .onSubmit {
+                                styleStore.setEquation(equationDraft, for: topic.id)
+                            }
+                        let preview = XmindLaTeXFormatter.prettyMath(equationDraft)
+                        if !preview.isEmpty {
+                            Text("Preview: \(preview)")
+                                .font(.system(size: 12, weight: .medium, design: .serif))
+                                .foregroundStyle(GraphTheme.swiftUIColor(hex: topic.accentHex))
+                        }
+                    }
+
+                    // Gantt Task Info (甘特图任务排期)
+                    VStack(alignment: .leading, spacing: 6) {
+                        let task = styleStore.task(for: topic.id)
+                        Button {
+                            if task == nil {
+                                _ = styleStore.ensureDefaultTask(for: topic.id)
+                                syncAnnotationDrafts(for: topic.id)
+                            } else {
+                                styleStore.setTask(nil, for: topic.id)
+                            }
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "chart.bar.xaxis")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(task == nil ? "Schedule in Gantt (甘特排期)" : "Remove Gantt Task")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Spacer()
+                                if task != nil {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(task != nil ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+
+                        if var t = task {
+                            VStack(alignment: .leading, spacing: 6) {
+                                DatePicker("Start", selection: Binding(
+                                    get: { t.startDate },
+                                    set: { newDate in
+                                        t.startDate = Calendar.current.startOfDay(for: newDate)
+                                        if t.endDate < t.startDate { t.endDate = t.startDate }
+                                        styleStore.setTask(t, for: topic.id, syncProgressMarker: false)
+                                    }
+                                ), displayedComponents: .date)
+                                .controlSize(.mini)
+                                .font(.system(size: 11))
+
+                                DatePicker("Due", selection: Binding(
+                                    get: { t.endDate },
+                                    set: { newDate in
+                                        t.endDate = max(t.startDate, Calendar.current.startOfDay(for: newDate))
+                                        styleStore.setTask(t, for: topic.id, syncProgressMarker: false)
+                                    }
+                                ), displayedComponents: .date)
+                                .controlSize(.mini)
+                                .font(.system(size: 11))
+
+                                HStack {
+                                    Text("Progress \(t.progress)%")
+                                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(palette.secondaryText)
+                                    Slider(value: Binding(
+                                        get: { Double(t.progress) },
+                                        set: { v in
+                                            t.progress = Int((v / 5.0).rounded() * 5.0)
+                                            styleStore.setTask(t, for: topic.id, syncProgressMarker: true)
+                                        }
+                                    ), in: 0...100)
+                                    .controlSize(.mini)
+                                }
+
+                                HStack(spacing: 6) {
+                                    TextField("Owner…", text: $assigneeDraft)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.system(size: 11))
+                                        .onSubmit {
+                                            t.assignee = assigneeDraft
+                                            styleStore.setTask(t, for: topic.id, syncProgressMarker: false)
+                                        }
+                                    Toggle("◆", isOn: Binding(
+                                        get: { t.isMilestone },
+                                        set: { flag in
+                                            t.isMilestone = flag
+                                            if flag { t.endDate = t.startDate }
+                                            styleStore.setTask(t, for: topic.id, syncProgressMarker: false)
+                                        }
+                                    ))
+                                    .toggleStyle(.button)
+                                    .controlSize(.mini)
+                                    .help("Toggle Milestone Diamond")
+                                }
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(palette.chipFill.opacity(0.65)))
+                        }
                     }
                 }
 
