@@ -2337,6 +2337,99 @@ final class GraphAndInspectorTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testIndependentMultiMapIsolationBlankCreationEdgesAnnotationsAndPersistence() throws {
+        let suiteName = "com.aexus.tests.multiMapIsolation.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let folder = Folder(id: makeUUID(910), name: "Study", colorHex: "#3B82F6")
+        let nA = Note(id: makeUUID(1), folderId: folder.id, title: "ADE 设计哲学")
+        let nB = Note(id: makeUUID(2), folderId: folder.id, title: "存储架构")
+        let nC = Note(id: makeUUID(3), folderId: folder.id, title: "算法笔记")
+        let nD = Note(id: makeUUID(4), folderId: folder.id, title: "新建节点")
+        let allNotes = [nA, nB, nC, nD]
+        let legacyLinks = [NoteLink(sourceNoteId: nA.id, targetNoteId: nB.id, targetTitle: nB.title)]
+
+        let store = XmindNodeStyleStore(defaults: defaults)
+        XCTAssertEqual(store.sheets.count, 1)
+        let mainMapId = store.activeSheetId
+
+        // 1. One-time legacy bootstrap populates Main Map once and never re-populates after edits
+        let bootstrapped = store.bootstrapLegacySheetIfNeeded(sheetId: mainMapId, noteIds: [nA.id, nB.id], links: legacyLinks)
+        XCTAssertTrue(bootstrapped)
+        XCTAssertFalse(store.bootstrapLegacySheetIfNeeded(sheetId: mainMapId, noteIds: [nA.id, nB.id, nC.id], links: legacyLinks))
+        XCTAssertEqual(store.resolvedNotes(from: allNotes, forSheet: mainMapId).map(\.id), [nA.id, nB.id])
+        XCTAssertEqual(store.resolvedLinks(from: allNotes, forSheet: mainMapId).count, 1)
+
+        // 2. Creating a new Map starts 100% BLANK (zero notes, zero edges, zero leakage!)
+        let map2 = store.addSheet(title: "Architecture Map", accentHex: "#10B981", icon: "cpu.fill")
+        XCTAssertEqual(store.activeSheetId, map2.id)
+        XCTAssertTrue(map2.nodeIds.isEmpty)
+        XCTAssertTrue(map2.edges.isEmpty)
+        XCTAssertFalse(map2.needsLegacyBootstrap)
+        XCTAssertTrue(store.resolvedNotes(from: allNotes, forSheet: map2.id).isEmpty)
+        XCTAssertTrue(store.resolvedLinks(from: allNotes, forSheet: map2.id).isEmpty)
+
+        // 3. Adding existing notes + newly created note to Map 2 NEVER affects Main Map
+        store.addNodes([nA.id, nC.id, nD.id], toSheet: map2.id)
+        store.connectNodes(sourceId: nC.id, targetId: nA.id, inSheet: map2.id)
+        store.connectNodes(sourceId: nC.id, targetId: nD.id, inSheet: map2.id)
+
+        XCTAssertEqual(store.resolvedNotes(from: allNotes, forSheet: mainMapId).map(\.id), [nA.id, nB.id])
+        XCTAssertEqual(store.resolvedNotes(from: allNotes, forSheet: map2.id).map(\.id), [nA.id, nC.id, nD.id])
+
+        // Reversing / disconnecting in Map 2 leaves Main Map's A -> B edge 100% untouched!
+        store.applyEdgeMutations(
+            disconnect: [(nC.id, nA.id)],
+            connect: [(nA.id, nC.id)],
+            inSheet: map2.id
+        )
+        let mainLinks = store.resolvedLinks(from: store.resolvedNotes(from: allNotes, forSheet: mainMapId), forSheet: mainMapId)
+        XCTAssertEqual(mainLinks.count, 1)
+        XCTAssertEqual(mainLinks.first?.sourceNoteId, nA.id)
+        XCTAssertEqual(mainLinks.first?.targetNoteId, nB.id)
+
+        let map2Links = store.resolvedLinks(from: store.resolvedNotes(from: allNotes, forSheet: map2.id), forSheet: map2.id)
+        XCTAssertEqual(map2Links.count, 2)
+        XCTAssertTrue(map2Links.contains(where: { $0.sourceNoteId == nA.id && $0.targetNoteId == nC.id }))
+        XCTAssertTrue(map2Links.contains(where: { $0.sourceNoteId == nC.id && $0.targetNoteId == nD.id }))
+
+        // 4. Removing nA from Map 2 prunes its edge ONLY in Map 2 while keeping nA & its edge intact on Main Map!
+        store.removeNodes([nA.id], fromSheet: map2.id)
+        XCTAssertEqual(store.resolvedNotes(from: allNotes, forSheet: map2.id).map(\.id), [nC.id, nD.id])
+        XCTAssertEqual(store.resolvedLinks(from: store.resolvedNotes(from: allNotes, forSheet: map2.id), forSheet: map2.id).count, 1)
+        XCTAssertEqual(store.resolvedNotes(from: allNotes, forSheet: mainMapId).map(\.id), [nA.id, nB.id])
+        XCTAssertEqual(store.resolvedLinks(from: store.resolvedNotes(from: allNotes, forSheet: mainMapId), forSheet: mainMapId).count, 1)
+
+        // 5. Sheet-scoped annotations stay isolated per Map
+        store.toggleBoundary(for: nA.id, defaultTitle: "Main Boundary", colorHex: "#3B82F6", sheetId: mainMapId)
+        store.toggleCallout(for: nC.id, defaultText: "Map 2 Note", colorHex: "#10B981", sheetId: map2.id)
+        XCTAssertEqual(store.boundaries(forSheet: mainMapId).count, 1)
+        XCTAssertEqual(store.boundaries(forSheet: map2.id).count, 0)
+        XCTAssertEqual(store.callouts(forSheet: map2.id).count, 1)
+        XCTAssertEqual(store.callouts(forSheet: mainMapId).count, 0)
+
+        // 6. Save positions & reload fresh store from UserDefaults -> full state + activeSheetId persisted!
+        store.saveNodePositions([nC.id: CGPoint(x: 420, y: 180)], forSheet: map2.id)
+
+        // 7. Legacy pre-multi-map annotation (`sheetId == nil`) migrates strictly to Main Map and never leaks into Map 2!
+        let legacyBoundary = XmindBoundary(rootNodeId: nC.id, title: "Legacy Group", colorHex: "#F59E0B", isDashed: true, sheetId: nil)
+        let encodedLegacyBoundaries = try JSONEncoder().encode([legacyBoundary])
+        defaults.set(encodedLegacyBoundaries, forKey: "aexus.xmind.boundaries")
+
+        let reloaded = XmindNodeStyleStore(defaults: defaults)
+        XCTAssertEqual(reloaded.sheets.count, 2)
+        XCTAssertEqual(reloaded.activeSheetId, map2.id)
+        XCTAssertEqual(reloaded.activeSheet.title, "Architecture Map")
+        XCTAssertEqual(reloaded.activeSheet.icon, "cpu.fill")
+        XCTAssertEqual(reloaded.activeSheet.nodeIds, [nC.id, nD.id])
+        XCTAssertEqual(reloaded.activeSheet.nodePositions[nC.id]?.cgPoint, CGPoint(x: 420, y: 180))
+        XCTAssertEqual(reloaded.boundaries(forSheet: mainMapId).count, 1)
+        XCTAssertEqual(reloaded.boundaries(forSheet: mainMapId).first?.sheetId, mainMapId)
+        XCTAssertEqual(reloaded.boundaries(forSheet: map2.id).count, 0)
+    }
+
     private func assertNoDynamicCardOverlap(nodes: [GraphNode], fallbackCardSize: CGSize) {
         for i in 0..<nodes.count {
             let szA = nodes[i].resolvedSize(fallback: fallbackCardSize)

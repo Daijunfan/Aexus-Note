@@ -271,7 +271,8 @@ struct XmindOutlinerView: View {
                                 .background(Capsule().fill(task.isOverdue ? Color.red.opacity(0.14) : (isRootHero ? Color.white.opacity(0.18) : accent.opacity(0.12))))
                         }
 
-                        if let c = styleStore.callout(for: node.id) {
+                        let sid = styleStore.activeSheetId
+                        if let c = styleStore.callout(for: node.id, inSheet: sid) {
                             Text("💬 \(c.text)")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(GraphTheme.swiftUIColor(hex: c.colorHex))
@@ -281,7 +282,7 @@ struct XmindOutlinerView: View {
                                 .lineLimit(1)
                         }
 
-                        if let b = styleStore.boundary(for: node.id) {
+                        if let b = styleStore.boundary(for: node.id, inSheet: sid) {
                             Text(b.title)
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(GraphTheme.swiftUIColor(hex: b.colorHex))
@@ -290,7 +291,7 @@ struct XmindOutlinerView: View {
                                 .background(Capsule().fill(GraphTheme.swiftUIColor(hex: b.colorHex).opacity(0.14)))
                         }
 
-                        if let s = styleStore.summary(for: node.id) {
+                        if let s = styleStore.summary(for: node.id, inSheet: sid) {
                             Text("} \(s.title)")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(GraphTheme.swiftUIColor(hex: s.colorHex))

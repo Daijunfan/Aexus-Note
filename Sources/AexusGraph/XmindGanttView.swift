@@ -454,7 +454,7 @@ struct XmindGanttView: View {
         let schedule = XmindGanttEngine.buildSchedule(
             graph: graph,
             tasks: styleStore.taskByNodeId,
-            relationships: styleStore.relationships,
+            relationships: styleStore.relationships(forSheet: styleStore.activeSheetId),
             markers: styleStore.markerByNodeId,
             customColors: styleStore.customColorByNodeId,
             customOrder: styleStore.siblingOrderByNodeId,

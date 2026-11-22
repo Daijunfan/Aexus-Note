@@ -307,8 +307,15 @@ struct XmindMapInsightsView: View {
     let onClose: () -> Void
 
     var body: some View {
-        let annCount = styleStore.boundaries.count + styleStore.summaries.count + styleStore.relationships.count + styleStore.callouts.count + styleStore.stickerByNodeId.count
-        let stats = XmindMapAnalytics.compute(graph: graph, tasks: styleStore.taskByNodeId, annotationCount: annCount)
+        let activeSheetId = styleStore.activeSheetId
+        let activeNodeIds = Set(graph.nodes.map(\.id))
+        let annCount = styleStore.boundaries(forSheet: activeSheetId).count
+            + styleStore.summaries(forSheet: activeSheetId).count
+            + styleStore.relationships(forSheet: activeSheetId).count
+            + styleStore.callouts(forSheet: activeSheetId).count
+            + styleStore.stickerByNodeId.keys.filter { activeNodeIds.contains($0) }.count
+        let scopedTasks = styleStore.taskByNodeId.filter { activeNodeIds.contains($0.key) }
+        let stats = XmindMapAnalytics.compute(graph: graph, tasks: scopedTasks, annotationCount: annCount)
         let maxBar = max(1, stats.depthHistogram.map(\.count).max() ?? 1)
 
         VStack(alignment: .leading, spacing: 14) {
@@ -448,6 +455,7 @@ struct XmindMapInsightsView: View {
 
 struct XmindMultiSheetBarView: View {
     @ObservedObject var styleStore: XmindNodeStyleStore
+    let validNoteIds: Set<UUID>?
     let palette: DiagramCanvasPalette
     let onSelectSheet: (XmindCanvasSheet) -> Void
     let onAddSheet: () -> Void
@@ -462,6 +470,7 @@ struct XmindMultiSheetBarView: View {
                     ForEach(styleStore.sheets) { sheet in
                         let isActive = sheet.id == styleStore.activeSheetId
                         let accent = GraphTheme.swiftUIColor(hex: sheet.accentHex)
+                        let nodeCount = validNoteIds.map { styleStore.validNodeCount(forSheet: sheet.id, among: $0) } ?? sheet.nodeIds.count
                         Group {
                             if renamingSheetId == sheet.id {
                                 TextField("Sheet name", text: $renameDraft)
@@ -477,13 +486,19 @@ struct XmindMultiSheetBarView: View {
                                     onSelectSheet(sheet)
                                 } label: {
                                     HStack(spacing: 5) {
-                                        Circle()
-                                            .fill(accent)
-                                            .frame(width: 6.5, height: 6.5)
+                                        Image(systemName: sheet.icon.isEmpty ? "rectangle.3.group" : sheet.icon)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(accent)
                                         Text(sheet.title)
-                                            .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                                            .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
                                             .foregroundStyle(isActive ? palette.primaryText : palette.secondaryText)
                                             .lineLimit(1)
+                                        Text("\(nodeCount)")
+                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(isActive ? accent : palette.tertiaryText)
+                                            .padding(.horizontal, 4.5)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(isActive ? accent.opacity(0.14) : palette.chipFill))
                                     }
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
@@ -500,16 +515,16 @@ struct XmindMultiSheetBarView: View {
                             }
                         }
                         .contextMenu {
-                            Button("Rename Sheet") {
+                            Button("Rename Map") {
                                 renamingSheetId = sheet.id
                                 renameDraft = sheet.title
                             }
-                            Button("Duplicate Sheet") {
+                            Button("Duplicate Map") {
                                 styleStore.duplicateSheet(id: sheet.id)
                             }
                             if styleStore.sheets.count > 1 {
                                 Divider()
-                                Button("Delete Sheet", role: .destructive) {
+                                Button("Delete Map", role: .destructive) {
                                     styleStore.deleteSheet(id: sheet.id)
                                     onSelectSheet(styleStore.activeSheet)
                                 }
@@ -521,13 +536,13 @@ struct XmindMultiSheetBarView: View {
 
             Button(action: onAddSheet) {
                 Image(systemName: "plus")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(palette.secondaryText)
-                    .frame(width: 24, height: 22)
+                    .frame(width: 26, height: 24)
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(palette.chipFill))
             }
             .buttonStyle(.plain)
-            .help("Add New Canvas Sheet (Multi-Sheet Workspace)")
+            .help("Create New Blank Map")
 
             Spacer(minLength: 0)
         }

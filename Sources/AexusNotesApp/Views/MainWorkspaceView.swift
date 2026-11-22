@@ -254,6 +254,7 @@ public struct MainWorkspaceView: View {
                     links: appState.allLinks,
                     selectedNoteId: sidebarStore.selectedNoteId,
                     isMiniMode: false,
+                    styleStore: appState.mapStore,
                     onSelectNote: { noteId in
                         appState.navigateToNote(id: noteId)
                     },

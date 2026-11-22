@@ -109,8 +109,8 @@ public enum XmindPitchDeckCompiler {
             markerByNodeId: styleStore.markerByNodeId,
             labelsByNodeId: styleStore.labelsByNodeId,
             equationByNodeId: styleStore.equationByNodeId,
-            callouts: styleStore.callouts,
-            summaries: styleStore.summaries,
+            callouts: styleStore.callouts(forSheet: styleStore.activeSheetId),
+            summaries: styleStore.summaries(forSheet: styleStore.activeSheetId),
             tasks: styleStore.taskByNodeId,
             theme: theme,
             branchColorMode: branchColorMode,
@@ -274,8 +274,8 @@ public enum XmindPitchDeckCompiler {
             }
         }
 
-        // 3. Closing Wrap-Up Slide with Live Map Metrics
-        let scheduledTasks = Array(tasks.values)
+        // 3. Closing Wrap-Up Slide with Live Map Metrics (strictly scoped to nodes on this Map)
+        let scheduledTasks = tasks.filter { nodeById[$0.key] != nil }.map(\.value)
         let avgCompletion: Int = scheduledTasks.isEmpty
             ? 0
             : Int((Double(scheduledTasks.reduce(0) { $0 + $1.progress }) / Double(scheduledTasks.count)).rounded())

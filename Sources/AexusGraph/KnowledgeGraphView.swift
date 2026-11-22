@@ -153,7 +153,8 @@ final class KnowledgeGraphController: ObservableObject {
         labelsByNodeId: [UUID: [String]] = [:],
         equationsByNodeId: [UUID: String] = [:],
         branchStructureByNodeId: [UUID: DiagramFlowDirection] = [:],
-        drillDownRootId: UUID? = nil
+        drillDownRootId: UUID? = nil,
+        savedPositionsByNodeId: [UUID: CGPoint] = [:]
     ) {
         cancelSmoothTransition()
         let directionChanged = visualizationMode.flowDirection != nil && visualizationMode.flowDirection != lastFlowDirection
@@ -244,11 +245,20 @@ final class KnowledgeGraphController: ObservableObject {
             hiddenCountByParent = [:]
         }
 
+        var appliedSavedPositions = false
         if effectivePreserve && !previousById.isEmpty {
             for idx in workingGraph.nodes.indices {
                 if let prev = previousById[workingGraph.nodes[idx].id] {
                     workingGraph.nodes[idx].position = prev.position
                     workingGraph.nodes[idx].isFixed = prev.isFixed
+                }
+            }
+        } else if !savedPositionsByNodeId.isEmpty {
+            for idx in workingGraph.nodes.indices {
+                if let saved = savedPositionsByNodeId[workingGraph.nodes[idx].id], saved.x.isFinite && saved.y.isFinite {
+                    workingGraph.nodes[idx].position = saved
+                    workingGraph.nodes[idx].isFixed = true
+                    appliedSavedPositions = true
                 }
             }
         }
@@ -285,7 +295,7 @@ final class KnowledgeGraphController: ObservableObject {
                 graph: &workingGraph,
                 centerNoteId: drillDownRootId ?? selectedNoteId,
                 in: effectiveSize,
-                preserveFixedPositions: effectivePreserve || !appliedPendingSpawns.isEmpty
+                preserveFixedPositions: effectivePreserve || appliedSavedPositions || !appliedPendingSpawns.isEmpty
             )
             _ = flowLayout.step(graph: &workingGraph, iterations: 1)
             if !appliedPendingSpawns.isEmpty {
@@ -1262,7 +1272,7 @@ public struct KnowledgeGraphView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var controller: KnowledgeGraphController
-    @StateObject private var styleStore: XmindNodeStyleStore = XmindNodeStyleStore()
+    @StateObject private var styleStore: XmindNodeStyleStore
 
     // Xmind Pro views, structures, color themes, typography, numbering, sketch & export settings (all persisted!)
     @AppStorage("aexus.diagramViewMode") private var viewModeRaw: String = XmindCanvasViewMode.map.rawValue
@@ -1306,6 +1316,7 @@ public struct KnowledgeGraphView: View {
     @State private var draggingRelationshipId: UUID? = nil
     @State private var draggingRelationshipStartBend: CGSize = .zero
     @State private var isApplyingSheetState: Bool = false
+    @State private var lastBuiltSheetId: UUID? = nil
 
     // Xmind Pro structural annotations editing state (Relationships, Boundaries, Summaries & Callouts)
     private enum EditingAnnotationKind: Equatable {
@@ -1335,8 +1346,10 @@ public struct KnowledgeGraphView: View {
     @State private var lastDragOptionPressed: Bool = false
     @State private var selectedEdgeId: String? = nil
     @State private var isNewNodePopoverPresented: Bool = false
+    @State private var isAddExistingNotePopoverPresented: Bool = false
     @State private var newNodeTitleDraft: String = ""
     @State private var pendingNewNodeSpawnWorld: CGPoint? = nil
+    @State private var pendingExistingNodeSpawnWorld: CGPoint? = nil
     @State private var renamingNodeId: UUID? = nil
     @State private var renamingDraft: String = ""
     @FocusState private var isInlineRenameFocused: Bool
@@ -1358,6 +1371,7 @@ public struct KnowledgeGraphView: View {
         links: [NoteLink],
         selectedNoteId: UUID?,
         isMiniMode: Bool = false,
+        styleStore: XmindNodeStyleStore? = nil,
         onSelectNote: @escaping (UUID) -> Void,
         onConnectNotes: ((UUID, UUID) -> Void)? = nil,
         onDisconnectNotes: ((UUID, UUID) -> Void)? = nil,
@@ -1387,6 +1401,7 @@ public struct KnowledgeGraphView: View {
         self.onDismissNotePreview = onDismissNotePreview
         self.onImportWorkbook = onImportWorkbook
         _controller = StateObject(wrappedValue: KnowledgeGraphController(isMiniMode: isMiniMode))
+        _styleStore = StateObject(wrappedValue: styleStore ?? XmindNodeStyleStore())
     }
 
     private var activeViewMode: XmindCanvasViewMode {
@@ -1445,10 +1460,32 @@ public struct KnowledgeGraphView: View {
         return DiagramCanvasPalette.from(theme: activeTheme)
     }
 
+    private var activeMapSheet: XmindCanvasSheet {
+        styleStore.activeSheet
+    }
+
+    private var effectiveNotes: [Note] {
+        if isMiniMode { return notes }
+        return styleStore.resolvedNotes(from: notes, forSheet: styleStore.activeSheetId)
+    }
+
+    private var effectiveLinks: [NoteLink] {
+        if isMiniMode { return links }
+        return styleStore.resolvedLinks(from: effectiveNotes, forSheet: styleStore.activeSheetId)
+    }
+
     private var dataSignature: Int {
         var hasher = Hasher()
-        hasher.combine(notes.count)
-        for note in notes {
+        if !isMiniMode {
+            let sheet = activeMapSheet
+            hasher.combine(sheet.id)
+            hasher.combine(sheet.nodeIds)
+            hasher.combine(sheet.edges)
+        }
+        let scopedNotes = effectiveNotes
+        let scopedLinks = effectiveLinks
+        hasher.combine(scopedNotes.count)
+        for note in scopedNotes {
             hasher.combine(note.id)
             hasher.combine(note.title)
             hasher.combine(note.snippet)
@@ -1460,8 +1497,8 @@ public struct KnowledgeGraphView: View {
             hasher.combine(note.tags)
             hasher.combine(note.hasChecklist)
         }
-        hasher.combine(links.count)
-        for link in links {
+        hasher.combine(scopedLinks.count)
+        for link in scopedLinks {
             hasher.combine(link.sourceNoteId)
             hasher.combine(link.targetNoteId)
             hasher.combine(link.targetTitle)
@@ -1589,13 +1626,20 @@ public struct KnowledgeGraphView: View {
                                     addSiblingNode(nextTo: nodeId, startRename: false)
                                 } : nil,
                                 onRenameNote: onRenameNote,
-                                onDisconnectNotes: onDisconnectNotes,
-                                onDeleteNote: onDeleteNote
+                                onDisconnectNotes: { src, dst in
+                                    disconnectInActiveMap(src, dst)
+                                },
+                                onDeleteNote: onDeleteNote != nil ? { noteId in
+                                    removeNodesFromActiveMap([noteId])
+                                    onDeleteNote?(noteId)
+                                } : nil
                             )
                             .transition(.opacity)
                             .onAppear {
                                 controller.nodeVisualStyle = nodeVisualStyle
-                                if controller.graph.isEmpty && !notes.isEmpty {
+                                bootstrapActiveMapIfNeeded()
+                                syncActiveSheetSettings(styleStore.activeSheet, animate: false)
+                                if controller.graph.isEmpty && !effectiveNotes.isEmpty {
                                     triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
                                 }
                             }
@@ -1603,6 +1647,7 @@ public struct KnowledgeGraphView: View {
                                 triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
                             }
                             .onChange(of: scopeAndFilterSignature) { _, _ in
+                                guard !isApplyingSheetState else { return }
                                 controller.nodeVisualStyle = nodeVisualStyle
                                 triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
                             }
@@ -1625,7 +1670,9 @@ public struct KnowledgeGraphView: View {
                             .transition(.opacity)
                             .onAppear {
                                 controller.nodeVisualStyle = nodeVisualStyle
-                                if controller.graph.isEmpty && !notes.isEmpty {
+                                bootstrapActiveMapIfNeeded()
+                                syncActiveSheetSettings(styleStore.activeSheet, animate: false)
+                                if controller.graph.isEmpty && !effectiveNotes.isEmpty {
                                     triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
                                 }
                             }
@@ -1647,6 +1694,28 @@ public struct KnowledgeGraphView: View {
 
                                 if !isMiniMode {
                                     fullModeHUD(size: size, palette: palette)
+                                    if isZenMode {
+                                        // Persistent top-center popover anchor when the toolbar is hidden in ZEN mode
+                                        VStack {
+                                            HStack(spacing: 8) {
+                                                Color.clear
+                                                    .frame(width: 1, height: 1)
+                                                    .popover(isPresented: $isAddExistingNotePopoverPresented, arrowEdge: .bottom) {
+                                                        mapNotePickerPopover(onDismiss: { isAddExistingNotePopoverPresented = false })
+                                                    }
+                                                if onCreateNote != nil {
+                                                    Color.clear
+                                                        .frame(width: 1, height: 1)
+                                                        .popover(isPresented: $isNewNodePopoverPresented, arrowEdge: .bottom) {
+                                                            newNodePopoverContent(isPresented: $isNewNodePopoverPresented)
+                                                        }
+                                                }
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(.top, 12)
+                                        .allowsHitTesting(false)
+                                    }
                                 } else {
                                     miniModeHUD(palette: palette)
                                 }
@@ -1657,6 +1726,10 @@ public struct KnowledgeGraphView: View {
                                 canvasSize = size
                                 controller.nodeVisualStyle = isMiniMode ? .card : nodeVisualStyle
                                 controller.updateCanvasSize(size)
+                                if !isMiniMode {
+                                    bootstrapActiveMapIfNeeded()
+                                    syncActiveSheetSettings(styleStore.activeSheet, animate: false)
+                                }
                                 triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
                             }
                             .onChange(of: size) { _, newSize in
@@ -1667,6 +1740,7 @@ public struct KnowledgeGraphView: View {
                                 triggerRebuild(preservePositions: true, fitCamera: isMiniMode, animate: !isMiniMode)
                             }
                             .onChange(of: scopeAndFilterSignature) { _, _ in
+                                guard !isApplyingSheetState else { return }
                                 controller.nodeVisualStyle = isMiniMode ? .card : nodeVisualStyle
                                 triggerRebuild(preservePositions: true, fitCamera: true, animate: !isMiniMode)
                             }
@@ -1694,24 +1768,6 @@ public struct KnowledgeGraphView: View {
                                     return
                                 }
                                 controller.applyKeyboardZoom(cmd, animated: true)
-                            }
-                            .onReceive(NotificationCenter.default.publisher(for: .aexusDiagramDeleteCommand)) { _ in
-                                guard !isMiniMode, previewingNodeId == nil, !isPitchModePresented, let onDeleteNote else {
-                                    return
-                                }
-                                if !multiSelectedNodeIds.isEmpty {
-                                    let ids = multiSelectedNodeIds
-                                    clearCanvasSelection()
-                                    for id in ids {
-                                        onDeleteNote(id)
-                                    }
-                                } else if let focusId = controller.focusedNodeId {
-                                    clearCanvasSelection()
-                                    onDeleteNote(focusId)
-                                } else if let selId = selectedNoteId {
-                                    clearCanvasSelection()
-                                    onDeleteNote(selId)
-                                }
                             }
                             .onDisappear {
                                 if previewingNodeId != nil {
@@ -1933,21 +1989,25 @@ public struct KnowledgeGraphView: View {
                 }
             }
 
-            // Xmind SVIP Multi-Sheet Bottom Workspace Tab Bar (Independent Structure, Theme, Filter & Drill-Down per Sheet!)
+            // Xmind SVIP Multi-Sheet Bottom Workspace Tab Bar (Independent Maps — synced live with Left Sidebar!)
             if !isMiniMode && !isZenMode && !isPitchModePresented {
                 XmindMultiSheetBarView(
                     styleStore: styleStore,
+                    validNoteIds: Set(notes.filter { !$0.isDeleted && !$0.isLocked }.map(\.id)),
                     palette: palette,
                     onSelectSheet: { sheet in
                         applyCanvasSheet(sheet)
                     },
                     onAddSheet: {
+                        // Brand-new Map always starts 100% BLANK (zero notes, zero links, zero cross-contamination!)
                         let created = styleStore.addSheet(
                             flowDirectionRaw: flowDirectionRaw,
                             themeRaw: xmindThemeRaw,
-                            folderFilterId: folderFilterId,
-                            drillDownRootId: drillDownRootId,
-                            handDrawnStyle: handDrawnStyle
+                            folderFilterId: nil,
+                            drillDownRootId: nil,
+                            handDrawnStyle: handDrawnStyle,
+                            nodeIds: [],
+                            edges: []
                         )
                         applyCanvasSheet(created)
                     }
@@ -1957,6 +2017,37 @@ public struct KnowledgeGraphView: View {
         .background(isMiniMode ? Color.clear : palette.canvasBackground)
         .animation(.easeInOut(duration: 0.22), value: activeViewMode)
         .animation(.easeInOut(duration: 0.24), value: activeTheme)
+        .onChange(of: styleStore.activeSheetId) { _, nextId in
+            guard !isMiniMode else { return }
+            if lastBuiltSheetId != nextId {
+                syncActiveSheetSettings(styleStore.activeSheet, animate: true)
+                triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .aexusDiagramDeleteCommand)) { _ in
+            guard !isMiniMode, previewingNodeId == nil, !isPitchModePresented, let onDeleteNote else {
+                return
+            }
+            // Strictly scope ⌘⌫ to notes that actually live on the currently active Map (never delete a note from another Map).
+            let activeIds = Set(effectiveNotes.map(\.id))
+            let scopedMulti = multiSelectedNodeIds.filter { activeIds.contains($0) }
+            if !scopedMulti.isEmpty {
+                removeNodesFromActiveMap(scopedMulti)
+                for id in scopedMulti {
+                    onDeleteNote(id)
+                }
+            } else if let focusId = controller.focusedNodeId, activeIds.contains(focusId) {
+                removeNodesFromActiveMap([focusId])
+                onDeleteNote(focusId)
+            } else if let selId = selectedNoteId, activeIds.contains(selId) {
+                removeNodesFromActiveMap([selId])
+                onDeleteNote(selId)
+            }
+        }
+        .onChange(of: controller.collapsedNodeIds) { _, next in
+            guard !isMiniMode, !isApplyingSheetState else { return }
+            styleStore.setCollapsedNodeIds(next, forSheet: styleStore.activeSheetId)
+        }
         .onChange(of: flowDirectionRaw) { _, next in
             guard !isMiniMode, !isApplyingSheetState else { return }
             styleStore.updateActiveSheet(flowDirectionRaw: next)
@@ -2151,7 +2242,35 @@ public struct KnowledgeGraphView: View {
 
             Spacer(minLength: 8)
 
-            // 3. + New Note Node directly on Diagram Canvas
+            // 3. + Add Existing Notes & + New Note Node directly onto THIS Map
+            Button {
+                pendingExistingNodeSpawnWorld = nil
+                isAddExistingNotePopoverPresented = true
+            } label: {
+                HStack(spacing: 5.5) {
+                    Image(systemName: "doc.badge.plus")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Add Note")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(palette.primaryText)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(palette.chipFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(palette.hudBorder, lineWidth: 0.85)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Add existing notes from your library as nodes on \"\(activeMapSheet.title)\"")
+            .popover(isPresented: $isAddExistingNotePopoverPresented, arrowEdge: .bottom) {
+                mapNotePickerPopover(onDismiss: { isAddExistingNotePopoverPresented = false })
+            }
+
             if onCreateNote != nil {
                 Button {
                     pendingNewNodeSpawnWorld = nil
@@ -2173,39 +2292,9 @@ public struct KnowledgeGraphView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Create a new note card directly on the flow canvas")
+                .help("Create a brand-new note and add it directly to \"\(activeMapSheet.title)\"")
                 .popover(isPresented: $isNewNodePopoverPresented, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("New Note Node")
-                            .font(.system(size: 13, weight: .semibold))
-                        TextField("Note title…", text: $newNodeTitleDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 240)
-                            .focused($isNewNodeTitleFocused)
-                            .onAppear {
-                                DispatchQueue.main.async {
-                                    isNewNodeTitleFocused = true
-                                }
-                            }
-                            .onSubmit {
-                                createDiagramNoteFromDraft()
-                            }
-                        HStack {
-                            Button("Cancel") {
-                                isNewNodePopoverPresented = false
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Create Node") {
-                                createDiagramNoteFromDraft()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.regular)
-                        }
-                    }
-                    .padding(16)
+                    newNodePopoverContent(isPresented: $isNewNodePopoverPresented)
                 }
             }
 
@@ -2420,6 +2509,7 @@ public struct KnowledgeGraphView: View {
             // 6. Clean Animated Auto Layout Reset & Quick Export/Import Menu
             if activeViewMode == .map {
                 Button {
+                    styleStore.saveNodePositions([:], forSheet: styleStore.activeSheetId)
                     controller.resetAndReheat(centerNoteId: drillDownRootId ?? selectedNoteId, animated: true)
                 } label: {
                     Image(systemName: "wand.and.stars")
@@ -2497,19 +2587,20 @@ public struct KnowledgeGraphView: View {
         let nodeById = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
         let fallbackSize = controller.activeCardMetrics.cardSize
 
-        // Live world-space structural annotations (Boundaries, Summaries, Relationships & Callouts)
+        // Live world-space structural annotations scoped strictly to the active Map
+        let activeSheetId = styleStore.activeSheetId
         let resolvedBoundaries: [ResolvedXmindBoundary] = isMiniMode
             ? []
-            : XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries, in: graph, fallbackCardSize: fallbackSize)
+            : XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries(forSheet: activeSheetId), in: graph, fallbackCardSize: fallbackSize)
         let resolvedSummaries: [ResolvedXmindSummary] = isMiniMode
             ? []
-            : XmindAnnotationsEngine.resolveSummaries(styleStore.summaries, in: graph, fallbackCardSize: fallbackSize)
+            : XmindAnnotationsEngine.resolveSummaries(styleStore.summaries(forSheet: activeSheetId), in: graph, fallbackCardSize: fallbackSize)
         let resolvedRelationships: [ResolvedXmindRelationship] = isMiniMode
             ? []
-            : XmindAnnotationsEngine.resolveRelationships(styleStore.relationships, in: graph, fallbackCardSize: fallbackSize)
+            : XmindAnnotationsEngine.resolveRelationships(styleStore.relationships(forSheet: activeSheetId), in: graph, fallbackCardSize: fallbackSize)
         let resolvedCallouts: [ResolvedXmindCallout] = isMiniMode
             ? []
-            : XmindAnnotationsEngine.resolveCallouts(styleStore.callouts, in: graph, fallbackCardSize: fallbackSize)
+            : XmindAnnotationsEngine.resolveCallouts(styleStore.callouts(forSheet: activeSheetId), in: graph, fallbackCardSize: fallbackSize)
         let numbersMap: [UUID: String] = currentNumbersByNodeId
 
         return ZStack {
@@ -2756,7 +2847,7 @@ public struct KnowledgeGraphView: View {
                         if let relOrigin = relationshipOriginNodeId {
                             if relOrigin != node.id {
                                 let relColor = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
-                                if let created = styleStore.addRelationship(from: relOrigin, to: node.id, label: "Related", colorHex: relColor) {
+                                if let created = styleStore.addRelationship(from: relOrigin, to: node.id, label: "Related", colorHex: relColor, sheetId: styleStore.activeSheetId) {
                                     beginEditingAnnotation(.relationship(created.id), currentText: created.label)
                                 }
                             }
@@ -2869,6 +2960,7 @@ public struct KnowledgeGraphView: View {
                             .onEnded { _ in
                                 if !multiDragStartPositions.isEmpty {
                                     controller.endMultiDrag(multiSelectedNodeIds)
+                                    persistActiveMapPositions()
                                     multiDragStartPositions.removeAll()
                                     #if canImport(AppKit)
                                     NSCursor.arrow.set()
@@ -2890,6 +2982,7 @@ public struct KnowledgeGraphView: View {
                                     executeReparentPlan(plan)
                                 } else {
                                     controller.endDraggingNode(node.id, keepPinned: true)
+                                    persistActiveMapPositions()
                                 }
                             }
                     )
@@ -3399,26 +3492,27 @@ public struct KnowledgeGraphView: View {
                 Label("Topic Shape", systemImage: "rectangle.roundedtop")
             }
 
+            let activeSheetId = styleStore.activeSheetId
             let accentHex = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
-            let hasBoundary = styleStore.boundary(for: node.id) != nil
-            let hasSummary = styleStore.summary(for: node.id) != nil
-            let hasCallout = styleStore.callout(for: node.id) != nil
+            let hasBoundary = styleStore.boundary(for: node.id, inSheet: activeSheetId) != nil
+            let hasSummary = styleStore.summary(for: node.id, inSheet: activeSheetId) != nil
+            let hasCallout = styleStore.callout(for: node.id, inSheet: activeSheetId) != nil
             let hasTask = styleStore.task(for: node.id) != nil
 
             Button {
-                styleStore.toggleBoundary(for: node.id, defaultTitle: node.displayTitle, colorHex: accentHex)
+                styleStore.toggleBoundary(for: node.id, defaultTitle: node.displayTitle, colorHex: accentHex, sheetId: activeSheetId)
             } label: {
                 Label(hasBoundary ? "Remove Boundary" : "Add Boundary (外框)", systemImage: "rectangle.dashed")
             }
 
             Button {
-                styleStore.toggleSummary(for: node.id, defaultTitle: "Summary", colorHex: accentHex)
+                styleStore.toggleSummary(for: node.id, defaultTitle: "Summary", colorHex: accentHex, sheetId: activeSheetId)
             } label: {
                 Label(hasSummary ? "Remove Summary" : "Add Summary (概要)", systemImage: "curlybraces")
             }
 
             Button {
-                styleStore.toggleCallout(for: node.id, defaultText: "Key note", colorHex: accentHex)
+                styleStore.toggleCallout(for: node.id, defaultText: "Key note", colorHex: accentHex, sheetId: activeSheetId)
             } label: {
                 Label(hasCallout ? "Remove Callout" : "Add Callout (标注气泡)", systemImage: "bubble.left.and.text.bubble.right")
             }
@@ -3545,7 +3639,7 @@ public struct KnowledgeGraphView: View {
 
             Divider()
 
-            if let onConnectNotes {
+            if !isMiniMode || onConnectNotes != nil {
                 let existingOutTargets = Set(
                     graph.edges
                         .filter { $0.kind == .explicitLink && $0.sourceId == node.id }
@@ -3560,7 +3654,7 @@ public struct KnowledgeGraphView: View {
                             Button {
                                 controller.unpinAllNodesForCleanReflow()
                                 clearCanvasSelection()
-                                onConnectNotes(node.id, target.id)
+                                connectInActiveMap(node.id, target.id)
                             } label: {
                                 Text(target.displayTitle)
                             }
@@ -3596,7 +3690,7 @@ public struct KnowledgeGraphView: View {
                     Label("Reverse Link Direction", systemImage: "arrow.triangle.2.circlepath")
                 }
 
-                if let onDisconnectNotes {
+                if !isMiniMode || onDisconnectNotes != nil {
                     Menu {
                         ForEach(incidentExplicit) { edge in
                             let isOut = edge.sourceId == node.id
@@ -3604,7 +3698,7 @@ public struct KnowledgeGraphView: View {
                             let peerTitle = nodeById[peerId]?.displayTitle ?? "Note"
                             Button(role: .destructive) {
                                 clearCanvasSelection()
-                                onDisconnectNotes(edge.sourceId, edge.targetId)
+                                disconnectInActiveMap(edge.sourceId, edge.targetId)
                             } label: {
                                 Text(isOut ? "→ \(peerTitle)" : "← \(peerTitle)")
                             }
@@ -3652,6 +3746,7 @@ public struct KnowledgeGraphView: View {
             if node.isFixed {
                 Button {
                     controller.resetSingleCardPosition(node.id)
+                    persistActiveMapPositions()
                 } label: {
                     Label("Reset Card Position", systemImage: "arrow.uturn.backward")
                 }
@@ -3660,14 +3755,22 @@ public struct KnowledgeGraphView: View {
             Button {
                 clearCanvasSelection()
                 controller.resetAndReheat(centerNoteId: selectedNoteId, animated: true)
+                styleStore.saveNodePositions([:], forSheet: styleStore.activeSheetId)
             } label: {
                 Label("Auto Layout All Cards", systemImage: "wand.and.stars")
             }
 
+            Divider()
+
+            Button {
+                removeNodesFromActiveMap([node.id])
+            } label: {
+                Label("Remove from This Map", systemImage: "minus.circle")
+            }
+
             if let onDeleteNote {
-                Divider()
                 Button(role: .destructive) {
-                    clearCanvasSelection()
+                    removeNodesFromActiveMap([node.id])
                     onDeleteNote(node.id)
                 } label: {
                     Label("Move Note to Trash", systemImage: "trash")
@@ -3758,9 +3861,9 @@ public struct KnowledgeGraphView: View {
                         controller.unpinAllNodesForCleanReflow()
                         clearCanvasSelection()
                         if role == .output {
-                            onConnectNotes?(node.id, targetId)
+                            connectInActiveMap(node.id, targetId)
                         } else {
-                            onConnectNotes?(targetId, node.id)
+                            connectInActiveMap(targetId, node.id)
                         }
                     } else {
                         controller.hoveredNodeId = nil
@@ -3876,9 +3979,39 @@ public struct KnowledgeGraphView: View {
         .allowsHitTesting(false)
     }
 
+    private func connectInActiveMap(_ sourceId: UUID, _ targetId: UUID) {
+        if isMiniMode {
+            onConnectNotes?(sourceId, targetId)
+        } else {
+            styleStore.connectNodes(sourceId: sourceId, targetId: targetId, inSheet: styleStore.activeSheetId)
+            styleStore.saveNodePositions([:], forSheet: styleStore.activeSheetId)
+        }
+    }
+
+    private func disconnectInActiveMap(_ sourceId: UUID, _ targetId: UUID) {
+        if isMiniMode {
+            onDisconnectNotes?(sourceId, targetId)
+        } else {
+            styleStore.disconnectNodes(sourceId: sourceId, targetId: targetId, inSheet: styleStore.activeSheetId)
+        }
+    }
+
+    private func removeNodesFromActiveMap(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        clearCanvasSelection()
+        styleStore.removeNodes(ids, fromSheet: styleStore.activeSheetId)
+    }
+
     private func executeReparentPlan(_ plan: DiagramReparentPlan) {
         guard !plan.isNoOp else { return }
-        if let onReparentNotes {
+        if !isMiniMode {
+            styleStore.applyEdgeMutations(
+                disconnect: plan.edgesToDisconnect.map { ($0.sourceId, $0.targetId) },
+                connect: plan.edgesToConnect.map { ($0.sourceId, $0.targetId) },
+                inSheet: styleStore.activeSheetId
+            )
+            styleStore.saveNodePositions([:], forSheet: styleStore.activeSheetId)
+        } else if let onReparentNotes {
             onReparentNotes(plan)
         } else {
             for edge in plan.edgesToDisconnect {
@@ -3899,7 +4032,10 @@ public struct KnowledgeGraphView: View {
         suppressNextSelectionFocus = true
         if let childId = onCreateNote?(nil) {
             suppressNextSelectionFocusNoteId = childId
-            onConnectNotes?(parentId, childId)
+            if !isMiniMode {
+                styleStore.addNodes([childId], toSheet: styleStore.activeSheetId)
+            }
+            connectInActiveMap(parentId, childId)
             clearCanvasSelection()
             if startRename && onRenameNote != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
@@ -3918,8 +4054,11 @@ public struct KnowledgeGraphView: View {
         suppressNextSelectionFocus = true
         if let siblingId = onCreateNote?(nil) {
             suppressNextSelectionFocusNoteId = siblingId
+            if !isMiniMode {
+                styleStore.addNodes([siblingId], toSheet: styleStore.activeSheetId)
+            }
             if let parentId {
-                onConnectNotes?(parentId, siblingId)
+                connectInActiveMap(parentId, siblingId)
             }
             clearCanvasSelection()
             if startRename && onRenameNote != nil {
@@ -4279,32 +4418,43 @@ public struct KnowledgeGraphView: View {
             return true
 
         case .addChild:
-            guard let focusId = controller.focusedNodeId else { return false }
+            guard let focusId = controller.focusedNodeId, controller.graph.node(for: focusId) != nil else { return false }
             addChildNode(under: focusId)
             return true
 
         case .addSibling:
-            guard let focusId = controller.focusedNodeId else { return false }
+            guard let focusId = controller.focusedNodeId, controller.graph.node(for: focusId) != nil else { return false }
             addSiblingNode(nextTo: focusId)
             return true
 
         case .rename:
-            guard let focusId = controller.focusedNodeId, onRenameNote != nil else { return false }
+            guard let focusId = controller.focusedNodeId, controller.graph.node(for: focusId) != nil, onRenameNote != nil else { return false }
             startInlineRename(for: focusId)
             return true
 
         case .deleteSelected:
             if let selEdgeId = selectedEdgeId,
-               let routed = controller.routedEdges.first(where: { $0.id == selEdgeId }),
-               let onDisconnectNotes {
+               let routed = controller.routedEdges.first(where: { $0.id == selEdgeId }) {
                 selectedEdgeId = nil
-                onDisconnectNotes(routed.edge.sourceId, routed.edge.targetId)
+                disconnectInActiveMap(routed.edge.sourceId, routed.edge.targetId)
                 return true
+            }
+            if !isMiniMode {
+                let activeIds = Set(effectiveNotes.map(\.id))
+                let scopedMulti = multiSelectedNodeIds.filter { activeIds.contains($0) }
+                if !scopedMulti.isEmpty {
+                    removeNodesFromActiveMap(scopedMulti)
+                    return true
+                }
+                if let focusId = controller.focusedNodeId, activeIds.contains(focusId) {
+                    removeNodesFromActiveMap([focusId])
+                    return true
+                }
             }
             return false
 
         case .toggleCollapse:
-            guard let focusId = controller.focusedNodeId, controller.hasExplicitChildren(focusId) else { return false }
+            guard let focusId = controller.focusedNodeId, controller.graph.node(for: focusId) != nil, controller.hasExplicitChildren(focusId) else { return false }
             controller.toggleCollapseBranch(focusId)
             triggerRebuild(preservePositions: true, fitCamera: false, animate: true)
             return true
@@ -4312,16 +4462,16 @@ public struct KnowledgeGraphView: View {
         case .toggleBoundary:
             guard let focusId = controller.focusedNodeId, let node = controller.graph.node(for: focusId) else { return false }
             let hex = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
-            styleStore.toggleBoundary(for: focusId, defaultTitle: node.displayTitle, colorHex: hex)
+            styleStore.toggleBoundary(for: focusId, defaultTitle: node.displayTitle, colorHex: hex, sheetId: styleStore.activeSheetId)
             return true
 
         case .startRelationship:
-            guard let focusId = controller.focusedNodeId else { return false }
+            guard let focusId = controller.focusedNodeId, controller.graph.node(for: focusId) != nil else { return false }
             startRelationshipMode(from: focusId)
             return true
 
         case .reorderSibling(let delta):
-            guard let focusId = controller.focusedNodeId else { return false }
+            guard let focusId = controller.focusedNodeId, controller.graph.node(for: focusId) != nil else { return false }
             reorderSiblingBranch(focusId, delta: delta)
             return true
 
@@ -4365,7 +4515,7 @@ public struct KnowledgeGraphView: View {
         case .toggleCallout:
             guard let focusId = controller.focusedNodeId, let node = controller.graph.node(for: focusId) else { return false }
             let hex = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
-            styleStore.toggleCallout(for: focusId, defaultText: "Key note", colorHex: hex)
+            styleStore.toggleCallout(for: focusId, defaultText: "Key note", colorHex: hex, sheetId: styleStore.activeSheetId)
             return true
 
         case .copyTopicStyle:
@@ -4628,6 +4778,9 @@ public struct KnowledgeGraphView: View {
         let createdId = onCreateNote?(title)
         if let createdId {
             suppressNextSelectionFocusNoteId = createdId
+            if !isMiniMode {
+                styleStore.addNodes([createdId], toSheet: styleStore.activeSheetId)
+            }
             if let spawnWorld {
                 controller.registerPendingSpawnPosition(spawnWorld, for: createdId, pinExistingNodes: true)
             }
@@ -4648,7 +4801,85 @@ public struct KnowledgeGraphView: View {
     }
 
     @ViewBuilder
+    private func newNodePopoverContent(isPresented: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("New Note on \"\(activeMapSheet.title)\"")
+                .font(.system(size: 13.5, weight: .semibold))
+            TextField("Note title…", text: $newNodeTitleDraft)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 260)
+                .focused($isNewNodeTitleFocused)
+                .onAppear {
+                    DispatchQueue.main.async {
+                        isNewNodeTitleFocused = true
+                    }
+                }
+                .onSubmit {
+                    createDiagramNoteFromDraft()
+                }
+            HStack {
+                Button("Cancel") {
+                    isPresented.wrappedValue = false
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+                Spacer()
+                Button("Create & Add Node") {
+                    createDiagramNoteFromDraft()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+            }
+        }
+        .padding(16)
+    }
+
+    private func mapNotePickerPopover(onDismiss: @escaping () -> Void) -> some View {
+        let sheet = activeMapSheet
+        let accent = GraphTheme.swiftUIColor(hex: sheet.accentHex)
+        return XmindMapNotePickerPopover(
+            mapTitle: sheet.title,
+            allNotes: notes,
+            folders: folders,
+            existingNodeIds: Set(sheet.nodeIds),
+            accentColor: accent,
+            onToggleNote: { noteId in
+                let currentSheetId = styleStore.activeSheetId
+                if styleStore.sheet(for: currentSheetId)?.nodeIds.contains(noteId) == true {
+                    styleStore.removeNodes([noteId], fromSheet: currentSheetId)
+                } else {
+                    if let spawnWorld = pendingExistingNodeSpawnWorld {
+                        controller.registerPendingSpawnPosition(spawnWorld, for: noteId, pinExistingNodes: true)
+                    }
+                    styleStore.addNodes([noteId], toSheet: currentSheetId)
+                }
+            },
+            onAddBatch: { ids in
+                styleStore.addNodes(ids, toSheet: styleStore.activeSheetId)
+            },
+            onCreateNewNoteAndAdd: onCreateNote != nil ? { rawTitle in
+                let spawnWorld = pendingExistingNodeSpawnWorld
+                createDiagramNode(title: rawTitle, atWorldPoint: spawnWorld)
+            } : nil,
+            onDismiss: {
+                pendingExistingNodeSpawnWorld = nil
+                onDismiss()
+            }
+        )
+    }
+
+    @ViewBuilder
     private func canvasContextMenu(palette: DiagramCanvasPalette) -> some View {
+        Button {
+            let screenPoint = controller.lastRightClickScreenPoint
+                ?? CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+            pendingExistingNodeSpawnWorld = controller.viewport.screenToWorld(screenPoint, viewportSize: canvasSize)
+            isAddExistingNotePopoverPresented = true
+        } label: {
+            Label("Add Existing Notes to Map…", systemImage: "doc.badge.plus")
+        }
+
         if onCreateNote != nil {
             Button {
                 let screenPoint = controller.lastRightClickScreenPoint
@@ -4656,7 +4887,7 @@ public struct KnowledgeGraphView: View {
                 let worldPoint = controller.viewport.screenToWorld(screenPoint, viewportSize: canvasSize)
                 createDiagramNode(title: nil, atWorldPoint: worldPoint)
             } label: {
-                Label("New Node", systemImage: "plus.rectangle.on.rectangle")
+                Label("New Note Node Here", systemImage: "plus.rectangle.on.rectangle")
             }
 
             Button {
@@ -4666,7 +4897,7 @@ public struct KnowledgeGraphView: View {
                 newNodeTitleDraft = ""
                 isNewNodePopoverPresented = true
             } label: {
-                Label("New Node with Title…", systemImage: "square.and.pencil")
+                Label("New Note Node with Title…", systemImage: "square.and.pencil")
             }
         }
 
@@ -5474,10 +5705,10 @@ public struct KnowledgeGraphView: View {
             stickerByNodeId: styleStore.stickerByNodeId,
             hyperlinkByNodeId: styleStore.hyperlinkByNodeId,
             imagePathByNodeId: styleStore.imagePathByNodeId,
-            boundaries: XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries, in: controller.graph, fallbackCardSize: fallback),
-            summaries: XmindAnnotationsEngine.resolveSummaries(styleStore.summaries, in: controller.graph, fallbackCardSize: fallback),
-            relationships: XmindAnnotationsEngine.resolveRelationships(styleStore.relationships, in: controller.graph, fallbackCardSize: fallback),
-            callouts: XmindAnnotationsEngine.resolveCallouts(styleStore.callouts, in: controller.graph, fallbackCardSize: fallback),
+            boundaries: XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries(forSheet: styleStore.activeSheetId), in: controller.graph, fallbackCardSize: fallback),
+            summaries: XmindAnnotationsEngine.resolveSummaries(styleStore.summaries(forSheet: styleStore.activeSheetId), in: controller.graph, fallbackCardSize: fallback),
+            relationships: XmindAnnotationsEngine.resolveRelationships(styleStore.relationships(forSheet: styleStore.activeSheetId), in: controller.graph, fallbackCardSize: fallback),
+            callouts: XmindAnnotationsEngine.resolveCallouts(styleStore.callouts(forSheet: styleStore.activeSheetId), in: controller.graph, fallbackCardSize: fallback),
             numbersByNodeId: currentNumbersByNodeId,
             labelsByNodeId: styleStore.labelsByNodeId,
             equationByNodeId: styleStore.equationByNodeId,
@@ -5487,7 +5718,9 @@ public struct KnowledgeGraphView: View {
             showDotGrid: showDotGrid,
             transparentBackground: format == .png ? exportTransparentPNG : false
         )
-        let rootTitle = controller.graph.nodes.first(where: { $0.layerIndex == 0 })?.displayTitle ?? "Aexus Mind Map"
+        let rootTitle = activeMapSheet.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (controller.graph.nodes.first(where: { $0.layerIndex == 0 })?.displayTitle ?? "Aexus Mind Map")
+            : activeMapSheet.title
         XmindCanvasExporter.presentSavePanel(
             format: format,
             snapshot: snapshot,
@@ -5497,11 +5730,52 @@ public struct KnowledgeGraphView: View {
         #endif
     }
 
+    private func collectImportedStructure(
+        from rootTopic: XmindImportedTopic,
+        idMap: [String: UUID]
+    ) -> (nodeIds: [UUID], edges: [XmindMapEdge]) {
+        var collectedNodes: [UUID] = []
+        var collectedEdges: [XmindMapEdge] = []
+        func walk(_ topic: XmindImportedTopic, parentId: UUID?) {
+            guard let uid = idMap[topic.sourceId] else { return }
+            collectedNodes.append(uid)
+            if let parentId {
+                collectedEdges.append(XmindMapEdge(sourceId: parentId, targetId: uid))
+            }
+            for child in topic.children {
+                walk(child, parentId: uid)
+            }
+        }
+        walk(rootTopic, parentId: nil)
+        return (collectedNodes, collectedEdges)
+    }
+
     private func presentWorkbookImport() {
         #if canImport(AppKit)
         guard let onImportWorkbook else { return }
         XmindCanvasExporter.presentImportPanel { workbook in
             let idMap = onImportWorkbook(workbook)
+            let structure = collectImportedStructure(from: workbook.rootTopic, idMap: idMap)
+            let targetSheet: XmindCanvasSheet
+            if styleStore.activeSheet.nodeIds.isEmpty {
+                let current = styleStore.activeSheet
+                styleStore.populateSheet(
+                    id: current.id,
+                    title: workbook.sheetTitle.isEmpty ? current.title : workbook.sheetTitle,
+                    nodeIds: structure.nodeIds,
+                    edges: structure.edges
+                )
+                targetSheet = styleStore.sheet(for: current.id) ?? current
+            } else {
+                targetSheet = styleStore.addSheet(
+                    title: workbook.sheetTitle.isEmpty ? nil : workbook.sheetTitle,
+                    flowDirectionRaw: flowDirectionRaw,
+                    themeRaw: xmindThemeRaw,
+                    handDrawnStyle: handDrawnStyle,
+                    nodeIds: structure.nodeIds,
+                    edges: structure.edges
+                )
+            }
             @MainActor func applyImportedMetadata(_ topic: XmindImportedTopic) {
                 if let createdId = idMap[topic.sourceId] {
                     if let marker = topic.marker {
@@ -5511,13 +5785,13 @@ public struct KnowledgeGraphView: View {
                         styleStore.setLabels(topic.labels, for: createdId)
                     }
                     if let callout = topic.calloutText, !callout.isEmpty {
-                        styleStore.toggleCallout(for: createdId, defaultText: callout, colorHex: activeTheme.branchColorHex(at: 1))
+                        styleStore.toggleCallout(for: createdId, defaultText: callout, colorHex: activeTheme.branchColorHex(at: 1), sheetId: targetSheet.id)
                     }
                     if let bTitle = topic.boundaryTitle, !bTitle.isEmpty {
-                        styleStore.toggleBoundary(for: createdId, defaultTitle: bTitle, colorHex: activeTheme.branchColorHex(at: 0))
+                        styleStore.toggleBoundary(for: createdId, defaultTitle: bTitle, colorHex: activeTheme.branchColorHex(at: 0), sheetId: targetSheet.id)
                     }
                     if let sTitle = topic.summaryTitle, !sTitle.isEmpty {
-                        styleStore.toggleSummary(for: createdId, defaultTitle: sTitle, colorHex: activeTheme.branchColorHex(at: 3))
+                        styleStore.toggleSummary(for: createdId, defaultTitle: sTitle, colorHex: activeTheme.branchColorHex(at: 3), sheetId: targetSheet.id)
                     }
                 }
                 for child in topic.children {
@@ -5527,29 +5801,74 @@ public struct KnowledgeGraphView: View {
             applyImportedMetadata(workbook.rootTopic)
             for rel in workbook.relationships {
                 if let src = idMap[rel.sourceTopicId], let dst = idMap[rel.targetTopicId] {
-                    _ = styleStore.addRelationship(from: src, to: dst, label: rel.title, colorHex: activeTheme.branchColorHex(at: 1))
+                    _ = styleStore.addRelationship(from: src, to: dst, label: rel.title, colorHex: activeTheme.branchColorHex(at: 1), sheetId: targetSheet.id)
                 }
             }
+            applyCanvasSheet(targetSheet)
         }
         #endif
     }
 
     // MARK: - Xmind SVIP Multi-Sheet, Templates & Command Palette Handlers
 
-    private func applyCanvasSheet(_ sheet: XmindCanvasSheet) {
+    private func bootstrapActiveMapIfNeeded() {
+        guard !isMiniMode else { return }
+        if styleStore.activeSheet.needsLegacyBootstrap {
+            let activeIds = notes.filter { !$0.isDeleted }.map(\.id)
+            _ = styleStore.bootstrapLegacySheetIfNeeded(
+                sheetId: styleStore.activeSheetId,
+                noteIds: activeIds,
+                links: links
+            )
+        }
+    }
+
+    private func persistActiveMapPositions() {
+        guard !isMiniMode else { return }
+        var fixed: [UUID: CGPoint] = [:]
+        for node in controller.graph.nodes where node.isFixed {
+            fixed[node.id] = node.position
+        }
+        styleStore.saveNodePositions(fixed, forSheet: styleStore.activeSheetId)
+    }
+
+    private func syncActiveSheetSettings(_ sheet: XmindCanvasSheet, animate: Bool) {
         isApplyingSheetState = true
+        if previewingNodeId != nil {
+            onDismissNotePreview?()
+            previewingNodeId = nil
+        }
+        controller.clearSelection()
         multiSelectedNodeIds.removeAll()
-        styleStore.selectSheet(id: sheet.id)
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+        selectedEdgeId = nil
+        pendingWire = nil
+        pendingReparentPlan = nil
+        renamingNodeId = nil
+        editingAnnotation = nil
+        relationshipOriginNodeId = nil
+        controller.collapsedNodeIds = Set(sheet.collapsedNodeIds)
+        let apply = {
             flowDirectionRaw = sheet.flowDirectionRaw
             xmindThemeRaw = sheet.themeRaw
             folderFilterId = sheet.folderFilterId
             drillDownRootId = sheet.drillDownRootId
             handDrawnStyle = sheet.handDrawnStyle
         }
+        if animate {
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                apply()
+            }
+        } else {
+            apply()
+        }
         DispatchQueue.main.async {
             isApplyingSheetState = false
         }
+    }
+
+    private func applyCanvasSheet(_ sheet: XmindCanvasSheet) {
+        styleStore.selectSheet(id: sheet.id)
+        syncActiveSheetSettings(sheet, animate: true)
     }
 
     private func applySVIPTemplate(_ template: XmindSVIPTemplate) {
@@ -5564,15 +5883,41 @@ public struct KnowledgeGraphView: View {
                 if let created = onCreateNote(topic.title) {
                     suppressNextSelectionFocusNoteId = created
                     idMap[topic.sourceId] = created
-                    if let parentId {
-                        onConnectNotes?(parentId, created)
-                    }
                     for child in topic.children {
                         instantiate(child, parentId: created)
                     }
                 }
             }
             instantiate(workbook.rootTopic, parentId: nil)
+        }
+
+        let structure = collectImportedStructure(from: workbook.rootTopic, idMap: idMap)
+        guard !structure.nodeIds.isEmpty else { return }
+
+        let targetSheet: XmindCanvasSheet
+        if styleStore.activeSheet.nodeIds.isEmpty {
+            let current = styleStore.activeSheet
+            styleStore.populateSheet(
+                id: current.id,
+                title: template.title,
+                flowDirectionRaw: template.recommendedDirection.rawValue,
+                themeRaw: template.recommendedTheme.rawValue,
+                handDrawnStyle: template.recommendedTheme == .paperSketch,
+                nodeIds: structure.nodeIds,
+                edges: structure.edges
+            )
+            targetSheet = styleStore.sheet(for: current.id) ?? current
+        } else {
+            targetSheet = styleStore.addSheet(
+                title: template.title,
+                flowDirectionRaw: template.recommendedDirection.rawValue,
+                themeRaw: template.recommendedTheme.rawValue,
+                folderFilterId: nil,
+                drillDownRootId: nil,
+                handDrawnStyle: template.recommendedTheme == .paperSketch,
+                nodeIds: structure.nodeIds,
+                edges: structure.edges
+            )
         }
 
         func applyMetadata(_ topic: XmindImportedTopic) {
@@ -5584,13 +5929,13 @@ public struct KnowledgeGraphView: View {
                     styleStore.setLabels(topic.labels, for: createdId)
                 }
                 if let callout = topic.calloutText, !callout.isEmpty {
-                    styleStore.toggleCallout(for: createdId, defaultText: callout, colorHex: template.recommendedTheme.branchColorHex(at: 1))
+                    styleStore.toggleCallout(for: createdId, defaultText: callout, colorHex: template.recommendedTheme.branchColorHex(at: 1), sheetId: targetSheet.id)
                 }
                 if let bTitle = topic.boundaryTitle, !bTitle.isEmpty {
-                    styleStore.toggleBoundary(for: createdId, defaultTitle: bTitle, colorHex: template.recommendedTheme.branchColorHex(at: 0))
+                    styleStore.toggleBoundary(for: createdId, defaultTitle: bTitle, colorHex: template.recommendedTheme.branchColorHex(at: 0), sheetId: targetSheet.id)
                 }
                 if let sTitle = topic.summaryTitle, !sTitle.isEmpty {
-                    styleStore.toggleSummary(for: createdId, defaultTitle: sTitle, colorHex: template.recommendedTheme.branchColorHex(at: 3))
+                    styleStore.toggleSummary(for: createdId, defaultTitle: sTitle, colorHex: template.recommendedTheme.branchColorHex(at: 3), sheetId: targetSheet.id)
                 }
             }
             for child in topic.children {
@@ -5602,19 +5947,11 @@ public struct KnowledgeGraphView: View {
             styleStore.setSticker(template.sticker, for: rootCreatedId)
             for rel in workbook.relationships {
                 if let src = idMap[rel.sourceTopicId], let dst = idMap[rel.targetTopicId] {
-                    _ = styleStore.addRelationship(from: src, to: dst, label: rel.title, colorHex: template.recommendedTheme.branchColorHex(at: 1))
+                    _ = styleStore.addRelationship(from: src, to: dst, label: rel.title, colorHex: template.recommendedTheme.branchColorHex(at: 1), sheetId: targetSheet.id)
                 }
             }
-            let sheet = styleStore.addSheet(
-                title: template.title,
-                flowDirectionRaw: template.recommendedDirection.rawValue,
-                themeRaw: template.recommendedTheme.rawValue,
-                folderFilterId: nil,
-                drillDownRootId: rootCreatedId,
-                handDrawnStyle: template.recommendedTheme == .paperSketch
-            )
-            applyCanvasSheet(sheet)
         }
+        applyCanvasSheet(targetSheet)
     }
 
     private func buildPaletteCommands() -> [XmindPaletteCommand] {
@@ -5714,10 +6051,11 @@ public struct KnowledgeGraphView: View {
         case .label(let lbl):
             return styleStore.labels(for: nodeId).contains { $0.caseInsensitiveCompare(lbl) == .orderedSame }
         case .hasAnnotations:
-            return styleStore.callout(for: nodeId) != nil
+            let sid = styleStore.activeSheetId
+            return styleStore.callout(for: nodeId, inSheet: sid) != nil
                 || styleStore.equation(for: nodeId) != nil
-                || styleStore.boundary(for: nodeId) != nil
-                || styleStore.summary(for: nodeId) != nil
+                || styleStore.boundary(for: nodeId, inSheet: sid) != nil
+                || styleStore.summary(for: nodeId, inSheet: sid) != nil
         }
     }
 
@@ -6000,7 +6338,7 @@ public struct KnowledgeGraphView: View {
                     VStack(alignment: .trailing, spacing: 10) {
                         if showMiniMap && !controller.graph.isEmpty {
                             let miniBoundaries = XmindAnnotationsEngine.resolveBoundaries(
-                                styleStore.boundaries,
+                                styleStore.boundaries(forSheet: styleStore.activeSheetId),
                                 in: controller.graph,
                                 fallbackCardSize: controller.activeCardMetrics.cardSize
                             )
@@ -6155,12 +6493,12 @@ public struct KnowledgeGraphView: View {
                 .help("Reverse the direction of this link (\(dstTitle) → \(srcTitle))")
             }
 
-            if let onDisconnectNotes {
+            if !isMiniMode || onDisconnectNotes != nil {
                 Button {
                     let src = routed.edge.sourceId
                     let dst = routed.edge.targetId
                     selectedEdgeId = nil
-                    onDisconnectNotes(src, dst)
+                    disconnectInActiveMap(src, dst)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "scissors")
@@ -6312,48 +6650,100 @@ public struct KnowledgeGraphView: View {
 
     private func emptyGraphOverlay(palette: DiagramCanvasPalette) -> some View {
         let isFiltered = !isMiniMode && (folderFilterId != nil || !searchQuery.isEmpty || isLocalScope)
-        return VStack(spacing: 10) {
-            Image(systemName: "rectangle.3.group")
-                .font(.system(size: isMiniMode ? 22 : 36, weight: .light))
-                .foregroundStyle(palette.tertiaryText)
-            Text(
-                isMiniMode
-                    ? "No connected notes"
-                    : (isFiltered ? "No Notes Match Flow Filters" : "Start Your Notes Flow")
-            )
-            .font(.system(size: isMiniMode ? 11.5 : 15, weight: .semibold))
-            .foregroundStyle(palette.secondaryText)
+        let mapAccent = GraphTheme.swiftUIColor(hex: activeMapSheet.accentHex)
 
-            if !isMiniMode && !isFiltered {
-                Text("Create note cards and drag from any card's Output port to another card's Input port to connect them.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.tertiaryText)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
-
-                if onCreateNote != nil {
-                    Button {
-                        pendingNewNodeSpawnWorld = nil
-                        newNodeTitleDraft = ""
-                        isNewNodePopoverPresented = true
-                    } label: {
-                        Label("New Note Node", systemImage: "plus")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.top, 4)
+        return ZStack {
+            if !isMiniMode && showDotGrid {
+                Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasRectSize in
+                    drawBackgroundDotGrid(
+                        in: &context,
+                        size: canvasRectSize,
+                        viewport: controller.viewport,
+                        palette: palette
+                    )
                 }
-            } else if isFiltered {
-                Button("Reset Filters") {
-                    folderFilterId = nil
-                    searchQuery = ""
-                    isLocalScope = false
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .allowsHitTesting(false)
             }
+
+            VStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(mapAccent.opacity(0.12))
+                        .frame(width: isMiniMode ? 42 : 64, height: isMiniMode ? 42 : 64)
+                    Image(systemName: isMiniMode ? "rectangle.3.group" : (activeMapSheet.icon.isEmpty ? "rectangle.3.group" : activeMapSheet.icon))
+                        .font(.system(size: isMiniMode ? 20 : 30, weight: .medium))
+                        .foregroundStyle(isMiniMode ? palette.tertiaryText : mapAccent)
+                }
+
+                Text(
+                    isMiniMode
+                        ? "No connected notes"
+                        : (isFiltered ? "No Nodes Match Filters" : "\"\(activeMapSheet.title)\" is Empty")
+                )
+                .font(.system(size: isMiniMode ? 12 : 18, weight: .bold))
+                .foregroundStyle(palette.primaryText)
+
+                if !isMiniMode && !isFiltered {
+                    Text("This map is completely independent. Add existing notes from your library as nodes, or create a brand-new note directly into this map.")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(palette.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 400)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            pendingExistingNodeSpawnWorld = nil
+                            isAddExistingNotePopoverPresented = true
+                        } label: {
+                            Label("Add Existing Notes", systemImage: "doc.badge.plus")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(mapAccent)
+
+                        if onCreateNote != nil {
+                            Button {
+                                pendingNewNodeSpawnWorld = nil
+                                newNodeTitleDraft = ""
+                                isNewNodePopoverPresented = true
+                            } label: {
+                                Label("New Note Node", systemImage: "plus")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        if onImportWorkbook != nil || onCreateNote != nil {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    isTemplateGalleryPresented = true
+                                }
+                            } label: {
+                                Label("Templates", systemImage: "rectangle.3.group.fill")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                    .padding(.top, 4)
+                } else if isFiltered {
+                    Button("Reset Filters") {
+                        folderFilterId = nil
+                        searchQuery = ""
+                        isLocalScope = false
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                }
+            }
+            .padding(28)
         }
-        .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .conditionalContextMenu(!isMiniMode) {
@@ -6364,16 +6754,48 @@ public struct KnowledgeGraphView: View {
     // MARK: - Helpers
 
     private func triggerRebuild(preservePositions: Bool, fitCamera: Bool, animate: Bool = false) {
-        let mode: GraphVisualizationMode = isMiniMode ? .flowLeftToRight : flowDirection.visualizationMode
+        var effectivePreserve = preservePositions
+        var effectiveFit = fitCamera
+        var effectiveAnimate = animate
+        let sheetSwitched: Bool
+        if !isMiniMode {
+            let activeId = styleStore.activeSheetId
+            if lastBuiltSheetId != nil && lastBuiltSheetId != activeId {
+                sheetSwitched = true
+                syncActiveSheetSettings(styleStore.activeSheet, animate: false)
+                effectivePreserve = false
+                effectiveFit = true
+                effectiveAnimate = false
+            } else {
+                sheetSwitched = false
+            }
+            lastBuiltSheetId = activeId
+        } else {
+            sheetSwitched = false
+        }
+
+        let currentSheet = activeMapSheet
+        let effectiveFlowDirection: DiagramFlowDirection = (sheetSwitched && !isMiniMode)
+            ? (DiagramFlowDirection(rawValue: currentSheet.flowDirectionRaw) ?? flowDirection)
+            : flowDirection
+        let effectiveFolderFilterId: UUID? = (sheetSwitched && !isMiniMode) ? currentSheet.folderFilterId : folderFilterId
+        let effectiveDrillDownRootId: UUID? = isMiniMode ? nil : (sheetSwitched ? currentSheet.drillDownRootId : drillDownRootId)
+
+        let mode: GraphVisualizationMode = isMiniMode ? .flowLeftToRight : effectiveFlowDirection.visualizationMode
+        let scopedNotes = effectiveNotes
+        let scopedLinks = effectiveLinks
+        let savedPositions: [UUID: CGPoint] = isMiniMode
+            ? [:]
+            : Dictionary(uniqueKeysWithValues: currentSheet.nodePositions.map { ($0.key, $0.value.cgPoint) })
         let preNumbers: [UUID: String] = {
             guard !isMiniMode, activeNumberingStyle != .none else { return [:] }
             let previewGraph = KnowledgeGraph.build(
-                notes: notes,
+                notes: scopedNotes,
                 folders: folders,
-                links: links,
+                links: scopedLinks,
                 includeSharedTagEdges: includeSharedTagEdges,
                 includeDeletedNotes: false,
-                folderFilterId: folderFilterId,
+                folderFilterId: effectiveFolderFilterId,
                 searchQuery: searchQuery
             )
             return XmindNumberingEngine.computeNumbers(
@@ -6383,19 +6805,19 @@ public struct KnowledgeGraphView: View {
             )
         }()
         controller.rebuild(
-            notes: notes,
+            notes: scopedNotes,
             folders: folders,
-            links: links,
+            links: scopedLinks,
             selectedNoteId: selectedNoteId,
             isLocalScope: isLocalScope,
             localDepth: localDepth,
             includeSharedTagEdges: includeSharedTagEdges,
-            folderFilterId: folderFilterId,
+            folderFilterId: effectiveFolderFilterId,
             searchQuery: searchQuery,
             visualizationMode: mode,
-            preservePositions: preservePositions,
-            fitCamera: fitCamera,
-            animateTransition: animate,
+            preservePositions: effectivePreserve,
+            fitCamera: effectiveFit,
+            animateTransition: effectiveAnimate,
             siblingOrderByNodeId: isMiniMode ? [:] : styleStore.siblingOrderByNodeId,
             shapesByNodeId: isMiniMode ? [:] : styleStore.shapeByNodeId,
             markersByNodeId: isMiniMode ? [:] : styleStore.markerByNodeId,
@@ -6406,7 +6828,8 @@ public struct KnowledgeGraphView: View {
             labelsByNodeId: isMiniMode ? [:] : styleStore.labelsByNodeId,
             equationsByNodeId: isMiniMode ? [:] : styleStore.equationByNodeId,
             branchStructureByNodeId: isMiniMode ? [:] : styleStore.branchStructureByNodeId,
-            drillDownRootId: isMiniMode ? nil : drillDownRootId
+            drillDownRootId: effectiveDrillDownRootId,
+            savedPositionsByNodeId: savedPositions
         )
     }
 }

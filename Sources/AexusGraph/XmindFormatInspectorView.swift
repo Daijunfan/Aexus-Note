@@ -244,9 +244,10 @@ struct XmindFormatInspectorView: View {
             hyperlinkDraft = ""
             return
         }
-        boundaryTitleDraft = styleStore.boundary(for: nodeId)?.title ?? ""
-        summaryTitleDraft = styleStore.summary(for: nodeId)?.title ?? ""
-        calloutTextDraft = styleStore.callout(for: nodeId)?.text ?? ""
+        let sid = styleStore.activeSheetId
+        boundaryTitleDraft = styleStore.boundary(for: nodeId, inSheet: sid)?.title ?? ""
+        summaryTitleDraft = styleStore.summary(for: nodeId, inSheet: sid)?.title ?? ""
+        calloutTextDraft = styleStore.callout(for: nodeId, inSheet: sid)?.text ?? ""
         equationDraft = styleStore.equation(for: nodeId) ?? ""
         assigneeDraft = styleStore.task(for: nodeId)?.assignee ?? ""
         hyperlinkDraft = styleStore.hyperlinkByNodeId[nodeId] ?? ""
@@ -732,11 +733,12 @@ struct XmindFormatInspectorView: View {
     @ViewBuilder
     private var topicTabContent: some View {
         if let topic = focusedTopic {
+            let sid = styleStore.activeSheetId
             let activeShape = styleStore.shapeByNodeId[topic.id]
             let activeCustomColor = styleStore.customColorByNodeId[topic.id]
             let activeMarker = styleStore.markerByNodeId[topic.id]
-            let activeBoundary = styleStore.boundary(for: topic.id)
-            let activeSummary = styleStore.summary(for: topic.id)
+            let activeBoundary = styleStore.boundary(for: topic.id, inSheet: sid)
+            let activeSummary = styleStore.summary(for: topic.id, inSheet: sid)
 
             VStack(alignment: .leading, spacing: 15) {
                 // Selected Topic Header Badge
@@ -842,7 +844,7 @@ struct XmindFormatInspectorView: View {
 
                     // Boundary Toggle + Inline Title
                     Button {
-                        styleStore.toggleBoundary(for: topic.id, defaultTitle: topic.title, colorHex: topic.accentHex)
+                        styleStore.toggleBoundary(for: topic.id, defaultTitle: topic.title, colorHex: topic.accentHex, sheetId: sid)
                         syncAnnotationDrafts(for: topic.id)
                     } label: {
                         HStack(spacing: 7) {
@@ -874,7 +876,7 @@ struct XmindFormatInspectorView: View {
 
                     // Summary Toggle + Inline Title
                     Button {
-                        styleStore.toggleSummary(for: topic.id, defaultTitle: "Summary", colorHex: topic.accentHex)
+                        styleStore.toggleSummary(for: topic.id, defaultTitle: "Summary", colorHex: topic.accentHex, sheetId: sid)
                         syncAnnotationDrafts(for: topic.id)
                     } label: {
                         HStack(spacing: 7) {
@@ -1047,9 +1049,9 @@ struct XmindFormatInspectorView: View {
                     sectionHeader("PRO ELEMENTS")
 
                     // Callout (标注气泡)
-                    let activeCallout = styleStore.callout(for: topic.id)
+                    let activeCallout = styleStore.callout(for: topic.id, inSheet: sid)
                     Button {
-                        styleStore.toggleCallout(for: topic.id, defaultText: "Key note", colorHex: topic.accentHex)
+                        styleStore.toggleCallout(for: topic.id, defaultText: "Key note", colorHex: topic.accentHex, sheetId: sid)
                         syncAnnotationDrafts(for: topic.id)
                     } label: {
                         HStack(spacing: 7) {

@@ -356,19 +356,22 @@ public struct XmindBoundary: Identifiable, Equatable, Hashable, Codable, Sendabl
     public var title: String
     public var colorHex: String
     public var isDashed: Bool
+    public var sheetId: UUID?
 
     public init(
         id: UUID = UUID(),
         rootNodeId: UUID,
         title: String = "Boundary",
         colorHex: String = "#3B82F6",
-        isDashed: Bool = true
+        isDashed: Bool = true,
+        sheetId: UUID? = nil
     ) {
         self.id = id
         self.rootNodeId = rootNodeId
         self.title = title
         self.colorHex = colorHex
         self.isDashed = isDashed
+        self.sheetId = sheetId
     }
 }
 
@@ -378,17 +381,20 @@ public struct XmindSummary: Identifiable, Equatable, Hashable, Codable, Sendable
     public let parentNodeId: UUID
     public var title: String
     public var colorHex: String
+    public var sheetId: UUID?
 
     public init(
         id: UUID = UUID(),
         parentNodeId: UUID,
         title: String = "Summary",
-        colorHex: String = "#8B5CF6"
+        colorHex: String = "#8B5CF6",
+        sheetId: UUID? = nil
     ) {
         self.id = id
         self.parentNodeId = parentNodeId
         self.title = title
         self.colorHex = colorHex
+        self.sheetId = sheetId
     }
 }
 
@@ -401,6 +407,7 @@ public struct XmindRelationship: Identifiable, Equatable, Hashable, Codable, Sen
     public var colorHex: String
     public var bendOffsetX: Double
     public var bendOffsetY: Double
+    public var sheetId: UUID?
 
     public init(
         id: UUID = UUID(),
@@ -409,7 +416,8 @@ public struct XmindRelationship: Identifiable, Equatable, Hashable, Codable, Sen
         label: String = "Related",
         colorHex: String = "#F97316",
         bendOffsetX: Double = 0,
-        bendOffsetY: Double = -64
+        bendOffsetY: Double = -64,
+        sheetId: UUID? = nil
     ) {
         self.id = id
         self.sourceNodeId = sourceNodeId
@@ -418,6 +426,7 @@ public struct XmindRelationship: Identifiable, Equatable, Hashable, Codable, Sen
         self.colorHex = colorHex
         self.bendOffsetX = bendOffsetX
         self.bendOffsetY = bendOffsetY
+        self.sheetId = sheetId
     }
 
     public var bendOffset: CGSize {
@@ -435,17 +444,20 @@ public struct XmindCallout: Identifiable, Equatable, Hashable, Codable, Sendable
     public let nodeId: UUID
     public var text: String
     public var colorHex: String
+    public var sheetId: UUID?
 
     public init(
         id: UUID = UUID(),
         nodeId: UUID,
         text: String = "Key insight",
-        colorHex: String = "#F59E0B"
+        colorHex: String = "#F59E0B",
+        sheetId: UUID? = nil
     ) {
         self.id = id
         self.nodeId = nodeId
         self.text = text
         self.colorHex = colorHex
+        self.sheetId = sheetId
     }
 }
 
@@ -657,35 +669,133 @@ public enum XmindSticker: String, CaseIterable, Hashable, Sendable, Identifiable
     }
 }
 
-/// Xmind SVIP Multi-Sheet Canvas Workspace Tab (independent structure, theme, folder/branch scope & dot grid!).
+/// Directed connection scoped strictly to a single Map (`sourceId -> targetId`), ensuring maps never cross-contaminate.
+public struct XmindMapEdge: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public var sourceId: UUID
+    public var targetId: UUID
+
+    public var id: String { "\(sourceId.uuidString)->\(targetId.uuidString)" }
+
+    public init(sourceId: UUID, targetId: UUID) {
+        self.sourceId = sourceId
+        self.targetId = targetId
+    }
+}
+
+/// Serializable 2D world coordinate saved per-node inside each individual Map.
+public struct XmindStoredPoint: Equatable, Hashable, Codable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+
+    public init(_ point: CGPoint) {
+        self.x = Double(point.x)
+        self.y = Double(point.y)
+    }
+
+    public var cgPoint: CGPoint {
+        CGPoint(x: x, y: y)
+    }
+}
+
+/// Curated SF Symbols for categorizing independent Maps in the left sidebar.
+public enum XmindMapIconPalette {
+    public static let icons: [(name: String, symbol: String)] = [
+        ("Mind Map", "rectangle.3.group"),
+        ("Network", "point.3.connected.trianglepath.dotted"),
+        ("Ideas", "lightbulb.fill"),
+        ("Goal", "target"),
+        ("Architecture", "cpu.fill"),
+        ("Study", "book.closed.fill"),
+        ("Project", "briefcase.fill"),
+        ("Roadmap", "map.fill"),
+        ("Workflow", "arrow.triangle.branch"),
+        ("Spark", "sparkles")
+    ]
+}
+
+/// Independent Xmind Map Workspace (strictly isolated node membership, connections, positions, structure, theme & icon).
 public struct XmindCanvasSheet: Identifiable, Equatable, Hashable, Codable, Sendable {
     public let id: UUID
     public var title: String
     public var accentHex: String
+    public var icon: String
     public var flowDirectionRaw: String
     public var themeRaw: String
     public var folderFilterId: UUID?
     public var drillDownRootId: UUID?
     public var handDrawnStyle: Bool
+    /// Explicit ordered Note IDs placed on THIS Map ONLY (brand-new maps start empty `[]`).
+    public var nodeIds: [UUID]
+    /// Directed edges scoped strictly to THIS Map ONLY.
+    public var edges: [XmindMapEdge]
+    /// Saved manual card coordinates scoped strictly to THIS Map ONLY.
+    public var nodePositions: [UUID: XmindStoredPoint]
+    /// Collapsed branch root IDs scoped strictly to THIS Map ONLY.
+    public var collapsedNodeIds: [UUID]
+    /// One-time migration flag ONLY for legacy pre-isolation `"Main Map"` data; always `false` for newly created maps.
+    public var needsLegacyBootstrap: Bool
 
     public init(
         id: UUID = UUID(),
-        title: String = "Sheet 1",
+        title: String = "Map 1",
         accentHex: String = "#3B82F6",
+        icon: String = "rectangle.3.group",
         flowDirectionRaw: String = DiagramFlowDirection.mindMap.rawValue,
         themeRaw: String = XmindColorTheme.rainbow.rawValue,
         folderFilterId: UUID? = nil,
         drillDownRootId: UUID? = nil,
-        handDrawnStyle: Bool = false
+        handDrawnStyle: Bool = false,
+        nodeIds: [UUID] = [],
+        edges: [XmindMapEdge] = [],
+        nodePositions: [UUID: XmindStoredPoint] = [:],
+        collapsedNodeIds: [UUID] = [],
+        needsLegacyBootstrap: Bool = false
     ) {
         self.id = id
         self.title = title
         self.accentHex = accentHex
+        self.icon = icon
         self.flowDirectionRaw = flowDirectionRaw
         self.themeRaw = themeRaw
         self.folderFilterId = folderFilterId
         self.drillDownRootId = drillDownRootId
         self.handDrawnStyle = handDrawnStyle
+        self.nodeIds = nodeIds
+        self.edges = edges
+        self.nodePositions = nodePositions
+        self.collapsedNodeIds = collapsedNodeIds
+        self.needsLegacyBootstrap = needsLegacyBootstrap
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, accentHex, icon, flowDirectionRaw, themeRaw
+        case folderFilterId, drillDownRootId, handDrawnStyle
+        case nodeIds, edges, nodePositions, collapsedNodeIds, needsLegacyBootstrap
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Main Map"
+        self.accentHex = try c.decodeIfPresent(String.self, forKey: .accentHex) ?? "#3B82F6"
+        self.icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? "rectangle.3.group"
+        self.flowDirectionRaw = try c.decodeIfPresent(String.self, forKey: .flowDirectionRaw) ?? DiagramFlowDirection.mindMap.rawValue
+        self.themeRaw = try c.decodeIfPresent(String.self, forKey: .themeRaw) ?? XmindColorTheme.rainbow.rawValue
+        self.folderFilterId = try c.decodeIfPresent(UUID.self, forKey: .folderFilterId)
+        self.drillDownRootId = try c.decodeIfPresent(UUID.self, forKey: .drillDownRootId)
+        self.handDrawnStyle = try c.decodeIfPresent(Bool.self, forKey: .handDrawnStyle) ?? false
+        let decodedNodeIds = try c.decodeIfPresent([UUID].self, forKey: .nodeIds)
+        self.nodeIds = decodedNodeIds ?? []
+        self.edges = try c.decodeIfPresent([XmindMapEdge].self, forKey: .edges) ?? []
+        self.nodePositions = try c.decodeIfPresent([UUID: XmindStoredPoint].self, forKey: .nodePositions) ?? [:]
+        self.collapsedNodeIds = try c.decodeIfPresent([UUID].self, forKey: .collapsedNodeIds) ?? []
+        // If decoding legacy persisted JSON that predates per-map nodeIds, mark for one-time bootstrap.
+        self.needsLegacyBootstrap = try c.decodeIfPresent(Bool.self, forKey: .needsLegacyBootstrap) ?? (decodedNodeIds == nil)
     }
 }
 
@@ -1007,6 +1117,7 @@ public final class XmindNodeStyleStore: ObservableObject {
     private let taskKey: String
     private let branchStructureKey: String
     private let sheetsKey: String
+    private let activeSheetKey: String
     private let snapshotsKey: String
     private let defaults: UserDefaults
 
@@ -1028,6 +1139,7 @@ public final class XmindNodeStyleStore: ObservableObject {
         taskKey: String = "aexus.xmind.topicTasks",
         branchStructureKey: String = "aexus.xmind.branchStructures",
         sheetsKey: String = "aexus.xmind.canvasSheets",
+        activeSheetKey: String = "aexus.xmind.activeSheetId",
         snapshotsKey: String = "aexus.xmind.savedSnapshots"
     ) {
         self.defaults = defaults
@@ -1047,15 +1159,50 @@ public final class XmindNodeStyleStore: ObservableObject {
         self.taskKey = taskKey
         self.branchStructureKey = branchStructureKey
         self.sheetsKey = sheetsKey
+        self.activeSheetKey = activeSheetKey
         self.snapshotsKey = snapshotsKey
         load()
         if sheets.isEmpty {
-            let initial = XmindCanvasSheet(title: "Main Map", accentHex: "#3B82F6")
+            let initial = XmindCanvasSheet(title: "Main Map", accentHex: "#3B82F6", needsLegacyBootstrap: true)
             sheets = [initial]
             activeSheetId = initial.id
+            saveSheets()
         } else if !sheets.contains(where: { $0.id == activeSheetId }) {
             activeSheetId = sheets[0].id
         }
+        migrateLegacyAnnotationsToPrimarySheet()
+    }
+
+    /// Assigns any pre-multi-map (`sheetId == nil`) annotations strictly to the primary sheet so they never leak into newly created Maps.
+    private func migrateLegacyAnnotationsToPrimarySheet() {
+        guard let primaryId = sheets.first?.id else { return }
+        var migratedBoundaries = false
+        for idx in boundaries.indices where boundaries[idx].sheetId == nil {
+            boundaries[idx].sheetId = primaryId
+            migratedBoundaries = true
+        }
+        if migratedBoundaries { saveBoundaries() }
+
+        var migratedSummaries = false
+        for idx in summaries.indices where summaries[idx].sheetId == nil {
+            summaries[idx].sheetId = primaryId
+            migratedSummaries = true
+        }
+        if migratedSummaries { saveSummaries() }
+
+        var migratedRelationships = false
+        for idx in relationships.indices where relationships[idx].sheetId == nil {
+            relationships[idx].sheetId = primaryId
+            migratedRelationships = true
+        }
+        if migratedRelationships { saveRelationships() }
+
+        var migratedCallouts = false
+        for idx in callouts.indices where callouts[idx].sheetId == nil {
+            callouts[idx].sheetId = primaryId
+            migratedCallouts = true
+        }
+        if migratedCallouts { saveCallouts() }
     }
 
     public var currentSnapshot: Snapshot {
@@ -1181,16 +1328,22 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     // MARK: - Boundaries (外框)
 
-    public func boundary(for rootNodeId: UUID) -> XmindBoundary? {
-        boundaries.first(where: { $0.rootNodeId == rootNodeId })
+    public func boundaries(forSheet sheetId: UUID) -> [XmindBoundary] {
+        boundaries.filter { $0.sheetId == sheetId }
     }
 
-    public func toggleBoundary(for rootNodeId: UUID, defaultTitle: String = "Group", colorHex: String) {
+    public func boundary(for rootNodeId: UUID, inSheet sheetId: UUID? = nil) -> XmindBoundary? {
+        let targetSheetId = sheetId ?? activeSheetId
+        return boundaries.first(where: { $0.rootNodeId == rootNodeId && $0.sheetId == targetSheetId })
+    }
+
+    public func toggleBoundary(for rootNodeId: UUID, defaultTitle: String = "Group", colorHex: String, sheetId: UUID? = nil) {
+        let targetSheetId = sheetId ?? activeSheetId
         recordUndoSnapshot()
-        if let idx = boundaries.firstIndex(where: { $0.rootNodeId == rootNodeId }) {
+        if let idx = boundaries.firstIndex(where: { $0.rootNodeId == rootNodeId && $0.sheetId == targetSheetId }) {
             boundaries.remove(at: idx)
         } else {
-            boundaries.append(XmindBoundary(rootNodeId: rootNodeId, title: defaultTitle, colorHex: colorHex, isDashed: true))
+            boundaries.append(XmindBoundary(rootNodeId: rootNodeId, title: defaultTitle, colorHex: colorHex, isDashed: true, sheetId: targetSheetId))
         }
         saveBoundaries()
     }
@@ -1213,16 +1366,22 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     // MARK: - Summaries (概要)
 
-    public func summary(for parentNodeId: UUID) -> XmindSummary? {
-        summaries.first(where: { $0.parentNodeId == parentNodeId })
+    public func summaries(forSheet sheetId: UUID) -> [XmindSummary] {
+        summaries.filter { $0.sheetId == sheetId }
     }
 
-    public func toggleSummary(for parentNodeId: UUID, defaultTitle: String = "Summary", colorHex: String) {
+    public func summary(for parentNodeId: UUID, inSheet sheetId: UUID? = nil) -> XmindSummary? {
+        let targetSheetId = sheetId ?? activeSheetId
+        return summaries.first(where: { $0.parentNodeId == parentNodeId && $0.sheetId == targetSheetId })
+    }
+
+    public func toggleSummary(for parentNodeId: UUID, defaultTitle: String = "Summary", colorHex: String, sheetId: UUID? = nil) {
+        let targetSheetId = sheetId ?? activeSheetId
         recordUndoSnapshot()
-        if let idx = summaries.firstIndex(where: { $0.parentNodeId == parentNodeId }) {
+        if let idx = summaries.firstIndex(where: { $0.parentNodeId == parentNodeId && $0.sheetId == targetSheetId }) {
             summaries.remove(at: idx)
         } else {
-            summaries.append(XmindSummary(parentNodeId: parentNodeId, title: defaultTitle, colorHex: colorHex))
+            summaries.append(XmindSummary(parentNodeId: parentNodeId, title: defaultTitle, colorHex: colorHex, sheetId: targetSheetId))
         }
         saveSummaries()
     }
@@ -1244,19 +1403,27 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     // MARK: - Relationships (自由关联线)
 
+    public func relationships(forSheet sheetId: UUID) -> [XmindRelationship] {
+        relationships.filter { $0.sheetId == sheetId }
+    }
+
     @discardableResult
     public func addRelationship(
         from sourceId: UUID,
         to targetId: UUID,
         label: String = "Related",
-        colorHex: String = "#F97316"
+        colorHex: String = "#F97316",
+        sheetId: UUID? = nil
     ) -> XmindRelationship? {
         guard sourceId != targetId else { return nil }
-        if let existing = relationships.first(where: { $0.sourceNodeId == sourceId && $0.targetNodeId == targetId }) {
+        let targetSheetId = sheetId ?? activeSheetId
+        if let existing = relationships.first(where: { r in
+            r.sourceNodeId == sourceId && r.targetNodeId == targetId && r.sheetId == targetSheetId
+        }) {
             return existing
         }
         recordUndoSnapshot()
-        let rel = XmindRelationship(sourceNodeId: sourceId, targetNodeId: targetId, label: label, colorHex: colorHex)
+        let rel = XmindRelationship(sourceNodeId: sourceId, targetNodeId: targetId, label: label, colorHex: colorHex, sheetId: targetSheetId)
         relationships.append(rel)
         saveRelationships()
         return rel
@@ -1292,16 +1459,22 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     // MARK: - Callouts (标注气泡 — Xmind Pro)
 
-    public func callout(for nodeId: UUID) -> XmindCallout? {
-        callouts.first(where: { $0.nodeId == nodeId })
+    public func callouts(forSheet sheetId: UUID) -> [XmindCallout] {
+        callouts.filter { $0.sheetId == sheetId }
     }
 
-    public func toggleCallout(for nodeId: UUID, defaultText: String = "Key note", colorHex: String = "#F59E0B") {
+    public func callout(for nodeId: UUID, inSheet sheetId: UUID? = nil) -> XmindCallout? {
+        let targetSheetId = sheetId ?? activeSheetId
+        return callouts.first(where: { $0.nodeId == nodeId && $0.sheetId == targetSheetId })
+    }
+
+    public func toggleCallout(for nodeId: UUID, defaultText: String = "Key note", colorHex: String = "#F59E0B", sheetId: UUID? = nil) {
+        let targetSheetId = sheetId ?? activeSheetId
         recordUndoSnapshot()
-        if let idx = callouts.firstIndex(where: { $0.nodeId == nodeId }) {
+        if let idx = callouts.firstIndex(where: { $0.nodeId == nodeId && $0.sheetId == targetSheetId }) {
             callouts.remove(at: idx)
         } else {
-            callouts.append(XmindCallout(nodeId: nodeId, text: defaultText, colorHex: colorHex))
+            callouts.append(XmindCallout(nodeId: nodeId, text: defaultText, colorHex: colorHex, sheetId: targetSheetId))
         }
         saveCallouts()
     }
@@ -1514,31 +1687,61 @@ public final class XmindNodeStyleStore: ObservableObject {
         saveStickers()
     }
 
-    // MARK: - SVIP Multi-Sheet Canvas Tabs
+    // MARK: - SVIP Independent Multi-Map Workspaces (Zero Cross-Contamination)
 
     public var activeSheet: XmindCanvasSheet {
         sheets.first(where: { $0.id == activeSheetId }) ?? sheets.first ?? XmindCanvasSheet()
     }
 
+    public func sheet(for id: UUID) -> XmindCanvasSheet? {
+        sheets.first(where: { $0.id == id })
+    }
+
+    /// Creates a brand-new Map workspace. By default starts 100% BLANK (`nodeIds: []`, `edges: []`)
+    /// so maps never cross-contaminate.
     @discardableResult
     public func addSheet(
         title: String? = nil,
+        accentHex: String? = nil,
+        icon: String = "rectangle.3.group",
         flowDirectionRaw: String = DiagramFlowDirection.mindMap.rawValue,
         themeRaw: String = XmindColorTheme.rainbow.rawValue,
         folderFilterId: UUID? = nil,
         drillDownRootId: UUID? = nil,
-        handDrawnStyle: Bool = false
+        handDrawnStyle: Bool = false,
+        nodeIds: [UUID] = [],
+        edges: [XmindMapEdge] = []
     ) -> XmindCanvasSheet {
         let palette = XmindColorTheme.customColorSwatches
-        let hex = palette[sheets.count % palette.count].hex
+        let hex = accentHex ?? palette[sheets.count % palette.count].hex
+        var dedupedNodes: [UUID] = []
+        var seen = Set<UUID>()
+        for nid in nodeIds where seen.insert(nid).inserted {
+            dedupedNodes.append(nid)
+        }
+        let validNodeSet = seen
+        var dedupedEdges: [XmindMapEdge] = []
+        var seenEdges = Set<String>()
+        for edge in edges where edge.sourceId != edge.targetId
+            && validNodeSet.contains(edge.sourceId)
+            && validNodeSet.contains(edge.targetId)
+            && seenEdges.insert(edge.id).inserted {
+            dedupedEdges.append(edge)
+        }
         let sheet = XmindCanvasSheet(
-            title: title ?? "Sheet \(sheets.count + 1)",
+            title: title ?? "Map \(sheets.count + 1)",
             accentHex: hex,
+            icon: icon,
             flowDirectionRaw: flowDirectionRaw,
             themeRaw: themeRaw,
             folderFilterId: folderFilterId,
             drillDownRootId: drillDownRootId,
-            handDrawnStyle: handDrawnStyle
+            handDrawnStyle: handDrawnStyle,
+            nodeIds: dedupedNodes,
+            edges: dedupedEdges,
+            nodePositions: [:],
+            collapsedNodeIds: [],
+            needsLegacyBootstrap: false
         )
         sheets.append(sheet)
         activeSheetId = sheet.id
@@ -1548,7 +1751,10 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     public func selectSheet(id: UUID) {
         guard sheets.contains(where: { $0.id == id }) else { return }
-        activeSheetId = id
+        if activeSheetId != id {
+            activeSheetId = id
+            saveActiveSheetId()
+        }
     }
 
     public func updateActiveSheet(
@@ -1569,6 +1775,17 @@ public final class XmindNodeStyleStore: ObservableObject {
         saveSheets()
     }
 
+    public func updateSheetAppearance(id: UUID, accentHex: String? = nil, icon: String? = nil) {
+        guard let idx = sheets.firstIndex(where: { $0.id == id }) else { return }
+        if let accentHex, !accentHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sheets[idx].accentHex = accentHex
+        }
+        if let icon, !icon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sheets[idx].icon = icon
+        }
+        saveSheets()
+    }
+
     public func renameSheet(id: UUID, title: String) {
         guard let idx = sheets.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1579,23 +1796,280 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     public func duplicateSheet(id: UUID) {
         guard let source = sheets.first(where: { $0.id == id }) else { return }
-        _ = addSheet(
+        let duplicated = addSheet(
             title: "\(source.title) Copy",
+            accentHex: source.accentHex,
+            icon: source.icon,
             flowDirectionRaw: source.flowDirectionRaw,
             themeRaw: source.themeRaw,
             folderFilterId: source.folderFilterId,
             drillDownRootId: source.drillDownRootId,
-            handDrawnStyle: source.handDrawnStyle
+            handDrawnStyle: source.handDrawnStyle,
+            nodeIds: source.nodeIds,
+            edges: source.edges
         )
+        if let idx = sheets.firstIndex(where: { $0.id == duplicated.id }) {
+            sheets[idx].nodePositions = source.nodePositions
+            sheets[idx].collapsedNodeIds = source.collapsedNodeIds
+            saveSheets()
+        }
     }
 
     public func deleteSheet(id: UUID) {
         guard sheets.count > 1, let idx = sheets.firstIndex(where: { $0.id == id }) else { return }
         sheets.remove(at: idx)
+        // Clean sheet-scoped annotations belonging solely to the deleted map
+        boundaries.removeAll { $0.sheetId == id }
+        summaries.removeAll { $0.sheetId == id }
+        relationships.removeAll { $0.sheetId == id }
+        callouts.removeAll { $0.sheetId == id }
         if activeSheetId == id {
             activeSheetId = sheets[max(0, idx - 1)].id
         }
         saveSheets()
+        saveBoundaries()
+        saveSummaries()
+        saveRelationships()
+        saveCallouts()
+    }
+
+    // MARK: - Per-Map Node Membership, Isolated Connections & Legacy One-Time Bootstrap
+
+    /// One-time migration for a legacy pre-isolation `"Main Map"` sheet so existing user notes & links appear once
+    /// without ever re-importing after the user edits or empties the map.
+    @discardableResult
+    public func bootstrapLegacySheetIfNeeded(
+        sheetId: UUID,
+        noteIds: [UUID],
+        links: [NoteLink]
+    ) -> Bool {
+        guard let idx = sheets.firstIndex(where: { $0.id == sheetId }),
+              sheets[idx].needsLegacyBootstrap else {
+            return false
+        }
+        var dedupedNodes: [UUID] = []
+        var seen = Set<UUID>()
+        for nid in noteIds where seen.insert(nid).inserted {
+            dedupedNodes.append(nid)
+        }
+        var dedupedEdges: [XmindMapEdge] = []
+        var seenEdges = Set<String>()
+        for link in links where link.sourceNoteId != link.targetNoteId
+            && seen.contains(link.sourceNoteId)
+            && seen.contains(link.targetNoteId) {
+            let edge = XmindMapEdge(sourceId: link.sourceNoteId, targetId: link.targetNoteId)
+            if seenEdges.insert(edge.id).inserted {
+                dedupedEdges.append(edge)
+            }
+        }
+        sheets[idx].nodeIds = dedupedNodes
+        sheets[idx].edges = dedupedEdges
+        sheets[idx].needsLegacyBootstrap = false
+        saveSheets()
+        return true
+    }
+
+    /// Adds one or more Note IDs strictly to the specified Map (never touching any other Map).
+    public func addNodes(_ ids: [UUID], toSheet sheetId: UUID? = nil) {
+        let targetId = sheetId ?? activeSheetId
+        guard let idx = sheets.firstIndex(where: { $0.id == targetId }), !ids.isEmpty else { return }
+        var existing = Set(sheets[idx].nodeIds)
+        var changed = false
+        for id in ids where existing.insert(id).inserted {
+            sheets[idx].nodeIds.append(id)
+            changed = true
+        }
+        if sheets[idx].needsLegacyBootstrap {
+            sheets[idx].needsLegacyBootstrap = false
+            changed = true
+        }
+        if changed {
+            saveSheets()
+        }
+    }
+
+    /// Removes Note IDs strictly from the specified Map (pruning local edges/positions/sheet-annotations,
+    /// while leaving the underlying Notes and all other Maps completely untouched).
+    public func removeNodes(_ ids: Set<UUID>, fromSheet sheetId: UUID? = nil) {
+        let targetId = sheetId ?? activeSheetId
+        guard let idx = sheets.firstIndex(where: { $0.id == targetId }), !ids.isEmpty else { return }
+        let beforeCount = sheets[idx].nodeIds.count
+        sheets[idx].nodeIds.removeAll { ids.contains($0) }
+        sheets[idx].edges.removeAll { ids.contains($0.sourceId) || ids.contains($0.targetId) }
+        sheets[idx].collapsedNodeIds.removeAll { ids.contains($0) }
+        for id in ids {
+            sheets[idx].nodePositions.removeValue(forKey: id)
+        }
+        if let drill = sheets[idx].drillDownRootId, ids.contains(drill) {
+            sheets[idx].drillDownRootId = nil
+        }
+        sheets[idx].needsLegacyBootstrap = false
+        if sheets[idx].nodeIds.count != beforeCount {
+            boundaries.removeAll { $0.sheetId == targetId && ids.contains($0.rootNodeId) }
+            summaries.removeAll { $0.sheetId == targetId && ids.contains($0.parentNodeId) }
+            relationships.removeAll { $0.sheetId == targetId && (ids.contains($0.sourceNodeId) || ids.contains($0.targetNodeId)) }
+            callouts.removeAll { $0.sheetId == targetId && ids.contains($0.nodeId) }
+            saveSheets()
+            saveBoundaries()
+            saveSummaries()
+            saveRelationships()
+            saveCallouts()
+        }
+    }
+
+    /// Replaces the nodes & edges of a Map atomically (used when filling a blank Map from a Template or Import).
+    public func populateSheet(
+        id sheetId: UUID,
+        title: String? = nil,
+        flowDirectionRaw: String? = nil,
+        themeRaw: String? = nil,
+        handDrawnStyle: Bool? = nil,
+        nodeIds: [UUID],
+        edges: [XmindMapEdge]
+    ) {
+        guard let idx = sheets.firstIndex(where: { $0.id == sheetId }) else { return }
+        if let title { sheets[idx].title = title }
+        if let flowDirectionRaw { sheets[idx].flowDirectionRaw = flowDirectionRaw }
+        if let themeRaw { sheets[idx].themeRaw = themeRaw }
+        if let handDrawnStyle { sheets[idx].handDrawnStyle = handDrawnStyle }
+        var dedupedNodes: [UUID] = []
+        var seen = Set<UUID>()
+        for nid in nodeIds where seen.insert(nid).inserted {
+            dedupedNodes.append(nid)
+        }
+        var dedupedEdges: [XmindMapEdge] = []
+        var seenEdges = Set<String>()
+        for e in edges where e.sourceId != e.targetId && seen.contains(e.sourceId) && seen.contains(e.targetId) && seenEdges.insert(e.id).inserted {
+            dedupedEdges.append(e)
+        }
+        sheets[idx].nodeIds = dedupedNodes
+        sheets[idx].edges = dedupedEdges
+        sheets[idx].nodePositions = [:]
+        sheets[idx].collapsedNodeIds = []
+        sheets[idx].drillDownRootId = nil
+        sheets[idx].needsLegacyBootstrap = false
+        saveSheets()
+    }
+
+    /// Connects two nodes strictly inside the specified Map (automatically ensuring both nodes belong to that Map).
+    public func connectNodes(sourceId: UUID, targetId: UUID, inSheet sheetId: UUID? = nil) {
+        guard sourceId != targetId else { return }
+        let targetSheetId = sheetId ?? activeSheetId
+        guard let idx = sheets.firstIndex(where: { $0.id == targetSheetId }) else { return }
+        if !sheets[idx].nodeIds.contains(sourceId) {
+            sheets[idx].nodeIds.append(sourceId)
+        }
+        if !sheets[idx].nodeIds.contains(targetId) {
+            sheets[idx].nodeIds.append(targetId)
+        }
+        let edge = XmindMapEdge(sourceId: sourceId, targetId: targetId)
+        guard !sheets[idx].edges.contains(edge) else { return }
+        sheets[idx].edges.append(edge)
+        sheets[idx].needsLegacyBootstrap = false
+        saveSheets()
+    }
+
+    /// Disconnects a directed edge strictly inside the specified Map.
+    public func disconnectNodes(sourceId: UUID, targetId: UUID, inSheet sheetId: UUID? = nil) {
+        let targetSheetId = sheetId ?? activeSheetId
+        guard let idx = sheets.firstIndex(where: { $0.id == targetSheetId }) else { return }
+        let before = sheets[idx].edges.count
+        sheets[idx].edges.removeAll { $0.sourceId == sourceId && $0.targetId == targetId }
+        if sheets[idx].edges.count != before {
+            saveSheets()
+        }
+    }
+
+    /// Atomically applies drag-reparenting or link reversal strictly inside the specified Map.
+    public func applyEdgeMutations(
+        disconnect: [(UUID, UUID)],
+        connect: [(UUID, UUID)],
+        inSheet sheetId: UUID? = nil
+    ) {
+        guard !disconnect.isEmpty || !connect.isEmpty else { return }
+        let targetSheetId = sheetId ?? activeSheetId
+        guard let idx = sheets.firstIndex(where: { $0.id == targetSheetId }) else { return }
+        let removeSet = Set(disconnect.map { "\($0.0.uuidString)->\($0.1.uuidString)" })
+        sheets[idx].edges.removeAll { removeSet.contains($0.id) }
+        var existingEdges = Set(sheets[idx].edges.map(\.id))
+        var existingNodes = Set(sheets[idx].nodeIds)
+        for (src, dst) in connect where src != dst {
+            if existingNodes.insert(src).inserted { sheets[idx].nodeIds.append(src) }
+            if existingNodes.insert(dst).inserted { sheets[idx].nodeIds.append(dst) }
+            let edge = XmindMapEdge(sourceId: src, targetId: dst)
+            if existingEdges.insert(edge.id).inserted {
+                sheets[idx].edges.append(edge)
+            }
+        }
+        sheets[idx].needsLegacyBootstrap = false
+        saveSheets()
+    }
+
+    /// Saves manual node coordinates strictly for the specified Map.
+    public func saveNodePositions(_ positions: [UUID: CGPoint], forSheet sheetId: UUID? = nil) {
+        let targetSheetId = sheetId ?? activeSheetId
+        guard let idx = sheets.firstIndex(where: { $0.id == targetSheetId }) else { return }
+        let validNodes = Set(sheets[idx].nodeIds)
+        var encoded: [UUID: XmindStoredPoint] = [:]
+        encoded.reserveCapacity(positions.count)
+        for (nid, pt) in positions where validNodes.contains(nid) && pt.x.isFinite && pt.y.isFinite {
+            encoded[nid] = XmindStoredPoint(pt)
+        }
+        sheets[idx].nodePositions = encoded
+        saveSheets()
+    }
+
+    public func setCollapsedNodeIds(_ ids: Set<UUID>, forSheet sheetId: UUID? = nil) {
+        let targetSheetId = sheetId ?? activeSheetId
+        guard let idx = sheets.firstIndex(where: { $0.id == targetSheetId }) else { return }
+        let sorted = ids.sorted { $0.uuidString < $1.uuidString }
+        guard sheets[idx].collapsedNodeIds != sorted else { return }
+        sheets[idx].collapsedNodeIds = sorted
+        saveSheets()
+    }
+
+    /// Resolves ONLY the active, non-deleted Notes belonging to the specified Map (preserving Map order).
+    public func resolvedNotes(from allNotes: [Note], forSheet sheetId: UUID? = nil) -> [Note] {
+        let targetSheet = sheet(for: sheetId ?? activeSheetId) ?? activeSheet
+        guard !targetSheet.nodeIds.isEmpty else { return [] }
+        let notesById = Dictionary(uniqueKeysWithValues: allNotes.filter { !$0.isDeleted }.map { ($0.id, $0) })
+        var ordered: [Note] = []
+        ordered.reserveCapacity(targetSheet.nodeIds.count)
+        for nid in targetSheet.nodeIds {
+            if let note = notesById[nid] {
+                ordered.append(note)
+            }
+        }
+        return ordered
+    }
+
+    /// Resolves ONLY the `NoteLink` edges scoped strictly to the specified Map.
+    public func resolvedLinks(from resolvedMapNotes: [Note], forSheet sheetId: UUID? = nil) -> [NoteLink] {
+        let targetSheet = sheet(for: sheetId ?? activeSheetId) ?? activeSheet
+        guard !targetSheet.edges.isEmpty else { return [] }
+        let notesById = Dictionary(uniqueKeysWithValues: resolvedMapNotes.map { ($0.id, $0) })
+        var result: [NoteLink] = []
+        result.reserveCapacity(targetSheet.edges.count)
+        for edge in targetSheet.edges {
+            guard edge.sourceId != edge.targetId,
+                  notesById[edge.sourceId] != nil,
+                  let targetNote = notesById[edge.targetId] else { continue }
+            result.append(
+                NoteLink(
+                    sourceNoteId: edge.sourceId,
+                    targetNoteId: edge.targetId,
+                    targetTitle: targetNote.title.isEmpty ? "Untitled Note" : targetNote.title,
+                    contextSnippet: ""
+                )
+            )
+        }
+        return result
+    }
+
+    /// Counts how many valid active unlocked notes currently belong to a specific Map.
+    public func validNodeCount(forSheet sheetId: UUID, among activeNoteIds: Set<UUID>) -> Int {
+        guard let target = sheet(for: sheetId) else { return 0 }
+        return target.nodeIds.reduce(0) { $0 + (activeNoteIds.contains($1) ? 1 : 0) }
     }
 
     // MARK: - SVIP Map Version Snapshots (Time-Machine)
@@ -1795,8 +2269,18 @@ public final class XmindNodeStyleStore: ObservableObject {
             imagePathByNodeId = map
         }
         if let data = defaults.data(forKey: sheetsKey),
-           let decoded = try? JSONDecoder().decode([XmindCanvasSheet].self, from: data) {
+           var decoded = try? JSONDecoder().decode([XmindCanvasSheet].self, from: data) {
+            // If legacy multi-sheet JSON lacked `nodeIds`, only allow the first sheet to bootstrap legacy notes once.
+            if decoded.count > 1 {
+                for idx in 1..<decoded.count where decoded[idx].needsLegacyBootstrap {
+                    decoded[idx].needsLegacyBootstrap = false
+                }
+            }
             sheets = decoded
+        }
+        if let rawActiveId = defaults.string(forKey: activeSheetKey),
+           let parsedActiveId = UUID(uuidString: rawActiveId) {
+            activeSheetId = parsedActiveId
         }
         if let data = defaults.data(forKey: snapshotsKey),
            let decoded = try? JSONDecoder().decode([XmindSavedMapSnapshot].self, from: data) {
@@ -1839,6 +2323,11 @@ public final class XmindNodeStyleStore: ObservableObject {
 
     private func saveSheets() {
         if let data = try? JSONEncoder().encode(sheets) { defaults.set(data, forKey: sheetsKey) }
+        saveActiveSheetId()
+    }
+
+    private func saveActiveSheetId() {
+        defaults.set(activeSheetId.uuidString, forKey: activeSheetKey)
     }
 
     private func saveSnapshots() {

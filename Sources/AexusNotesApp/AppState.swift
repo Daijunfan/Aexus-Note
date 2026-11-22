@@ -210,6 +210,7 @@ public final class AppState: ObservableObject {
     // MARK: Decoupled High-Performance UI Stores
     public let sidebarStore = SidebarStore()
     public let editorStatsStore = EditorStatsStore()
+    public let mapStore = XmindNodeStyleStore()
 
     private struct StorageUnavailableError: LocalizedError {
         var errorDescription: String? { "Local database storage is unavailable." }
