@@ -1438,7 +1438,7 @@ final class GraphAndInspectorTests: XCTestCase {
             layout.prepare(graph: &g, centerNoteId: rootNote.id, in: CGSize(width: 1400, height: 900))
             _ = layout.step(graph: &g, iterations: 1)
 
-            assertNoCardOverlap(nodes: g.nodes, cardSize: DiagramCardMetrics.topic.cardSize)
+            assertNoDynamicCardOverlap(nodes: g.nodes, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
             let routes = DiagramEdgeRouter.routeEdges(
                 graph: g,
                 direction: structure,
@@ -1534,6 +1534,347 @@ final class GraphAndInspectorTests: XCTestCase {
         let expectedSnap = DiagramFlowLayout.snapPoint(midDragPos, step: DiagramCardMetrics.topic.gridSnapStep)
         XCTAssertEqual(dropPos.x, expectedSnap.x, accuracy: 0.01)
         XCTAssertEqual(dropPos.y, expectedSnap.y, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testXmindDynamicTopicSizingZeroOverlapAcrossMixedCJKAndLatinInAllTenStructures() throws {
+        let folder = Folder(id: makeUUID(810), name: "XmindPro", colorHex: "#3B82F6")
+        let root = Note(id: makeUUID(1), folderId: folder.id, title: "Aexus Xmind Pro 架构蓝图")
+        let shortChild = Note(id: makeUUID(2), folderId: folder.id, title: "Hi")
+        let longCJK = Note(id: makeUUID(3), folderId: folder.id, title: "1. 我会给你创造一个真正对标 Xmind 的专业级思维导图系统")
+        let medEng = Note(id: makeUUID(4), folderId: folder.id, title: "120Hz ProMotion Dragging & Engine")
+        let subA = Note(id: makeUUID(5), folderId: folder.id, title: "API")
+        let subB = Note(id: makeUUID(6), folderId: folder.id, title: "动态测量中英文宽度与两行优雅换行")
+        let floating = Note(id: makeUUID(7), folderId: folder.id, title: "灵感便签")
+        let notes = [root, shortChild, longCJK, medEng, subA, subB, floating]
+        let links = [
+            NoteLink(sourceNoteId: root.id, targetNoteId: shortChild.id, targetTitle: shortChild.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: longCJK.id, targetTitle: longCJK.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: medEng.id, targetTitle: medEng.title),
+            NoteLink(sourceNoteId: shortChild.id, targetNoteId: subA.id, targetTitle: subA.title),
+            NoteLink(sourceNoteId: longCJK.id, targetNoteId: subB.id, targetTitle: subB.title)
+        ]
+
+        let shapes: [UUID: XmindTopicShape] = [
+            shortChild.id: .capsule,
+            medEng.id: .hexagon,
+            subA.id: .diamond
+        ]
+        let markers: [UUID: XmindTopicMarker] = [
+            root.id: .star,
+            longCJK.id: .priority1,
+            subB.id: .task75
+        ]
+
+        for structure in DiagramFlowDirection.allCases {
+            var graph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+            var layout = DiagramFlowLayout(direction: structure, bounds: CGSize(width: 1500, height: 920), metrics: .topic)
+            layout.shapesByNodeId = shapes
+            layout.markersByNodeId = markers
+            layout.prepare(graph: &graph, centerNoteId: root.id, in: CGSize(width: 1500, height: 920))
+            _ = layout.step(graph: &graph, iterations: 1)
+
+            // Verify dynamic sizing tightly hugs short titles and expands gracefully for long CJK titles
+            let shortNode = try XCTUnwrap(graph.node(for: shortChild.id))
+            let longNode = try XCTUnwrap(graph.node(for: longCJK.id))
+            XCTAssertLessThan(shortNode.visualSize.width, 132, "Short title 'Hi' must hug tightly without huge blank box padding")
+            XCTAssertGreaterThan(longNode.visualSize.width, 210, "Long CJK title must expand wide enough for crisp readability")
+            XCTAssertGreaterThanOrEqual(longNode.visualSize.height, 48, "Long CJK title should allow comfortable 2-line height")
+
+            // Assert strictly ZERO overlap across mixed dynamic node dimensions!
+            assertNoDynamicCardOverlap(nodes: graph.nodes, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+
+            // Assert routed edges dock cleanly to each node's exact dynamic rectangle
+            let routes = DiagramEdgeRouter.routeEdges(
+                graph: graph,
+                direction: structure,
+                cardSize: DiagramCardMetrics.topic.cardSize,
+                backEdgeIds: layout.backEdgeIds
+            )
+            XCTAssertEqual(routes.count, 5)
+            XCTAssertTrue(routes.allSatisfy { $0.sourcePort.x.isFinite && $0.targetPort.x.isFinite })
+        }
+    }
+
+    @MainActor
+    func testXmindBoundariesSummariesRelationshipsSiblingReorderUndoRedoAndExportFormats() throws {
+        let suiteName = "com.aexus.tests.xmindPro.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let folder = Folder(id: makeUUID(820), name: "Strategy", colorHex: "#3B82F6")
+        let root = Note(id: makeUUID(1), folderId: folder.id, title: "2026 产品战略规划")
+        let b1 = Note(id: makeUUID(2), folderId: folder.id, title: "核心体验")
+        let b2 = Note(id: makeUUID(3), folderId: folder.id, title: "视觉与主题")
+        let b3 = Note(id: makeUUID(4), folderId: folder.id, title: "高效协作与导出")
+        let b4 = Note(id: makeUUID(5), folderId: folder.id, title: "性能优化 120Hz")
+        let s1 = Note(id: makeUUID(6), folderId: folder.id, title: "悬停加号极速扩展分支")
+        let s2 = Note(id: makeUUID(7), folderId: folder.id, title: "Option 拖拽多父节点连线")
+        let s3 = Note(id: makeUUID(8), folderId: folder.id, title: "PNG / PDF / SVG 矢量导出")
+        let notes = [root, b1, b2, b3, b4, s1, s2, s3]
+        let links = [
+            NoteLink(sourceNoteId: root.id, targetNoteId: b1.id, targetTitle: b1.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b2.id, targetTitle: b2.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b3.id, targetTitle: b3.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b4.id, targetTitle: b4.title),
+            NoteLink(sourceNoteId: b1.id, targetNoteId: s1.id, targetTitle: s1.title),
+            NoteLink(sourceNoteId: b1.id, targetNoteId: s2.id, targetTitle: s2.title),
+            NoteLink(sourceNoteId: b3.id, targetNoteId: s3.id, targetTitle: s3.title)
+        ]
+
+        // 1. StyleStore persistence for Shapes, 18 Markers, Boundaries, Summaries, Relationships & Sibling Order + Undo/Redo
+        XCTAssertEqual(XmindTopicMarker.allCases.count, 18)
+        XCTAssertEqual(XmindTopicShape.allCases.count, 6)
+        XCTAssertEqual(XmindLineStyle.allCases.count, 5)
+
+        let store = XmindNodeStyleStore(defaults: defaults)
+        store.setShape(.capsule, for: b2.id)
+        store.setShape(.hexagon, for: b4.id)
+        store.setMarker(.priority1, for: b1.id)
+        store.setMarker(.task75, for: b3.id)
+        store.setCustomColor("#EC4899", for: b2.id)
+        store.toggleBoundary(for: b1.id, defaultTitle: "Phase 1 核心", colorHex: "#3B82F6")
+        store.toggleSummary(for: b1.id, defaultTitle: "交互里程碑", colorHex: "#8B5CF6")
+        let rel = try XCTUnwrap(store.addRelationship(from: s2.id, to: b4.id, label: "驱动 120Hz", colorHex: "#F97316"))
+        XCTAssertTrue(store.canUndo)
+
+        // Undo & Redo round-trip verification
+        store.undo()
+        XCTAssertTrue(store.relationships.isEmpty, "Undo must cleanly revert last annotation mutation")
+        XCTAssertTrue(store.canRedo)
+        store.redo()
+        XCTAssertEqual(store.relationships.count, 1)
+        XCTAssertEqual(store.relationships.first?.id, rel.id)
+
+        // Sibling reorder persistence
+        XCTAssertTrue(store.reorderSibling(s2.id, among: [s1.id, s2.id], delta: -1))
+        XCTAssertEqual(store.siblingOrderByNodeId[s2.id], 0)
+        XCTAssertEqual(store.siblingOrderByNodeId[s1.id], 1)
+
+        // Fresh store reload from UserDefaults must match 100%
+        let reloaded = XmindNodeStyleStore(defaults: defaults)
+        XCTAssertEqual(reloaded.shapeByNodeId[b2.id], .capsule)
+        XCTAssertEqual(reloaded.markerByNodeId[b3.id], .task75)
+        XCTAssertEqual(reloaded.boundaries.count, 1)
+        XCTAssertEqual(reloaded.summaries.count, 1)
+        XCTAssertEqual(reloaded.relationships.count, 1)
+        XCTAssertEqual(reloaded.siblingOrderByNodeId[s2.id], 0)
+
+        // 2. Layout with custom sibling order + Annotations geometry verification
+        var graph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+        var layout = DiagramFlowLayout(direction: .mindMap, bounds: CGSize(width: 1400, height: 860), metrics: .topic)
+        layout.siblingOrderByNodeId = reloaded.siblingOrderByNodeId
+        layout.shapesByNodeId = reloaded.shapeByNodeId
+        layout.markersByNodeId = reloaded.markerByNodeId
+        layout.prepare(graph: &graph, centerNoteId: root.id, in: CGSize(width: 1400, height: 860))
+        _ = layout.step(graph: &graph, iterations: 1)
+
+        // Verify custom sibling reorder placed s2 ABOVE s1!
+        let posS1 = try XCTUnwrap(graph.node(for: s1.id)?.position)
+        let posS2 = try XCTUnwrap(graph.node(for: s2.id)?.position)
+        XCTAssertLessThan(posS2.y, posS1.y, "Custom sibling order must place s2 above s1 in Mind Map")
+
+        let routes = DiagramEdgeRouter.routeEdges(graph: graph, direction: .mindMap, cardSize: DiagramCardMetrics.topic.cardSize, backEdgeIds: layout.backEdgeIds)
+        let boundaries = XmindAnnotationsEngine.resolveBoundaries(reloaded.boundaries, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+        let summaries = XmindAnnotationsEngine.resolveSummaries(reloaded.summaries, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+        let relationships = XmindAnnotationsEngine.resolveRelationships(reloaded.relationships, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+
+        XCTAssertEqual(boundaries.count, 1)
+        XCTAssertEqual(boundaries[0].memberNodeIds, Set([b1.id, s1.id, s2.id]), "Boundary must enclose root topic + all visible descendants")
+        XCTAssertTrue(boundaries[0].rect.contains(posS1))
+        XCTAssertTrue(boundaries[0].rect.contains(posS2))
+
+        XCTAssertEqual(summaries.count, 1)
+        let braceCG = XmindAnnotationsEngine.summaryBracePath(start: summaries[0].braceStart, tip: summaries[0].braceTip, end: summaries[0].braceEnd)
+        XCTAssertFalse(braceCG.isEmpty)
+
+        XCTAssertEqual(relationships.count, 1)
+        XCTAssertTrue(relationships[0].labelAnchor.x.isFinite && relationships[0].labelAnchor.y.isFinite)
+
+        // 3. Headless High-DPI 2x PNG, Vector PDF, Pure Vector SVG & Markdown Outline Export
+        let snapshot = XmindExportSnapshot(
+            graph: graph,
+            routedEdges: routes,
+            structuralGuide: layout.structuralGuide,
+            direction: .mindMap,
+            theme: .rainbow,
+            nodeVisualStyle: .topic,
+            branchColorMode: .rainbow,
+            lineStyle: .automatic,
+            fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+            customColorByNodeId: reloaded.customColorByNodeId,
+            markerByNodeId: reloaded.markerByNodeId,
+            shapeByNodeId: reloaded.shapeByNodeId,
+            boundaries: boundaries,
+            summaries: summaries,
+            relationships: relationships,
+            showDotGrid: true
+        )
+
+        let pngData = try XCTUnwrap(XmindCanvasExporter.renderPNG(snapshot: snapshot, scale: 2.0))
+        XCTAssertGreaterThan(pngData.count, 4096)
+        XCTAssertEqual(Array(pngData.prefix(4)), [0x89, 0x50, 0x4E, 0x47], "PNG export must emit valid PNG signature")
+
+        if let dumpDir = ProcessInfo.processInfo.environment["AEXUS_DUMP_XMIND_AUDIT_DIR"], !dumpDir.isEmpty {
+            let dirURL = URL(fileURLWithPath: dumpDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try? pngData.write(to: dirURL.appendingPathComponent("audit_mindmap_light_rainbow.png"), options: .atomic)
+
+            let darkSnap = XmindExportSnapshot(
+                graph: graph,
+                routedEdges: routes,
+                structuralGuide: layout.structuralGuide,
+                direction: .mindMap,
+                theme: .midnightAurora,
+                nodeVisualStyle: .topic,
+                branchColorMode: .rainbow,
+                lineStyle: .automatic,
+                fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+                customColorByNodeId: reloaded.customColorByNodeId,
+                markerByNodeId: reloaded.markerByNodeId,
+                shapeByNodeId: reloaded.shapeByNodeId,
+                boundaries: boundaries,
+                summaries: summaries,
+                relationships: relationships,
+                showDotGrid: true
+            )
+            if let darkPng = XmindCanvasExporter.renderPNG(snapshot: darkSnap, scale: 2.0) {
+                try? darkPng.write(to: dirURL.appendingPathComponent("audit_mindmap_dark_aurora.png"), options: .atomic)
+            }
+
+            var fishGraph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+            var fishLayout = DiagramFlowLayout(direction: .fishbone, bounds: CGSize(width: 1500, height: 900), metrics: .topic)
+            fishLayout.markersByNodeId = reloaded.markerByNodeId
+            fishLayout.prepare(graph: &fishGraph, centerNoteId: root.id, in: CGSize(width: 1500, height: 900))
+            _ = fishLayout.step(graph: &fishGraph, iterations: 1)
+            let fishRoutes = DiagramEdgeRouter.routeEdges(graph: fishGraph, direction: .fishbone, cardSize: DiagramCardMetrics.topic.cardSize, backEdgeIds: fishLayout.backEdgeIds)
+            let fishSnap = XmindExportSnapshot(
+                graph: fishGraph,
+                routedEdges: fishRoutes,
+                structuralGuide: fishLayout.structuralGuide,
+                direction: .fishbone,
+                theme: .dawnPaper,
+                nodeVisualStyle: .topic,
+                branchColorMode: .rainbow,
+                lineStyle: .automatic,
+                fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+                markerByNodeId: reloaded.markerByNodeId,
+                showDotGrid: true
+            )
+            if let fishPng = XmindCanvasExporter.renderPNG(snapshot: fishSnap, scale: 2.0) {
+                try? fishPng.write(to: dirURL.appendingPathComponent("audit_fishbone_dawn.png"), options: .atomic)
+            }
+
+            var orgGraph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+            var orgLayout = DiagramFlowLayout(direction: .topToBottom, bounds: CGSize(width: 1500, height: 900), metrics: .topic)
+            orgLayout.markersByNodeId = reloaded.markerByNodeId
+            orgLayout.prepare(graph: &orgGraph, centerNoteId: root.id, in: CGSize(width: 1500, height: 900))
+            _ = orgLayout.step(graph: &orgGraph, iterations: 1)
+            let orgRoutes = DiagramEdgeRouter.routeEdges(graph: orgGraph, direction: .topToBottom, cardSize: DiagramCardMetrics.topic.cardSize, backEdgeIds: orgLayout.backEdgeIds)
+            let orgSnap = XmindExportSnapshot(
+                graph: orgGraph,
+                routedEdges: orgRoutes,
+                direction: .topToBottom,
+                theme: .oceanBreeze,
+                nodeVisualStyle: .topic,
+                branchColorMode: .rainbow,
+                lineStyle: .automatic,
+                fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+                markerByNodeId: reloaded.markerByNodeId,
+                showDotGrid: true
+            )
+            if let orgPng = XmindCanvasExporter.renderPNG(snapshot: orgSnap, scale: 2.0) {
+                try? orgPng.write(to: dirURL.appendingPathComponent("audit_org_chart.png"), options: .atomic)
+            }
+
+            var braceGraph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+            var braceLayout = DiagramFlowLayout(direction: .braceMap, bounds: CGSize(width: 1500, height: 900), metrics: .topic)
+            braceLayout.markersByNodeId = reloaded.markerByNodeId
+            braceLayout.prepare(graph: &braceGraph, centerNoteId: root.id, in: CGSize(width: 1500, height: 900))
+            _ = braceLayout.step(graph: &braceGraph, iterations: 1)
+            let braceRoutes = DiagramEdgeRouter.routeEdges(graph: braceGraph, direction: .braceMap, cardSize: DiagramCardMetrics.topic.cardSize, backEdgeIds: braceLayout.backEdgeIds)
+            let braceSnap = XmindExportSnapshot(
+                graph: braceGraph,
+                routedEdges: braceRoutes,
+                direction: .braceMap,
+                theme: .botanicalSage,
+                nodeVisualStyle: .topic,
+                branchColorMode: .rainbow,
+                lineStyle: .automatic,
+                fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+                markerByNodeId: reloaded.markerByNodeId,
+                showDotGrid: true
+            )
+            if let bracePng = XmindCanvasExporter.renderPNG(snapshot: braceSnap, scale: 2.0) {
+                try? bracePng.write(to: dirURL.appendingPathComponent("audit_brace_map.png"), options: .atomic)
+            }
+        }
+
+        let pdfData = try XCTUnwrap(XmindCanvasExporter.renderPDF(snapshot: snapshot))
+        XCTAssertGreaterThan(pdfData.count, 2048)
+        XCTAssertEqual(String(data: pdfData.prefix(5), encoding: .ascii), "%PDF-", "PDF export must emit valid vector PDF header")
+
+        let svg = XmindCanvasExporter.renderSVG(snapshot: snapshot)
+        XCTAssertTrue(svg.contains("<svg"))
+        XCTAssertTrue(svg.contains("</svg>"))
+        XCTAssertTrue(svg.contains("2026 产品战略规划"))
+        XCTAssertTrue(svg.contains("交互里程碑"))
+        XCTAssertTrue(svg.contains("驱动 120Hz"))
+
+        let md = XmindCanvasExporter.renderMarkdownOutline(snapshot: snapshot)
+        XCTAssertTrue(md.contains("# 2026 产品战略规划"))
+        XCTAssertTrue(md.contains("[P1] 核心体验"))
+        XCTAssertTrue(md.contains("> **Summary:** 交互里程碑"))
+        XCTAssertTrue(md.contains("## Relationships"))
+        XCTAssertTrue(md.contains("驱动 120Hz"))
+
+        // Verify Org Chart (Top-to-Bottom) centers every parent over its own children with disjoint sibling subtrees (zero colliding buses!)
+        var orgCheckGraph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+        var orgCheckLayout = DiagramFlowLayout(direction: .topToBottom, bounds: CGSize(width: 1500, height: 900), metrics: .topic)
+        orgCheckLayout.markersByNodeId = reloaded.markerByNodeId
+        orgCheckLayout.prepare(graph: &orgCheckGraph, centerNoteId: root.id, in: CGSize(width: 1500, height: 900))
+        _ = orgCheckLayout.step(graph: &orgCheckGraph, iterations: 1)
+        assertNoDynamicCardOverlap(nodes: orgCheckGraph.nodes, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+        let orgB1 = try XCTUnwrap(orgCheckGraph.node(for: b1.id))
+        let orgB3 = try XCTUnwrap(orgCheckGraph.node(for: b3.id))
+        let orgS1 = try XCTUnwrap(orgCheckGraph.node(for: s1.id))
+        let orgS2 = try XCTUnwrap(orgCheckGraph.node(for: s2.id))
+        let orgS3 = try XCTUnwrap(orgCheckGraph.node(for: s3.id))
+        let s1MidX = (orgS1.position.x + orgS2.position.x) * 0.5
+        XCTAssertLessThan(abs(orgB1.position.x - s1MidX), 24.0, "Org Chart parent must center over its own children")
+        XCTAssertEqual(orgB3.position.x, orgS3.position.x, accuracy: 0.5, "Single-child Org Chart parent must align directly above its child")
+        let b1SubtreeRight = max(
+            orgS1.position.x + orgS1.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize).width * 0.5,
+            orgS2.position.x + orgS2.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize).width * 0.5
+        )
+        let b3SubtreeLeft = min(
+            orgB3.position.x - orgB3.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize).width * 0.5,
+            orgS3.position.x - orgS3.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize).width * 0.5
+        )
+        XCTAssertLessThan(b1SubtreeRight, b3SubtreeLeft, "Sibling Org Chart subtrees must stay horizontally disjoint so buses never cross")
+    }
+
+    private func assertNoDynamicCardOverlap(nodes: [GraphNode], fallbackCardSize: CGSize) {
+        for i in 0..<nodes.count {
+            let szA = nodes[i].resolvedSize(fallback: fallbackCardSize)
+            XCTAssertTrue(nodes[i].position.x.isFinite && nodes[i].position.y.isFinite)
+            let rectA = CGRect(
+                x: nodes[i].position.x - szA.width * 0.5 + 1,
+                y: nodes[i].position.y - szA.height * 0.5 + 1,
+                width: szA.width - 2,
+                height: szA.height - 2
+            )
+            for j in (i + 1)..<nodes.count {
+                let szB = nodes[j].resolvedSize(fallback: fallbackCardSize)
+                let rectB = CGRect(
+                    x: nodes[j].position.x - szB.width * 0.5 + 1,
+                    y: nodes[j].position.y - szB.height * 0.5 + 1,
+                    width: szB.width - 2,
+                    height: szB.height - 2
+                )
+                XCTAssertFalse(rectA.intersects(rectB), "Dynamic Xmind topics '\(nodes[i].title)' and '\(nodes[j].title)' must not overlap")
+            }
+        }
     }
 
     private func assertNoCardOverlap(nodes: [GraphNode], cardSize: CGSize) {

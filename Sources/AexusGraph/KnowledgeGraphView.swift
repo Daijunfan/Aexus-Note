@@ -141,7 +141,10 @@ final class KnowledgeGraphController: ObservableObject {
         visualizationMode: GraphVisualizationMode,
         preservePositions: Bool = true,
         fitCamera: Bool = true,
-        animateTransition: Bool = false
+        animateTransition: Bool = false,
+        siblingOrderByNodeId: [UUID: Int] = [:],
+        shapesByNodeId: [UUID: XmindTopicShape] = [:],
+        markersByNodeId: [UUID: XmindTopicMarker] = [:]
     ) {
         cancelSmoothTransition()
         let directionChanged = visualizationMode.flowDirection != nil && visualizationMode.flowDirection != lastFlowDirection
@@ -249,6 +252,9 @@ final class KnowledgeGraphController: ObservableObject {
             mindmapParentByNodeId = [:]
             flowLayout.direction = dir
             flowLayout.metrics = activeCardMetrics
+            flowLayout.siblingOrderByNodeId = siblingOrderByNodeId
+            flowLayout.shapesByNodeId = shapesByNodeId
+            flowLayout.markersByNodeId = markersByNodeId
             flowLayout.prepare(
                 graph: &workingGraph,
                 centerNoteId: selectedNoteId,
@@ -580,6 +586,55 @@ final class KnowledgeGraphController: ObservableObject {
             cancelSmoothTransition()
             viewport = target
         }
+    }
+
+    /// Instantly or smoothly centers the viewport on an arbitrary world coordinate (powers the Mini-Map Navigator).
+    func centerCamera(onWorldPoint worldPoint: CGPoint, animated: Bool = false) {
+        guard worldPoint.x.isFinite && worldPoint.y.isFinite else { return }
+        let viewCenterX = currentCanvasSize.width * 0.5
+        let viewCenterY = currentCanvasSize.height * 0.5
+        let clamped = GraphViewportTransform.clampedZoom(viewport.zoomScale)
+        let target = GraphViewportTransform(
+            panOffset: CGSize(
+                width: (viewCenterX - worldPoint.x) * clamped,
+                height: (viewCenterY - worldPoint.y) * clamped
+            ),
+            zoomScale: clamped
+        )
+        if animated && !isMiniMode {
+            animateViewport(to: target, duration: 0.24)
+        } else {
+            cancelSmoothTransition()
+            viewport = target
+        }
+    }
+
+    /// Returns ordered sibling node IDs sharing the same explicit parent as `nodeId` (for Xmind sibling reordering).
+    func orderedSiblingIds(for nodeId: UUID, customOrder: [UUID: Int]) -> [UUID] {
+        guard let parentId = firstExplicitParentId(of: nodeId) else { return [] }
+        let nodeById = Dictionary(uniqueKeysWithValues: fullUnfoldedGraph.nodes.map { ($0.id, $0) })
+        let children = fullUnfoldedGraph.edges
+            .filter { $0.kind == .explicitLink && $0.sourceId == parentId }
+            .map(\.targetId)
+        let unique = Array(Set(children))
+        return unique.sorted { lhs, rhs in
+            if let lOrd = customOrder[lhs], let rOrd = customOrder[rhs], lOrd != rOrd {
+                return lOrd < rOrd
+            }
+            let lNode = nodeById[lhs]
+            let rNode = nodeById[rhs]
+            let lTitle = lNode?.displayTitle ?? ""
+            let rTitle = rNode?.displayTitle ?? ""
+            let cmp = lTitle.localizedCaseInsensitiveCompare(rTitle)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            return lhs.uuidString < rhs.uuidString
+        }
+    }
+
+    /// Counts visible explicit descendants beneath `nodeId` (for live Xmind subtree drag badge `+N`).
+    func visibleDescendantCount(of nodeId: UUID) -> Int {
+        let subtree = XmindAnnotationsEngine.visibleSubtreeIds(rootId: nodeId, in: graph)
+        return max(0, subtree.count - 1)
     }
 
     func applyKeyboardZoom(_ command: DiagramZoomCommand, animated: Bool = false) {
@@ -1061,12 +1116,27 @@ public struct KnowledgeGraphView: View {
     @AppStorage("aexus.xmindNodeStyle") private var nodeVisualStyleRaw: String = XmindNodeVisualStyle.topic.rawValue
     @AppStorage("aexus.xmindBranchColorMode") private var branchColorModeRaw: String = XmindBranchColorMode.rainbow.rawValue
     @AppStorage("aexus.xmindLineStyle") private var lineStyleRaw: String = XmindLineStyle.automatic.rawValue
+    @AppStorage("aexus.xmindShowDotGrid") private var showDotGrid: Bool = true
+    @AppStorage("aexus.xmindShowMiniMap") private var showMiniMap: Bool = false
     @State private var isLocalScope: Bool = false
     @State private var localDepth: Int = 1
     @State private var includeSharedTagEdges: Bool = false
     @State private var folderFilterId: UUID? = nil
     @State private var searchQuery: String = ""
     @State private var isFormatInspectorVisible: Bool = false
+    @State private var inspectorTab: XmindFormatInspectorView.InspectorTab = .map
+
+    // Xmind Pro structural annotations editing state (Relationships, Boundaries & Summaries)
+    private enum EditingAnnotationKind: Equatable {
+        case boundary(UUID)
+        case summary(UUID)
+        case relationship(UUID)
+    }
+
+    @State private var relationshipOriginNodeId: UUID? = nil
+    @State private var editingAnnotation: EditingAnnotationKind? = nil
+    @State private var editingAnnotationDraft: String = ""
+    @FocusState private var isAnnotationDraftFocused: Bool
 
     // Interactive wiring, drag-reparenting, inline rename, edge selection & node creation state
     private struct PendingWireDrag: Equatable {
@@ -1213,6 +1283,43 @@ public struct KnowledgeGraphView: View {
         return hasher.finalize()
     }
 
+    private var styleLayoutSignature: Int {
+        var hasher = Hasher()
+        for key in styleStore.siblingOrderByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.siblingOrderByNodeId[key])
+        }
+        for key in styleStore.shapeByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.shapeByNodeId[key])
+        }
+        for key in styleStore.markerByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.markerByNodeId[key])
+        }
+        return hasher.finalize()
+    }
+
+    private var focusedTopicSnapshot: XmindFocusedTopicSnapshot? {
+        guard let focusId = controller.focusedNodeId,
+              let node = controller.unfoldedGraphSnapshot.node(for: focusId) else {
+            return nil
+        }
+        let siblings = controller.orderedSiblingIds(for: focusId, customOrder: styleStore.siblingOrderByNodeId)
+        let idx = siblings.firstIndex(of: focusId)
+        let canEarlier = (idx ?? 0) > 0
+        let canLater = idx.map { $0 < siblings.count - 1 } ?? false
+        return XmindFocusedTopicSnapshot(
+            id: node.id,
+            title: node.displayTitle,
+            accentHex: styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode),
+            hasChildren: controller.hasExplicitChildren(node.id),
+            isCollapsed: controller.collapsedNodeIds.contains(node.id),
+            canMoveEarlier: canEarlier,
+            canMoveLater: canLater
+        )
+    }
+
     public var body: some View {
         let palette = resolvedPalette
 
@@ -1304,6 +1411,10 @@ public struct KnowledgeGraphView: View {
                                 controller.nodeVisualStyle = isMiniMode ? .card : nodeVisualStyle
                                 triggerRebuild(preservePositions: true, fitCamera: true, animate: !isMiniMode)
                             }
+                            .onChange(of: styleLayoutSignature) { _, _ in
+                                guard !isMiniMode else { return }
+                                triggerRebuild(preservePositions: false, fitCamera: false, animate: true)
+                            }
                             .onChange(of: selectedNoteId) { _, newId in
                                 if isMiniMode || isLocalScope {
                                     triggerRebuild(preservePositions: true, fitCamera: true, animate: !isMiniMode)
@@ -1369,21 +1480,39 @@ public struct KnowledgeGraphView: View {
                     }
                 }
 
-                // Sleek Right-Edge Sliding Xmind Format Inspector (zero cramped popovers covering nodes!)
+                // Sleek Right-Edge Sliding Xmind Pro Format Inspector (Map | Topic Tabs, zero popovers covering nodes!)
                 if !isMiniMode && isFormatInspectorVisible {
                     XmindFormatInspectorView(
                         folders: folders,
                         palette: palette,
+                        focusedTopic: focusedTopicSnapshot,
+                        styleStore: styleStore,
+                        activeTab: $inspectorTab,
                         flowDirectionRaw: $flowDirectionRaw,
                         xmindThemeRaw: $xmindThemeRaw,
                         nodeVisualStyleRaw: $nodeVisualStyleRaw,
                         branchColorModeRaw: $branchColorModeRaw,
                         lineStyleRaw: $lineStyleRaw,
+                        showDotGrid: $showDotGrid,
+                        showMiniMap: $showMiniMap,
                         isLocalScope: $isLocalScope,
                         localDepth: $localDepth,
                         folderFilterId: $folderFilterId,
                         includeSharedTagEdges: $includeSharedTagEdges,
                         snapToGrid: $controller.snapToGrid,
+                        onStartRelationship: { originId in
+                            startRelationshipMode(from: originId)
+                        },
+                        onReorderSibling: { nodeId, delta in
+                            reorderSiblingBranch(nodeId, delta: delta)
+                        },
+                        onToggleCollapse: { nodeId in
+                            controller.toggleCollapseBranch(nodeId)
+                            triggerRebuild(preservePositions: true, fitCamera: false, animate: true)
+                        },
+                        onExport: { format in
+                            exportCurrentMindMap(format: format)
+                        },
                         onClose: {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                                 isFormatInspectorVisible = false
@@ -1662,7 +1791,7 @@ public struct KnowledgeGraphView: View {
             .buttonStyle(.plain)
             .help("Toggle Xmind Format Inspector (10 Structures, 8 Themes, Topic & Branch Styles, Filters)")
 
-            // 5. Clean Animated Auto Layout Reset
+            // 5. Clean Animated Auto Layout Reset & Quick Export Menu
             if activeViewMode == .map {
                 Button {
                     controller.resetAndReheat(centerNoteId: selectedNoteId, animated: true)
@@ -1688,6 +1817,39 @@ public struct KnowledgeGraphView: View {
                 .buttonStyle(.plain)
                 .help("Smoothly re-align all topics into \(flowDirection.displayName) and fit view")
             }
+
+            if !controller.graph.isEmpty {
+                Menu {
+                    ForEach(XmindExportFormat.allCases) { fmt in
+                        Button {
+                            exportCurrentMindMap(format: fmt)
+                        } label: {
+                            Label(
+                                "Export as \(fmt.displayName)",
+                                systemImage: fmt == .png ? "photo" : (fmt == .pdf ? "doc.richtext" : (fmt == .svg ? "scribble.variable" : "list.bullet.rectangle"))
+                            )
+                        }
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .frame(width: 32, height: 30)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(palette.chipFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Export Mind Map (PNG 2x, Vector PDF, SVG, Markdown Outline)")
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -1705,17 +1867,37 @@ public struct KnowledgeGraphView: View {
         let spotlightId = focusedId ?? (isMiniMode ? nil : hoveredId)
         let spotlightNeighbors: Set<UUID> = spotlightId.map { graph.neighbors(of: $0).union([$0]) } ?? []
         let nodeById = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let fallbackSize = controller.activeCardMetrics.cardSize
+
+        // Live world-space structural annotations (Boundaries, Summaries & Relationships)
+        let resolvedBoundaries: [ResolvedXmindBoundary] = isMiniMode
+            ? []
+            : XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries, in: graph, fallbackCardSize: fallbackSize)
+        let resolvedSummaries: [ResolvedXmindSummary] = isMiniMode
+            ? []
+            : XmindAnnotationsEngine.resolveSummaries(styleStore.summaries, in: graph, fallbackCardSize: fallbackSize)
+        let resolvedRelationships: [ResolvedXmindRelationship] = isMiniMode
+            ? []
+            : XmindAnnotationsEngine.resolveRelationships(styleStore.relationships, in: graph, fallbackCardSize: fallbackSize)
 
         return ZStack {
-            // Layer 1 & 2: Screen-space crisp Dot-Grid + Structural Guides (Fishbone/Timeline) + Connectors + Edge Pills
+            // Layer 1 & 2: Dot-Grid + Boundaries + Structural Guides + Connectors + Summary Braces + Relationship Curves
             Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasRectSize in
                 if !isMiniMode {
-                    drawBackgroundDotGrid(
-                        in: &context,
-                        size: canvasRectSize,
-                        viewport: viewport,
-                        palette: palette
-                    )
+                    if showDotGrid {
+                        drawBackgroundDotGrid(
+                            in: &context,
+                            size: canvasRectSize,
+                            viewport: viewport,
+                            palette: palette
+                        )
+                    }
+
+                    // 1. Xmind Boundaries (tinted rounded enclosures behind branches)
+                    for resolved in resolvedBoundaries {
+                        drawBoundary(resolved, in: &context, viewport: viewport, canvasSize: canvasRectSize, palette: palette)
+                    }
+
                     if let guide = controller.structuralGuide {
                         drawStructuralGuide(
                             guide,
@@ -1727,7 +1909,7 @@ public struct KnowledgeGraphView: View {
                     }
                 }
 
-                // Draw idle edges first, highlighted spotlight edges last on top
+                // 2. Draw idle edges first, highlighted spotlight edges last on top
                 let orderedEdges = routedEdges.sorted { lhs, rhs in
                     let lActive = isEdgeSpotlightActive(lhs.edge, spotlightId: spotlightId)
                     let rActive = isEdgeSpotlightActive(rhs.edge, spotlightId: spotlightId)
@@ -1754,11 +1936,26 @@ public struct KnowledgeGraphView: View {
                         isDimmed: isDimmed
                     )
                 }
+
+                // 3. Xmind Summary Curly Braces (`}` / `{`)
+                for resolved in resolvedSummaries {
+                    drawSummaryBrace(resolved, in: &context, viewport: viewport, canvasSize: canvasRectSize)
+                }
+
+                // 4. Xmind Free-Form Curved Dashed Relationship Arrows
+                for resolved in resolvedRelationships {
+                    drawRelationshipCurve(resolved, in: &context, viewport: viewport, canvasSize: canvasRectSize)
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .named("diagramCanvasSpace")) { tapPoint in
                 guard !isMiniMode else { return }
                 commitInlineRenameIfNeeded()
+                commitAnnotationEditIfNeeded()
+                if relationshipOriginNodeId != nil {
+                    relationshipOriginNodeId = nil
+                    return
+                }
                 #if canImport(AppKit)
                 let clickCount = NSApp.currentEvent?.clickCount ?? 1
                 #else
@@ -1804,8 +2001,29 @@ public struct KnowledgeGraphView: View {
                 canvasContextMenu(palette: palette)
             }
 
-            // Layer 3: Crisp Structured Note Cards + Xmind Drag-Drop Reparent (Option=Multi-Parent) + Branch Folding + Hover '+' Handles
-            // Uses stable `graph.nodes` order + `.zIndex(...)` so SwiftUI never shuffles subviews mid-drag!
+            // Layer 2.5: Interactive Boundary Header Badges & Summary Callout Pills (click to edit / right-click to delete)
+            if !isMiniMode {
+                ForEach(resolvedBoundaries) { resolved in
+                    let badgePos = viewport.worldToScreen(
+                        CGPoint(x: resolved.rect.minX + 12, y: resolved.rect.minY),
+                        viewportSize: size
+                    )
+                    boundaryBadgeOverlay(resolved: resolved, palette: palette)
+                        .scaleEffect(viewport.zoomScale, anchor: .leading)
+                        .position(x: badgePos.x + 36 * viewport.zoomScale, y: badgePos.y)
+                        .zIndex(1)
+                }
+
+                ForEach(resolvedSummaries) { resolved in
+                    let pillPos = viewport.worldToScreen(resolved.pillCenter, viewportSize: size)
+                    summaryPillOverlay(resolved: resolved, palette: palette)
+                        .scaleEffect(viewport.zoomScale)
+                        .position(pillPos)
+                        .zIndex(2)
+                }
+            }
+
+            // Layer 3: Dynamic-Width Xmind Topics + Drag Reparent / Multi-Parent + Branch Folding + Hover '+' Handles
             ForEach(graph.nodes) { node in
                 let screenCenter = viewport.worldToScreen(node.position, viewportSize: size)
                 let isFocused = (node.id == focusedId)
@@ -1822,11 +2040,14 @@ public struct KnowledgeGraphView: View {
                 let hasChildren = controller.hasExplicitChildren(node.id)
                 let zPriority = cardZPriority(node.id, focusedId: focusedId, hoveredId: hoveredId, neighbors: spotlightNeighbors)
                 let isCentralMindMapHub = (flowDirection == .mindMap && node.layerIndex == 0 && node.inDegree == 0)
-                let halfW = controller.activeCardMetrics.cardSize.width * 0.5
+                let nodeSz = node.resolvedSize(fallback: fallbackSize)
+                let halfW = nodeSz.width * 0.5
+                let draggedSubtreeCount = isDragging ? controller.visibleDescendantCount(of: node.id) : 0
 
                 ZStack {
                     cardOverlay(
                         for: node,
+                        draggedSubtreeCount: draggedSubtreeCount,
                         isFocused: isFocused,
                         isNeighbor: isNeighbor,
                         isDimmed: isDimmed,
@@ -1836,16 +2057,42 @@ public struct KnowledgeGraphView: View {
                         isReparentDropTarget: isReparentTarget,
                         isReparentReverseTarget: isReparentReverse,
                         isDraggingOverDropTarget: isDraggingOverTarget,
+                        isRelationshipOrigin: relationshipOriginNodeId == node.id,
                         palette: palette
                     )
                     .onTapGesture {
                         if renamingNodeId != nil && renamingNodeId != node.id {
                             commitInlineRenameIfNeeded()
                         }
+                        commitAnnotationEditIfNeeded()
                         selectedEdgeId = nil
+
+                        // Active Xmind Relationship Creation Mode: clicking any target draws the curved callout arrow!
+                        if let relOrigin = relationshipOriginNodeId {
+                            if relOrigin != node.id {
+                                let relColor = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
+                                if let created = styleStore.addRelationship(from: relOrigin, to: node.id, label: "Related", colorHex: relColor) {
+                                    beginEditingAnnotation(.relationship(created.id), currentText: created.label)
+                                }
+                            }
+                            relationshipOriginNodeId = nil
+                            return
+                        }
+
                         if isMiniMode {
                             onSelectNote(node.id)
                         } else {
+                            #if canImport(AppKit)
+                            let mods = NSEvent.modifierFlags
+                            if mods.contains(.command) || mods.contains(.option) {
+                                // ⌘-Click / ⌥-Click focuses topic in-place for keyboard Tab/Return/Space or Topic Format styling!
+                                controller.focusedNodeId = node.id
+                                if isFormatInspectorVisible {
+                                    inspectorTab = .topic
+                                }
+                                return
+                            }
+                            #endif
                             openNodePreview(node.id)
                         }
                     }
@@ -1912,7 +2159,6 @@ public struct KnowledgeGraphView: View {
                                 #endif
                                 if let plan = dropPlan, !plan.isNoOp {
                                     controller.draggingNodeId = nil
-                                    // Unpin stale manual drag coordinates so the whole Mind Map springs into crisp balance!
                                     controller.unpinAllNodesForCleanReflow()
                                     clearCanvasSelection()
                                     executeReparentPlan(plan)
@@ -1928,7 +2174,6 @@ public struct KnowledgeGraphView: View {
                     }
 
                     // Sleek Hover-Only '+' Branch Handles (Click '+' = instant child; Drag '+' = wire to ANY node!)
-                    // For Mind Map Central Topic, BOTH left & right '+' handles act as outgoing child connectors!
                     if !isMiniMode && onConnectNotes != nil && renamingNodeId != node.id {
                         if isCentralMindMapHub {
                             cardPortOverlay(
@@ -2023,7 +2268,18 @@ public struct KnowledgeGraphView: View {
                 }
                 .scaleEffect(viewport.zoomScale)
                 .position(screenCenter)
-                .zIndex(Double(zPriority))
+                .zIndex(Double(zPriority + 4))
+            }
+
+            // Layer 3.5: Interactive Relationship Label Pills (floating on top of curves, click to edit / right-click to delete)
+            if !isMiniMode {
+                ForEach(resolvedRelationships) { resolved in
+                    let labelPos = viewport.worldToScreen(resolved.labelAnchor, viewportSize: size)
+                    relationshipLabelOverlay(resolved: resolved, palette: palette)
+                        .scaleEffect(viewport.zoomScale)
+                        .position(labelPos)
+                        .zIndex(16)
+                }
             }
 
             // Layer 4: Live Drag-to-Connect Preview Wire (120Hz crisp rubber-band!)
@@ -2039,7 +2295,7 @@ public struct KnowledgeGraphView: View {
                 .zIndex(20)
             }
 
-            // Layer 5: Live Xmind Drag-Onto-Node Reparent / Multi-Parent / Reversal Preview Badge
+            // Layer 5: Live Xmind Curved Drop-Preview Branch (Attach / Option Multi-Parent / Reversal)
             if !isMiniMode,
                let plan = pendingReparentPlan,
                let targetNode = nodeById[plan.targetId],
@@ -2080,6 +2336,7 @@ public struct KnowledgeGraphView: View {
     @ViewBuilder
     private func cardOverlay(
         for node: GraphNode,
+        draggedSubtreeCount: Int = 0,
         isFocused: Bool,
         isNeighbor: Bool,
         isDimmed: Bool,
@@ -2089,6 +2346,7 @@ public struct KnowledgeGraphView: View {
         isReparentDropTarget: Bool,
         isReparentReverseTarget: Bool,
         isDraggingOverDropTarget: Bool,
+        isRelationshipOrigin: Bool = false,
         palette: DiagramCanvasPalette
     ) -> some View {
         if isMiniMode {
@@ -2106,12 +2364,15 @@ public struct KnowledgeGraphView: View {
                 branchColorMode: branchColorMode
             )
             let marker = styleStore.markerByNodeId[node.id]
+            let customShape = styleStore.shapeByNodeId[node.id]
             if nodeVisualStyle == .topic {
                 XmindTopicNodeView(
                     node: node,
                     theme: activeTheme,
                     accentHex: accentHex,
                     marker: marker,
+                    customShape: customShape,
+                    draggedSubtreeCount: draggedSubtreeCount,
                     isFocused: isFocused,
                     isSelectedNote: node.id == selectedNoteId,
                     isConnectedNeighbor: isNeighbor,
@@ -2122,6 +2383,7 @@ public struct KnowledgeGraphView: View {
                     isReparentDropTarget: isReparentDropTarget,
                     isReparentReverseTarget: isReparentReverseTarget,
                     isDraggingOverDropTarget: isDraggingOverDropTarget,
+                    isRelationshipOrigin: isRelationshipOrigin,
                     palette: palette,
                     onOpenNote: {
                         onSelectNote(node.id)
@@ -2226,8 +2488,9 @@ public struct KnowledgeGraphView: View {
     }
 
     private func portOffsets(for node: GraphNode, role: DiagramPortRole) -> CGPoint {
-        let halfW = controller.activeCardMetrics.cardSize.width * 0.5
-        let halfH = controller.activeCardMetrics.cardSize.height * 0.5
+        let sz = node.resolvedSize(fallback: controller.activeCardMetrics.cardSize)
+        let halfW = sz.width * 0.5
+        let halfH = sz.height * 0.5
         switch flowDirection {
         case .leftToRight, .braceMap, .timeline:
             return role == .input ? CGPoint(x: -halfW, y: 0) : CGPoint(x: halfW, y: 0)
@@ -2257,13 +2520,14 @@ public struct KnowledgeGraphView: View {
     }
 
     private func branchCollapsePillOffset(for node: GraphNode) -> CGPoint {
-        let halfW = controller.activeCardMetrics.cardSize.width * 0.5
-        let halfH = controller.activeCardMetrics.cardSize.height * 0.5
+        let sz = node.resolvedSize(fallback: controller.activeCardMetrics.cardSize)
+        let halfW = sz.width * 0.5
+        let halfH = sz.height * 0.5
         switch flowDirection {
         case .leftToRight, .braceMap, .timeline:
-            return CGPoint(x: halfW + 22, y: -halfH + 12)
+            return CGPoint(x: halfW + 22, y: -halfH + 10)
         case .rightToLeft:
-            return CGPoint(x: -halfW - 22, y: -halfH + 12)
+            return CGPoint(x: -halfW - 22, y: -halfH + 10)
         case .topToBottom, .matrix:
             return CGPoint(x: 24, y: halfH + 14)
         case .bottomToTop:
@@ -2272,15 +2536,15 @@ public struct KnowledgeGraphView: View {
             return CGPoint(x: -halfW + 52, y: halfH + 14)
         case .mindMap:
             return node.branchSide < 0
-                ? CGPoint(x: -halfW - 22, y: -halfH + 12)
-                : CGPoint(x: halfW + 22, y: -halfH + 12)
+                ? CGPoint(x: -halfW - 22, y: -halfH + 10)
+                : CGPoint(x: halfW + 22, y: -halfH + 10)
         case .fishbone:
             if node.branchSide < 0 {
                 return CGPoint(x: 24, y: -halfH - 14)
             } else if node.branchSide > 0 {
                 return CGPoint(x: 24, y: halfH + 14)
             } else {
-                return CGPoint(x: -halfW - 22, y: -halfH + 12)
+                return CGPoint(x: -halfW - 22, y: -halfH + 10)
             }
         }
     }
@@ -2342,6 +2606,62 @@ public struct KnowledgeGraphView: View {
                         systemImage: isCollapsed ? "plus.circle" : "minus.circle"
                     )
                 }
+            }
+
+            Divider()
+
+            Menu {
+                ForEach(XmindTopicShape.allCases) { shape in
+                    Button {
+                        styleStore.setShape(shape, for: node.id)
+                    } label: {
+                        if styleStore.shapeByNodeId[node.id] == shape {
+                            Label(shape.displayName, systemImage: "checkmark")
+                        } else {
+                            Label(shape.displayName, systemImage: shape.systemImage)
+                        }
+                    }
+                }
+                if styleStore.shapeByNodeId[node.id] != nil {
+                    Divider()
+                    Button("Auto Shape") {
+                        styleStore.setShape(nil, for: node.id)
+                    }
+                }
+            } label: {
+                Label("Topic Shape", systemImage: "rectangle.roundedtop")
+            }
+
+            let accentHex = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
+            let hasBoundary = styleStore.boundary(for: node.id) != nil
+            let hasSummary = styleStore.summary(for: node.id) != nil
+
+            Button {
+                styleStore.toggleBoundary(for: node.id, defaultTitle: node.displayTitle, colorHex: accentHex)
+            } label: {
+                Label(hasBoundary ? "Remove Boundary" : "Add Boundary (外框)", systemImage: "rectangle.dashed")
+            }
+
+            Button {
+                styleStore.toggleSummary(for: node.id, defaultTitle: "Summary", colorHex: accentHex)
+            } label: {
+                Label(hasSummary ? "Remove Summary" : "Add Summary (概要)", systemImage: "curlybraces")
+            }
+
+            Button {
+                startRelationshipMode(from: node.id)
+            } label: {
+                Label("Draw Relationship (关联线)", systemImage: "arrow.triangle.swap")
+            }
+
+            Button {
+                controller.focusedNodeId = node.id
+                inspectorTab = .topic
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    isFormatInspectorVisible = true
+                }
+            } label: {
+                Label("Format Topic…", systemImage: "paintbrush.pointed")
             }
 
             Divider()
@@ -2631,14 +2951,16 @@ public struct KnowledgeGraphView: View {
         viewport: GraphViewportTransform,
         canvasSize: CGSize
     ) -> UUID? {
-        let scaledHalfW = controller.activeCardMetrics.cardSize.width * 0.5 * viewport.zoomScale
-        let scaledHalfH = controller.activeCardMetrics.cardSize.height * 0.5 * viewport.zoomScale
+        let fallback = controller.activeCardMetrics.cardSize
         let cushion: CGFloat = 10.0
 
         var bestId: UUID?
         var bestDist = CGFloat.greatestFiniteMagnitude
 
         for candidate in controller.graph.nodes where candidate.id != draggedNodeId {
+            let sz = candidate.resolvedSize(fallback: fallback)
+            let scaledHalfW = sz.width * 0.5 * viewport.zoomScale
+            let scaledHalfH = sz.height * 0.5 * viewport.zoomScale
             let center = viewport.worldToScreen(candidate.position, viewportSize: canvasSize)
             let rect = CGRect(
                 x: center.x - scaledHalfW - cushion,
@@ -2666,7 +2988,8 @@ public struct KnowledgeGraphView: View {
     ) -> some View {
         let targetScreen = viewport.worldToScreen(targetNode.position, viewportSize: canvasSize)
         let draggedScreen = viewport.worldToScreen(draggedNode.position, viewportSize: canvasSize)
-        let scaledHalfH = controller.activeCardMetrics.cardSize.height * 0.5 * viewport.zoomScale
+        let targetSz = targetNode.resolvedSize(fallback: controller.activeCardMetrics.cardSize)
+        let scaledHalfH = targetSz.height * 0.5 * viewport.zoomScale
         let isMultiParentAdd = !plan.isReversal && plan.edgesToDisconnect.isEmpty && draggedNode.inDegree > 0
         let badgeColor: Color = {
             if plan.isReversal { return Color(red: 0.56, green: 0.34, blue: 0.96) }
@@ -2687,13 +3010,23 @@ public struct KnowledgeGraphView: View {
 
         return ZStack {
             Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
-                var line = Path()
-                line.move(to: targetScreen)
-                line.addLine(to: draggedScreen)
+                // Authentic Xmind curved Bézier drop preview branch!
+                let goingRight = draggedScreen.x >= targetScreen.x
+                let cgPath = DiagramEdgeRouter.smoothBezierPath(
+                    from: targetScreen,
+                    to: draggedScreen,
+                    sourceSide: goingRight ? .right : .left,
+                    targetSide: goingRight ? .left : .right
+                )
                 context.stroke(
-                    line,
-                    with: .color(badgeColor.opacity(0.75)),
-                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [6, 5])
+                    Path(cgPath),
+                    with: .color(badgeColor.opacity(0.26)),
+                    style: StrokeStyle(lineWidth: 7.0, lineCap: .round)
+                )
+                context.stroke(
+                    Path(cgPath),
+                    with: .color(badgeColor.opacity(0.90)),
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [6, 4])
                 )
             }
 
@@ -3065,8 +3398,21 @@ public struct KnowledgeGraphView: View {
             return false
         }
 
+        if editingAnnotation != nil {
+            if case .escape = action {
+                editingAnnotation = nil
+                editingAnnotationDraft = ""
+                return true
+            }
+            return false
+        }
+
         switch action {
         case .escape:
+            if relationshipOriginNodeId != nil {
+                relationshipOriginNodeId = nil
+                return true
+            }
             let hasActive = selectedEdgeId != nil
                 || controller.focusedNodeId != nil
                 || controller.hoveredNodeId != nil
@@ -3108,6 +3454,36 @@ public struct KnowledgeGraphView: View {
             triggerRebuild(preservePositions: true, fitCamera: false, animate: true)
             return true
 
+        case .toggleBoundary:
+            guard let focusId = controller.focusedNodeId, let node = controller.graph.node(for: focusId) else { return false }
+            let hex = styleStore.resolvedAccentHex(for: node, theme: activeTheme, branchColorMode: branchColorMode)
+            styleStore.toggleBoundary(for: focusId, defaultTitle: node.displayTitle, colorHex: hex)
+            return true
+
+        case .startRelationship:
+            guard let focusId = controller.focusedNodeId else { return false }
+            startRelationshipMode(from: focusId)
+            return true
+
+        case .reorderSibling(let delta):
+            guard let focusId = controller.focusedNodeId else { return false }
+            reorderSiblingBranch(focusId, delta: delta)
+            return true
+
+        case .undoStyle:
+            guard styleStore.canUndo else { return false }
+            styleStore.undo()
+            return true
+
+        case .redoStyle:
+            guard styleStore.canRedo else { return false }
+            styleStore.redo()
+            return true
+
+        case .resetZoom100:
+            controller.resetZoomTo100(animated: true)
+            return true
+
         case .navigate(let dx, let dy):
             guard let focusId = controller.focusedNodeId else {
                 if let first = controller.graph.nodes.first {
@@ -3134,8 +3510,7 @@ public struct KnowledgeGraphView: View {
     ) -> UUID? {
         let receivingRole: DiagramPortRole = originRole == .output ? .input : .output
         let portSnapRadius = max(28.0, 38.0 * viewport.zoomScale)
-        let scaledHalfW = controller.activeCardMetrics.cardSize.width * 0.5 * viewport.zoomScale
-        let scaledHalfH = controller.activeCardMetrics.cardSize.height * 0.5 * viewport.zoomScale
+        let fallback = controller.activeCardMetrics.cardSize
 
         var bestNodeId: UUID?
         var bestDistance = CGFloat.greatestFiniteMagnitude
@@ -3155,6 +3530,9 @@ public struct KnowledgeGraphView: View {
 
         // 2. Fallback: dropping anywhere over another card's body (with 18pt generous cushion) connects cleanly
         for candidate in controller.graph.nodes where candidate.id != originNodeId {
+            let sz = candidate.resolvedSize(fallback: fallback)
+            let scaledHalfW = sz.width * 0.5 * viewport.zoomScale
+            let scaledHalfH = sz.height * 0.5 * viewport.zoomScale
             let center = viewport.worldToScreen(candidate.position, viewportSize: canvasSize)
             let rect = CGRect(
                 x: center.x - scaledHalfW - 18,
@@ -3184,7 +3562,7 @@ public struct KnowledgeGraphView: View {
         let receivingRole: DiagramPortRole = wire.originRole == .output ? .input : .output
         let endScreen: CGPoint = targetNode.map { target in
             if flowDirection == .mindMap {
-                let halfW = controller.activeCardMetrics.cardSize.width * 0.5
+                let halfW = target.resolvedSize(fallback: controller.activeCardMetrics.cardSize).width * 0.5
                 let offset = target.position.x >= originNode.position.x
                     ? CGPoint(x: -halfW, y: 0)
                     : CGPoint(x: halfW, y: 0)
@@ -3550,13 +3928,21 @@ public struct KnowledgeGraphView: View {
             context.fill(arrow, with: .color(spineColor))
         }
 
-        // Milestone / rib junction nodes along the spine/rail
+        // Milestone / rib junction nodes along the spine/rail (color-matched to each emanating rib!)
         let dotR = max(3.2, min(5.5, 4.2 * viewport.zoomScale))
         for ptWorld in guide.anchorPoints {
             let pt = viewport.worldToScreen(ptWorld, viewportSize: canvasSize)
             let rect = CGRect(x: pt.x - dotR, y: pt.y - dotR, width: dotR * 2, height: dotR * 2)
+            let ringColor: Color = {
+                if let edge = controller.routedEdges.first(where: { hypot($0.sourcePort.x - ptWorld.x, $0.sourcePort.y - ptWorld.y) < 6.0 }),
+                   let dst = controller.graph.node(for: edge.edge.targetId) {
+                    let hex = styleStore.resolvedAccentHex(for: dst, theme: activeTheme, branchColorMode: branchColorMode)
+                    return GraphTheme.swiftUIColor(hex: hex)
+                }
+                return Color.accentColor.opacity(0.85)
+            }()
             context.fill(Path(ellipseIn: rect), with: .color(palette.cardFill))
-            context.stroke(Path(ellipseIn: rect), with: .color(Color.accentColor.opacity(0.85)), lineWidth: 1.6)
+            context.stroke(Path(ellipseIn: rect), with: .color(ringColor), lineWidth: 1.8)
         }
     }
 
@@ -3581,15 +3967,23 @@ public struct KnowledgeGraphView: View {
 
         var srcScreen = viewport.worldToScreen(routed.sourcePort, viewportSize: canvasSize)
         var dstScreen = viewport.worldToScreen(routed.targetPort, viewportSize: canvasSize)
-        // In authentic Xmind Topic mode, Tier 2+ subtopics rest on a branch-colored underline:
-        // align horizontal branch attachment cleanly to the underline baseline!
+        // In authentic Xmind Topic mode, underlined topics rest on a branch-colored bottom line:
+        // align horizontal branch attachment cleanly to each topic's exact dynamic underline baseline!
         if isOrganicMindMapBranch && nodeVisualStyle == .topic {
-            let underlineOffsetY = ((controller.activeCardMetrics.cardSize.height - 6) * 0.5 - 1.0) * viewport.zoomScale
-            if let sourceNode, sourceNode.layerIndex >= 2, (routed.sourceSide == .left || routed.sourceSide == .right) {
-                srcScreen.y += underlineOffsetY
+            let fallback = controller.activeCardMetrics.cardSize
+            if let sourceNode {
+                let srcShape = styleStore.shapeByNodeId[sourceNode.id] ?? (sourceNode.layerIndex >= 2 ? .underline : .roundedRect)
+                if srcShape == .underline && (routed.sourceSide == .left || routed.sourceSide == .right) {
+                    let h = sourceNode.resolvedSize(fallback: fallback).height
+                    srcScreen.y += (h * 0.5 - 1.5) * viewport.zoomScale
+                }
             }
-            if let targetNode, targetNode.layerIndex >= 2, (routed.targetSide == .left || routed.targetSide == .right) {
-                dstScreen.y += underlineOffsetY
+            if let targetNode {
+                let dstShape = styleStore.shapeByNodeId[targetNode.id] ?? (targetNode.layerIndex >= 2 ? .underline : .roundedRect)
+                if dstShape == .underline && (routed.targetSide == .left || routed.targetSide == .right) {
+                    let h = targetNode.resolvedSize(fallback: fallback).height
+                    dstScreen.y += (h * 0.5 - 1.5) * viewport.zoomScale
+                }
             }
         }
         let cornerRadius = max(4.0, min(14.0, 10.0 * viewport.zoomScale))
@@ -3640,7 +4034,12 @@ public struct KnowledgeGraphView: View {
             && (activeLineStyle == .tapered || (activeLineStyle == .automatic && routed.curveStyle == .smoothBezier && isRootBranch))
 
         let cgPath: CGPath
-        if activeLineStyle == .curved && !routed.isBackEdge {
+        if activeLineStyle == .straight && !routed.isBackEdge {
+            let p = CGMutablePath()
+            p.move(to: srcScreen)
+            p.addLine(to: dstScreen)
+            cgPath = p
+        } else if activeLineStyle == .curved && !routed.isBackEdge {
             cgPath = DiagramEdgeRouter.smoothBezierPath(
                 from: srcScreen,
                 to: dstScreen,
@@ -3774,6 +4173,285 @@ public struct KnowledgeGraphView: View {
         }
     }
 
+    // MARK: - Xmind Structural Annotations Drawing & Interactive Overlays (Boundaries, Summaries & Relationships)
+
+    private func drawBoundary(
+        _ resolved: ResolvedXmindBoundary,
+        in context: inout GraphicsContext,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize,
+        palette: DiagramCanvasPalette
+    ) {
+        let tl = viewport.worldToScreen(CGPoint(x: resolved.rect.minX, y: resolved.rect.minY), viewportSize: canvasSize)
+        let br = viewport.worldToScreen(CGPoint(x: resolved.rect.maxX, y: resolved.rect.maxY), viewportSize: canvasSize)
+        let screenRect = CGRect(x: tl.x, y: tl.y, width: max(8, br.x - tl.x), height: max(8, br.y - tl.y))
+        let radius = max(6, min(18, 14 * viewport.zoomScale))
+        let path = Path(roundedRect: screenRect, cornerRadius: radius)
+        let accent = GraphTheme.swiftUIColor(hex: resolved.boundary.colorHex)
+
+        context.fill(path, with: .color(accent.opacity(palette.isDark ? 0.13 : 0.075)))
+        let dash: [CGFloat] = resolved.boundary.isDashed
+            ? [max(4, 6 * viewport.zoomScale), max(3, 4 * viewport.zoomScale)]
+            : []
+        context.stroke(
+            path,
+            with: .color(accent.opacity(palette.isDark ? 0.72 : 0.65)),
+            style: StrokeStyle(lineWidth: max(1.1, min(2.4, 1.6 * viewport.zoomScale)), lineCap: .round, dash: dash)
+        )
+    }
+
+    private func drawSummaryBrace(
+        _ resolved: ResolvedXmindSummary,
+        in context: inout GraphicsContext,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize
+    ) {
+        let st = viewport.worldToScreen(resolved.braceStart, viewportSize: canvasSize)
+        let tp = viewport.worldToScreen(resolved.braceTip, viewportSize: canvasSize)
+        let en = viewport.worldToScreen(resolved.braceEnd, viewportSize: canvasSize)
+        let brace = XmindAnnotationsEngine.summaryBracePath(start: st, tip: tp, end: en)
+        let accent = GraphTheme.swiftUIColor(hex: resolved.summary.colorHex)
+
+        context.stroke(
+            Path(brace),
+            with: .color(accent.opacity(0.90)),
+            style: StrokeStyle(lineWidth: max(1.5, min(3.0, 2.2 * viewport.zoomScale)), lineCap: .round, lineJoin: .round)
+        )
+    }
+
+    private func drawRelationshipCurve(
+        _ resolved: ResolvedXmindRelationship,
+        in context: inout GraphicsContext,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize
+    ) {
+        let sp = viewport.worldToScreen(resolved.startPoint, viewportSize: canvasSize)
+        let cp = viewport.worldToScreen(resolved.controlPoint, viewportSize: canvasSize)
+        let ep = viewport.worldToScreen(resolved.endPoint, viewportSize: canvasSize)
+        let accent = GraphTheme.swiftUIColor(hex: resolved.relationship.colorHex)
+
+        var curve = Path()
+        curve.move(to: sp)
+        curve.addQuadCurve(to: ep, control: cp)
+
+        let dash: [CGFloat] = [max(4, 6.5 * viewport.zoomScale), max(3, 4.5 * viewport.zoomScale)]
+        context.stroke(
+            curve,
+            with: .color(accent.opacity(0.92)),
+            style: StrokeStyle(lineWidth: max(1.4, min(2.8, 2.0 * viewport.zoomScale)), lineCap: .round, dash: dash)
+        )
+
+        let dx = ep.x - cp.x
+        let dy = ep.y - cp.y
+        let dist = hypot(dx, dy)
+        if dist > 4 {
+            let ux = dx / dist
+            let uy = dy / dist
+            let len = 9.0 * min(1.2, max(0.7, viewport.zoomScale))
+            let hw = 4.6 * min(1.2, max(0.7, viewport.zoomScale))
+            let base = CGPoint(x: ep.x - ux * len, y: ep.y - uy * len)
+            var arrow = Path()
+            arrow.move(to: ep)
+            arrow.addLine(to: CGPoint(x: base.x - uy * hw, y: base.y + ux * hw))
+            arrow.addLine(to: CGPoint(x: base.x + uy * hw, y: base.y - ux * hw))
+            arrow.closeSubpath()
+            context.fill(arrow, with: .color(accent))
+        }
+    }
+
+    @ViewBuilder
+    private func boundaryBadgeOverlay(resolved: ResolvedXmindBoundary, palette: DiagramCanvasPalette) -> some View {
+        let accent = GraphTheme.swiftUIColor(hex: resolved.boundary.colorHex)
+        let isEditing = (editingAnnotation == .boundary(resolved.id))
+        Group {
+            if isEditing {
+                TextField("Boundary…", text: $editingAnnotationDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 116)
+                    .focused($isAnnotationDraftFocused)
+                    .onSubmit { commitAnnotationEditIfNeeded() }
+            } else {
+                Text(resolved.boundary.title.isEmpty ? "Group" : resolved.boundary.title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(accent))
+                    .shadow(color: Color.black.opacity(0.14), radius: 3, y: 1)
+                    .onTapGesture {
+                        beginEditingAnnotation(.boundary(resolved.id), currentText: resolved.boundary.title)
+                    }
+            }
+        }
+        .contextMenu {
+            Button("Rename Boundary") {
+                beginEditingAnnotation(.boundary(resolved.id), currentText: resolved.boundary.title)
+            }
+            Button(resolved.boundary.isDashed ? "Solid Border" : "Dashed Border") {
+                styleStore.updateBoundary(id: resolved.id, isDashed: !resolved.boundary.isDashed)
+            }
+            Divider()
+            Button(role: .destructive) {
+                styleStore.removeBoundary(id: resolved.id)
+            } label: {
+                Label("Remove Boundary", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func summaryPillOverlay(resolved: ResolvedXmindSummary, palette: DiagramCanvasPalette) -> some View {
+        let accent = GraphTheme.swiftUIColor(hex: resolved.summary.colorHex)
+        let isEditing = (editingAnnotation == .summary(resolved.id))
+        Group {
+            if isEditing {
+                TextField("Summary…", text: $editingAnnotationDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .frame(width: 132)
+                    .focused($isAnnotationDraftFocused)
+                    .onSubmit { commitAnnotationEditIfNeeded() }
+            } else {
+                Text(resolved.summary.title.isEmpty ? "Summary" : resolved.summary.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(accent.opacity(palette.isDark ? 0.22 : 0.12))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(accent.opacity(0.80), lineWidth: 1.25)
+                    )
+                    .onTapGesture {
+                        beginEditingAnnotation(.summary(resolved.id), currentText: resolved.summary.title)
+                    }
+            }
+        }
+        .contextMenu {
+            Button("Rename Summary") {
+                beginEditingAnnotation(.summary(resolved.id), currentText: resolved.summary.title)
+            }
+            Divider()
+            Button(role: .destructive) {
+                styleStore.removeSummary(id: resolved.id)
+            } label: {
+                Label("Remove Summary", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relationshipLabelOverlay(resolved: ResolvedXmindRelationship, palette: DiagramCanvasPalette) -> some View {
+        let accent = GraphTheme.swiftUIColor(hex: resolved.relationship.colorHex)
+        let isEditing = (editingAnnotation == .relationship(resolved.id))
+        Group {
+            if isEditing {
+                TextField("Relationship…", text: $editingAnnotationDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 124)
+                    .focused($isAnnotationDraftFocused)
+                    .onSubmit { commitAnnotationEditIfNeeded() }
+            } else {
+                Text(resolved.relationship.label.isEmpty ? "Related" : resolved.relationship.label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(Capsule().fill(palette.cardFill))
+                    .overlay(Capsule().strokeBorder(accent.opacity(0.85), lineWidth: 1.15))
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.30 : 0.08), radius: 4, y: 1)
+                    .onTapGesture {
+                        beginEditingAnnotation(.relationship(resolved.id), currentText: resolved.relationship.label)
+                    }
+            }
+        }
+        .contextMenu {
+            Button("Edit Label") {
+                beginEditingAnnotation(.relationship(resolved.id), currentText: resolved.relationship.label)
+            }
+            Divider()
+            Button(role: .destructive) {
+                styleStore.removeRelationship(id: resolved.id)
+            } label: {
+                Label("Delete Relationship", systemImage: "trash")
+            }
+        }
+    }
+
+    private func beginEditingAnnotation(_ kind: EditingAnnotationKind, currentText: String) {
+        editingAnnotation = kind
+        editingAnnotationDraft = currentText
+        DispatchQueue.main.async {
+            isAnnotationDraftFocused = true
+        }
+    }
+
+    private func commitAnnotationEditIfNeeded() {
+        guard let kind = editingAnnotation else { return }
+        let trimmed = editingAnnotationDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        editingAnnotation = nil
+        editingAnnotationDraft = ""
+        switch kind {
+        case .boundary(let id):
+            styleStore.updateBoundary(id: id, title: trimmed.isEmpty ? "Group" : trimmed)
+        case .summary(let id):
+            styleStore.updateSummary(id: id, title: trimmed.isEmpty ? "Summary" : trimmed)
+        case .relationship(let id):
+            styleStore.updateRelationship(id: id, label: trimmed.isEmpty ? "Related" : trimmed)
+        }
+    }
+
+    private func startRelationshipMode(from originId: UUID) {
+        commitInlineRenameIfNeeded()
+        commitAnnotationEditIfNeeded()
+        selectedEdgeId = nil
+        pendingWire = nil
+        relationshipOriginNodeId = originId
+        controller.focusedNodeId = originId
+    }
+
+    private func reorderSiblingBranch(_ nodeId: UUID, delta: Int) {
+        let siblings = controller.orderedSiblingIds(for: nodeId, customOrder: styleStore.siblingOrderByNodeId)
+        if styleStore.reorderSibling(nodeId, among: siblings, delta: delta) {
+            controller.unpinAllNodesForCleanReflow()
+            triggerRebuild(preservePositions: false, fitCamera: false, animate: true)
+        }
+    }
+
+    private func exportCurrentMindMap(format: XmindExportFormat) {
+        #if canImport(AppKit)
+        let fallback = controller.activeCardMetrics.cardSize
+        let snapshot = XmindExportSnapshot(
+            graph: controller.graph,
+            routedEdges: controller.routedEdges,
+            structuralGuide: controller.structuralGuide,
+            direction: flowDirection,
+            theme: activeTheme,
+            nodeVisualStyle: nodeVisualStyle,
+            branchColorMode: branchColorMode,
+            lineStyle: activeLineStyle,
+            fallbackCardSize: fallback,
+            customColorByNodeId: styleStore.customColorByNodeId,
+            markerByNodeId: styleStore.markerByNodeId,
+            shapeByNodeId: styleStore.shapeByNodeId,
+            boundaries: XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries, in: controller.graph, fallbackCardSize: fallback),
+            summaries: XmindAnnotationsEngine.resolveSummaries(styleStore.summaries, in: controller.graph, fallbackCardSize: fallback),
+            relationships: XmindAnnotationsEngine.resolveRelationships(styleStore.relationships, in: controller.graph, fallbackCardSize: fallback),
+            showDotGrid: showDotGrid
+        )
+        let rootTitle = controller.graph.nodes.first(where: { $0.layerIndex == 0 })?.displayTitle ?? "Aexus Mind Map"
+        XmindCanvasExporter.presentSavePanel(format: format, snapshot: snapshot, defaultName: rootTitle)
+        #endif
+    }
+
     private func isEdgeSpotlightActive(_ edge: GraphEdge, spotlightId: UUID?) -> Bool {
         guard let spotlightId else { return false }
         return edge.sourceId == spotlightId || edge.targetId == spotlightId
@@ -3797,10 +4475,38 @@ public struct KnowledgeGraphView: View {
 
     private func fullModeHUD(size: CGSize, palette: DiagramCanvasPalette) -> some View {
         ZStack {
-            // Top-left Spotlight Context Banner (hidden cleanly while in-canvas preview overlay is open)
-            if previewingNodeId == nil,
-               let selEdgeId = selectedEdgeId,
-               let routed = controller.routedEdges.first(where: { $0.id == selEdgeId }) {
+            // Top-center Relationship Creation Banner when user is picking a target topic
+            if previewingNodeId == nil, let relOriginId = relationshipOriginNodeId {
+                let originTitle = controller.graph.node(for: relOriginId)?.displayTitle ?? "Topic"
+                VStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.swap")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text("Click any topic to draw a Relationship from \"\(originTitle)\"")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Button("Cancel") {
+                            relationshipOriginNodeId = nil
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white.opacity(0.20)))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color(red: 0.96, green: 0.44, blue: 0.12)))
+                    .shadow(color: Color.black.opacity(0.24), radius: 10, y: 3)
+                    .padding(.top, 12)
+                    Spacer()
+                }
+            } else if previewingNodeId == nil,
+                      let selEdgeId = selectedEdgeId,
+                      let routed = controller.routedEdges.first(where: { $0.id == selEdgeId }) {
                 VStack {
                     HStack {
                         selectedEdgeBanner(for: routed, palette: palette)
@@ -3822,7 +4528,7 @@ public struct KnowledgeGraphView: View {
                 .padding(12)
             }
 
-            // Bottom stats capsule + Zoom controls
+            // Bottom stats capsule + Floating Interactive Mini-Map Navigator + Zoom controls
             VStack {
                 Spacer()
                 HStack(alignment: .bottom) {
@@ -3849,62 +4555,106 @@ public struct KnowledgeGraphView: View {
 
                     Spacer()
 
-                    // Zoom & Fit Controls (silky animated + also controlled by ⌘+ / ⌘- / ⌘0)
-                    HStack(spacing: 3) {
-                        Button {
-                            controller.applyKeyboardZoom(.zoomOut, animated: true)
-                        } label: {
-                            Image(systemName: "minus")
-                                .font(.system(size: 13.5, weight: .medium))
-                                .frame(width: 32, height: 30)
-                                .contentShape(Rectangle())
+                    VStack(alignment: .trailing, spacing: 10) {
+                        if showMiniMap && !controller.graph.isEmpty {
+                            let miniBoundaries = XmindAnnotationsEngine.resolveBoundaries(
+                                styleStore.boundaries,
+                                in: controller.graph,
+                                fallbackCardSize: controller.activeCardMetrics.cardSize
+                            )
+                            XmindMiniMapView(
+                                graph: controller.graph,
+                                routedEdges: controller.routedEdges,
+                                boundaries: miniBoundaries,
+                                viewport: controller.viewport,
+                                canvasSize: size,
+                                fallbackCardSize: controller.activeCardMetrics.cardSize,
+                                theme: activeTheme,
+                                branchColorMode: branchColorMode,
+                                palette: palette,
+                                customColorByNodeId: styleStore.customColorByNodeId,
+                                onNavigateToWorldPoint: { worldPt in
+                                    controller.centerCamera(onWorldPoint: worldPt, animated: false)
+                                }
+                            )
+                            .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
                         }
-                        .buttonStyle(.plain)
-                        .help("Zoom Out (⌘-)")
 
-                        Button {
-                            controller.resetZoomTo100(animated: true)
-                        } label: {
-                            Text("\(Int((controller.viewport.zoomScale * 100).rounded()))%")
-                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                                .frame(minWidth: 48, minHeight: 30)
-                                .foregroundStyle(palette.secondaryText)
+                        // Zoom, Fit & Mini-Map Controls (silky animated + also controlled by ⌘+ / ⌘- / ⌘0 / ⌘1)
+                        HStack(spacing: 3) {
+                            Button {
+                                withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                    showMiniMap.toggle()
+                                }
+                            } label: {
+                                Image(systemName: showMiniMap ? "map.fill" : "map")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(showMiniMap ? Color.accentColor : palette.primaryText)
+                                    .frame(width: 32, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(showMiniMap ? "Hide Mini-Map Navigator" : "Show Mini-Map Navigator")
+
+                            Divider()
+                                .frame(height: 16)
+                                .padding(.horizontal, 2)
+
+                            Button {
+                                controller.applyKeyboardZoom(.zoomOut, animated: true)
+                            } label: {
+                                Image(systemName: "minus")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .frame(width: 32, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Zoom Out (⌘-)")
+
+                            Button {
+                                controller.resetZoomTo100(animated: true)
+                            } label: {
+                                Text("\(Int((controller.viewport.zoomScale * 100).rounded()))%")
+                                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                    .frame(minWidth: 48, minHeight: 30)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Reset Zoom to 100% (⌘1)")
+
+                            Button {
+                                controller.applyKeyboardZoom(.zoomIn, animated: true)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .frame(width: 32, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Zoom In (⌘+)")
+
+                            Divider()
+                                .frame(height: 16)
+                                .padding(.horizontal, 2)
+
+                            Button {
+                                controller.fitToViewport(padding: 64, animated: true)
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .frame(width: 32, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Fit Diagram to View (⌘0)")
                         }
-                        .buttonStyle(.plain)
-                        .help("Reset Zoom to 100%")
-
-                        Button {
-                            controller.applyKeyboardZoom(.zoomIn, animated: true)
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 13.5, weight: .medium))
-                                .frame(width: 32, height: 30)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Zoom In (⌘+)")
-
-                        Divider()
-                            .frame(height: 16)
-                            .padding(.horizontal, 2)
-
-                        Button {
-                            controller.fitToViewport(padding: 64, animated: true)
-                        } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .frame(width: 32, height: 30)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Fit Diagram to View (⌘0)")
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(palette.hudBackground, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.hudBorder, lineWidth: 0.85))
+                        .shadow(color: .black.opacity(palette.isDark ? 0.25 : 0.06), radius: 6, y: 2)
                     }
-                    .foregroundStyle(palette.primaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(palette.hudBackground, in: Capsule())
-                    .overlay(Capsule().strokeBorder(palette.hudBorder, lineWidth: 0.85))
-                    .shadow(color: .black.opacity(palette.isDark ? 0.25 : 0.06), radius: 6, y: 2)
                 }
                 .padding(14)
             }
@@ -4186,7 +4936,10 @@ public struct KnowledgeGraphView: View {
             visualizationMode: mode,
             preservePositions: preservePositions,
             fitCamera: fitCamera,
-            animateTransition: animate
+            animateTransition: animate,
+            siblingOrderByNodeId: isMiniMode ? [:] : styleStore.siblingOrderByNodeId,
+            shapesByNodeId: isMiniMode ? [:] : styleStore.shapeByNodeId,
+            markersByNodeId: isMiniMode ? [:] : styleStore.markerByNodeId
         )
     }
 }
@@ -4230,6 +4983,12 @@ private enum DiagramCanvasKeyAction {
     case rename
     case deleteSelected
     case toggleCollapse
+    case toggleBoundary
+    case startRelationship
+    case reorderSibling(Int)
+    case undoStyle
+    case redoStyle
+    case resetZoom100
     case navigate(CGFloat, CGFloat)
 }
 
@@ -4348,9 +5107,36 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                     guard !isEditingText else { return event }
 
                     let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                    if mods == .command && event.keyCode == 44 { // ⌘/ -> Collapse/Expand Branch
-                        if self.onKeyAction(.toggleCollapse) { return nil }
+                    if mods == .command {
+                        switch event.keyCode {
+                        case 44: // ⌘/ -> Collapse/Expand Branch
+                            if self.onKeyAction(.toggleCollapse) { return nil }
+                        case 11: // ⌘B -> Toggle Boundary
+                            if self.onKeyAction(.toggleBoundary) { return nil }
+                        case 37: // ⌘L -> Start Relationship
+                            if self.onKeyAction(.startRelationship) { return nil }
+                        case 6: // ⌘Z -> Undo style / annotation
+                            if self.onKeyAction(.undoStyle) { return nil }
+                        case 18: // ⌘1 -> Reset zoom to 100%
+                            if self.onKeyAction(.resetZoom100) { return nil }
+                        default:
+                            break
+                        }
                         return event
+                    }
+                    if mods == [.command, .shift] && event.keyCode == 6 { // ⇧⌘Z -> Redo style / annotation
+                        if self.onKeyAction(.redoStyle) { return nil }
+                        return event
+                    }
+                    if mods == .option {
+                        if event.keyCode == 126 { // ⌥↑ -> Reorder sibling earlier
+                            if self.onKeyAction(.reorderSibling(-1)) { return nil }
+                            return event
+                        }
+                        if event.keyCode == 125 { // ⌥↓ -> Reorder sibling later
+                            if self.onKeyAction(.reorderSibling(1)) { return nil }
+                            return event
+                        }
                     }
                     guard mods.isEmpty else { return event }
 

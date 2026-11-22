@@ -2,24 +2,58 @@ import Foundation
 import SwiftUI
 import AexusCore
 
-// MARK: - Xmind Right-Edge Sliding Format Inspector (Zero Cut-Off Popover Clutter)
+// MARK: - Xmind Right-Edge Sliding Format Inspector (Map | Topic Dual-Tab Pro Studio)
 
-/// Native macOS Xmind Format Inspector panel sliding gracefully from the right edge of the canvas.
-/// Houses miniature mind-map visual theme thumbnails, 10-structure grid, branch/line styles, and filters.
+/// Lightweight immutable snapshot of the currently focused topic passed to the Format Inspector
+/// so 120Hz node dragging on the canvas NEVER forces the inspector to re-render!
+struct XmindFocusedTopicSnapshot: Equatable {
+    let id: UUID
+    let title: String
+    let accentHex: String
+    let hasChildren: Bool
+    let isCollapsed: Bool
+    let canMoveEarlier: Bool
+    let canMoveLater: Bool
+}
+
+/// Native macOS Xmind Pro Format Inspector sliding gracefully from the right edge of the canvas.
+/// Features Xmind's iconic `Map | Topic` tabs:
+/// - **Map**: 10-structure visual grid, 8 live miniature mind-map themes, topic/branch/line styles, canvas toggles & Export (PNG 2x / PDF / SVG / Markdown).
+/// - **Topic**: 6 topic shapes, 8 custom color swatches, 18 categorized markers (Priority, Progress, Symbols), Boundary, Summary, Relationship & Sibling Reorder!
 struct XmindFormatInspectorView: View {
+    enum InspectorTab: String, CaseIterable, Identifiable {
+        case map
+        case topic
+
+        var id: String { rawValue }
+        var displayName: String { self == .map ? "Map" : "Topic" }
+    }
+
     let folders: [Folder]
     let palette: DiagramCanvasPalette
+    let focusedTopic: XmindFocusedTopicSnapshot?
+    @ObservedObject var styleStore: XmindNodeStyleStore
+    @Binding var activeTab: InspectorTab
     @Binding var flowDirectionRaw: String
     @Binding var xmindThemeRaw: String
     @Binding var nodeVisualStyleRaw: String
     @Binding var branchColorModeRaw: String
     @Binding var lineStyleRaw: String
+    @Binding var showDotGrid: Bool
+    @Binding var showMiniMap: Bool
     @Binding var isLocalScope: Bool
     @Binding var localDepth: Int
     @Binding var folderFilterId: UUID?
     @Binding var includeSharedTagEdges: Bool
     @Binding var snapToGrid: Bool
+    let onStartRelationship: (UUID) -> Void
+    let onReorderSibling: (UUID, Int) -> Void
+    let onToggleCollapse: (UUID) -> Void
+    let onExport: (XmindExportFormat) -> Void
     let onClose: () -> Void
+
+    @State private var boundaryTitleDraft: String = ""
+    @State private var summaryTitleDraft: String = ""
 
     private var activeDirection: DiagramFlowDirection {
         DiagramFlowDirection(rawValue: flowDirectionRaw) ?? .mindMap
@@ -43,42 +77,113 @@ struct XmindFormatInspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Inspector Header
-            HStack {
+            // Inspector Header + Undo/Redo + Close
+            HStack(spacing: 8) {
                 Text("Format")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
+
                 Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(palette.chipFill))
+
+                HStack(spacing: 3) {
+                    Button {
+                        styleStore.undo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(styleStore.canUndo ? palette.primaryText : palette.tertiaryText.opacity(0.45))
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!styleStore.canUndo)
+                    .help("Undo Style / Annotation (⌘Z)")
+
+                    Button {
+                        styleStore.redo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.forward")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(styleStore.canRedo ? palette.primaryText : palette.tertiaryText.opacity(0.45))
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!styleStore.canRedo)
+                    .help("Redo Style / Annotation (⇧⌘Z)")
+
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close Format Inspector")
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.top, 11)
+            .padding(.bottom, 9)
+
+            // Signature Xmind Dual Segmented Tabs: Map | Topic
+            HStack(spacing: 2) {
+                ForEach(InspectorTab.allCases) { tab in
+                    let selected = activeTab == tab
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            activeTab = tab
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: tab == .map ? "map" : "target")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(tab.displayName)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(selected ? palette.primaryText : palette.secondaryText)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? palette.cardFill : Color.clear)
+                                .shadow(color: selected ? Color.black.opacity(palette.isDark ? 0.25 : 0.08) : .clear, radius: 1.5, y: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2.5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
 
             Rectangle()
                 .fill(palette.hudBorder)
                 .frame(height: 0.75)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    structureGridSection
-                    sectionDivider
-                    themeGallerySection
-                    sectionDivider
-                    appearanceSection
-                    sectionDivider
-                    canvasFiltersSection
+                if activeTab == .map {
+                    VStack(alignment: .leading, spacing: 16) {
+                        structureGridSection
+                        sectionDivider
+                        themeGallerySection
+                        sectionDivider
+                        appearanceSection
+                        sectionDivider
+                        canvasFiltersSection
+                        sectionDivider
+                        exportSection
+                    }
+                    .padding(14)
+                } else {
+                    topicTabContent
+                        .padding(14)
                 }
-                .padding(14)
             }
         }
-        .frame(width: 256)
+        .frame(width: 264)
         .background(palette.toolbarBackground)
         .overlay(alignment: .leading) {
             Rectangle()
@@ -86,6 +191,22 @@ struct XmindFormatInspectorView: View {
                 .frame(width: 0.75)
         }
         .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.08), radius: 14, x: -4, y: 0)
+        .onChange(of: focusedTopic?.id) { _, newId in
+            syncAnnotationDrafts(for: newId)
+        }
+        .onAppear {
+            syncAnnotationDrafts(for: focusedTopic?.id)
+        }
+    }
+
+    private func syncAnnotationDrafts(for nodeId: UUID?) {
+        guard let nodeId else {
+            boundaryTitleDraft = ""
+            summaryTitleDraft = ""
+            return
+        }
+        boundaryTitleDraft = styleStore.boundary(for: nodeId)?.title ?? ""
+        summaryTitleDraft = styleStore.summary(for: nodeId)?.title ?? ""
     }
 
     private var sectionDivider: some View {
@@ -96,12 +217,12 @@ struct XmindFormatInspectorView: View {
 
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 10.5, weight: .bold))
-            .tracking(0.75)
+            .font(.system(size: 10, weight: .bold))
+            .tracking(0.8)
             .foregroundStyle(palette.tertiaryText)
     }
 
-    // MARK: - 1. 10-Structure Visual Picker Grid
+    // MARK: - MAP TAB: 1. 10-Structure Visual Picker Grid
 
     private var structureGridSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -114,17 +235,17 @@ struct XmindFormatInspectorView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: dir.systemImage)
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(isSelected ? Color.accentColor : palette.secondaryText)
                                 .frame(width: 16)
                             Text(dir.compactMenuLabel)
-                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                                 .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 7)
+                        .padding(.vertical, 6.5)
                         .background(
                             RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                                 .fill(isSelected ? Color.accentColor.opacity(palette.isDark ? 0.22 : 0.12) : palette.chipFill)
@@ -140,7 +261,7 @@ struct XmindFormatInspectorView: View {
         }
     }
 
-    // MARK: - 2. Miniature Mind-Map Color Theme Gallery
+    // MARK: - MAP TAB: 2. Miniature Mind-Map Color Theme Gallery
 
     private var themeGallerySection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -154,7 +275,6 @@ struct XmindFormatInspectorView: View {
                         }
                     } label: {
                         VStack(spacing: 5) {
-                            // Miniature live mind-map skeleton preview!
                             MiniMindMapThemeThumbnail(theme: themeOption)
                                 .frame(height: 36)
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -183,7 +303,7 @@ struct XmindFormatInspectorView: View {
         }
     }
 
-    // MARK: - 3. Topic Style, Branch Colors & Connector Line Style
+    // MARK: - MAP TAB: 3. Topic Style, Branch Colors & Connector Line Style
 
     private var appearanceSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -249,14 +369,14 @@ struct XmindFormatInspectorView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 sectionHeader("BRANCH LINE")
-                HStack(spacing: 5) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
                     ForEach(XmindLineStyle.allCases) { line in
                         let selected = activeLineStyle == line
                         Button {
                             lineStyleRaw = line.rawValue
                         } label: {
                             Text(line.displayName)
-                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
                                 .foregroundStyle(selected ? palette.primaryText : palette.secondaryText)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5.5)
@@ -276,10 +396,10 @@ struct XmindFormatInspectorView: View {
         }
     }
 
-    // MARK: - 4. Scope, Folder Filter & Toggles
+    // MARK: - MAP TAB: 4. Canvas & Filters
 
     private var canvasFiltersSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             sectionHeader("CANVAS & FILTERS")
 
             HStack(spacing: 5) {
@@ -299,6 +419,18 @@ struct XmindFormatInspectorView: View {
                 .controlSize(.small)
             }
 
+            Toggle("Show Dot Grid", isOn: $showDotGrid)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.system(size: 12))
+                .foregroundStyle(palette.primaryText)
+
+            Toggle("Show Mini-Map", isOn: $showMiniMap)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.system(size: 12))
+                .foregroundStyle(palette.primaryText)
+
             Toggle("Show #Tag Links", isOn: $includeSharedTagEdges)
                 .toggleStyle(.switch)
                 .controlSize(.mini)
@@ -310,6 +442,343 @@ struct XmindFormatInspectorView: View {
                 .controlSize(.mini)
                 .font(.system(size: 12))
                 .foregroundStyle(palette.primaryText)
+        }
+    }
+
+    // MARK: - MAP TAB: 5. Export Mind Map (PNG 2x / Vector PDF / SVG / Markdown)
+
+    private var exportSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("EXPORT MIND MAP")
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                ForEach(XmindExportFormat.allCases) { fmt in
+                    Button {
+                        onExport(fmt)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: fmt == .png ? "photo" : (fmt == .pdf ? "doc.richtext" : (fmt == .svg ? "scribble.variable" : "list.bullet.rectangle")))
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(fmt.displayName)
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.primaryText)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6.5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(palette.hudBorder, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    // MARK: - TOPIC TAB: Shape, Color, 18 Categorized Markers, Boundary, Summary, Relationship & Order
+
+    @ViewBuilder
+    private var topicTabContent: some View {
+        if let topic = focusedTopic {
+            let activeShape = styleStore.shapeByNodeId[topic.id]
+            let activeCustomColor = styleStore.customColorByNodeId[topic.id]
+            let activeMarker = styleStore.markerByNodeId[topic.id]
+            let activeBoundary = styleStore.boundary(for: topic.id)
+            let activeSummary = styleStore.summary(for: topic.id)
+
+            VStack(alignment: .leading, spacing: 15) {
+                // Selected Topic Header Badge
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 2.5)
+                        .fill(GraphTheme.swiftUIColor(hex: topic.accentHex))
+                        .frame(width: 4, height: 22)
+                    Text(topic.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
+
+                // 1. Topic Shape (6 Shapes)
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        sectionHeader("SHAPE")
+                        Spacer()
+                        if activeShape != nil {
+                            Button("Auto") { styleStore.setShape(nil, for: topic.id) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5), GridItem(.flexible(), spacing: 5)], spacing: 5) {
+                        ForEach(XmindTopicShape.allCases) { shape in
+                            let selected = activeShape == shape
+                            Button {
+                                styleStore.setShape(selected ? nil : shape, for: topic.id)
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Image(systemName: shape.systemImage)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(shape.displayName)
+                                        .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
+                                }
+                                .foregroundStyle(selected ? Color.accentColor : palette.secondaryText)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(selected ? Color.accentColor.opacity(palette.isDark ? 0.22 : 0.12) : palette.chipFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                sectionDivider
+
+                // 2. Topic Color Swatches
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        sectionHeader("TOPIC COLOR")
+                        Spacer()
+                        if activeCustomColor != nil {
+                            Button("Theme") { styleStore.setCustomColor(nil, for: topic.id) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    HStack(spacing: 7) {
+                        ForEach(XmindColorTheme.customColorSwatches, id: \.hex) { swatch in
+                            let selected = activeCustomColor == swatch.hex
+                            Button {
+                                styleStore.setCustomColor(selected ? nil : swatch.hex, for: topic.id)
+                            } label: {
+                                Circle()
+                                    .fill(GraphTheme.swiftUIColor(hex: swatch.hex))
+                                    .frame(width: 21, height: 21)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.white, lineWidth: selected ? 2.2 : 0)
+                                            .padding(1.5)
+                                    )
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(selected ? Color.accentColor : Color.black.opacity(0.10), lineWidth: selected ? 1.5 : 0.6)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(swatch.name)
+                        }
+                    }
+                }
+
+                sectionDivider
+
+                // 3. Structural Annotations (Boundary, Summary, Relationship, Sibling Order)
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader("XMIND STRUCTURE")
+
+                    // Boundary Toggle + Inline Title
+                    Button {
+                        styleStore.toggleBoundary(for: topic.id, defaultTitle: topic.title, colorHex: topic.accentHex)
+                        syncAnnotationDrafts(for: topic.id)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "rectangle.dashed")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(activeBoundary == nil ? "Add Boundary (外框)" : "Remove Boundary")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                            if activeBoundary != nil {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(activeBoundary != nil ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+
+                    if let b = activeBoundary {
+                        TextField("Boundary title…", text: $boundaryTitleDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
+                            .onSubmit {
+                                styleStore.updateBoundary(id: b.id, title: boundaryTitleDraft)
+                            }
+                    }
+
+                    // Summary Toggle + Inline Title
+                    Button {
+                        styleStore.toggleSummary(for: topic.id, defaultTitle: "Summary", colorHex: topic.accentHex)
+                        syncAnnotationDrafts(for: topic.id)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "curlybraces")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(activeSummary == nil ? "Add Summary (概要)" : "Remove Summary")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                            if activeSummary != nil {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(activeSummary != nil ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+
+                    if let s = activeSummary {
+                        TextField("Summary label…", text: $summaryTitleDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
+                            .onSubmit {
+                                styleStore.updateSummary(id: s.id, title: summaryTitleDraft)
+                            }
+                    }
+
+                    // Draw Relationship (自由关联线)
+                    Button {
+                        onStartRelationship(topic.id)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "arrow.triangle.swap")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Draw Relationship (关联线)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(palette.primaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+
+                    // Sibling Reorder + Collapse
+                    HStack(spacing: 6) {
+                        Button {
+                            onReorderSibling(topic.id, -1)
+                        } label: {
+                            Label("Earlier", systemImage: "arrow.up")
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!topic.canMoveEarlier)
+                        .opacity(topic.canMoveEarlier ? 1.0 : 0.42)
+
+                        Button {
+                            onReorderSibling(topic.id, 1)
+                        } label: {
+                            Label("Later", systemImage: "arrow.down")
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!topic.canMoveLater)
+                        .opacity(topic.canMoveLater ? 1.0 : 0.42)
+                    }
+                    .foregroundStyle(palette.primaryText)
+
+                    if topic.hasChildren {
+                        Button {
+                            onToggleCollapse(topic.id)
+                        } label: {
+                            Label(topic.isCollapsed ? "Expand Subtree" : "Collapse Subtree", systemImage: topic.isCollapsed ? "plus.circle" : "minus.circle")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(palette.primaryText)
+                    }
+                }
+
+                sectionDivider
+
+                // 4. Categorized Xmind Pro Markers (18 Markers)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        sectionHeader("MARKERS")
+                        Spacer()
+                        if activeMarker != nil {
+                            Button("Clear") { styleStore.setMarker(nil, for: topic.id) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+
+                    ForEach(XmindMarkerCategory.allCases) { category in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(category.displayName)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 5), spacing: 5) {
+                                ForEach(XmindTopicMarker.markers(in: category)) { marker in
+                                    let selected = activeMarker == marker
+                                    Button {
+                                        styleStore.setMarker(selected ? nil : marker, for: topic.id)
+                                    } label: {
+                                        Image(systemName: marker.systemImage)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(GraphTheme.swiftUIColor(hex: marker.colorHex))
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 28)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                    .fill(selected ? Color.accentColor.opacity(0.20) : palette.chipFill)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                                    .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.2)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(marker.displayName)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "hand.tap")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(palette.tertiaryText)
+                Text("No Topic Selected")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                Text("Hold ⌘ and click any topic (or right-click → Spotlight) to customize its Shape, Color, Markers, Boundary, Summary, or Relationship.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+            .padding(.horizontal, 8)
         }
     }
 

@@ -389,19 +389,68 @@ struct DiagramBranchCollapsePill: View, Equatable {
     }
 }
 
-// MARK: - Editorial Xmind 2024 Topic Node (Central Hero / Main Branch Pill / Clean Underlined Subtopic)
+// MARK: - Custom Vector Topic Shapes (Diamond & Hexagon)
 
-/// Authentic Xmind 2024 topic design with crisp 3-tier hierarchy & zero toy clutter:
-/// - Tier 0 (Central Topic): Sculpted dark/rich gradient hero pill with centered bold white title.
-/// - Tier 1 (Main Branch): Vibrant solid-accent or jewel-tinted Xmind rounded pill with crisp typography.
+private struct XmindDiamondShape: InsettableShape {
+    var insetAmount: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> XmindDiamondShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        var p = Path()
+        p.move(to: CGPoint(x: r.midX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+        p.addLine(to: CGPoint(x: r.midX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.midY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct XmindHexagonShape: InsettableShape {
+    var insetAmount: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> XmindHexagonShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
+        let cut = min(16.0, r.width * 0.16)
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX + cut, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX - cut, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
+        p.addLine(to: CGPoint(x: r.maxX - cut, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX + cut, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.midY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+// MARK: - Editorial Xmind 2024 Topic Node (Dynamic Content-Aware Width + All 6 Shapes + Full Markers)
+
+/// Authentic Xmind 2024 topic design with content-aware dynamic sizing, 6 topic shapes, 18 markers & zero toy clutter:
+/// - Tier 0 (Central Topic): Sculpted gradient hero capsule hugging the title tightly (up to 2 lines).
+/// - Tier 1 (Main Branch): Vibrant solid-accent Xmind rounded pill with crisp typography.
 /// - Tier 2+ (Subtopic): Signature Xmind borderless text resting on a branch-colored underline.
 /// - Floating Topic: Clean subtle rounded pill ready to drag onto any branch.
-/// Zero animations while dragging so 120Hz cursor tracking has 0ms lag.
+/// - Zero animations while dragging so 120Hz cursor tracking has 0ms lag.
 struct XmindTopicNodeView: View, Equatable {
     let node: GraphNode
     let theme: XmindColorTheme
     let accentHex: String
     let marker: XmindTopicMarker?
+    let customShape: XmindTopicShape?
+    let draggedSubtreeCount: Int
     let isFocused: Bool
     let isSelectedNote: Bool
     let isConnectedNeighbor: Bool
@@ -412,14 +461,59 @@ struct XmindTopicNodeView: View, Equatable {
     let isReparentDropTarget: Bool
     let isReparentReverseTarget: Bool
     let isDraggingOverDropTarget: Bool
+    let isRelationshipOrigin: Bool
     let palette: DiagramCanvasPalette
     let onOpenNote: () -> Void
+
+    init(
+        node: GraphNode,
+        theme: XmindColorTheme,
+        accentHex: String,
+        marker: XmindTopicMarker?,
+        customShape: XmindTopicShape? = nil,
+        draggedSubtreeCount: Int = 0,
+        isFocused: Bool,
+        isSelectedNote: Bool,
+        isConnectedNeighbor: Bool,
+        isDimmed: Bool,
+        isHovered: Bool,
+        isDragging: Bool,
+        isWireSnapTarget: Bool,
+        isReparentDropTarget: Bool,
+        isReparentReverseTarget: Bool,
+        isDraggingOverDropTarget: Bool,
+        isRelationshipOrigin: Bool = false,
+        palette: DiagramCanvasPalette,
+        onOpenNote: @escaping () -> Void
+    ) {
+        self.node = node
+        self.theme = theme
+        self.accentHex = accentHex
+        self.marker = marker
+        self.customShape = customShape
+        self.draggedSubtreeCount = draggedSubtreeCount
+        self.isFocused = isFocused
+        self.isSelectedNote = isSelectedNote
+        self.isConnectedNeighbor = isConnectedNeighbor
+        self.isDimmed = isDimmed
+        self.isHovered = isHovered
+        self.isDragging = isDragging
+        self.isWireSnapTarget = isWireSnapTarget
+        self.isReparentDropTarget = isReparentDropTarget
+        self.isReparentReverseTarget = isReparentReverseTarget
+        self.isDraggingOverDropTarget = isDraggingOverDropTarget
+        self.isRelationshipOrigin = isRelationshipOrigin
+        self.palette = palette
+        self.onOpenNote = onOpenNote
+    }
 
     static func == (lhs: XmindTopicNodeView, rhs: XmindTopicNodeView) -> Bool {
         lhs.node == rhs.node
             && lhs.theme == rhs.theme
             && lhs.accentHex == rhs.accentHex
             && lhs.marker == rhs.marker
+            && lhs.customShape == rhs.customShape
+            && lhs.draggedSubtreeCount == rhs.draggedSubtreeCount
             && lhs.isFocused == rhs.isFocused
             && lhs.isSelectedNote == rhs.isSelectedNote
             && lhs.isConnectedNeighbor == rhs.isConnectedNeighbor
@@ -430,6 +524,7 @@ struct XmindTopicNodeView: View, Equatable {
             && lhs.isReparentDropTarget == rhs.isReparentDropTarget
             && lhs.isReparentReverseTarget == rhs.isReparentReverseTarget
             && lhs.isDraggingOverDropTarget == rhs.isDraggingOverDropTarget
+            && lhs.isRelationshipOrigin == rhs.isRelationshipOrigin
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
@@ -449,6 +544,11 @@ struct XmindTopicNodeView: View, Equatable {
         node.layerIndex >= 2
     }
 
+    private var effectiveShape: XmindTopicShape {
+        if let customShape { return customShape }
+        return isSubtopic ? .underline : .roundedRect
+    }
+
     private var hasRealNoteBody: Bool {
         !node.isLocked && !node.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -460,16 +560,34 @@ struct XmindTopicNodeView: View, Equatable {
     }
 
     private var cornerRadius: CGFloat {
-        isCentralHero ? 14 : (isMainBranch ? 10 : 8)
+        switch effectiveShape {
+        case .capsule: return 999
+        case .rectangle: return 3.5
+        default: return isCentralHero ? 14 : (isMainBranch ? 10 : 8)
+        }
     }
 
     var body: some View {
-        let size = DiagramCardMetrics.topic.cardSize
-        Group {
-            if isSubtopic {
-                subtopicBody(size: size)
-            } else {
-                pillTopicBody(size: size)
+        let size = node.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize)
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if effectiveShape == .underline {
+                    subtopicBody(size: size)
+                } else {
+                    shapedTopicBody(size: size)
+                }
+            }
+
+            // Subtree count pill when dragging a parent branch across the canvas (authentic Xmind feedback!)
+            if isDragging && draggedSubtreeCount > 0 {
+                Text("+\(draggedSubtreeCount)")
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(accentColor))
+                    .shadow(color: Color.black.opacity(0.22), radius: 4, y: 1)
+                    .offset(x: 8, y: -8)
             }
         }
         .scaleEffect(
@@ -491,24 +609,25 @@ struct XmindTopicNodeView: View, Equatable {
         }
     }
 
-    /// Central Hero (Tier 0), Main Branch Pill (Tier 1), and Floating Topic
-    private func pillTopicBody(size: CGSize) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let useSolidBranchFill = isMainBranch && theme != .minimalMono
+    /// Central Hero (Tier 0), Main Branch Pill (Tier 1), Floating Topic, or custom-shaped topic (Rounded / Capsule / Box / Diamond / Hexagon).
+    private func shapedTopicBody(size: CGSize) -> some View {
+        let useSolidBranchFill = (isMainBranch || (customShape != nil && isSubtopic)) && theme != .minimalMono
         let titleColor: Color = {
             if isCentralHero { return .white }
             if useSolidBranchFill { return .white }
             return palette.primaryText
         }()
         let borderColor: Color = {
+            if isRelationshipOrigin { return Color(red: 0.98, green: 0.45, blue: 0.09) }
             if isReparentDropTarget { return reparentColor }
             if isWireSnapTarget { return Color(red: 0.14, green: 0.77, blue: 0.45) }
-            if isFocused || isDragging { return isCentralHero || useSolidBranchFill ? Color.white.opacity(0.9) : accentColor }
+            if isFocused || isDragging { return isCentralHero || useSolidBranchFill ? Color.white.opacity(0.92) : accentColor }
             if isHovered { return useSolidBranchFill ? Color.white.opacity(0.55) : accentColor.opacity(0.85) }
             if isCentralHero || useSolidBranchFill { return Color.white.opacity(0.14) }
             return palette.idleCardBorder
         }()
         let borderWidth: CGFloat = {
+            if isRelationshipOrigin { return 2.4 }
             if isReparentDropTarget { return 2.8 }
             if isWireSnapTarget { return 2.2 }
             if isFocused || isDragging { return 2.0 }
@@ -524,13 +643,13 @@ struct XmindTopicNodeView: View, Equatable {
             return Color.black.opacity(palette.isDark ? 0.28 : 0.06)
         }()
         let shadowRadius: CGFloat = isDragging ? 18 : (isReparentDropTarget ? 16 : (isCentralHero ? 12 : (isHovered ? 8 : 4)))
-        let cardHeight: CGFloat = isCentralHero ? size.height + 2 : size.height - 4
+        let hPad: CGFloat = (effectiveShape == .diamond) ? 26 : ((effectiveShape == .hexagon) ? 20 : (isCentralHero ? 18 : 13))
 
-        return HStack(spacing: 7) {
+        let content = HStack(spacing: 6) {
             if let marker {
                 Image(systemName: marker.systemImage)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(isCentralHero || useSolidBranchFill ? Color.white.opacity(0.95) : GraphTheme.swiftUIColor(hex: marker.colorHex))
+                    .foregroundStyle(isCentralHero || useSolidBranchFill ? Color.white.opacity(0.96) : GraphTheme.swiftUIColor(hex: marker.colorHex))
             }
 
             Text(node.displayTitle)
@@ -539,7 +658,8 @@ struct XmindTopicNodeView: View, Equatable {
                     weight: isCentralHero ? .bold : .semibold
                 ))
                 .foregroundStyle(titleColor)
-                .lineLimit(1)
+                .lineLimit(2)
+                .multilineTextAlignment(isCentralHero || effectiveShape == .diamond ? .center : .leading)
                 .truncationMode(.tail)
 
             if node.isLocked {
@@ -553,48 +673,68 @@ struct XmindTopicNodeView: View, Equatable {
                     .help("Click topic to preview note")
             }
         }
-        .padding(.horizontal, isCentralHero ? 18 : 14)
-        .frame(width: size.width, height: cardHeight, alignment: isCentralHero ? .center : .leading)
-        .background(
-            Group {
-                if isCentralHero {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [
-                                GraphTheme.swiftUIColor(hex: theme.centralTopicHex),
-                                GraphTheme.swiftUIColor(hex: theme.centralTopicSecondaryHex)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+        .padding(.horizontal, hPad)
+        .frame(width: size.width, height: size.height, alignment: isCentralHero || effectiveShape == .diamond ? .center : .leading)
+
+        let fillStyle: AnyShapeStyle = {
+            if isCentralHero {
+                return AnyShapeStyle(
+                    LinearGradient(
+                        colors: [
+                            GraphTheme.swiftUIColor(hex: theme.centralTopicHex),
+                            GraphTheme.swiftUIColor(hex: theme.centralTopicSecondaryHex)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     )
-                } else if useSolidBranchFill {
-                    shape.fill(accentColor.opacity(palette.isDark ? 0.88 : 0.94))
-                } else {
-                    shape.fill(palette.cardFill)
-                }
+                )
+            } else if useSolidBranchFill {
+                return AnyShapeStyle(accentColor.opacity(palette.isDark ? 0.90 : 0.95))
+            } else {
+                return AnyShapeStyle(palette.cardFill)
             }
-        )
-        .overlay(
-            shape
-                .fill(isReparentDropTarget ? reparentColor.opacity(0.18) : Color.clear)
-                .allowsHitTesting(false)
-        )
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+        }()
+
+        return Group {
+            switch effectiveShape {
+            case .diamond:
+                content
+                    .background(XmindDiamondShape().fill(fillStyle))
+                    .overlay(XmindDiamondShape().fill(isReparentDropTarget ? reparentColor.opacity(0.18) : Color.clear).allowsHitTesting(false))
+                    .clipShape(XmindDiamondShape())
+                    .overlay(XmindDiamondShape().strokeBorder(borderColor, lineWidth: borderWidth))
+                    .contentShape(XmindDiamondShape())
+            case .hexagon:
+                content
+                    .background(XmindHexagonShape().fill(fillStyle))
+                    .overlay(XmindHexagonShape().fill(isReparentDropTarget ? reparentColor.opacity(0.18) : Color.clear).allowsHitTesting(false))
+                    .clipShape(XmindHexagonShape())
+                    .overlay(XmindHexagonShape().strokeBorder(borderColor, lineWidth: borderWidth))
+                    .contentShape(XmindHexagonShape())
+            default:
+                let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                content
+                    .background(shape.fill(fillStyle))
+                    .overlay(shape.fill(isReparentDropTarget ? reparentColor.opacity(0.18) : Color.clear).allowsHitTesting(false))
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+                    .contentShape(shape)
+            }
+        }
         .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: isDragging ? 8 : (isCentralHero ? 4 : 2))
-        .contentShape(shape)
     }
 
     /// Signature Xmind Tier 2+ Subtopic: crisp editorial text anchored cleanly on a branch-colored bottom line.
     private func subtopicBody(size: CGSize) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        let showSurface = isHovered || isFocused || isDragging || isReparentDropTarget || isWireSnapTarget
-        let activeHighlight = isReparentDropTarget ? reparentColor : (isWireSnapTarget ? Color(red: 0.14, green: 0.77, blue: 0.45) : accentColor)
+        let shape = RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+        let showSurface = isHovered || isFocused || isDragging || isReparentDropTarget || isWireSnapTarget || isRelationshipOrigin
+        let activeHighlight = isRelationshipOrigin
+            ? Color(red: 0.98, green: 0.45, blue: 0.09)
+            : (isReparentDropTarget ? reparentColor : (isWireSnapTarget ? Color(red: 0.14, green: 0.77, blue: 0.45) : accentColor))
 
         return VStack(spacing: 0) {
             Spacer(minLength: 0)
-            HStack(spacing: 6) {
+            HStack(spacing: 5.5) {
                 if let marker {
                     Image(systemName: marker.systemImage)
                         .font(.system(size: 12, weight: .bold))
@@ -603,7 +743,8 @@ struct XmindTopicNodeView: View, Equatable {
                 Text(node.displayTitle)
                     .font(.system(size: 13, weight: isFocused || isHovered ? .semibold : .medium))
                     .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                     .truncationMode(.tail)
                 Spacer(minLength: 2)
                 if hasRealNoteBody {
@@ -612,26 +753,28 @@ struct XmindTopicNodeView: View, Equatable {
                         .foregroundStyle(palette.tertiaryText)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 9)
+            .padding(.bottom, 5)
 
             // Signature Xmind branch-colored underline continuing the organic curve!
             Capsule(style: .continuous)
-                .fill(activeHighlight.opacity(showSurface ? 1.0 : 0.82))
+                .fill(activeHighlight.opacity(showSurface ? 1.0 : 0.86))
                 .frame(height: showSurface ? 2.6 : 2.0)
         }
-        .frame(width: size.width, height: size.height - 6)
+        .frame(width: size.width, height: size.height)
         .background(
             shape.fill(
                 isReparentDropTarget
                     ? reparentColor.opacity(palette.isDark ? 0.22 : 0.12)
-                    : (showSurface ? palette.cardFill.opacity(palette.isDark ? 0.90 : 0.94) : Color.clear)
+                    : (showSurface ? palette.cardFill.opacity(palette.isDark ? 0.92 : 0.96) : Color.clear)
             )
         )
         .overlay(
             shape.strokeBorder(
-                isReparentDropTarget ? reparentColor : (isFocused || isDragging ? accentColor.opacity(0.8) : Color.clear),
-                lineWidth: isReparentDropTarget ? 2.2 : 1.2
+                isRelationshipOrigin
+                    ? Color(red: 0.98, green: 0.45, blue: 0.09)
+                    : (isReparentDropTarget ? reparentColor : (isFocused || isDragging ? accentColor.opacity(0.8) : Color.clear)),
+                lineWidth: isReparentDropTarget || isRelationshipOrigin ? 2.2 : 1.2
             )
         )
         .shadow(

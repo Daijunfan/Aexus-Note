@@ -263,6 +263,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
     public var branchSide: Int
     /// Deterministic main-branch color slot (`0...N`) inherited down each subtree for Xmind rainbow branch coloring.
     public var branchColorIndex: Int
+    /// Measured content-aware node size in world points (`.zero` falls back to uniform `DiagramCardMetrics.cardSize`).
+    public var visualSize: CGSize
 
     public init(
         id: UUID,
@@ -294,7 +296,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         orderInLayer: Int = 0,
         layerCountInRank: Int = 1,
         branchSide: Int = 0,
-        branchColorIndex: Int = 0
+        branchColorIndex: Int = 0,
+        visualSize: CGSize = .zero
     ) {
         self.id = id
         self.title = title
@@ -326,6 +329,15 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         self.layerCountInRank = layerCountInRank
         self.branchSide = branchSide
         self.branchColorIndex = branchColorIndex
+        self.visualSize = visualSize
+    }
+
+    /// Resolves this node's effective world-space bounding size, falling back cleanly when `visualSize` is unset.
+    public func resolvedSize(fallback: CGSize) -> CGSize {
+        if visualSize.width > 12 && visualSize.height > 12 && visualSize.width.isFinite && visualSize.height.isFinite {
+            return visualSize
+        }
+        return fallback
     }
 
     /// Display-friendly title falling back when a note title is blank.
@@ -373,7 +385,9 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         lhs.orderInLayer == rhs.orderInLayer &&
         lhs.layerCountInRank == rhs.layerCountInRank &&
         lhs.branchSide == rhs.branchSide &&
-        lhs.branchColorIndex == rhs.branchColorIndex
+        lhs.branchColorIndex == rhs.branchColorIndex &&
+        lhs.visualSize.width == rhs.visualSize.width &&
+        lhs.visualSize.height == rhs.visualSize.height
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -398,6 +412,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         hasher.combine(layerCountInRank)
         hasher.combine(branchSide)
         hasher.combine(branchColorIndex)
+        hasher.combine(visualSize.width)
+        hasher.combine(visualSize.height)
     }
 }
 
@@ -1621,8 +1637,6 @@ public struct GraphViewportTransform: Equatable, Sendable {
         guard !nodes.isEmpty, viewportSize.width > 20, viewportSize.height > 20 else {
             return GraphViewportTransform()
         }
-        let halfW = max(12, cardSize.width * 0.5)
-        let halfH = max(12, cardSize.height * 0.5)
         var minX = CGFloat.greatestFiniteMagnitude
         var maxX = -CGFloat.greatestFiniteMagnitude
         var minY = CGFloat.greatestFiniteMagnitude
@@ -1630,10 +1644,13 @@ public struct GraphViewportTransform: Equatable, Sendable {
 
         for node in nodes {
             guard node.position.x.isFinite, node.position.y.isFinite else { continue }
-            minX = min(minX, node.position.x - halfW)
-            maxX = max(maxX, node.position.x + halfW)
-            minY = min(minY, node.position.y - halfH)
-            maxY = max(maxY, node.position.y + halfH)
+            let sz = node.resolvedSize(fallback: cardSize)
+            let nw = max(12, sz.width * 0.5)
+            let nh = max(12, sz.height * 0.5)
+            minX = min(minX, node.position.x - nw)
+            maxX = max(maxX, node.position.x + nw)
+            minY = min(minY, node.position.y - nh)
+            maxY = max(maxY, node.position.y + nh)
         }
         guard minX <= maxX, minY <= maxY else {
             return GraphViewportTransform()

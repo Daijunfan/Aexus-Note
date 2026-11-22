@@ -50,9 +50,13 @@ struct XmindOutlinerView: View {
             connected.insert(edge.sourceId)
             connected.insert(edge.targetId)
         }
+        let customOrder = styleStore.siblingOrderByNodeId
         for key in outMap.keys {
             outMap[key]?.sort { lhs, rhs in
-                (nodeById[lhs]?.displayTitle ?? "").localizedCaseInsensitiveCompare(nodeById[rhs]?.displayTitle ?? "") == .orderedAscending
+                if let lOrd = customOrder[lhs], let rOrd = customOrder[rhs], lOrd != rOrd {
+                    return lOrd < rOrd
+                }
+                return (nodeById[lhs]?.displayTitle ?? "").localizedCaseInsensitiveCompare(nodeById[rhs]?.displayTitle ?? "") == .orderedAscending
             }
         }
 
@@ -230,6 +234,24 @@ struct XmindOutlinerView: View {
                             .font(.system(size: isRootHero ? 16.5 : (row.depth == 1 ? 14.5 : 13.5), weight: isRootHero ? .bold : (row.depth == 1 ? .semibold : .medium)))
                             .foregroundStyle(isRootHero ? Color.white : palette.primaryText)
                             .lineLimit(1)
+
+                        if let b = styleStore.boundary(for: node.id) {
+                            Text(b.title)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(GraphTheme.swiftUIColor(hex: b.colorHex))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(GraphTheme.swiftUIColor(hex: b.colorHex).opacity(0.14)))
+                        }
+
+                        if let s = styleStore.summary(for: node.id) {
+                            Text("} \(s.title)")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(GraphTheme.swiftUIColor(hex: s.colorHex))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(GraphTheme.swiftUIColor(hex: s.colorHex).opacity(0.14)))
+                        }
 
                         if isCollapsed && row.childCount > 0 {
                             Text("+\(row.childCount)")

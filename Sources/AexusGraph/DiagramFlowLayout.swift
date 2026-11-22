@@ -486,6 +486,14 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
     public var direction: DiagramFlowDirection
     public var bounds: CGSize
     public var metrics: DiagramCardMetrics
+    /// Optional user-defined sibling order weights (lower index appears first / higher).
+    public var siblingOrderByNodeId: [UUID: Int] = [:]
+    /// Optional per-node topic shapes used when computing dynamic content-aware Xmind Topic sizes.
+    public var shapesByNodeId: [UUID: XmindTopicShape] = [:]
+    /// Optional per-node markers used when computing dynamic content-aware Xmind Topic sizes.
+    public var markersByNodeId: [UUID: XmindTopicMarker] = [:]
+    /// When true (automatically enabled for `.topic` metrics), measures each node's natural CJK/Latin width & height.
+    public var useDynamicTopicSizing: Bool = true
 
     /// Directed edges that close cycles and are routed via clean outer bypass channels.
     public private(set) var backEdgeIds: Set<String> = []
@@ -497,6 +505,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
     private var targets: [UUID: CGPoint] = [:]
     private var branchSides: [UUID: Int] = [:]
     private var branchColorIndices: [UUID: Int] = [:]
+    private var measuredSizes: [UUID: CGSize] = [:]
 
     public var mode: GraphVisualizationMode {
         direction.visualizationMode
@@ -510,6 +519,10 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         self.direction = direction
         self.bounds = Self.sanitizedSize(bounds)
         self.metrics = metrics
+    }
+
+    private func nodeSize(for id: UUID) -> CGSize {
+        measuredSizes[id] ?? metrics.cardSize
     }
 
     public mutating func reheat(alpha: Double = 1.0) {
@@ -542,12 +555,14 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         targets.removeAll()
         branchSides.removeAll()
         branchColorIndices.removeAll()
+        measuredSizes.removeAll()
         backEdgeIds.removeAll()
         layerCount = 0
         structuralGuide = nil
         guard !graph.nodes.isEmpty else { return }
 
         let nodeById = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let customOrder = siblingOrderByNodeId
 
         // 1. Build directed adjacency (prefer explicit wiki links; orient tag-only components deterministically).
         var explicitIncident = Set<UUID>()
@@ -572,7 +587,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             if !explicitIncident.contains(edge.sourceId) || !explicitIncident.contains(edge.targetId) {
                 let a = nodeById[edge.sourceId]
                 let b = nodeById[edge.targetId]
-                let aFirst = Self.canonicalSortBefore(a, b, centerNoteId: centerNoteId)
+                let aFirst = Self.canonicalSortBefore(a, b, centerNoteId: centerNoteId, customOrder: customOrder)
                 let src = aFirst ? edge.sourceId : edge.targetId
                 let dst = aFirst ? edge.targetId : edge.sourceId
                 directedEdges.append((edge.id, src, dst))
@@ -592,7 +607,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         }
         for key in rawOut.keys {
             rawOut[key]?.sort { lhs, rhs in
-                Self.canonicalSortBefore(nodeById[lhs.target], nodeById[rhs.target], centerNoteId: centerNoteId)
+                Self.canonicalSortBefore(nodeById[lhs.target], nodeById[rhs.target], centerNoteId: centerNoteId, customOrder: customOrder)
             }
         }
 
@@ -604,7 +619,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 if lhs.id == centerNoteId { return true }
                 if rhs.id == centerNoteId { return false }
                 if lhs.outDegree != rhs.outDegree { return lhs.outDegree > rhs.outDegree }
-                return Self.canonicalSortBefore(lhs, rhs, centerNoteId: centerNoteId)
+                return Self.canonicalSortBefore(lhs, rhs, centerNoteId: centerNoteId, customOrder: customOrder)
             }
             .map(\.id)
 
@@ -634,6 +649,9 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         }
 
         let sortedOrphans = orphanNodes.sorted { lhs, rhs in
+            if let lOrd = customOrder[lhs.id], let rOrd = customOrder[rhs.id], lOrd != rOrd {
+                return lOrd < rOrd
+            }
             let folderCmp = lhs.folderName.localizedCaseInsensitiveCompare(rhs.folderName)
             if folderCmp != .orderedSame { return folderCmp == .orderedAscending }
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
@@ -653,20 +671,58 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         )
         assignBranchColorIndices(roots: forest.roots, children: forest.children, sortedOrphans: sortedOrphans)
 
+        // Compute content-aware per-node sizes when rendering Xmind Topic mode!
+        if metrics == .topic && useDynamicTopicSizing {
+            var preliminaryDepth: [UUID: Int] = [:]
+            func assignDepth(_ id: UUID, depth: Int) {
+                preliminaryDepth[id] = depth
+                for child in forest.children[id] ?? [] {
+                    assignDepth(child, depth: depth + 1)
+                }
+            }
+            for rootId in forest.roots {
+                assignDepth(rootId, depth: 0)
+            }
+            for node in graph.nodes {
+                var sizedNode = node
+                sizedNode.layerIndex = preliminaryDepth[node.id] ?? 0
+                measuredSizes[node.id] = XmindTopicSizing.measureSize(
+                    for: sizedNode,
+                    nodeStyle: .topic,
+                    isMiniMode: false,
+                    shape: shapesByNodeId[node.id],
+                    hasMarker: markersByNodeId[node.id] != nil
+                )
+            }
+        } else {
+            for node in graph.nodes {
+                measuredSizes[node.id] = metrics.cardSize
+            }
+        }
+
         // 3. Dispatch to the active Xmind / draw.io structure layout algorithm.
         var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
 
         switch direction {
         case .leftToRight, .rightToLeft, .topToBottom, .bottomToTop:
-            rankInfoById = computeLayeredSugiyama(
-                connectedNodes: connectedNodes,
-                sortedOrphans: sortedOrphans,
-                dfsOrder: dfsOrder,
-                dagOut: dagOut,
-                dagIn: dagIn,
-                nodeById: nodeById,
-                centerNoteId: centerNoteId
-            )
+            let isTreeForest = !forest.roots.isEmpty && connectedNodes.allSatisfy { (dagIn[$0.id]?.count ?? 0) <= 1 }
+            if isTreeForest {
+                rankInfoById = computeTreeHierarchy(
+                    roots: forest.roots,
+                    children: forest.children,
+                    sortedOrphans: sortedOrphans
+                )
+            } else {
+                rankInfoById = computeLayeredSugiyama(
+                    connectedNodes: connectedNodes,
+                    sortedOrphans: sortedOrphans,
+                    dfsOrder: dfsOrder,
+                    dagOut: dagOut,
+                    dagIn: dagIn,
+                    nodeById: nodeById,
+                    centerNoteId: centerNoteId
+                )
+            }
 
         case .mindMap:
             rankInfoById = computeBalancedMindMap(
@@ -711,7 +767,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             )
         }
 
-        // 4. Apply positions, branch sides, rainbow color indices & structural metadata to nodes.
+        // 4. Apply positions, branch sides, rainbow color indices, measured sizes & structural metadata to nodes.
         for idx in graph.nodes.indices {
             let id = graph.nodes[idx].id
             if let info = rankInfoById[id] {
@@ -723,6 +779,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             }
             graph.nodes[idx].branchSide = branchSides[id] ?? 0
             graph.nodes[idx].branchColorIndex = branchColorIndices[id] ?? 0
+            graph.nodes[idx].visualSize = nodeSize(for: id)
 
             let existing = graph.nodes[idx].position
             let keepFixed = preserveFixedPositions
@@ -771,11 +828,12 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         }
 
         // Prefer highest subtree-richness / outDegree / centerNoteId first
+        let customOrder = siblingOrderByNodeId
         candidateRoots.sort { lhs, rhs in
             let lOut = dagOut[lhs]?.count ?? 0
             let rOut = dagOut[rhs]?.count ?? 0
             if lOut != rOut { return lOut > rOut }
-            return Self.canonicalSortBefore(nodeById[lhs], nodeById[rhs], centerNoteId: centerNoteId)
+            return Self.canonicalSortBefore(nodeById[lhs], nodeById[rhs], centerNoteId: centerNoteId, customOrder: customOrder)
         }
 
         var visited = Set<UUID>()
@@ -791,7 +849,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 let u = q[h]
                 h += 1
                 let nextList = (dagOut[u] ?? []).sorted {
-                    Self.canonicalSortBefore(nodeById[$0], nodeById[$1], centerNoteId: centerNoteId)
+                    Self.canonicalSortBefore(nodeById[$0], nodeById[$1], centerNoteId: centerNoteId, customOrder: customOrder)
                 }
                 for v in nextList where visited.insert(v).inserted {
                     treeChildren[u, default: []].append(v)
@@ -810,7 +868,170 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         return (roots, treeChildren)
     }
 
-    // MARK: - Structure 1, 2, 3: Sugiyama Layered Flow (LR, RL, TB)
+    // MARK: - Structure 1, 2, 3, 4 (Tree/Forest): Subtree-Centered Org Chart & Logic Chart
+
+    private mutating func computeTreeHierarchy(
+        roots: [UUID],
+        children: [UUID: [UUID]],
+        sortedOrphans: [GraphNode]
+    ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
+        var depthById: [UUID: Int] = [:]
+        var nodesByDepth: [[UUID]] = []
+
+        func recordDepth(_ id: UUID, depth: Int) {
+            depthById[id] = depth
+            while nodesByDepth.count <= depth {
+                nodesByDepth.append([])
+            }
+            nodesByDepth[depth].append(id)
+            for child in children[id] ?? [] {
+                recordDepth(child, depth: depth + 1)
+            }
+        }
+        for rootId in roots {
+            recordDepth(rootId, depth: 0)
+        }
+
+        let depthCount = max(1, nodesByDepth.count)
+        layerCount = depthCount
+        let centerX = bounds.width * 0.5
+        let centerY = bounds.height * 0.5
+        var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
+        var runningCode = 1
+        var maxUsedY: CGFloat = centerY
+
+        switch direction {
+        case .topToBottom, .bottomToTop:
+            let rowHeights: [CGFloat] = (0..<depthCount).map { d in
+                nodesByDepth[d].map { nodeSize(for: $0).height }.max() ?? metrics.cardSize.height
+            }
+            let totalSpanH = rowHeights.reduce(0, +) + CGFloat(max(0, depthCount - 1)) * metrics.layerGap
+            var rowCenterY: [CGFloat] = Array(repeating: centerY, count: depthCount)
+            var cursorY: CGFloat = (direction == .topToBottom) ? (centerY - totalSpanH * 0.5) : (centerY + totalSpanH * 0.5)
+            for d in 0..<depthCount {
+                let h = rowHeights[d]
+                rowCenterY[d] = (direction == .topToBottom) ? (cursorY + h * 0.5) : (cursorY - h * 0.5)
+                maxUsedY = max(maxUsedY, rowCenterY[d] + h * 0.5)
+                cursorY += (direction == .topToBottom) ? (h + metrics.layerGap) : -(h + metrics.layerGap)
+            }
+
+            var spanWCache: [UUID: CGFloat] = [:]
+            func subtreeW(_ id: UUID) -> CGFloat {
+                if let cached = spanWCache[id] { return cached }
+                let ownW = nodeSize(for: id).width
+                let kids = children[id] ?? []
+                let kidsW: CGFloat = kids.isEmpty
+                    ? 0
+                    : kids.reduce(0) { $0 + subtreeW($1) } + CGFloat(kids.count - 1) * metrics.siblingGap
+                let total = max(ownW, kidsW)
+                spanWCache[id] = total
+                return total
+            }
+
+            func placeVertical(_ id: UUID, leftX: CGFloat, depth: Int, order: Int, siblingCount: Int) {
+                let spanW = subtreeW(id)
+                let nodeX = leftX + spanW * 0.5
+                let nodeY = rowCenterY[depth]
+                targets[id] = CGPoint(x: nodeX, y: nodeY)
+                branchSides[id] = (direction == .bottomToTop && depth > 0) ? -1 : 0
+                rankInfoById[id] = (depth, order, siblingCount, "N\(runningCode)")
+                runningCode += 1
+
+                let kids = children[id] ?? []
+                guard !kids.isEmpty else { return }
+                let kidsTotalW = kids.reduce(0) { $0 + subtreeW($1) } + CGFloat(max(0, kids.count - 1)) * metrics.siblingGap
+                var childLeftX = nodeX - kidsTotalW * 0.5
+                for (idx, childId) in kids.enumerated() {
+                    let cw = subtreeW(childId)
+                    placeVertical(childId, leftX: childLeftX, depth: depth + 1, order: idx, siblingCount: kids.count)
+                    childLeftX += cw + metrics.siblingGap
+                }
+            }
+
+            let rootGap = metrics.siblingGap + 24.0
+            let totalRootsW = roots.reduce(0) { $0 + subtreeW($1) } + CGFloat(max(0, roots.count - 1)) * rootGap
+            var cursorRootX = centerX - totalRootsW * 0.5
+            for (rIdx, rootId) in roots.enumerated() {
+                let rw = subtreeW(rootId)
+                placeVertical(rootId, leftX: cursorRootX, depth: 0, order: rIdx, siblingCount: roots.count)
+                cursorRootX += rw + rootGap
+            }
+
+        case .leftToRight, .rightToLeft:
+            let colWidths: [CGFloat] = (0..<depthCount).map { d in
+                nodesByDepth[d].map { nodeSize(for: $0).width }.max() ?? metrics.cardSize.width
+            }
+            let totalSpanW = colWidths.reduce(0, +) + CGFloat(max(0, depthCount - 1)) * metrics.layerGap
+            var colCenterX: [CGFloat] = Array(repeating: centerX, count: depthCount)
+            var cursorX: CGFloat = (direction == .leftToRight) ? (centerX - totalSpanW * 0.5) : (centerX + totalSpanW * 0.5)
+            for d in 0..<depthCount {
+                let w = colWidths[d]
+                colCenterX[d] = (direction == .leftToRight) ? (cursorX + w * 0.5) : (cursorX - w * 0.5)
+                cursorX += (direction == .leftToRight) ? (w + metrics.layerGap) : -(w + metrics.layerGap)
+            }
+
+            var spanHCache: [UUID: CGFloat] = [:]
+            func subtreeH(_ id: UUID) -> CGFloat {
+                if let cached = spanHCache[id] { return cached }
+                let ownH = nodeSize(for: id).height
+                let kids = children[id] ?? []
+                let kidsH: CGFloat = kids.isEmpty
+                    ? 0
+                    : kids.reduce(0) { $0 + subtreeH($1) } + CGFloat(kids.count - 1) * metrics.siblingGap
+                let total = max(ownH, kidsH)
+                spanHCache[id] = total
+                return total
+            }
+
+            func placeHorizontal(_ id: UUID, topY: CGFloat, depth: Int, order: Int, siblingCount: Int) {
+                let sz = nodeSize(for: id)
+                let spanH = subtreeH(id)
+                let nodeX = colCenterX[depth]
+                let nodeY = topY + spanH * 0.5
+                targets[id] = CGPoint(x: nodeX, y: nodeY)
+                branchSides[id] = depth == 0 ? 0 : (direction == .leftToRight ? 1 : -1)
+                rankInfoById[id] = (depth, order, siblingCount, "N\(runningCode)")
+                runningCode += 1
+                maxUsedY = max(maxUsedY, nodeY + sz.height * 0.5)
+
+                let kids = children[id] ?? []
+                guard !kids.isEmpty else { return }
+                let kidsTotalH = kids.reduce(0) { $0 + subtreeH($1) } + CGFloat(max(0, kids.count - 1)) * metrics.siblingGap
+                var childTopY = nodeY - kidsTotalH * 0.5
+                for (idx, childId) in kids.enumerated() {
+                    let ch = subtreeH(childId)
+                    placeHorizontal(childId, topY: childTopY, depth: depth + 1, order: idx, siblingCount: kids.count)
+                    childTopY += ch + metrics.siblingGap
+                }
+            }
+
+            let rootGap = metrics.siblingGap + 24.0
+            let totalRootsH = roots.reduce(0) { $0 + subtreeH($1) } + CGFloat(max(0, roots.count - 1)) * rootGap
+            var cursorRootY = centerY - totalRootsH * 0.5
+            for (rIdx, rootId) in roots.enumerated() {
+                let rh = subtreeH(rootId)
+                placeHorizontal(rootId, topY: cursorRootY, depth: 0, order: rIdx, siblingCount: roots.count)
+                cursorRootY += rh + rootGap
+            }
+
+        default:
+            break
+        }
+
+        if !sortedOrphans.isEmpty {
+            placeTrailingGrid(
+                nodeIds: sortedOrphans.map(\.id),
+                belowY: maxUsedY + metrics.siblingGap + 40.0,
+                centerX: centerX,
+                rankInfoById: &rankInfoById,
+                runningCode: &runningCode
+            )
+        }
+
+        return rankInfoById
+    }
+
+    // MARK: - Structure 1, 2, 3, 4 (General DAG): Sugiyama Layered Flow (LR, RL, TB, BT) with Dynamic Per-Node Sizes
 
     private mutating func computeLayeredSugiyama(
         connectedNodes: [GraphNode],
@@ -821,6 +1042,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         nodeById: [UUID: GraphNode],
         centerNoteId: UUID?
     ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
+        let customOrder = siblingOrderByNodeId
         var inDeg: [UUID: Int] = [:]
         for node in connectedNodes {
             inDeg[node.id] = dagIn[node.id]?.count ?? 0
@@ -856,7 +1078,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 layers[layerById[node.id] ?? 0].append(node.id)
             }
             for r in layers.indices {
-                layers[r].sort { Self.canonicalSortBefore(nodeById[$0], nodeById[$1], centerNoteId: centerNoteId) }
+                layers[r].sort { Self.canonicalSortBefore(nodeById[$0], nodeById[$1], centerNoteId: centerNoteId, customOrder: customOrder) }
             }
 
             if layers.count > 1 {
@@ -869,7 +1091,8 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                                 neighborProvider: { dagIn[$0] ?? [] },
                                 referenceRanks: prevRank,
                                 nodeById: nodeById,
-                                centerNoteId: centerNoteId
+                                centerNoteId: centerNoteId,
+                                customOrder: customOrder
                             )
                         }
                     } else {
@@ -880,7 +1103,8 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                                 neighborProvider: { dagOut[$0] ?? [] },
                                 referenceRanks: nextRank,
                                 nodeById: nodeById,
-                                centerNoteId: centerNoteId
+                                centerNoteId: centerNoteId,
+                                customOrder: customOrder
                             )
                         }
                     }
@@ -902,82 +1126,64 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
 
         let centerX = bounds.width * 0.5
         let centerY = bounds.height * 0.5
-        let cardW = metrics.cardSize.width
-        let cardH = metrics.cardSize.height
 
         var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
         var runningCode = 1
 
         switch direction {
-        case .leftToRight:
-            let stepX = cardW + metrics.layerGap
-            let stepY = cardH + metrics.siblingGap
-            let totalW = CGFloat(max(0, layers.count - 1)) * stepX
-            let startX = centerX - totalW * 0.5
+        case .leftToRight, .rightToLeft:
+            let colWidths: [CGFloat] = layers.map { ids in
+                ids.map { nodeSize(for: $0).width }.max() ?? metrics.cardSize.width
+            }
+            let totalSpanW = colWidths.reduce(0, +) + CGFloat(max(0, layers.count - 1)) * metrics.layerGap
+            var cursorX: CGFloat = (direction == .leftToRight) ? (centerX - totalSpanW * 0.5) : (centerX + totalSpanW * 0.5)
 
             for (layerIdx, layerIds) in layers.enumerated() {
-                let x = startX + CGFloat(layerIdx) * stepX
-                let totalH = CGFloat(max(0, layerIds.count - 1)) * stepY
-                let startY = centerY - totalH * 0.5
+                let colW = colWidths[layerIdx]
+                let colCenterX = (direction == .leftToRight) ? (cursorX + colW * 0.5) : (cursorX - colW * 0.5)
+                let heights = layerIds.map { nodeSize(for: $0).height }
+                let totalH = heights.reduce(0, +) + CGFloat(max(0, layerIds.count - 1)) * metrics.siblingGap
+                var cursorY = centerY - totalH * 0.5
                 for (orderIdx, id) in layerIds.enumerated() {
-                    targets[id] = CGPoint(x: x, y: startY + CGFloat(orderIdx) * stepY)
-                    branchSides[id] = layerIdx == 0 ? 0 : 1
+                    let h = heights[orderIdx]
+                    targets[id] = CGPoint(x: colCenterX, y: cursorY + h * 0.5)
+                    branchSides[id] = layerIdx == 0 ? 0 : (direction == .leftToRight ? 1 : -1)
                     rankInfoById[id] = (layerIdx, orderIdx, layerIds.count, "N\(runningCode)")
                     runningCode += 1
+                    cursorY += h + metrics.siblingGap
+                }
+                if direction == .leftToRight {
+                    cursorX += colW + metrics.layerGap
+                } else {
+                    cursorX -= colW + metrics.layerGap
                 }
             }
 
-        case .rightToLeft:
-            let stepX = cardW + metrics.layerGap
-            let stepY = cardH + metrics.siblingGap
-            let totalW = CGFloat(max(0, layers.count - 1)) * stepX
-            let startX = centerX + totalW * 0.5
-
-            for (layerIdx, layerIds) in layers.enumerated() {
-                let x = startX - CGFloat(layerIdx) * stepX
-                let totalH = CGFloat(max(0, layerIds.count - 1)) * stepY
-                let startY = centerY - totalH * 0.5
-                for (orderIdx, id) in layerIds.enumerated() {
-                    targets[id] = CGPoint(x: x, y: startY + CGFloat(orderIdx) * stepY)
-                    branchSides[id] = layerIdx == 0 ? 0 : -1
-                    rankInfoById[id] = (layerIdx, orderIdx, layerIds.count, "N\(runningCode)")
-                    runningCode += 1
-                }
+        case .topToBottom, .bottomToTop:
+            let rowHeights: [CGFloat] = layers.map { ids in
+                ids.map { nodeSize(for: $0).height }.max() ?? metrics.cardSize.height
             }
-
-        case .topToBottom:
-            let stepY = cardH + metrics.layerGap
-            let stepX = cardW + metrics.siblingGap
-            let totalH = CGFloat(max(0, layers.count - 1)) * stepY
-            let startY = centerY - totalH * 0.5
+            let totalSpanH = rowHeights.reduce(0, +) + CGFloat(max(0, layers.count - 1)) * metrics.layerGap
+            var cursorY: CGFloat = (direction == .topToBottom) ? (centerY - totalSpanH * 0.5) : (centerY + totalSpanH * 0.5)
 
             for (layerIdx, layerIds) in layers.enumerated() {
-                let y = startY + CGFloat(layerIdx) * stepY
-                let totalW = CGFloat(max(0, layerIds.count - 1)) * stepX
-                let startX = centerX - totalW * 0.5
+                let rowH = rowHeights[layerIdx]
+                let rowCenterY = (direction == .topToBottom) ? (cursorY + rowH * 0.5) : (cursorY - rowH * 0.5)
+                let widths = layerIds.map { nodeSize(for: $0).width }
+                let totalW = widths.reduce(0, +) + CGFloat(max(0, layerIds.count - 1)) * metrics.siblingGap
+                var cursorX = centerX - totalW * 0.5
                 for (orderIdx, id) in layerIds.enumerated() {
-                    targets[id] = CGPoint(x: startX + CGFloat(orderIdx) * stepX, y: y)
-                    branchSides[id] = 0
+                    let w = widths[orderIdx]
+                    targets[id] = CGPoint(x: cursorX + w * 0.5, y: rowCenterY)
+                    branchSides[id] = (direction == .bottomToTop && layerIdx > 0) ? -1 : 0
                     rankInfoById[id] = (layerIdx, orderIdx, layerIds.count, "N\(runningCode)")
                     runningCode += 1
+                    cursorX += w + metrics.siblingGap
                 }
-            }
-
-        case .bottomToTop:
-            let stepY = cardH + metrics.layerGap
-            let stepX = cardW + metrics.siblingGap
-            let totalH = CGFloat(max(0, layers.count - 1)) * stepY
-            let startY = centerY + totalH * 0.5
-
-            for (layerIdx, layerIds) in layers.enumerated() {
-                let y = startY - CGFloat(layerIdx) * stepY
-                let totalW = CGFloat(max(0, layerIds.count - 1)) * stepX
-                let startX = centerX - totalW * 0.5
-                for (orderIdx, id) in layerIds.enumerated() {
-                    targets[id] = CGPoint(x: startX + CGFloat(orderIdx) * stepX, y: y)
-                    branchSides[id] = layerIdx == 0 ? 0 : -1
-                    rankInfoById[id] = (layerIdx, orderIdx, layerIds.count, "N\(runningCode)")
-                    runningCode += 1
+                if direction == .topToBottom {
+                    cursorY += rowH + metrics.layerGap
+                } else {
+                    cursorY -= rowH + metrics.layerGap
                 }
             }
 
@@ -1022,17 +1228,19 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         children: [UUID: [UUID]],
         sortedOrphans: [GraphNode]
     ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
-        let stepX = metrics.cardSize.width + metrics.layerGap
-        let stepY = metrics.cardSize.height + metrics.siblingGap
         let centerX = bounds.width * 0.5
         let centerY = bounds.height * 0.5
 
-        var unitCache: [UUID: Int] = [:]
-        func subtreeUnits(_ id: UUID) -> Int {
-            if let cached = unitCache[id] { return cached }
+        var spanCache: [UUID: CGFloat] = [:]
+        func subtreeSpanH(_ id: UUID) -> CGFloat {
+            if let cached = spanCache[id] { return cached }
+            let ownH = nodeSize(for: id).height
             let kids = children[id] ?? []
-            let total = kids.isEmpty ? 1 : kids.reduce(0) { $0 + subtreeUnits($1) }
-            unitCache[id] = total
+            let kidsH: CGFloat = kids.isEmpty
+                ? 0
+                : kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(kids.count - 1) * metrics.siblingGap
+            let total = max(ownH, kidsH)
+            spanCache[id] = total
             return total
         }
 
@@ -1040,35 +1248,38 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         var runningCode = 1
         var maxDepthSeen = 0
 
-        let totalRootUnits = roots.reduce(0) { $0 + subtreeUnits($1) }
-        var maxUsedY: CGFloat = centerY - CGFloat(max(1, totalRootUnits)) * stepY * 0.5
-        let startX = centerX - stepX * 0.6
+        let totalRootH = roots.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(max(0, roots.count - 1)) * (metrics.siblingGap + 18)
+        var maxUsedY: CGFloat = centerY - totalRootH * 0.5
+        let startLeftX = centerX - (metrics.cardSize.width + metrics.layerGap) * 0.85
 
-        func placeBraceSubtree(_ id: UUID, x: CGFloat, topY: CGFloat, depth: Int, order: Int, siblingCount: Int) {
+        func placeBraceSubtree(_ id: UUID, leftEdgeX: CGFloat, topY: CGFloat, depth: Int, order: Int, siblingCount: Int) {
             maxDepthSeen = max(maxDepthSeen, depth)
-            let units = subtreeUnits(id)
-            let spanH = CGFloat(units) * stepY
+            let sz = nodeSize(for: id)
+            let spanH = subtreeSpanH(id)
+            let nodeX = leftEdgeX + sz.width * 0.5
             let nodeY = topY + spanH * 0.5
-            targets[id] = CGPoint(x: x, y: nodeY)
+            targets[id] = CGPoint(x: nodeX, y: nodeY)
             branchSides[id] = depth == 0 ? 0 : 1
             rankInfoById[id] = (depth, order, siblingCount, "N\(runningCode)")
             runningCode += 1
-            maxUsedY = max(maxUsedY, nodeY + metrics.cardSize.height * 0.5)
+            maxUsedY = max(maxUsedY, nodeY + sz.height * 0.5)
 
             let kids = children[id] ?? []
-            var cursorY = topY
+            let kidsTotalH = kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(max(0, kids.count - 1)) * metrics.siblingGap
+            var cursorY = nodeY - kidsTotalH * 0.5
+            let nextLeftX = leftEdgeX + sz.width + metrics.layerGap
             for (idx, childId) in kids.enumerated() {
-                let u = subtreeUnits(childId)
-                placeBraceSubtree(childId, x: x + stepX, topY: cursorY, depth: depth + 1, order: idx, siblingCount: kids.count)
-                cursorY += CGFloat(u) * stepY
+                let childSpan = subtreeSpanH(childId)
+                placeBraceSubtree(childId, leftEdgeX: nextLeftX, topY: cursorY, depth: depth + 1, order: idx, siblingCount: kids.count)
+                cursorY += childSpan + metrics.siblingGap
             }
         }
 
-        var cursorRootY = centerY - CGFloat(max(1, totalRootUnits)) * stepY * 0.5
+        var cursorRootY = centerY - totalRootH * 0.5
         for (rIdx, rootId) in roots.enumerated() {
-            let u = subtreeUnits(rootId)
-            placeBraceSubtree(rootId, x: startX, topY: cursorRootY, depth: 0, order: rIdx, siblingCount: roots.count)
-            cursorRootY += CGFloat(u) * stepY + metrics.siblingGap
+            let span = subtreeSpanH(rootId)
+            placeBraceSubtree(rootId, leftEdgeX: startLeftX, topY: cursorRootY, depth: 0, order: rIdx, siblingCount: roots.count)
+            cursorRootY += span + metrics.siblingGap + 18
         }
 
         if !sortedOrphans.isEmpty {
@@ -1092,14 +1303,9 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         children: [UUID: [UUID]],
         sortedOrphans: [GraphNode]
     ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
-        let cardW = metrics.cardSize.width
-        let cardH = metrics.cardSize.height
-        let colStepX = cardW + 48.0
-        let rowStepY = cardH + metrics.siblingGap
         let centerX = bounds.width * 0.5
         let centerY = bounds.height * 0.5
 
-        // Build clean matrix columns: root header row + branch columns below!
         var columns: [[(id: UUID, depth: Int)]] = []
 
         func collectFlat(_ root: UUID, depth: Int) -> [(UUID, Int)] {
@@ -1124,33 +1330,45 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 columns.append(sortedOrphans.map { ($0.id, 0) })
             }
 
-            let totalW = CGFloat(max(0, columns.count - 1)) * colStepX
-            let startX = centerX - totalW * 0.5
+            let colGap: CGFloat = 44.0
+            let colWidths: [CGFloat] = columns.map { col in
+                col.map { nodeSize(for: $0.id).width }.max() ?? metrics.cardSize.width
+            }
+            let totalW = colWidths.reduce(0, +) + CGFloat(max(0, columns.count - 1)) * colGap
+            let rootSz = nodeSize(for: primaryRoot)
             let maxRows = columns.map(\.count).max() ?? 1
-            let totalH = CGFloat(maxRows) * rowStepY
-            let rootY = centerY - totalH * 0.5
+            let rowHeights: [CGFloat] = (0..<maxRows).map { r in
+                columns.compactMap { r < $0.count ? nodeSize(for: $0[r].id).height : nil }.max() ?? metrics.cardSize.height
+            }
+            let totalBodyH = rowHeights.reduce(0, +) + CGFloat(max(0, maxRows - 1)) * metrics.siblingGap
+            let rootY = centerY - (totalBodyH + rootSz.height + 54.0) * 0.5 + rootSz.height * 0.5
 
             targets[primaryRoot] = CGPoint(x: centerX, y: rootY)
             branchSides[primaryRoot] = 0
             rankInfoById[primaryRoot] = (0, 0, 1, "N\(runningCode)")
             runningCode += 1
 
+            var cursorX = centerX - totalW * 0.5
             for (colIdx, colItems) in columns.enumerated() {
-                let x = startX + CGFloat(colIdx) * colStepX
+                let colW = colWidths[colIdx]
+                let colCenterX = cursorX + colW * 0.5
+                var cursorY = rootY + rootSz.height * 0.5 + 54.0
                 for (rowIdx, item) in colItems.enumerated() {
-                    let y = rootY + CGFloat(rowIdx + 1) * rowStepY + 18.0
-                    targets[item.id] = CGPoint(x: x, y: y)
+                    let rowH = rowHeights[rowIdx]
+                    targets[item.id] = CGPoint(x: colCenterX, y: cursorY + rowH * 0.5)
                     branchSides[item.id] = 0
                     rankInfoById[item.id] = (item.depth, rowIdx, colItems.count, "N\(runningCode)")
                     runningCode += 1
+                    cursorY += rowH + metrics.siblingGap
                 }
+                cursorX += colW + colGap
             }
             layerCount = max(1, maxRows + 1)
         } else {
             let allIds = roots + sortedOrphans.map(\.id)
             placeTrailingGrid(
                 nodeIds: allIds,
-                belowY: centerY - cardH * 0.5,
+                belowY: centerY - metrics.cardSize.height * 0.5,
                 centerX: centerX,
                 rankInfoById: &rankInfoById,
                 runningCode: &runningCode
@@ -1160,7 +1378,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         return rankInfoById
     }
 
-    // MARK: - Structure 4: Xmind Balanced Mind Map (Central Root + Left & Right Branches)
+    // MARK: - Structure 4: Xmind Balanced Mind Map (Dynamic Per-Node Editorial Spacing, Left & Right)
 
     private mutating func computeBalancedMindMap(
         roots: [UUID],
@@ -1169,15 +1387,17 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
     ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
         let centerX = bounds.width * 0.5
         let centerY = bounds.height * 0.5
-        let stepX = metrics.cardSize.width + metrics.layerGap
-        let stepY = metrics.cardSize.height + metrics.siblingGap
 
-        var unitCache: [UUID: Int] = [:]
-        func subtreeUnits(_ id: UUID) -> Int {
-            if let cached = unitCache[id] { return cached }
+        var spanCache: [UUID: CGFloat] = [:]
+        func subtreeSpanH(_ id: UUID) -> CGFloat {
+            if let cached = spanCache[id] { return cached }
+            let ownH = nodeSize(for: id).height
             let kids = children[id] ?? []
-            let total = kids.isEmpty ? 1 : kids.reduce(0) { $0 + subtreeUnits($1) }
-            unitCache[id] = total
+            let kidsH: CGFloat = kids.isEmpty
+                ? 0
+                : kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(kids.count - 1) * metrics.siblingGap
+            let total = max(ownH, kidsH)
+            spanCache[id] = total
             return total
         }
 
@@ -1186,48 +1406,57 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         var maxDepthSeen = 0
         var maxUsedY: CGFloat = centerY + metrics.cardSize.height * 0.5
 
-        func placeSubtree(_ id: UUID, x: CGFloat, topY: CGFloat, depth: Int, order: Int, siblingCount: Int, side: Int) {
+        /// Places `id` so its inner edge sits at `innerEdgeX` (left edge if `side > 0`, right edge if `side < 0`),
+        /// growing outward naturally by each topic's exact measured width!
+        func placeSubtree(_ id: UUID, innerEdgeX: CGFloat, topY: CGFloat, depth: Int, order: Int, siblingCount: Int, side: Int) {
             maxDepthSeen = max(maxDepthSeen, depth)
-            let units = subtreeUnits(id)
-            let spanH = CGFloat(units) * stepY
+            let sz = nodeSize(for: id)
+            let spanH = subtreeSpanH(id)
+            let nodeX = innerEdgeX + CGFloat(side) * (sz.width * 0.5)
             let nodeY = topY + spanH * 0.5
-            targets[id] = CGPoint(x: x, y: nodeY)
+            targets[id] = CGPoint(x: nodeX, y: nodeY)
             branchSides[id] = side
             rankInfoById[id] = (depth, order, siblingCount, "N\(runningCode)")
             runningCode += 1
-            maxUsedY = max(maxUsedY, nodeY + metrics.cardSize.height * 0.5)
+            maxUsedY = max(maxUsedY, nodeY + sz.height * 0.5)
 
             let kids = children[id] ?? []
-            var cursorY = topY
+            let kidsTotalH = kids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(max(0, kids.count - 1)) * metrics.siblingGap
+            var cursorY = nodeY - kidsTotalH * 0.5
+            // Deeper subtopics use sleek compact Xmind horizontal spacing
+            let childGap = depth == 1 ? metrics.layerGap * 0.86 : metrics.layerGap * 0.72
+            let nextInnerEdgeX = innerEdgeX + CGFloat(side) * (sz.width + childGap)
             for (idx, childId) in kids.enumerated() {
-                let childUnits = subtreeUnits(childId)
+                let childSpan = subtreeSpanH(childId)
                 placeSubtree(
                     childId,
-                    x: x + CGFloat(side) * stepX,
+                    innerEdgeX: nextInnerEdgeX,
                     topY: cursorY,
                     depth: depth + 1,
                     order: idx,
                     siblingCount: kids.count,
                     side: side
                 )
-                cursorY += CGFloat(childUnits) * stepY
+                cursorY += childSpan + metrics.siblingGap
             }
         }
 
         if let primaryRoot = roots.first {
+            let rootSz = nodeSize(for: primaryRoot)
             targets[primaryRoot] = CGPoint(x: centerX, y: centerY)
             branchSides[primaryRoot] = 0
             rankInfoById[primaryRoot] = (0, 0, 1, "N\(runningCode)")
             runningCode += 1
+            maxUsedY = max(maxUsedY, centerY + rootSz.height * 0.5)
 
             let directKids = children[primaryRoot] ?? []
             var rightKids: [UUID] = []
             var leftKids: [UUID] = []
-            var rightLoad = 0
-            var leftLoad = 0
+            var rightLoad: CGFloat = 0
+            var leftLoad: CGFloat = 0
 
             for childId in directKids {
-                let weight = subtreeUnits(childId)
+                let weight = subtreeSpanH(childId)
                 if rightLoad <= leftLoad {
                     rightKids.append(childId)
                     rightLoad += weight
@@ -1237,39 +1466,47 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 }
             }
 
+            let rootGap = metrics.layerGap
             if !rightKids.isEmpty {
-                let totalH = CGFloat(rightLoad) * stepY
+                let totalH = rightKids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(rightKids.count - 1) * (metrics.siblingGap + 6)
                 var cursorY = centerY - totalH * 0.5
+                let rightInnerX = centerX + rootSz.width * 0.5 + rootGap
                 for (idx, childId) in rightKids.enumerated() {
-                    let u = subtreeUnits(childId)
-                    placeSubtree(childId, x: centerX + stepX, topY: cursorY, depth: 1, order: idx, siblingCount: rightKids.count, side: 1)
-                    cursorY += CGFloat(u) * stepY
+                    let span = subtreeSpanH(childId)
+                    placeSubtree(childId, innerEdgeX: rightInnerX, topY: cursorY, depth: 1, order: idx, siblingCount: rightKids.count, side: 1)
+                    cursorY += span + metrics.siblingGap + 6
                 }
             }
 
             if !leftKids.isEmpty {
-                let totalH = CGFloat(leftLoad) * stepY
+                let totalH = leftKids.reduce(0) { $0 + subtreeSpanH($1) } + CGFloat(leftKids.count - 1) * (metrics.siblingGap + 6)
                 var cursorY = centerY - totalH * 0.5
+                let leftInnerX = centerX - rootSz.width * 0.5 - rootGap
                 for (idx, childId) in leftKids.enumerated() {
-                    let u = subtreeUnits(childId)
-                    placeSubtree(childId, x: centerX - stepX, topY: cursorY, depth: 1, order: idx, siblingCount: leftKids.count, side: -1)
-                    cursorY += CGFloat(u) * stepY
+                    let span = subtreeSpanH(childId)
+                    placeSubtree(childId, innerEdgeX: leftInnerX, topY: cursorY, depth: 1, order: idx, siblingCount: leftKids.count, side: -1)
+                    cursorY += span + metrics.siblingGap + 6
                 }
             }
 
             // Secondary disconnected trees sit neatly below the primary mind map
             for extraRoot in roots.dropFirst() {
-                let units = subtreeUnits(extraRoot)
-                let startTopY = maxUsedY + metrics.siblingGap + 36
-                placeSubtree(extraRoot, x: centerX, topY: startTopY, depth: 0, order: 0, siblingCount: 1, side: 1)
-                maxUsedY = max(maxUsedY, startTopY + CGFloat(units) * stepY)
+                let span = subtreeSpanH(extraRoot)
+                let startTopY = maxUsedY + metrics.siblingGap + 42
+                let extraW = nodeSize(for: extraRoot).width
+                placeSubtree(extraRoot, innerEdgeX: centerX - extraW * 0.5, topY: startTopY, depth: 0, order: 0, siblingCount: 1, side: 1)
+                maxUsedY = max(maxUsedY, startTopY + span)
             }
         }
 
-        // Pack unlinked orphans neatly below (or centered in balanced rows if no connected nodes exist)
+        // Pack unlinked floating topics neatly below (or centered in balanced rows if no connected nodes exist)
         if !sortedOrphans.isEmpty {
+            let maxW = sortedOrphans.map { nodeSize(for: $0.id).width }.max() ?? metrics.cardSize.width
+            let maxH = sortedOrphans.map { nodeSize(for: $0.id).height }.max() ?? metrics.cardSize.height
+            let stepX = maxW + metrics.layerGap * 0.65
+            let stepY = maxH + metrics.siblingGap
             let perRow = max(2, min(4, Int(ceil(sqrt(Double(sortedOrphans.count))))))
-            let baseY = roots.isEmpty ? centerY : (maxUsedY + metrics.cardSize.height * 0.5 + metrics.siblingGap + 40)
+            let baseY = roots.isEmpty ? centerY : (maxUsedY + maxH * 0.5 + metrics.siblingGap + 44)
             let rowCount = Int(ceil(Double(sortedOrphans.count) / Double(perRow)))
             let orphanStartY = roots.isEmpty ? (baseY - CGFloat(max(0, rowCount - 1)) * stepY * 0.5) : baseY
 
@@ -1298,16 +1535,12 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         children: [UUID: [UUID]],
         sortedOrphans: [GraphNode]
     ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
-        let cardW = metrics.cardSize.width
-        let stepY = metrics.cardSize.height + metrics.siblingGap
-        let indentX = round(cardW * 0.44 + 28)
+        let indentX: CGFloat = 72.0
 
-        var entries: [(id: UUID, depth: Int, row: Int, order: Int, siblingCount: Int)] = []
-        var nextRow = 0
+        var entries: [(id: UUID, depth: Int, order: Int, siblingCount: Int)] = []
 
         func traverse(_ id: UUID, depth: Int, order: Int, siblingCount: Int) {
-            entries.append((id, depth, nextRow, order, siblingCount))
-            nextRow += 1
+            entries.append((id, depth, order, siblingCount))
             let kids = children[id] ?? []
             for (idx, childId) in kids.enumerated() {
                 traverse(childId, depth: depth + 1, order: idx, siblingCount: kids.count)
@@ -1318,27 +1551,27 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             traverse(rootId, depth: 0, order: rIdx, siblingCount: roots.count)
         }
         for (oIdx, orphan) in sortedOrphans.enumerated() {
-            entries.append((orphan.id, 0, nextRow, oIdx, sortedOrphans.count))
-            nextRow += 1
+            entries.append((orphan.id, 0, oIdx, sortedOrphans.count))
         }
 
         let maxDepth = entries.map(\.depth).max() ?? 0
-        let totalRows = max(1, nextRow)
-        let totalW = CGFloat(maxDepth) * indentX
-        let totalH = CGFloat(totalRows - 1) * stepY
-        let startX = bounds.width * 0.5 - totalW * 0.5
-        let startY = bounds.height * 0.5 - totalH * 0.5
+        let totalH = entries.reduce(0) { $0 + nodeSize(for: $1.id).height } + CGFloat(max(0, entries.count - 1)) * metrics.siblingGap
+        let maxW = entries.map { CGFloat($0.depth) * indentX + nodeSize(for: $0.id).width }.max() ?? metrics.cardSize.width
+        let startLeftX = bounds.width * 0.5 - maxW * 0.5
+        var cursorY = bounds.height * 0.5 - totalH * 0.5
 
         var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
         var runningCode = 1
 
         for entry in entries {
-            let x = startX + CGFloat(entry.depth) * indentX
-            let y = startY + CGFloat(entry.row) * stepY
+            let sz = nodeSize(for: entry.id)
+            let x = startLeftX + CGFloat(entry.depth) * indentX + sz.width * 0.5
+            let y = cursorY + sz.height * 0.5
             targets[entry.id] = CGPoint(x: x, y: y)
             branchSides[entry.id] = entry.depth == 0 ? 0 : 1
             rankInfoById[entry.id] = (entry.depth, entry.order, entry.siblingCount, "N\(runningCode)")
             runningCode += 1
+            cursorY += sz.height + metrics.siblingGap
         }
 
         layerCount = max(1, maxDepth + 1)
@@ -1352,10 +1585,10 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         children: [UUID: [UUID]],
         sortedOrphans: [GraphNode]
     ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
-        let cardW = metrics.cardSize.width
-        let cardH = metrics.cardSize.height
-        let stepY = cardH + metrics.siblingGap
-        let ribSlant: CGFloat = 34.0
+        let allMaxW = measuredSizes.values.map(\.width).max() ?? metrics.cardSize.width
+        let allMaxH = measuredSizes.values.map(\.height).max() ?? metrics.cardSize.height
+        let cardW = max(metrics.cardSize.width, allMaxW)
+        let cardH = max(metrics.cardSize.height, allMaxH)
         let spineClearance: CGFloat = cardH * 0.5 + 74.0
         let ribGapX: CGFloat = 68.0
         let spineY = bounds.height * 0.5
@@ -1363,7 +1596,6 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
         var runningCode = 1
 
-        // Helper: collect all nodes in a rib's subtree in pre-order DFS
         func collectSubtree(_ root: UUID) -> [(id: UUID, depth: Int)] {
             var list: [(UUID, Int)] = []
             func dfs(_ u: UUID, d: Int) {
@@ -1381,6 +1613,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         var headLeftX = bounds.width * 0.5
 
         if let headId = roots.first {
+            let headW = nodeSize(for: headId).width
             let ribs = children[headId] ?? []
             var topRibs: [[(id: UUID, depth: Int)]] = []
             var bottomRibs: [[(id: UUID, depth: Int)]] = []
@@ -1393,9 +1626,8 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 }
             }
 
-            // Compute rib anchor X coordinates leftward from the Fish Head with guaranteed disjoint X spans per half
             let headX = bounds.width * 0.72
-            headLeftX = headX - cardW * 0.5
+            headLeftX = headX - headW * 0.5
             targets[headId] = CGPoint(x: headX, y: spineY)
             branchSides[headId] = 0
             rankInfoById[headId] = (0, 0, 1, "N\(runningCode)")
@@ -1405,43 +1637,75 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             var topCursorRightEdge = headLeftX - 76.0
             var bottomCursorRightEdge = headLeftX - 136.0
 
+            let fishSlope: CGFloat = 0.42
             for (rIdx, ribItems) in topRibs.enumerated() {
-                let ribBaseX = topCursorRightEdge - cardW * 0.5
-                let ribSpineAnchorX = min(headLeftX - 24.0, ribBaseX + cardW * 0.35 + 24.0)
+                guard let ribRoot = ribItems.first else { continue }
+                let ribRootSz = nodeSize(for: ribRoot.id)
+                let subItems = Array(ribItems.dropFirst())
+                let maxSubW = subItems.map { nodeSize(for: $0.id).width }.max() ?? 0
+                let ribFootprintW = max(ribRootSz.width, maxSubW + 48.0)
+                let ribSpineAnchorX = min(headLeftX - 30.0, topCursorRightEdge - ribRootSz.width * 0.15)
                 spineAnchors.append(CGPoint(x: ribSpineAnchorX, y: spineY))
 
-                var leftmostEdge = ribBaseX - cardW * 0.5
-                for (k, item) in ribItems.enumerated() {
-                    let x = ribBaseX - CGFloat(k) * ribSlant
-                    let y = spineY - spineClearance - CGFloat(k) * stepY
-                    targets[item.id] = CGPoint(x: x, y: y)
-                    branchSides[item.id] = -1
-                    rankInfoById[item.id] = (item.depth, rIdx, topRibs.count, "N\(runningCode)")
+                let ribTopY = spineY - spineClearance - CGFloat(subItems.count) * (allMaxH + metrics.siblingGap * 0.85)
+                let dyTop = abs(ribTopY - spineY)
+                let ribRootX = ribSpineAnchorX - dyTop * fishSlope
+                targets[ribRoot.id] = CGPoint(x: ribRootX, y: ribTopY)
+                branchSides[ribRoot.id] = -1
+                rankInfoById[ribRoot.id] = (ribRoot.depth, rIdx, topRibs.count, "N\(runningCode)")
+                runningCode += 1
+                var leftmostEdge = ribRootX - ribRootSz.width * 0.5
+
+                for (k, sub) in subItems.enumerated() {
+                    let subSz = nodeSize(for: sub.id)
+                    let frac = CGFloat(k + 1) / CGFloat(subItems.count + 1)
+                    let subY = spineY + (ribTopY - spineY) * frac
+                    let ribLineX = ribSpineAnchorX - abs(subY - spineY) * fishSlope
+                    let subX = ribLineX - 24.0 - subSz.width * 0.5
+                    targets[sub.id] = CGPoint(x: subX, y: subY)
+                    branchSides[sub.id] = -1
+                    rankInfoById[sub.id] = (sub.depth, rIdx, topRibs.count, "N\(runningCode)")
                     runningCode += 1
-                    leftmostEdge = min(leftmostEdge, x - cardW * 0.5)
+                    leftmostEdge = min(leftmostEdge, subX - subSz.width * 0.5)
                 }
                 minSpineX = min(minSpineX, leftmostEdge - 36.0)
-                topCursorRightEdge = leftmostEdge - ribGapX
+                topCursorRightEdge = min(leftmostEdge - ribGapX, ribSpineAnchorX - ribFootprintW - ribGapX * 0.5)
             }
 
             for (rIdx, ribItems) in bottomRibs.enumerated() {
-                let ribBaseX = bottomCursorRightEdge - cardW * 0.5
-                let ribSpineAnchorX = min(headLeftX - 24.0, ribBaseX + cardW * 0.35 + 24.0)
+                guard let ribRoot = ribItems.first else { continue }
+                let ribRootSz = nodeSize(for: ribRoot.id)
+                let subItems = Array(ribItems.dropFirst())
+                let maxSubW = subItems.map { nodeSize(for: $0.id).width }.max() ?? 0
+                let ribFootprintW = max(ribRootSz.width, maxSubW + 48.0)
+                let ribSpineAnchorX = min(headLeftX - 66.0, bottomCursorRightEdge - ribRootSz.width * 0.15)
                 spineAnchors.append(CGPoint(x: ribSpineAnchorX, y: spineY))
 
-                var leftmostEdge = ribBaseX - cardW * 0.5
-                for (k, item) in ribItems.enumerated() {
-                    let x = ribBaseX - CGFloat(k) * ribSlant
-                    let y = spineY + spineClearance + CGFloat(k) * stepY
-                    targets[item.id] = CGPoint(x: x, y: y)
-                    branchSides[item.id] = 1
-                    rankInfoById[item.id] = (item.depth, rIdx, bottomRibs.count, "N\(runningCode)")
+                let ribBottomY = spineY + spineClearance + CGFloat(subItems.count) * (allMaxH + metrics.siblingGap * 0.85)
+                let dyBot = abs(ribBottomY - spineY)
+                let ribRootX = ribSpineAnchorX - dyBot * fishSlope
+                targets[ribRoot.id] = CGPoint(x: ribRootX, y: ribBottomY)
+                branchSides[ribRoot.id] = 1
+                rankInfoById[ribRoot.id] = (ribRoot.depth, rIdx, bottomRibs.count, "N\(runningCode)")
+                runningCode += 1
+                var leftmostEdge = ribRootX - ribRootSz.width * 0.5
+                maxBottomY = max(maxBottomY, ribBottomY + ribRootSz.height * 0.5)
+
+                for (k, sub) in subItems.enumerated() {
+                    let subSz = nodeSize(for: sub.id)
+                    let frac = CGFloat(k + 1) / CGFloat(subItems.count + 1)
+                    let subY = spineY + (ribBottomY - spineY) * frac
+                    let ribLineX = ribSpineAnchorX - abs(subY - spineY) * fishSlope
+                    let subX = ribLineX - 24.0 - subSz.width * 0.5
+                    targets[sub.id] = CGPoint(x: subX, y: subY)
+                    branchSides[sub.id] = 1
+                    rankInfoById[sub.id] = (sub.depth, rIdx, bottomRibs.count, "N\(runningCode)")
                     runningCode += 1
-                    leftmostEdge = min(leftmostEdge, x - cardW * 0.5)
-                    maxBottomY = max(maxBottomY, y + cardH * 0.5)
+                    leftmostEdge = min(leftmostEdge, subX - subSz.width * 0.5)
+                    maxBottomY = max(maxBottomY, subY + subSz.height * 0.5)
                 }
                 minSpineX = min(minSpineX, leftmostEdge - 36.0)
-                bottomCursorRightEdge = leftmostEdge - ribGapX
+                bottomCursorRightEdge = min(leftmostEdge - ribGapX, ribSpineAnchorX - ribFootprintW - ribGapX * 0.5)
             }
 
             let spineStart = CGPoint(x: min(minSpineX, headLeftX - 180.0), y: spineY)
@@ -1453,7 +1717,6 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                 anchorPoints: spineAnchors.sorted { $0.x < $1.x }
             )
 
-            // Secondary disconnected trees sit cleanly below the fishbone
             var trailingNodes: [UUID] = []
             for extraRoot in roots.dropFirst() {
                 trailingNodes.append(contentsOf: collectSubtree(extraRoot).map(\.id))
@@ -1487,15 +1750,9 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         children: [UUID: [UUID]],
         sortedOrphans: [GraphNode]
     ) -> [UUID: (layer: Int, order: Int, count: Int, code: String)] {
-        let cardW = metrics.cardSize.width
-        let cardH = metrics.cardSize.height
-        let stepX = cardW + 64.0
-        let stepY = cardH + metrics.siblingGap
+        let colGap: CGFloat = 56.0
         let axisY = bounds.height * 0.5
-        let axisOffset = cardH * 0.5 + 64.0
 
-        // Build ordered timeline milestones: if a single root fans out to children (like Root -> A, B, C),
-        // treat [Root, A, B, C] or longest chain cleanly so every connected node gets a clear milestone or sub-card!
         struct MilestoneColumn {
             let mainId: UUID
             let depth: Int
@@ -1520,14 +1777,12 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         for rootId in roots where placed.insert(rootId).inserted {
             let directKids = children[rootId] ?? []
             if directKids.count >= 2 {
-                // Root acts as timeline start milestone; each direct child becomes a subsequent milestone with its own sub-stack
                 columns.append(MilestoneColumn(mainId: rootId, depth: 0, subItems: []))
                 for childId in directKids where placed.insert(childId).inserted {
                     let subs = collectDesc(childId, baseDepth: 2)
                     columns.append(MilestoneColumn(mainId: childId, depth: 1, subItems: subs))
                 }
             } else {
-                // Linear or branching chain: follow primary spine horizontally, stacking side branches vertically
                 var curr: UUID? = rootId
                 var depth = 0
                 while let u = curr {
@@ -1553,35 +1808,48 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             columns.append(MilestoneColumn(mainId: orphan.id, depth: 0, subItems: []))
         }
 
-        let totalW = CGFloat(max(0, columns.count - 1)) * stepX
-        let startX = bounds.width * 0.5 - totalW * 0.5
+        let colWidths: [CGFloat] = columns.map { col in
+            let w0 = nodeSize(for: col.mainId).width
+            let wSub = col.subItems.map { nodeSize(for: $0.id).width }.max() ?? 0
+            return max(w0, wSub)
+        }
+        let totalW = colWidths.reduce(0, +) + CGFloat(max(0, columns.count - 1)) * colGap
+        var cursorX = bounds.width * 0.5 - totalW * 0.5
 
         var rankInfoById: [UUID: (layer: Int, order: Int, count: Int, code: String)] = [:]
         var runningCode = 1
         var railAnchors: [CGPoint] = []
+        let firstEdgeX = cursorX
+        let lastEdgeX = cursorX + totalW
 
         for (colIdx, col) in columns.enumerated() {
-            let x = startX + CGFloat(colIdx) * stepX
+            let colW = colWidths[colIdx]
+            let x = cursorX + colW * 0.5
             let side = (colIdx % 2 == 0) ? -1 : 1
-            let mainY = axisY + CGFloat(side) * axisOffset
+            let mainSz = nodeSize(for: col.mainId)
+            let mainY = axisY + CGFloat(side) * (mainSz.height * 0.5 + 60.0)
             targets[col.mainId] = CGPoint(x: x, y: mainY)
             branchSides[col.mainId] = side
             rankInfoById[col.mainId] = (col.depth, colIdx, columns.count, "N\(runningCode)")
             runningCode += 1
             railAnchors.append(CGPoint(x: x, y: axisY))
 
+            var prevOuterY = mainY + CGFloat(side) * (mainSz.height * 0.5)
             for (subIdx, sub) in col.subItems.enumerated() {
-                let subY = mainY + CGFloat(side) * CGFloat(subIdx + 1) * stepY
+                let subSz = nodeSize(for: sub.id)
+                let subY = prevOuterY + CGFloat(side) * (metrics.siblingGap + subSz.height * 0.5)
                 targets[sub.id] = CGPoint(x: x, y: subY)
                 branchSides[sub.id] = side
                 rankInfoById[sub.id] = (sub.depth, subIdx, col.subItems.count, "N\(runningCode)")
                 runningCode += 1
+                prevOuterY = subY + CGFloat(side) * (subSz.height * 0.5)
             }
+            cursorX += colW + colGap
         }
 
         if !columns.isEmpty {
-            let railStart = CGPoint(x: startX - cardW * 0.45, y: axisY)
-            let railEnd = CGPoint(x: startX + totalW + cardW * 0.45, y: axisY)
+            let railStart = CGPoint(x: firstEdgeX - 24.0, y: axisY)
+            let railEnd = CGPoint(x: lastEdgeX + 24.0, y: axisY)
             structuralGuide = DiagramStructuralGuide(
                 kind: .timelineRail,
                 startPoint: railStart,
@@ -1602,8 +1870,10 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         runningCode: inout Int
     ) {
         guard !nodeIds.isEmpty else { return }
-        let stepX = metrics.cardSize.width + metrics.layerGap * 0.65
-        let stepY = metrics.cardSize.height + metrics.siblingGap
+        let maxW = nodeIds.map { nodeSize(for: $0).width }.max() ?? metrics.cardSize.width
+        let maxH = nodeIds.map { nodeSize(for: $0).height }.max() ?? metrics.cardSize.height
+        let stepX = maxW + metrics.layerGap * 0.65
+        let stepY = maxH + metrics.siblingGap
         let perRow = max(2, min(4, Int(ceil(sqrt(Double(nodeIds.count))))))
 
         for (idx, id) in nodeIds.enumerated() {
@@ -1612,7 +1882,7 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             let itemsInRow = min(perRow, nodeIds.count - row * perRow)
             let rowW = CGFloat(max(0, itemsInRow - 1)) * stepX
             let x = centerX - rowW * 0.5 + CGFloat(col) * stepX
-            let y = belowY + metrics.cardSize.height * 0.5 + CGFloat(row) * stepY
+            let y = belowY + maxH * 0.5 + CGFloat(row) * stepY
             targets[id] = CGPoint(x: x, y: y)
             branchSides[id] = 0
             rankInfoById[id] = (0, idx, nodeIds.count, "N\(runningCode)")
@@ -1625,7 +1895,8 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
         neighborProvider: (UUID) -> [UUID],
         referenceRanks: [UUID: Double],
         nodeById: [UUID: GraphNode],
-        centerNoteId: UUID?
+        centerNoteId: UUID?,
+        customOrder: [UUID: Int] = [:]
     ) -> [UUID] {
         var scoreById: [UUID: Double] = [:]
         scoreById.reserveCapacity(ids.count)
@@ -1638,21 +1909,28 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
             }
         }
         return ids.sorted { lhs, rhs in
+            if let lOrd = customOrder[lhs], let rOrd = customOrder[rhs], lOrd != rOrd {
+                return lOrd < rOrd
+            }
             let lScore = scoreById[lhs] ?? 0
             let rScore = scoreById[rhs] ?? 0
             if abs(lScore - rScore) > 1e-6 {
                 return lScore < rScore
             }
-            return canonicalSortBefore(nodeById[lhs], nodeById[rhs], centerNoteId: centerNoteId)
+            return canonicalSortBefore(nodeById[lhs], nodeById[rhs], centerNoteId: centerNoteId, customOrder: customOrder)
         }
     }
 
     private static func canonicalSortBefore(
         _ lhs: GraphNode?,
         _ rhs: GraphNode?,
-        centerNoteId: UUID?
+        centerNoteId: UUID?,
+        customOrder: [UUID: Int] = [:]
     ) -> Bool {
         guard let lhs, let rhs else { return lhs != nil }
+        if let lOrd = customOrder[lhs.id], let rOrd = customOrder[rhs.id], lOrd != rOrd {
+            return lOrd < rOrd
+        }
         if lhs.id == centerNoteId && rhs.id != centerNoteId { return true }
         if rhs.id == centerNoteId && lhs.id != centerNoteId { return false }
         let folderCmp = lhs.folderName.localizedCaseInsensitiveCompare(rhs.folderName)
@@ -1726,16 +2004,15 @@ public enum DiagramEdgeRouter {
     ) -> [RoutedDiagramEdge] {
         guard !graph.edges.isEmpty, !graph.nodes.isEmpty else { return [] }
 
-        let halfW = cardSize.width * 0.5
-        let halfH = cardSize.height * 0.5
         let nodeById = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
 
         func cardRect(for node: GraphNode) -> CGRect {
-            CGRect(
-                x: node.position.x - halfW,
-                y: node.position.y - halfH,
-                width: cardSize.width,
-                height: cardSize.height
+            let sz = node.resolvedSize(fallback: cardSize)
+            return CGRect(
+                x: node.position.x - sz.width * 0.5,
+                y: node.position.y - sz.height * 0.5,
+                width: sz.width,
+                height: sz.height
             )
         }
 
@@ -1796,32 +2073,8 @@ public enum DiagramEdgeRouter {
             )
         }
 
-        // Group outgoing forward edges per node so multi-branch orthogonal elbows stagger cleanly.
-        var forwardOutOrder: [UUID: [String]] = [:]
-        for item in classified where item.isForward {
-            forwardOutOrder[item.source.id, default: []].append(item.edge.id)
-        }
-
-        let slotByEdgeId = Dictionary(uniqueKeysWithValues: classified.map { ($0.edge.id, $0) })
-        for (srcId, edgeIds) in forwardOutOrder {
-            forwardOutOrder[srcId] = edgeIds.sorted { lhs, rhs in
-                guard let a = slotByEdgeId[lhs], let b = slotByEdgeId[rhs] else { return lhs < rhs }
-                switch direction {
-                case .leftToRight, .rightToLeft, .mindMap, .braceMap, .treeChart:
-                    if abs(a.target.position.y - b.target.position.y) > 0.5 {
-                        return a.target.position.y < b.target.position.y
-                    }
-                case .topToBottom, .bottomToTop, .fishbone, .timeline, .matrix:
-                    if abs(a.target.position.x - b.target.position.x) > 0.5 {
-                        return a.target.position.x < b.target.position.x
-                    }
-                }
-                return lhs < rhs
-            }
-        }
-
-        let globalMaxY = graph.nodes.map { $0.position.y + halfH }.max() ?? halfH
-        let globalMaxX = graph.nodes.map { $0.position.x + halfW }.max() ?? halfW
+        let globalMaxY = graph.nodes.map { $0.position.y + $0.resolvedSize(fallback: cardSize).height * 0.5 }.max() ?? (cardSize.height * 0.5)
+        let globalMaxX = graph.nodes.map { $0.position.x + $0.resolvedSize(fallback: cardSize).width * 0.5 }.max() ?? (cardSize.width * 0.5)
 
         var routed: [RoutedDiagramEdge] = []
         routed.reserveCapacity(classified.count)
@@ -1841,10 +2094,6 @@ public enum DiagramEdgeRouter {
             var curveStyle: DiagramConnectorCurveStyle = .orthogonal
 
             if item.isForward {
-                let outList = forwardOutOrder[item.source.id] ?? [edge.id]
-                let outIdx = outList.firstIndex(of: edge.id) ?? 0
-                let outCount = max(1, outList.count)
-
                 switch direction {
                 case .leftToRight:
                     sourceSide = .right
@@ -1852,11 +2101,10 @@ public enum DiagramEdgeRouter {
                     sourcePort = CGPoint(x: srcRect.maxX, y: srcRect.midY)
                     targetPort = CGPoint(x: dstRect.minX, y: dstRect.midY)
                     let gapX = targetPort.x - sourcePort.x
-                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(18.0, gapX * 0.22))
-                    let midX = sourcePort.x + gapX * 0.5 + laneShift
+                    let midX = sourcePort.x + gapX * 0.5
                     if abs(sourcePort.y - targetPort.y) < 1.0 {
                         rawWaypoints = [sourcePort, targetPort]
-                        labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: sourcePort.y)
+                        labelAnchor = CGPoint(x: midX, y: sourcePort.y)
                     } else {
                         rawWaypoints = [
                             sourcePort,
@@ -1873,11 +2121,10 @@ public enum DiagramEdgeRouter {
                     sourcePort = CGPoint(x: srcRect.minX, y: srcRect.midY)
                     targetPort = CGPoint(x: dstRect.maxX, y: dstRect.midY)
                     let gapX = sourcePort.x - targetPort.x
-                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(18.0, gapX * 0.22))
-                    let midX = sourcePort.x - gapX * 0.5 - laneShift
+                    let midX = sourcePort.x - gapX * 0.5
                     if abs(sourcePort.y - targetPort.y) < 1.0 {
                         rawWaypoints = [sourcePort, targetPort]
-                        labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: sourcePort.y)
+                        labelAnchor = CGPoint(x: midX, y: sourcePort.y)
                     } else {
                         rawWaypoints = [
                             sourcePort,
@@ -1894,11 +2141,10 @@ public enum DiagramEdgeRouter {
                     sourcePort = CGPoint(x: srcRect.midX, y: srcRect.maxY)
                     targetPort = CGPoint(x: dstRect.midX, y: dstRect.minY)
                     let gapY = targetPort.y - sourcePort.y
-                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(16.0, gapY * 0.22))
-                    let midY = sourcePort.y + gapY * 0.5 + laneShift
+                    let midY = sourcePort.y + gapY * 0.5
                     if abs(sourcePort.x - targetPort.x) < 1.0 {
                         rawWaypoints = [sourcePort, targetPort]
-                        labelAnchor = CGPoint(x: sourcePort.x, y: (sourcePort.y + targetPort.y) * 0.5)
+                        labelAnchor = CGPoint(x: sourcePort.x, y: midY)
                     } else {
                         rawWaypoints = [
                             sourcePort,
@@ -1915,11 +2161,10 @@ public enum DiagramEdgeRouter {
                     sourcePort = CGPoint(x: srcRect.midX, y: srcRect.minY)
                     targetPort = CGPoint(x: dstRect.midX, y: dstRect.maxY)
                     let gapY = sourcePort.y - targetPort.y
-                    let laneShift = Self.staggerOffset(index: outIdx, count: outCount, maxSpread: min(16.0, gapY * 0.22))
-                    let midY = sourcePort.y - gapY * 0.5 - laneShift
+                    let midY = sourcePort.y - gapY * 0.5
                     if abs(sourcePort.x - targetPort.x) < 1.0 {
                         rawWaypoints = [sourcePort, targetPort]
-                        labelAnchor = CGPoint(x: sourcePort.x, y: (sourcePort.y + targetPort.y) * 0.5)
+                        labelAnchor = CGPoint(x: sourcePort.x, y: midY)
                     } else {
                         rawWaypoints = [
                             sourcePort,
@@ -2027,29 +2272,40 @@ public enum DiagramEdgeRouter {
 
                 case .fishbone:
                     curveStyle = .polyline
+                    let fishSlope: CGFloat = 0.42
                     let isFromHead = item.source.layerIndex == 0 && item.source.branchSide == 0
                     if isFromHead {
                         let isTopRib = item.target.position.y <= item.source.position.y
                         sourceSide = .left
                         targetSide = isTopRib ? .bottom : .top
                         let spineY = item.source.position.y
-                        let anchorX = min(srcRect.minX - 24.0, item.target.position.x + cardSize.width * 0.35 + 24.0)
+                        // Land diagonal main rib dead-center on its spine anchor circle!
+                        let dyAbs = abs(item.target.position.y - spineY)
+                        let anchorX = min(srcRect.minX - 24.0, item.target.position.x + dyAbs * fishSlope)
                         sourcePort = CGPoint(x: anchorX, y: spineY)
-                        targetPort = CGPoint(x: dstRect.midX, y: isTopRib ? dstRect.maxY : dstRect.minY)
+                        let targetY = isTopRib ? dstRect.maxY : dstRect.minY
+                        // Compute intersection on exact same slope line at target card bottom/top edge
+                        let targetX = anchorX - abs(targetY - spineY) * fishSlope
+                        let clampedTargetX = min(dstRect.maxX - 8, max(dstRect.minX + 8, targetX))
+                        targetPort = CGPoint(x: clampedTargetX, y: targetY)
                         rawWaypoints = [sourcePort, targetPort]
                         labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: (sourcePort.y + targetPort.y) * 0.5)
                     } else {
-                        let targetAbove = item.target.position.y < item.source.position.y
-                        sourceSide = targetAbove ? .top : .bottom
-                        targetSide = targetAbove ? .bottom : .top
-                        sourcePort = CGPoint(x: srcRect.midX, y: targetAbove ? srcRect.minY : srcRect.maxY)
-                        targetPort = CGPoint(x: dstRect.midX, y: targetAbove ? dstRect.maxY : dstRect.minY)
+                        // Horizontal sub-bone landing cleanly on the exact diagonal main rib line aligned to subtopic baseline!
+                        let subBoneY = item.target.layerIndex >= 2 ? (dstRect.maxY - 1.5) : dstRect.midY
+                        let dyFromRoot = abs(subBoneY - item.source.position.y)
+                        let ribJoinX = item.source.position.x + dyFromRoot * fishSlope
+                        let clampedJoinX = max(dstRect.maxX + 8.0, ribJoinX)
+                        sourceSide = .left
+                        targetSide = .right
+                        sourcePort = CGPoint(x: clampedJoinX, y: subBoneY)
+                        targetPort = CGPoint(x: dstRect.maxX, y: subBoneY)
                         rawWaypoints = [sourcePort, targetPort]
-                        labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: (sourcePort.y + targetPort.y) * 0.5)
+                        labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: subBoneY)
                     }
 
                 case .timeline:
-                    if abs(item.source.position.x - item.target.position.x) < cardSize.width * 0.35 {
+                    if abs(item.source.position.x - item.target.position.x) < max(srcRect.width, dstRect.width) * 0.35 {
                         // Vertical sub-branch off a timeline milestone
                         let targetBelow = item.target.position.y >= item.source.position.y
                         sourceSide = targetBelow ? .bottom : .top
@@ -2086,7 +2342,7 @@ public enum DiagramEdgeRouter {
 
                 switch direction {
                 case .leftToRight, .rightToLeft, .mindMap, .braceMap, .treeChart, .fishbone, .timeline:
-                    let sameColumn = abs(item.source.position.x - item.target.position.x) < cardSize.width * 0.45
+                    let sameColumn = abs(item.source.position.x - item.target.position.x) < max(srcRect.width, dstRect.width) * 0.45
                     if sameColumn {
                         sourceSide = .right
                         targetSide = .right
@@ -2110,8 +2366,11 @@ public enum DiagramEdgeRouter {
                         let spanMinX = min(srcRect.minX, dstRect.minX) - 12
                         let spanMaxX = max(srcRect.maxX, dstRect.maxX) + 12
                         let spannedMaxY = graph.nodes
-                            .filter { $0.position.x + halfW >= spanMinX && $0.position.x - halfW <= spanMaxX }
-                            .map { $0.position.y + halfH }
+                            .filter {
+                                let hw = $0.resolvedSize(fallback: cardSize).width * 0.5
+                                return $0.position.x + hw >= spanMinX && $0.position.x - hw <= spanMaxX
+                            }
+                            .map { $0.position.y + $0.resolvedSize(fallback: cardSize).height * 0.5 }
                             .max() ?? globalMaxY
                         let channelY = max(spannedMaxY, max(srcRect.maxY, dstRect.maxY)) + 30.0 + CGFloat(lane) * 18.0
 
@@ -2125,7 +2384,7 @@ public enum DiagramEdgeRouter {
                     }
 
                 case .topToBottom, .bottomToTop, .matrix:
-                    let sameRow = abs(item.source.position.y - item.target.position.y) < cardSize.height * 0.45
+                    let sameRow = abs(item.source.position.y - item.target.position.y) < max(srcRect.height, dstRect.height) * 0.45
                     if sameRow {
                         sourceSide = .bottom
                         targetSide = .bottom
@@ -2149,8 +2408,11 @@ public enum DiagramEdgeRouter {
                         let spanMinY = min(srcRect.minY, dstRect.minY) - 12
                         let spanMaxY = max(srcRect.maxY, dstRect.maxY) + 12
                         let spannedMaxX = graph.nodes
-                            .filter { $0.position.y + halfH >= spanMinY && $0.position.y - halfH <= spanMaxY }
-                            .map { $0.position.x + halfW }
+                            .filter {
+                                let hh = $0.resolvedSize(fallback: cardSize).height * 0.5
+                                return $0.position.y + hh >= spanMinY && $0.position.y - hh <= spanMaxY
+                            }
+                            .map { $0.position.x + $0.resolvedSize(fallback: cardSize).width * 0.5 }
                             .max() ?? globalMaxX
                         let channelX = max(spannedMaxX, max(srcRect.maxX, dstRect.maxX)) + 34.0 + CGFloat(lane) * 20.0
 
@@ -2220,7 +2482,7 @@ public enum DiagramEdgeRouter {
         return path
     }
 
-    /// Builds a crisp Xmind curly-brace `{` arm curving out from parent midpoint to child target.
+    /// Builds a crisp C1/C2-smooth Xmind curly-brace `{` arm curving out from parent midpoint to child target.
     public static func curlyBracePath(from start: CGPoint, to end: CGPoint) -> CGPath {
         let path = CGMutablePath()
         path.move(to: start)
@@ -2230,12 +2492,12 @@ public enum DiagramEdgeRouter {
             path.addLine(to: end)
             return path
         }
-        let midX = start.x + dx * 0.48
-        let c1 = CGPoint(x: start.x + dx * 0.36, y: start.y)
-        let c2 = CGPoint(x: midX - dx * 0.14, y: start.y + dy * 0.22)
+        let midX = start.x + dx * 0.5
         let knee = CGPoint(x: midX, y: start.y + dy * 0.5)
-        let c3 = CGPoint(x: midX + dx * 0.04, y: end.y - dy * 0.14)
-        let c4 = CGPoint(x: end.x - dx * 0.32, y: end.y)
+        let c1 = CGPoint(x: start.x + dx * 0.44, y: start.y)
+        let c2 = CGPoint(x: midX, y: start.y + dy * 0.16)
+        let c3 = CGPoint(x: midX, y: end.y - dy * 0.16)
+        let c4 = CGPoint(x: end.x - dx * 0.44, y: end.y)
         path.addCurve(to: knee, control1: c1, control2: c2)
         path.addCurve(to: end, control1: c3, control2: c4)
         return path
@@ -2364,12 +2626,6 @@ public enum DiagramEdgeRouter {
             path.addLine(to: last)
         }
         return path
-    }
-
-    private static func staggerOffset(index: Int, count: Int, maxSpread: CGFloat) -> CGFloat {
-        guard count > 1 else { return 0 }
-        let normalized = (CGFloat(index) / CGFloat(count - 1)) * 2.0 - 1.0
-        return normalized * maxSpread
     }
 
     private static func deduplicatedOrthogonalWaypoints(_ points: [CGPoint]) -> [CGPoint] {
