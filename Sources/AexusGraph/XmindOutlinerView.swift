@@ -17,6 +17,7 @@ struct XmindOutlinerView: View {
     @Binding var collapsedNodeIds: Set<UUID>
     @Binding var focusedNodeId: UUID?
     let onSelectNote: (UUID) -> Void
+    let onPreviewNote: ((UUID) -> Void)?
     let onAddChild: ((UUID) -> Void)?
     let onAddSibling: ((UUID) -> Void)?
     let onRenameNote: ((UUID, String) -> Void)?
@@ -325,8 +326,12 @@ struct XmindOutlinerView: View {
             if inlineRenameId != nil && inlineRenameId != node.id {
                 commitRename()
             }
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                focusedNodeId = (focusedNodeId == node.id) ? nil : node.id
+            if let onPreviewNote {
+                onPreviewNote(node.id)
+            } else {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                    focusedNodeId = (focusedNodeId == node.id) ? nil : node.id
+                }
             }
         }
         .contextMenu {

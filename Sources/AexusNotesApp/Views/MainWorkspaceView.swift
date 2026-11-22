@@ -288,6 +288,19 @@ public struct MainWorkspaceView: View {
                     },
                     onMoveNoteToFolder: { noteId, folderId in
                         appState.moveNote(noteId: noteId, toFolder: folderId)
+                    },
+                    notePreviewBuilder: { noteId, onSwitchPreviewNote, onClosePreview in
+                        AnyView(
+                            CanvasNotePreviewHostView(
+                                appState: appState,
+                                noteId: noteId,
+                                onSwitchPreviewNote: onSwitchPreviewNote,
+                                onClosePreview: onClosePreview
+                            )
+                        )
+                    },
+                    onDismissNotePreview: {
+                        appState.flushPendingSaves()
                     }
                 )
             }

@@ -945,6 +945,10 @@ public struct KnowledgeGraphView: View {
     public let onRenameNote: ((UUID, String) -> Void)?
     public let onDeleteNote: ((UUID) -> Void)?
     public let onMoveNoteToFolder: ((UUID, UUID) -> Void)?
+    /// Optional rich in-canvas preview builder `(noteId, switchPreviewNote, closePreview) -> AnyView`.
+    public let notePreviewBuilder: ((UUID, @escaping (UUID) -> Void, @escaping () -> Void) -> AnyView)?
+    /// Optional hook invoked right when the in-canvas floating preview closes (e.g. flush pending saves).
+    public let onDismissNotePreview: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var controller: KnowledgeGraphController
@@ -981,6 +985,7 @@ public struct KnowledgeGraphView: View {
     @State private var renamingNodeId: UUID? = nil
     @State private var renamingDraft: String = ""
     @FocusState private var isInlineRenameFocused: Bool
+    @State private var previewingNodeId: UUID? = nil
     @State private var suppressNextSelectionFocus: Bool = false
     @State private var suppressNextSelectionFocusNoteId: UUID? = nil
     @FocusState private var isNewNodeTitleFocused: Bool
@@ -1005,7 +1010,9 @@ public struct KnowledgeGraphView: View {
         onReparentNotes: ((DiagramReparentPlan) -> Void)? = nil,
         onRenameNote: ((UUID, String) -> Void)? = nil,
         onDeleteNote: ((UUID) -> Void)? = nil,
-        onMoveNoteToFolder: ((UUID, UUID) -> Void)? = nil
+        onMoveNoteToFolder: ((UUID, UUID) -> Void)? = nil,
+        notePreviewBuilder: ((UUID, @escaping (UUID) -> Void, @escaping () -> Void) -> AnyView)? = nil,
+        onDismissNotePreview: (() -> Void)? = nil
     ) {
         self.notes = notes
         self.folders = folders
@@ -1020,6 +1027,8 @@ public struct KnowledgeGraphView: View {
         self.onRenameNote = onRenameNote
         self.onDeleteNote = onDeleteNote
         self.onMoveNoteToFolder = onMoveNoteToFolder
+        self.notePreviewBuilder = notePreviewBuilder
+        self.onDismissNotePreview = onDismissNotePreview
         _controller = StateObject(wrappedValue: KnowledgeGraphController(isMiniMode: isMiniMode))
     }
 
@@ -1112,132 +1121,148 @@ public struct KnowledgeGraphView: View {
                     .frame(height: 0.75)
             }
 
-            if !isMiniMode && activeViewMode == .outline {
-                XmindOutlinerView(
-                    graph: controller.unfoldedGraphSnapshot,
-                    folders: folders,
-                    theme: activeTheme,
-                    branchColorMode: branchColorMode,
-                    palette: palette,
-                    styleStore: styleStore,
-                    collapsedNodeIds: $controller.collapsedNodeIds,
-                    focusedNodeId: $controller.focusedNodeId,
-                    onSelectNote: onSelectNote,
-                    onAddChild: onCreateNote != nil ? { parentId in
-                        addChildNode(under: parentId, startRename: false)
-                    } : nil,
-                    onAddSibling: onCreateNote != nil ? { nodeId in
-                        addSiblingNode(nextTo: nodeId, startRename: false)
-                    } : nil,
-                    onRenameNote: onRenameNote,
-                    onDisconnectNotes: onDisconnectNotes,
-                    onDeleteNote: onDeleteNote
-                )
-                .transition(.opacity)
-                .onAppear {
-                    controller.nodeVisualStyle = nodeVisualStyle
-                    if controller.graph.isEmpty && !notes.isEmpty {
-                        triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
-                    }
-                }
-                .onChange(of: dataSignature) { _, _ in
-                    triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
-                }
-                .onChange(of: scopeAndFilterSignature) { _, _ in
-                    controller.nodeVisualStyle = nodeVisualStyle
-                    triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
-                }
-            } else {
-                GeometryReader { proxy in
-                    let size = proxy.size
-                    ZStack {
-                        if !isMiniMode {
-                            palette.canvasBackground
-                                .animation(.easeInOut(duration: 0.25), value: activeTheme)
-                        }
-
-                        if controller.graph.isEmpty {
-                            emptyGraphOverlay(palette: palette)
-                        } else {
-                            interactiveDiagramCanvas(size: size, palette: palette)
-                        }
-
-                        if !isMiniMode {
-                            fullModeHUD(size: size, palette: palette)
-                        } else {
-                            miniModeHUD(palette: palette)
-                        }
-                    }
-                    .clipped()
-                    .onAppear {
-                        canvasSize = size
-                        controller.nodeVisualStyle = isMiniMode ? .card : nodeVisualStyle
-                        controller.updateCanvasSize(size)
-                        triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
-                    }
-                    .onChange(of: size) { _, newSize in
-                        canvasSize = newSize
-                        controller.updateCanvasSize(newSize)
-                    }
-                    .onChange(of: dataSignature) { _, _ in
-                        triggerRebuild(preservePositions: true, fitCamera: isMiniMode, animate: !isMiniMode)
-                    }
-                    .onChange(of: scopeAndFilterSignature) { _, _ in
-                        controller.nodeVisualStyle = isMiniMode ? .card : nodeVisualStyle
-                        triggerRebuild(preservePositions: true, fitCamera: true, animate: !isMiniMode)
-                    }
-                    .onChange(of: selectedNoteId) { _, newId in
-                        if isMiniMode || isLocalScope {
-                            triggerRebuild(preservePositions: true, fitCamera: true, animate: !isMiniMode)
-                        } else if let newId {
-                            if suppressNextSelectionFocus || suppressNextSelectionFocusNoteId == newId {
-                                suppressNextSelectionFocus = false
-                                suppressNextSelectionFocusNoteId = nil
-                            } else if controller.graph.node(for: newId) != nil {
-                                controller.focusedNodeId = newId
-                                controller.centerCamera(on: newId, animated: true)
+            GeometryReader { proxy in
+                let size = proxy.size
+                ZStack {
+                    if !isMiniMode && activeViewMode == .outline {
+                        XmindOutlinerView(
+                            graph: controller.unfoldedGraphSnapshot,
+                            folders: folders,
+                            theme: activeTheme,
+                            branchColorMode: branchColorMode,
+                            palette: palette,
+                            styleStore: styleStore,
+                            collapsedNodeIds: $controller.collapsedNodeIds,
+                            focusedNodeId: $controller.focusedNodeId,
+                            onSelectNote: onSelectNote,
+                            onPreviewNote: { noteId in
+                                openNodePreview(noteId)
+                            },
+                            onAddChild: onCreateNote != nil ? { parentId in
+                                addChildNode(under: parentId, startRename: false)
+                            } : nil,
+                            onAddSibling: onCreateNote != nil ? { nodeId in
+                                addSiblingNode(nextTo: nodeId, startRename: false)
+                            } : nil,
+                            onRenameNote: onRenameNote,
+                            onDisconnectNotes: onDisconnectNotes,
+                            onDeleteNote: onDeleteNote
+                        )
+                        .transition(.opacity)
+                        .onAppear {
+                            controller.nodeVisualStyle = nodeVisualStyle
+                            if controller.graph.isEmpty && !notes.isEmpty {
+                                triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
                             }
                         }
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: .aexusDiagramZoomCommand)) { notification in
-                        guard !isMiniMode,
-                              let raw = notification.object as? String,
-                              let cmd = DiagramZoomCommand(rawValue: raw) else {
-                            return
+                        .onChange(of: dataSignature) { _, _ in
+                            triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
                         }
-                        controller.applyKeyboardZoom(cmd, animated: true)
-                    }
-                    .onDisappear {
-                        controller.stopSimulation()
-                    }
-                    .background {
-                        if !isMiniMode {
-                            GraphCanvasEventMonitor(
-                                onScroll: { deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localPoint in
-                                    guard !controller.graph.isEmpty else { return }
-                                    controller.cancelSmoothTransition()
-                                    if isPreciseTrackpad && !isCommandPressed {
-                                        controller.viewport.panOffset.width += deltaX
-                                        controller.viewport.panOffset.height += deltaY
-                                    } else if isPreciseTrackpad && isCommandPressed {
-                                        let factor = max(0.86, min(1.16, exp(deltaY * 0.0085)))
-                                        controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
-                                    } else {
-                                        let factor: CGFloat = deltaY > 0 ? 1.10 : 0.91
-                                        controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
-                                    }
-                                },
-                                onRightClick: { localPoint in
-                                    controller.lastRightClickScreenPoint = localPoint
-                                },
-                                onKeyAction: { action in
-                                    handleCanvasKeyAction(action)
+                        .onChange(of: scopeAndFilterSignature) { _, _ in
+                            controller.nodeVisualStyle = nodeVisualStyle
+                            triggerRebuild(preservePositions: true, fitCamera: false, animate: false)
+                        }
+                    } else {
+                        ZStack {
+                            if !isMiniMode {
+                                palette.canvasBackground
+                                    .animation(.easeInOut(duration: 0.25), value: activeTheme)
+                            }
+
+                            if controller.graph.isEmpty {
+                                emptyGraphOverlay(palette: palette)
+                            } else {
+                                interactiveDiagramCanvas(size: size, palette: palette)
+                            }
+
+                            if !isMiniMode {
+                                fullModeHUD(size: size, palette: palette)
+                            } else {
+                                miniModeHUD(palette: palette)
+                            }
+                        }
+                        .clipped()
+                        .transition(.opacity)
+                        .onAppear {
+                            canvasSize = size
+                            controller.nodeVisualStyle = isMiniMode ? .card : nodeVisualStyle
+                            controller.updateCanvasSize(size)
+                            triggerRebuild(preservePositions: false, fitCamera: true, animate: false)
+                        }
+                        .onChange(of: size) { _, newSize in
+                            canvasSize = newSize
+                            controller.updateCanvasSize(newSize)
+                        }
+                        .onChange(of: dataSignature) { _, _ in
+                            triggerRebuild(preservePositions: true, fitCamera: isMiniMode, animate: !isMiniMode)
+                        }
+                        .onChange(of: scopeAndFilterSignature) { _, _ in
+                            controller.nodeVisualStyle = isMiniMode ? .card : nodeVisualStyle
+                            triggerRebuild(preservePositions: true, fitCamera: true, animate: !isMiniMode)
+                        }
+                        .onChange(of: selectedNoteId) { _, newId in
+                            if isMiniMode || isLocalScope {
+                                triggerRebuild(preservePositions: true, fitCamera: true, animate: !isMiniMode)
+                            } else if let newId {
+                                if suppressNextSelectionFocus || suppressNextSelectionFocusNoteId == newId {
+                                    suppressNextSelectionFocus = false
+                                    suppressNextSelectionFocusNoteId = nil
+                                } else if controller.graph.node(for: newId) != nil {
+                                    controller.focusedNodeId = newId
+                                    controller.centerCamera(on: newId, animated: true)
                                 }
-                            )
+                            }
                         }
+                        .onReceive(NotificationCenter.default.publisher(for: .aexusDiagramZoomCommand)) { notification in
+                            guard !isMiniMode, previewingNodeId == nil,
+                                  let raw = notification.object as? String,
+                                  let cmd = DiagramZoomCommand(rawValue: raw) else {
+                                return
+                            }
+                            controller.applyKeyboardZoom(cmd, animated: true)
+                        }
+                        .onDisappear {
+                            if previewingNodeId != nil {
+                                onDismissNotePreview?()
+                                previewingNodeId = nil
+                            }
+                            controller.stopSimulation()
+                        }
+                    }
+
+                    // In-Canvas Floating Note Peek Preview with generous breathable air around all 4 sides!
+                    if !isMiniMode, let previewId = previewingNodeId {
+                        inCanvasNotePreviewOverlay(noteId: previewId, canvasSize: size, palette: palette)
+                            .zIndex(100)
                     }
                 }
-                .transition(.opacity)
+                .background {
+                    if !isMiniMode {
+                        GraphCanvasEventMonitor(
+                            isPreviewOpen: previewingNodeId != nil,
+                            onScroll: { deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localPoint in
+                                guard activeViewMode == .map, !controller.graph.isEmpty else { return }
+                                controller.cancelSmoothTransition()
+                                if isPreciseTrackpad && !isCommandPressed {
+                                    controller.viewport.panOffset.width += deltaX
+                                    controller.viewport.panOffset.height += deltaY
+                                } else if isPreciseTrackpad && isCommandPressed {
+                                    let factor = max(0.86, min(1.16, exp(deltaY * 0.0085)))
+                                    controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                                } else {
+                                    let factor: CGFloat = deltaY > 0 ? 1.10 : 0.91
+                                    controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                                }
+                            },
+                            onRightClick: { localPoint in
+                                controller.lastRightClickScreenPoint = localPoint
+                            },
+                            onKeyAction: { action in
+                                handleCanvasKeyAction(action)
+                            }
+                        )
+                    }
+                }
             }
         }
         .background(isMiniMode ? Color.clear : palette.canvasBackground)
@@ -1914,22 +1939,11 @@ public struct KnowledgeGraphView: View {
                         if renamingNodeId != nil && renamingNodeId != node.id {
                             commitInlineRenameIfNeeded()
                         }
-                        #if canImport(AppKit)
-                        let clickCount = NSApp.currentEvent?.clickCount ?? 1
-                        #else
-                        let clickCount = 1
-                        #endif
                         selectedEdgeId = nil
                         if isMiniMode {
                             onSelectNote(node.id)
-                        } else if clickCount == 2 {
-                            onSelectNote(node.id)
                         } else {
-                            if controller.focusedNodeId == node.id {
-                                controller.focusedNodeId = nil
-                            } else {
-                                controller.focusedNodeId = node.id
-                            }
+                            openNodePreview(node.id)
                         }
                     }
                     .gesture(
@@ -2324,6 +2338,14 @@ public struct KnowledgeGraphView: View {
         hasChildren: Bool,
         isCollapsed: Bool
     ) -> some View {
+        if !isMiniMode {
+            Button {
+                openNodePreview(node.id)
+            } label: {
+                Label("Quick Preview Here", systemImage: "eye")
+            }
+        }
+
         Button {
             onSelectNote(node.id)
         } label: {
@@ -2772,7 +2794,285 @@ public struct KnowledgeGraphView: View {
         }
     }
 
+    private func openNodePreview(_ nodeId: UUID) {
+        guard !isMiniMode else {
+            onSelectNote(nodeId)
+            return
+        }
+        commitInlineRenameIfNeeded()
+        selectedEdgeId = nil
+        controller.hoveredNodeId = nil
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            previewingNodeId = nodeId
+            controller.focusedNodeId = nodeId
+        }
+    }
+
+    private func dismissNodePreview() {
+        guard previewingNodeId != nil else { return }
+        onDismissNotePreview?()
+        #if canImport(AppKit)
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        #endif
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+            previewingNodeId = nil
+        }
+        clearCanvasSelection()
+    }
+
+    /// Floating in-canvas note preview sheet with generous breathable air on all 4 sides.
+    /// Click anywhere on the surrounding canvas air (or press Esc) to smoothly glide back to the mind map!
+    private func inCanvasNotePreviewOverlay(
+        noteId: UUID,
+        canvasSize: CGSize,
+        palette: DiagramCanvasPalette
+    ) -> some View {
+        let cardDim = XmindNotePreviewLayout.cardSize(for: canvasSize)
+        let fullGraph = controller.unfoldedGraphSnapshot
+        let graphNode = fullGraph.node(for: noteId)
+        let noteModel = notes.first(where: { $0.id == noteId })
+        let titleText: String = {
+            let t = noteModel?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? graphNode?.title ?? ""
+            return t.isEmpty ? "Untitled Note" : t
+        }()
+        let folderName = graphNode?.folderName
+            ?? folders.first(where: { $0.id == noteModel?.folderId })?.name
+            ?? "Notes"
+        let accentHex: String = {
+            if let graphNode {
+                return styleStore.resolvedAccentHex(for: graphNode, theme: activeTheme, branchColorMode: branchColorMode)
+            }
+            return activeTheme.branchColorHex(at: 0)
+        }()
+        let accent = GraphTheme.swiftUIColor(hex: accentHex)
+
+        // Upstream & downstream connected notes for 1-click hopping inside the preview
+        let upstreamNodes: [GraphNode] = fullGraph.edges
+            .filter { $0.kind == .explicitLink && $0.targetId == noteId }
+            .compactMap { fullGraph.node(for: $0.sourceId) }
+        let downstreamNodes: [GraphNode] = fullGraph.edges
+            .filter { $0.kind == .explicitLink && $0.sourceId == noteId }
+            .compactMap { fullGraph.node(for: $0.targetId) }
+
+        return ZStack {
+            // Generous surrounding canvas "air" — click anywhere here to return directly to the canvas!
+            Rectangle()
+                .fill(Color.black.opacity(palette.isDark ? 0.42 : 0.16))
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    dismissNodePreview()
+                }
+                .onHover { hovering in
+                    #if canImport(AppKit)
+                    if hovering {
+                        NSCursor.arrow.set()
+                    }
+                    #endif
+                }
+                .transition(.opacity)
+
+            // Floating In-Canvas Note Preview Card
+            VStack(spacing: 0) {
+                // 1. Clean Minimalist Preview Header
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(accent)
+                        .frame(width: 4, height: 22)
+
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 7) {
+                            Text(titleText)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+
+                            Text(folderName)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(accent.opacity(palette.isDark ? 0.20 : 0.12)))
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        let target = noteId
+                        dismissNodePreview()
+                        onSelectNote(target)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Full Editor")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(palette.secondaryText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open in full editor pane")
+
+                    Button {
+                        dismissNodePreview()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(palette.chipFill))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Return to canvas (Esc or click surrounding area)")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(palette.toolbarBackground)
+
+                // 2. Quiet Connected-Node Quick-Hop Strip (only when linked neighbors exist)
+                if !upstreamNodes.isEmpty || !downstreamNodes.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(upstreamNodes) { peer in
+                                Button {
+                                    onDismissNotePreview?()
+                                    openNodePreview(peer.id)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.left")
+                                            .font(.system(size: 9, weight: .bold))
+                                        Text(peer.displayTitle)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(palette.secondaryText)
+                                    .padding(.horizontal, 8.5)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(palette.chipFill))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Jump to parent topic \"\(peer.displayTitle)\"")
+                            }
+
+                            ForEach(downstreamNodes) { peer in
+                                let peerAccent = GraphTheme.swiftUIColor(
+                                    hex: styleStore.resolvedAccentHex(for: peer, theme: activeTheme, branchColorMode: branchColorMode)
+                                )
+                                Button {
+                                    onDismissNotePreview?()
+                                    openNodePreview(peer.id)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(peerAccent)
+                                            .frame(width: 6, height: 6)
+                                        Text(peer.displayTitle)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .lineLimit(1)
+                                        Image(systemName: "arrow.right")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                    .foregroundStyle(palette.primaryText)
+                                    .padding(.horizontal, 8.5)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(peerAccent.opacity(palette.isDark ? 0.18 : 0.10)))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Jump to child topic \"\(peer.displayTitle)\"")
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                    }
+                    .background(palette.toolbarBackground.opacity(0.92))
+                }
+
+                Rectangle()
+                    .fill(palette.hudBorder)
+                    .frame(height: 0.75)
+
+                // 3. Full Interactive Note Editor (or Fallback Rich Note Preview)
+                if let notePreviewBuilder {
+                    notePreviewBuilder(
+                        noteId,
+                        { nextId in
+                            openNodePreview(nextId)
+                        },
+                        {
+                            dismissNodePreview()
+                        }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let noteModel {
+                    fallbackRichNotePreview(note: noteModel, palette: palette)
+                }
+            }
+            .frame(width: cardDim.width, height: cardDim.height)
+            .background(palette.cardFill)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(palette.hudBorder.opacity(1.2), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(palette.isDark ? 0.55 : 0.22), radius: 32, x: 0, y: 14)
+            .transition(.scale(scale: 0.93).combined(with: .opacity))
+        }
+    }
+
+    /// Clean built-in rich document preview used when `KnowledgeGraphView` is hosted standalone without `notePreviewBuilder`.
+    private func fallbackRichNotePreview(note: Note, palette: DiagramCanvasPalette) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(note.document.segments.enumerated()), id: \.offset) { _, segment in
+                    if case .richText(_, let paragraphs) = segment {
+                        ForEach(paragraphs) { para in
+                            let text = para.plainText
+                            if !text.isEmpty {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    if para.style == .checklist {
+                                        Image(systemName: para.isChecked ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(para.isChecked ? Color.accentColor : palette.tertiaryText)
+                                    } else if para.style == .bulletList {
+                                        Text("•").foregroundStyle(palette.secondaryText)
+                                    }
+                                    Text(text)
+                                        .font(
+                                            para.style == .title ? .system(size: 22, weight: .bold)
+                                                : (para.style == .heading ? .system(size: 17, weight: .semibold)
+                                                   : (para.style == .subheading ? .system(size: 15, weight: .semibold)
+                                                      : .system(size: 14)))
+                                        )
+                                        .foregroundStyle(para.isChecked ? palette.tertiaryText : palette.primaryText)
+                                        .strikethrough(para.isChecked)
+                                }
+                            }
+                        }
+                    }
+                }
+                if note.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("Empty note")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.tertiaryText)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+        }
+        .background(palette.cardFill)
+    }
+
     private func handleCanvasKeyAction(_ action: DiagramCanvasKeyAction) -> Bool {
+        if previewingNodeId != nil {
+            if case .escape = action {
+                dismissNodePreview()
+                return true
+            }
+            return false
+        }
         if isNewNodePopoverPresented {
             if case .escape = action {
                 isNewNodePopoverPresented = false
@@ -3480,8 +3780,9 @@ public struct KnowledgeGraphView: View {
 
     private func fullModeHUD(size: CGSize, palette: DiagramCanvasPalette) -> some View {
         ZStack {
-            // Top-left Spotlight Context Banner (Selected Edge Disconnect OR Focused Node)
-            if let selEdgeId = selectedEdgeId,
+            // Top-left Spotlight Context Banner (hidden cleanly while in-canvas preview overlay is open)
+            if previewingNodeId == nil,
+               let selEdgeId = selectedEdgeId,
                let routed = controller.routedEdges.first(where: { $0.id == selEdgeId }) {
                 VStack {
                     HStack {
@@ -3491,7 +3792,8 @@ public struct KnowledgeGraphView: View {
                     Spacer()
                 }
                 .padding(12)
-            } else if let focusId = controller.focusedNodeId,
+            } else if previewingNodeId == nil,
+                      let focusId = controller.focusedNodeId,
                       let focused = controller.graph.node(for: focusId) {
                 VStack {
                     HStack {
@@ -3886,6 +4188,22 @@ private extension View {
     }
 }
 
+// MARK: - In-Canvas Floating Preview Geometry Metrics
+
+/// Computes floating in-canvas preview sheet dimensions guaranteeing generous breathable air on all 4 sides.
+public enum XmindNotePreviewLayout {
+    public static func cardSize(for canvasSize: CGSize) -> CGSize {
+        let horizontalAirPerSide = max(56.0, canvasSize.width * 0.14)
+        let verticalAirPerSide = max(36.0, canvasSize.height * 0.10)
+        let maxW = max(280.0, canvasSize.width - horizontalAirPerSide * 2.0)
+        let maxH = max(240.0, canvasSize.height - verticalAirPerSide * 2.0)
+        return CGSize(
+            width: min(740.0, maxW),
+            height: min(760.0, maxH)
+        )
+    }
+}
+
 // MARK: - Xmind Canvas Keyboard Actions & Non-Blocking AppKit Event Monitor
 
 private enum DiagramCanvasKeyAction {
@@ -3900,6 +4218,8 @@ private enum DiagramCanvasKeyAction {
 
 #if canImport(AppKit)
 private struct GraphCanvasEventMonitor: NSViewRepresentable {
+    /// When true, scroll & typing events pass straight through to the embedded floating note preview; Esc dismisses it.
+    let isPreviewOpen: Bool
     /// Scroll callback: `(deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localSwiftUIPoint)`.
     let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
     /// Right-click location callback in SwiftUI canvas coordinates (event is never consumed).
@@ -3908,7 +4228,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
     let onKeyAction: (DiagramCanvasKeyAction) -> Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onScroll: onScroll, onRightClick: onRightClick, onKeyAction: onKeyAction)
+        Coordinator(isPreviewOpen: isPreviewOpen, onScroll: onScroll, onRightClick: onRightClick, onKeyAction: onKeyAction)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -3918,6 +4238,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.isPreviewOpen = isPreviewOpen
         context.coordinator.onScroll = onScroll
         context.coordinator.onRightClick = onRightClick
         context.coordinator.onKeyAction = onKeyAction
@@ -3929,6 +4250,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
     }
 
     final class Coordinator {
+        var isPreviewOpen: Bool
         var onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
         var onRightClick: (CGPoint) -> Void
         var onKeyAction: (DiagramCanvasKeyAction) -> Bool
@@ -3936,10 +4258,12 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
         private var monitor: Any?
 
         init(
+            isPreviewOpen: Bool,
             onScroll: @escaping (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void,
             onRightClick: @escaping (CGPoint) -> Void,
             onKeyAction: @escaping (DiagramCanvasKeyAction) -> Bool
         ) {
+            self.isPreviewOpen = isPreviewOpen
             self.onScroll = onScroll
             self.onRightClick = onRightClick
             self.onKeyAction = onKeyAction
@@ -3963,6 +4287,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
 
                 switch event.type {
                 case .scrollWheel:
+                    guard !self.isPreviewOpen else { return event }
                     let pointInView = view.convert(event.locationInWindow, from: nil)
                     guard view.bounds.contains(pointInView) else { return event }
                     let deltaX = event.scrollingDeltaX
@@ -3977,6 +4302,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                     return event
 
                 case .rightMouseDown:
+                    guard !self.isPreviewOpen else { return event }
                     let pointInView = view.convert(event.locationInWindow, from: nil)
                     if view.bounds.contains(pointInView) {
                         let swiftUIPoint = CGPoint(x: pointInView.x, y: view.bounds.height - pointInView.y)
@@ -3985,6 +4311,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                     return event
 
                 case .leftMouseDown:
+                    guard !self.isPreviewOpen else { return event }
                     if event.modifierFlags.contains(.control) {
                         let pointInView = view.convert(event.locationInWindow, from: nil)
                         if view.bounds.contains(pointInView) {
@@ -3995,11 +4322,12 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                     return event
 
                 case .keyDown:
-                    let isEditingText = (window.firstResponder is NSTextView)
-                    if event.keyCode == 53 { // Escape
+                    if event.keyCode == 53 { // Escape (always dismisses preview or cancels canvas selection)
                         if self.onKeyAction(.escape) { return nil }
                         return event
                     }
+                    guard !self.isPreviewOpen else { return event }
+                    let isEditingText = (window.firstResponder is NSTextView)
                     guard !isEditingText else { return event }
 
                     let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -4048,6 +4376,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
 }
 #else
 private struct GraphCanvasEventMonitor: View {
+    let isPreviewOpen: Bool
     let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
     let onRightClick: (CGPoint) -> Void
     let onKeyAction: (DiagramCanvasKeyAction) -> Bool

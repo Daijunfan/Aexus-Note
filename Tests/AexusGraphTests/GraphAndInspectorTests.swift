@@ -1225,6 +1225,40 @@ final class GraphAndInspectorTests: XCTestCase {
         controller.stopSimulation()
     }
 
+    @MainActor
+    func testInCanvasFloatingNotePreviewMetricsLeaveGenerousSurroundingAirOnAllCanvasSizes() {
+        let sizes: [CGSize] = [
+            CGSize(width: 640, height: 480),
+            CGSize(width: 1000, height: 760),
+            CGSize(width: 1440, height: 920)
+        ]
+        for canvas in sizes {
+            let card = XmindNotePreviewLayout.cardSize(for: canvas)
+            let horizontalAirPerSide = (canvas.width - card.width) * 0.5
+            let verticalAirPerSide = (canvas.height - card.height) * 0.5
+            XCTAssertGreaterThanOrEqual(horizontalAirPerSide, 56.0, "Must preserve clickable surrounding air on left & right")
+            XCTAssertGreaterThanOrEqual(verticalAirPerSide, 36.0, "Must preserve clickable surrounding air on top & bottom")
+            XCTAssertLessThanOrEqual(card.width, 740.0)
+            XCTAssertLessThanOrEqual(card.height, 760.0)
+            XCTAssertGreaterThan(card.width, 280.0)
+            XCTAssertGreaterThan(card.height, 240.0)
+        }
+
+        // Verify public KnowledgeGraphView initializer accepts custom in-canvas preview builder cleanly
+        let (folders, notes, links) = makeFixtureSet()
+        let view = KnowledgeGraphView(
+            notes: notes,
+            folders: folders,
+            links: links,
+            selectedNoteId: notes.first?.id,
+            onSelectNote: { _ in },
+            notePreviewBuilder: { _, _, _ in AnyView(EmptyView()) },
+            onDismissNotePreview: {}
+        )
+        XCTAssertNotNil(view.notePreviewBuilder)
+        XCTAssertNotNil(view.onDismissNotePreview)
+    }
+
     func testXmindDragOntoNodeReparentingAndFatherOntoSonReversal() {
         let folder = Folder(id: makeUUID(710), name: "Tree")
         let nG = Note(id: makeUUID(1), folderId: folder.id, title: "Grandfather")
