@@ -492,6 +492,12 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
     public var shapesByNodeId: [UUID: XmindTopicShape] = [:]
     /// Optional per-node markers used when computing dynamic content-aware Xmind Topic sizes.
     public var markersByNodeId: [UUID: XmindTopicMarker] = [:]
+    /// Optional per-node SVIP illustrated stickers used when measuring dynamic topic sizes.
+    public var stickersByNodeId: [UUID: XmindSticker] = [:]
+    /// Optional per-node web hyperlinks used when measuring dynamic topic sizes.
+    public var hyperlinksByNodeId: [UUID: String] = [:]
+    /// Optional per-node attached cover image paths used when measuring dynamic topic sizes.
+    public var imagePathsByNodeId: [UUID: String] = [:]
     /// Optional smart hierarchical numbering prefixes (e.g. "1.", "1.1") used when measuring dynamic sizes.
     public var numbersByNodeId: [UUID: String] = [:]
     /// Optional per-node colored topic labels used when measuring dynamic sizes.
@@ -700,6 +706,9 @@ public struct DiagramFlowLayout: GraphLayoutStrategy, Sendable {
                     isMiniMode: false,
                     shape: shapesByNodeId[node.id],
                     hasMarker: markersByNodeId[node.id] != nil,
+                    hasSticker: stickersByNodeId[node.id] != nil,
+                    hasHyperlink: hyperlinksByNodeId[node.id] != nil,
+                    hasCoverImage: imagePathsByNodeId[node.id] != nil,
                     numberingPrefix: numbersByNodeId[node.id],
                     labels: labelsByNodeId[node.id] ?? [],
                     equation: equationsByNodeId[node.id]

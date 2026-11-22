@@ -16,6 +16,9 @@ public enum XmindTopicSizing {
         isMiniMode: Bool,
         shape: XmindTopicShape? = nil,
         hasMarker: Bool = false,
+        hasSticker: Bool = false,
+        hasHyperlink: Bool = false,
+        hasCoverImage: Bool = false,
         numberingPrefix: String? = nil,
         labels: [String] = [],
         equation: String? = nil
@@ -37,6 +40,7 @@ public enum XmindTopicSizing {
         let horizontalPad: CGFloat = {
             var pad: CGFloat = isCentralHero ? 38.0 : (isSubtopic ? 20.0 : 28.0)
             if hasMarker { pad += 20.0 }
+            if hasSticker { pad += 28.0 }
             if node.isLocked || hasNoteBadge { pad += 16.0 }
             if effectiveShape == .diamond { pad += 34.0 }
             else if effectiveShape == .hexagon { pad += 24.0 }
@@ -44,8 +48,8 @@ public enum XmindTopicSizing {
             return pad
         }()
 
-        let minW: CGFloat = isCentralHero ? 132.0 : (isSubtopic ? 82.0 : 96.0)
-        let maxW: CGFloat = isCentralHero ? 284.0 : (isSubtopic ? 252.0 : 262.0)
+        let minW: CGFloat = hasCoverImage ? 176.0 : (isCentralHero ? 132.0 : (isSubtopic ? 82.0 : 96.0))
+        let maxW: CGFloat = isCentralHero ? 290.0 : (isSubtopic ? 256.0 : 268.0)
 
         let displayTitleWithNumber: String = {
             if let num = numberingPrefix, !num.isEmpty {
@@ -58,8 +62,9 @@ public enum XmindTopicSizing {
         let prettyEq = trimmedEquation.isEmpty ? "" : XmindLaTeXFormatter.prettyMath(trimmedEquation)
         let eqW: CGFloat = prettyEq.isEmpty ? 0 : (measureTextWidth(prettyEq, fontSize: 11.5, weight: 0.1) + 22.0)
         let labelsW: CGFloat = labels.isEmpty ? 0 : min(maxW, labels.prefix(3).reduce(0) { $0 + measureTextWidth($1, fontSize: 10.0, weight: 0.2) + 18.0 } + CGFloat(max(0, min(3, labels.count) - 1)) * 4.0)
+        let linkW: CGFloat = hasHyperlink ? 112.0 : 0.0
 
-        let naturalW = ceil(max(singleLineTextW, max(eqW, labelsW)) + horizontalPad)
+        let naturalW = ceil(max(singleLineTextW, max(eqW, max(labelsW, linkW))) + horizontalPad)
 
         let finalW = max(minW, min(maxW, naturalW))
         let maxTextW = max(44.0, finalW - horizontalPad)
@@ -75,8 +80,11 @@ public enum XmindTopicSizing {
         }
 
         var extraH: CGFloat = 0
+        if hasCoverImage { extraH += 74.0 }
+        if hasSticker && baseH < 44.0 { extraH += 6.0 }
         if !prettyEq.isEmpty { extraH += 22.0 }
         if !labels.isEmpty { extraH += 20.0 }
+        if hasHyperlink { extraH += 19.0 }
         let finalH: CGFloat = (effectiveShape == .diamond ? (baseH + 14.0) : baseH) + extraH
         return CGSize(width: round(finalW), height: round(finalH))
     }
@@ -88,6 +96,9 @@ public enum XmindTopicSizing {
         isMiniMode: Bool,
         shapesByNodeId: [UUID: XmindTopicShape] = [:],
         markersByNodeId: [UUID: XmindTopicMarker] = [:],
+        stickersByNodeId: [UUID: XmindSticker] = [:],
+        hyperlinksByNodeId: [UUID: String] = [:],
+        imagePathsByNodeId: [UUID: String] = [:],
         numbersByNodeId: [UUID: String] = [:],
         labelsByNodeId: [UUID: [String]] = [:],
         equationsByNodeId: [UUID: String] = [:]
@@ -101,6 +112,9 @@ public enum XmindTopicSizing {
                 isMiniMode: isMiniMode,
                 shape: shapesByNodeId[node.id],
                 hasMarker: markersByNodeId[node.id] != nil,
+                hasSticker: stickersByNodeId[node.id] != nil,
+                hasHyperlink: hyperlinksByNodeId[node.id] != nil,
+                hasCoverImage: imagePathsByNodeId[node.id] != nil,
                 numberingPrefix: numbersByNodeId[node.id],
                 labels: labelsByNodeId[node.id] ?? [],
                 equation: equationsByNodeId[node.id]
@@ -753,7 +767,9 @@ public enum XmindLaTeXFormatter {
 
     private static let superMap: [Character: Character] = [
         "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
-        "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ", "x": "ˣ", "y": "ʸ", "k": "ᵏ", "t": "ᵗ"
+        "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾",
+        "n": "ⁿ", "i": "ⁱ", "x": "ˣ", "y": "ʸ", "k": "ᵏ", "t": "ᵗ", "T": "ᵀ",
+        "α": "ᵅ", "β": "ᵝ", "γ": "ᵞ"
     ]
 
     private static let subMap: [Character: Character] = [
@@ -769,15 +785,55 @@ public enum XmindLaTeXFormatter {
         } else if s.hasPrefix("$") && s.hasSuffix("$") && s.count >= 2 {
             s = String(s.dropFirst(1).dropLast(1))
         }
-        s = replaceBinaryMacro("\\frac", in: s) { num, den in "(\(num))/(\(den))" }
+        // Strip sizing delimiters (\left, \right, \big, \Big) cleanly before symbol mapping so `\le` never collides with `\left`!
+        for delimiterCmd in ["\\left", "\\right", "\\bigl", "\\bigr", "\\Bigl", "\\Bigr", "\\big", "\\Big"] {
+            s = replaceControlWord(delimiterCmd, with: "", in: s)
+        }
+        for wrapper in ["\\text", "\\mathrm", "\\mathbf", "\\mathit", "\\operatorname"] {
+            s = replaceUnaryMacro(wrapper, in: s) { $0 }
+        }
+        s = replaceBinaryMacro("\\frac", in: s) { num, den in
+            let simpleNum = !num.contains(where: { "+- (".contains($0) })
+            let simpleDen = !den.contains(where: { "+- (".contains($0) })
+            let nStr = simpleNum ? num : "(\(num))"
+            let dStr = simpleDen ? den : "(\(den))"
+            return "\(nStr)/\(dStr)"
+        }
         s = replaceUnaryMacro("\\sqrt", in: s) { inner in "√(\(inner))" }
         for (latex, glyph) in symbolMap {
-            s = s.replacingOccurrences(of: latex, with: glyph)
+            s = replaceControlWord(latex, with: glyph, in: s)
         }
         s = convertScripts(in: s, trigger: "^", map: superMap)
         s = convertScripts(in: s, trigger: "_", map: subMap)
         s = s.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Replaces a LaTeX control word (`\le`, `\alpha`, `\left`, etc.) ONLY on a true word boundary
+    /// (next character is NOT an ASCII letter), eliminating prefix collisions like `\le` matching inside `\left`.
+    private static func replaceControlWord(_ cmd: String, with replacement: String, in input: String) -> String {
+        var out = ""
+        var searchStart = input.startIndex
+        while let range = input.range(of: cmd, range: searchStart..<input.endIndex) {
+            let after = range.upperBound
+            let isBoundary: Bool
+            if after < input.endIndex {
+                let ch = input[after]
+                isBoundary = !(ch.isASCII && ch.isLetter)
+            } else {
+                isBoundary = true
+            }
+            if isBoundary {
+                out.append(contentsOf: input[searchStart..<range.lowerBound])
+                out.append(contentsOf: replacement)
+                searchStart = after
+            } else {
+                out.append(contentsOf: input[searchStart..<after])
+                searchStart = after
+            }
+        }
+        out.append(contentsOf: input[searchStart..<input.endIndex])
+        return out
     }
 
     private static func replaceUnaryMacro(_ macro: String, in input: String, transform: (String) -> String) -> String {

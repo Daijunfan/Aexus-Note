@@ -1,6 +1,10 @@
 import Foundation
 import SwiftUI
 import AexusCore
+#if canImport(AppKit)
+import AppKit
+import UniformTypeIdentifiers
+#endif
 
 // MARK: - Xmind Pro Gantt Chart Engine & Interactive Timeline View (甘特图 — Xmind Pro Exclusive)
 
@@ -69,6 +73,15 @@ public struct XmindGanttRow: Identifiable, Equatable, Sendable {
 /// Pure, unit-testable Gantt schedule builder computing tree rows, parent summary date/progress rollups, and timeline span.
 public enum XmindGanttEngine {
     public struct Schedule: Equatable, Sendable {
+        public struct DependencyEdge: Equatable, Hashable, Sendable {
+            public let fromId: UUID
+            public let toId: UUID
+            public init(fromId: UUID, toId: UUID) {
+                self.fromId = fromId
+                self.toId = toId
+            }
+        }
+
         public let rows: [XmindGanttRow]
         public let timelineStart: Date
         public let totalDays: Int
@@ -76,11 +89,14 @@ public enum XmindGanttEngine {
         public let completedCount: Int
         public let overdueCount: Int
         public let averageProgress: Int
+        public let dependencyEdges: [DependencyEdge]
+        public let criticalNodeIds: Set<UUID>
     }
 
     public static func buildSchedule(
         graph: KnowledgeGraph,
         tasks: [UUID: XmindTaskInfo],
+        relationships: [XmindRelationship] = [],
         markers: [UUID: XmindTopicMarker],
         customColors: [UUID: String],
         customOrder: [UUID: Int],
@@ -95,7 +111,7 @@ public enum XmindGanttEngine {
         let today = cal.startOfDay(for: referenceDate)
         guard !graph.nodes.isEmpty else {
             let start = cal.date(byAdding: .day, value: -3, to: today) ?? today
-            return Schedule(rows: [], timelineStart: start, totalDays: 35, scheduledCount: 0, completedCount: 0, overdueCount: 0, averageProgress: 0)
+            return Schedule(rows: [], timelineStart: start, totalDays: 35, scheduledCount: 0, completedCount: 0, overdueCount: 0, averageProgress: 0, dependencyEdges: [], criticalNodeIds: [])
         }
 
         let nodeById = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
@@ -248,6 +264,78 @@ public enum XmindGanttEngine {
         let overdueCount = ownTasks.filter { $0.progress < 100 && $0.endDate < today }.count
         let avgProg = ownTasks.isEmpty ? 0 : Int((Double(ownTasks.reduce(0) { $0 + $1.progress }) / Double(ownTasks.count)).rounded())
 
+        // Compute Dependency Edges (both cross-branch Relationships AND scheduled sibling/parent links) + Critical Path (CPM)!
+        let rowById = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        var depEdges: [Schedule.DependencyEdge] = []
+        var depSet = Set<Schedule.DependencyEdge>()
+        for rel in relationships {
+            if let sRow = rowById[rel.sourceNodeId], let tRow = rowById[rel.targetNodeId],
+               sRow.startDate != nil && tRow.startDate != nil && rel.sourceNodeId != rel.targetNodeId {
+                let edge = Schedule.DependencyEdge(fromId: rel.sourceNodeId, toId: rel.targetNodeId)
+                if depSet.insert(edge).inserted { depEdges.append(edge) }
+            }
+        }
+        // Also link sequential scheduled explicit-link children where both have own tasks
+        for e in graph.edges where e.kind == .explicitLink && e.sourceId != e.targetId {
+            if tasks[e.sourceId] != nil && tasks[e.targetId] != nil && rowById[e.sourceId] != nil && rowById[e.targetId] != nil {
+                let edge = Schedule.DependencyEdge(fromId: e.sourceId, toId: e.targetId)
+                if depSet.insert(edge).inserted { depEdges.append(edge) }
+            }
+        }
+
+        // Critical Path Method (CPM): find longest-duration chain (or latest-ending tasks if no deps exist)
+        var criticalIds = Set<UUID>()
+        let leafScheduled = rows.filter { $0.startDate != nil && !$0.isSummaryRollup }
+        if !leafScheduled.isEmpty {
+            var adj: [UUID: [UUID]] = [:]
+            for d in depEdges { adj[d.fromId, default: []].append(d.toId) }
+            var memoLen: [UUID: Int] = [:]
+            var memoNext: [UUID: UUID] = [:]
+            var activeStack = Set<UUID>()
+
+            func longestPath(from id: UUID) -> Int {
+                if let cached = memoLen[id] { return cached }
+                guard activeStack.insert(id).inserted else { return 0 }
+                defer { activeStack.remove(id) }
+                let dur = tasks[id]?.durationDays ?? 1
+                var bestSub = 0
+                var bestChild: UUID? = nil
+                for nxt in adj[id] ?? [] {
+                    let candidate = longestPath(from: nxt)
+                    if candidate > bestSub {
+                        bestSub = candidate
+                        bestChild = nxt
+                    }
+                }
+                memoLen[id] = dur + bestSub
+                if let bestChild { memoNext[id] = bestChild }
+                return dur + bestSub
+            }
+
+            if !depEdges.isEmpty {
+                var bestStart: UUID? = nil
+                var bestScore = -1
+                for r in leafScheduled {
+                    let score = longestPath(from: r.id)
+                    if score > bestScore {
+                        bestScore = score
+                        bestStart = r.id
+                    }
+                }
+                var cur = bestStart
+                var safety = 0
+                while let id = cur, safety < 512 {
+                    criticalIds.insert(id)
+                    cur = memoNext[id]
+                    safety += 1
+                }
+            } else if let latestEnd = leafScheduled.compactMap(\.endDate).max() {
+                for r in leafScheduled where r.endDate == latestEnd {
+                    criticalIds.insert(r.id)
+                }
+            }
+        }
+
         return Schedule(
             rows: rows,
             timelineStart: timelineStart,
@@ -255,8 +343,74 @@ public enum XmindGanttEngine {
             scheduledCount: scheduledCount,
             completedCount: completedCount,
             overdueCount: overdueCount,
-            averageProgress: avgProg
+            averageProgress: avgProg,
+            dependencyEdges: depEdges,
+            criticalNodeIds: criticalIds
         )
+    }
+
+    /// Exports the Gantt schedule into standard RFC 4180 CSV (compatible with Excel, Numbers, Jira, Linear).
+    public static func exportCSV(schedule: Schedule) -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        func csvEsc(_ s: String) -> String {
+            let escaped = s.replacingOccurrences(of: "\"", with: "\"\"")
+            return "\"\(escaped)\""
+        }
+        var lines: [String] = ["Number,Topic,Start Date,Due Date,Duration (Days),Progress %,Assignee,Milestone,Critical Path"]
+        for row in schedule.rows where row.startDate != nil && row.endDate != nil {
+            let sStr = df.string(from: row.startDate!)
+            let eStr = df.string(from: row.endDate!)
+            let dur = max(1, (Calendar.current.dateComponents([.day], from: row.startDate!, to: row.endDate!).day ?? 0) + 1)
+            let isCrit = schedule.criticalNodeIds.contains(row.id) ? "Yes" : "No"
+            lines.append([
+                csvEsc(row.numberPrefix ?? ""),
+                csvEsc(row.node.displayTitle),
+                sStr,
+                eStr,
+                "\(dur)",
+                "\(row.progress)%",
+                csvEsc(row.assignee),
+                row.isMilestone ? "Yes" : "No",
+                isCrit
+            ].joined(separator: ","))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Exports scheduled tasks into standard RFC 5545 iCalendar (`.ics`) for Apple Calendar & Google Calendar!
+    public static func exportICS(schedule: Schedule, calendarName: String = "Aexus Mind Map Schedule") -> String {
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd"
+        df.timeZone = TimeZone(secondsFromGMT: 0)
+        func icsEsc(_ s: String) -> String {
+            s.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: ",", with: "\\,")
+                .replacingOccurrences(of: ";", with: "\\;")
+                .replacingOccurrences(of: "\n", with: "\\n")
+        }
+        var lines: [String] = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Aexus Notes//Xmind SVIP Gantt//EN",
+            "X-WR-CALNAME:\(icsEsc(calendarName))"
+        ]
+        for row in schedule.rows where !row.isSummaryRollup {
+            guard let s = row.startDate, let e = row.endDate else { continue }
+            let endExclusive = Calendar.current.date(byAdding: .day, value: 1, to: e) ?? e
+            lines.append("BEGIN:VEVENT")
+            lines.append("UID:\(row.id.uuidString)@aexusnotes.local")
+            lines.append("DTSTART;VALUE=DATE:\(df.string(from: s))")
+            lines.append("DTEND;VALUE=DATE:\(df.string(from: endExclusive))")
+            let prefix = row.isMilestone ? "◆ " : ""
+            lines.append("SUMMARY:\(icsEsc("\(prefix)\(row.node.displayTitle) (\(row.progress)%)"))")
+            if !row.assignee.isEmpty {
+                lines.append("DESCRIPTION:\(icsEsc("Owner: \(row.assignee)"))")
+            }
+            lines.append("END:VEVENT")
+        }
+        lines.append("END:VCALENDAR")
+        return lines.joined(separator: "\r\n") + "\r\n"
     }
 }
 
@@ -276,6 +430,7 @@ struct XmindGanttView: View {
 
     @State private var scale: XmindGanttScale = .day
     @State private var filter: XmindGanttFilter = .all
+    @State private var showCriticalPath: Bool = true
     @State private var dragDeltaDaysByNodeId: [UUID: Int] = [:]
     @State private var resizeEndDeltaDaysByNodeId: [UUID: Int] = [:]
 
@@ -299,6 +454,7 @@ struct XmindGanttView: View {
         let schedule = XmindGanttEngine.buildSchedule(
             graph: graph,
             tasks: styleStore.taskByNodeId,
+            relationships: styleStore.relationships,
             markers: styleStore.markerByNodeId,
             customColors: styleStore.customColorByNodeId,
             customOrder: styleStore.siblingOrderByNodeId,
@@ -351,7 +507,7 @@ struct XmindGanttView: View {
                             }
 
                             ForEach(schedule.rows) { row in
-                                treeTaskRow(row)
+                                treeTaskRow(row, isCritical: showCriticalPath && schedule.criticalNodeIds.contains(row.id))
                             }
                         }
                         .frame(width: treeColumnWidth)
@@ -373,6 +529,11 @@ struct XmindGanttView: View {
                                         ForEach(schedule.rows) { row in
                                             timelineBarRow(row: row, schedule: schedule, dayW: dayW, totalW: totalW)
                                         }
+                                    }
+
+                                    // SVIP Dependency Connector Arrows between linked tasks!
+                                    if !schedule.dependencyEdges.isEmpty {
+                                        dependencyArrowLayer(schedule: schedule, dayW: dayW, totalW: totalW, totalH: CGFloat(schedule.rows.count) * rowHeight)
                                     }
 
                                     // Today Crimson Vertical Indicator Line
@@ -450,6 +611,45 @@ struct XmindGanttView: View {
             .padding(.vertical, 4.5)
             .background(Capsule().fill(palette.chipFill))
 
+            // Critical Path Toggle + Export CSV / ICS Menu (Surpasses Xmind SVIP!)
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { showCriticalPath.toggle() }
+            } label: {
+                Label("Critical Path", systemImage: "flame.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(showCriticalPath ? .white : palette.secondaryText)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background(Capsule().fill(showCriticalPath ? Color(red: 0.93, green: 0.30, blue: 0.24) : palette.chipFill))
+            }
+            .buttonStyle(.plain)
+            .help("Highlight CPM Critical Path tasks on timeline")
+
+            #if canImport(AppKit)
+            Menu {
+                Button {
+                    saveGanttText(XmindGanttEngine.exportCSV(schedule: schedule), ext: "csv", defaultName: "Aexus Gantt Schedule")
+                } label: {
+                    Label("Export CSV (Excel / Jira)", systemImage: "tablecells")
+                }
+                Button {
+                    saveGanttText(XmindGanttEngine.exportICS(schedule: schedule), ext: "ics", defaultName: "Aexus Mind Map Schedule")
+                } label: {
+                    Label("Export iCalendar (.ics)", systemImage: "calendar.badge.plus")
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .frame(width: 26, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(palette.chipFill))
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Export Gantt to CSV or iCalendar (.ics)")
+            #endif
+
             // Day / Week / Month Scale Switcher
             HStack(spacing: 2) {
                 ForEach(XmindGanttScale.allCases) { s in
@@ -475,8 +675,8 @@ struct XmindGanttView: View {
         .background(palette.toolbarBackground)
     }
 
-    private func treeTaskRow(_ row: XmindGanttRow) -> some View {
-        let accent = GraphTheme.swiftUIColor(hex: row.accentHex)
+    private func treeTaskRow(_ row: XmindGanttRow, isCritical: Bool) -> some View {
+        let accent = isCritical ? Color(red: 0.94, green: 0.30, blue: 0.24) : GraphTheme.swiftUIColor(hex: row.accentHex)
         let isFocused = focusedNodeId == row.id
         let isCollapsed = collapsedNodeIds.contains(row.id)
 
@@ -647,7 +847,8 @@ struct XmindGanttView: View {
 
     private func timelineBarRow(row: XmindGanttRow, schedule: XmindGanttEngine.Schedule, dayW: CGFloat, totalW: CGFloat) -> some View {
         let cal = Calendar.current
-        let accent = GraphTheme.swiftUIColor(hex: row.accentHex)
+        let isCritical = showCriticalPath && schedule.criticalNodeIds.contains(row.id)
+        let accent = isCritical ? Color(red: 0.94, green: 0.30, blue: 0.24) : GraphTheme.swiftUIColor(hex: row.accentHex)
 
         return ZStack(alignment: .leading) {
             Color.clear
@@ -782,6 +983,72 @@ struct XmindGanttView: View {
         }
         styleStore.setTask(info, for: nodeId, syncProgressMarker: true)
     }
+
+    private func dependencyArrowLayer(schedule: XmindGanttEngine.Schedule, dayW: CGFloat, totalW: CGFloat, totalH: CGFloat) -> some View {
+        let cal = Calendar.current
+        let rowIndexById = Dictionary(uniqueKeysWithValues: schedule.rows.enumerated().map { ($0.element.id, $0.offset) })
+        let rowById = Dictionary(uniqueKeysWithValues: schedule.rows.map { ($0.id, $0) })
+
+        return Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
+            for dep in schedule.dependencyEdges {
+                guard let sIdx = rowIndexById[dep.fromId],
+                      let tIdx = rowIndexById[dep.toId],
+                      let sRow = rowById[dep.fromId],
+                      let tRow = rowById[dep.toId],
+                      let sEnd = sRow.endDate,
+                      let tStart = tRow.startDate else { continue }
+
+                let sEndDays = (cal.dateComponents([.day], from: schedule.timelineStart, to: sEnd).day ?? 0) + 1
+                let tStartDays = cal.dateComponents([.day], from: schedule.timelineStart, to: tStart).day ?? 0
+                let x1 = CGFloat(sEndDays) * dayW - 2
+                let y1 = (CGFloat(sIdx) + 0.5) * rowHeight
+                let x2 = CGFloat(tStartDays) * dayW + 2
+                let y2 = (CGFloat(tIdx) + 0.5) * rowHeight
+
+                let isCrit = showCriticalPath && schedule.criticalNodeIds.contains(dep.fromId) && schedule.criticalNodeIds.contains(dep.toId)
+                let color = isCrit ? Color(red: 0.94, green: 0.30, blue: 0.24) : palette.secondaryText.opacity(0.68)
+
+                var p = Path()
+                p.move(to: CGPoint(x: x1, y: y1))
+                let jogX = x1 + 10
+                p.addLine(to: CGPoint(x: jogX, y: y1))
+                if x2 >= jogX + 8 {
+                    p.addLine(to: CGPoint(x: jogX, y: y2))
+                    p.addLine(to: CGPoint(x: x2, y: y2))
+                } else {
+                    let midY = (y1 + y2) * 0.5
+                    p.addLine(to: CGPoint(x: jogX, y: midY))
+                    p.addLine(to: CGPoint(x: x2 - 10, y: midY))
+                    p.addLine(to: CGPoint(x: x2 - 10, y: y2))
+                    p.addLine(to: CGPoint(x: x2, y: y2))
+                }
+                context.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: isCrit ? 1.8 : 1.25, lineCap: .round, lineJoin: .round))
+
+                // Small crisp arrowhead pointing right into target bar
+                var arrow = Path()
+                arrow.move(to: CGPoint(x: x2, y: y2))
+                arrow.addLine(to: CGPoint(x: x2 - 5, y: y2 - 3.5))
+                arrow.addLine(to: CGPoint(x: x2 - 5, y: y2 + 3.5))
+                arrow.closeSubpath()
+                context.fill(arrow, with: .color(color))
+            }
+        }
+        .frame(width: totalW, height: totalH)
+        .allowsHitTesting(false)
+    }
+
+    #if canImport(AppKit)
+    private func saveGanttText(_ text: String, ext: String, defaultName: String) {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(defaultName).\(ext)"
+        if let t = UTType(filenameExtension: ext) { panel.allowedContentTypes = [t] }
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            try? text.data(using: .utf8)?.write(to: url, options: .atomic)
+        }
+    }
+    #endif
 
     private func autoScheduleHierarchy() {
         let cal = Calendar.current

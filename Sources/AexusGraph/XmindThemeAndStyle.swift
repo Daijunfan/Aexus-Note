@@ -498,7 +498,227 @@ public struct XmindTopicStyleClipboard: Equatable, Sendable {
     public let shape: XmindTopicShape?
     public let customColorHex: String?
     public let marker: XmindTopicMarker?
+    public let sticker: XmindSticker?
     public let labels: [String]
+}
+
+/// 24 Curated Xmind SVIP Illustrated Dual-Tone Vector Stickers (Zero External Image Assets!).
+public enum XmindSticker: String, CaseIterable, Hashable, Sendable, Identifiable, Codable {
+    case rocket, target, trophy, brain, chart, calendar
+    case palette, shield, sparkles, lightbulb, crown, compass
+    case gear, bug, code, book, team, money
+    case clock, checkSeal, lock, globe, megaphone, flag
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .rocket: return "Launch"
+        case .target: return "Goal"
+        case .trophy: return "Win"
+        case .brain: return "AI / Think"
+        case .chart: return "Growth"
+        case .calendar: return "Schedule"
+        case .palette: return "Design"
+        case .shield: return "Security"
+        case .sparkles: return "Magic"
+        case .lightbulb: return "Idea"
+        case .crown: return "SVIP"
+        case .compass: return "Strategy"
+        case .gear: return "Engine"
+        case .bug: return "Bug"
+        case .code: return "Code"
+        case .book: return "Knowledge"
+        case .team: return "Team"
+        case .money: return "Revenue"
+        case .clock: return "Deadline"
+        case .checkSeal: return "Approved"
+        case .lock: return "Private"
+        case .globe: return "Global"
+        case .megaphone: return "Marketing"
+        case .flag: return "Milestone"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .rocket: return "flame.fill"
+        case .target: return "scope"
+        case .trophy: return "trophy.fill"
+        case .brain: return "brain.head.profile"
+        case .chart: return "chart.line.uptrend.xyaxis"
+        case .calendar: return "calendar.badge.clock"
+        case .palette: return "paintpalette.fill"
+        case .shield: return "checkmark.shield.fill"
+        case .sparkles: return "sparkles"
+        case .lightbulb: return "lightbulb.max.fill"
+        case .crown: return "crown.fill"
+        case .compass: return "safari.fill"
+        case .gear: return "gearshape.2.fill"
+        case .bug: return "ant.fill"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .book: return "book.closed.fill"
+        case .team: return "person.3.fill"
+        case .money: return "dollarsign.circle.fill"
+        case .clock: return "alarm.fill"
+        case .checkSeal: return "checkmark.seal.fill"
+        case .lock: return "lock.shield.fill"
+        case .globe: return "globe.asia.australia.fill"
+        case .megaphone: return "megaphone.fill"
+        case .flag: return "flag.checkered"
+        }
+    }
+
+    public var badgeGlyph: String {
+        switch self {
+        case .rocket: return "🚀"
+        case .target: return "🎯"
+        case .trophy: return "🏆"
+        case .brain: return "🧠"
+        case .chart: return "📈"
+        case .calendar: return "📅"
+        case .palette: return "🎨"
+        case .shield: return "🛡️"
+        case .sparkles: return "✨"
+        case .lightbulb: return "💡"
+        case .crown: return "👑"
+        case .compass: return "🧭"
+        case .gear: return "⚙️"
+        case .bug: return "🐞"
+        case .code: return "💻"
+        case .book: return "📚"
+        case .team: return "👥"
+        case .money: return "💰"
+        case .clock: return "⏰"
+        case .checkSeal: return "✅"
+        case .lock: return "🔒"
+        case .globe: return "🌍"
+        case .megaphone: return "📣"
+        case .flag: return "🏁"
+        }
+    }
+
+    public var primaryHex: String {
+        switch self {
+        case .rocket: return "#F97316"
+        case .target: return "#EF4444"
+        case .trophy: return "#EAB308"
+        case .brain: return "#8B5CF6"
+        case .chart: return "#10B981"
+        case .calendar: return "#3B82F6"
+        case .palette: return "#EC4899"
+        case .shield: return "#0EA5E9"
+        case .sparkles: return "#A855F7"
+        case .lightbulb: return "#F59E0B"
+        case .crown: return "#D97706"
+        case .compass: return "#06B6D4"
+        case .gear: return "#64748B"
+        case .bug: return "#DC2626"
+        case .code: return "#2563EB"
+        case .book: return "#0D9488"
+        case .team: return "#6366F1"
+        case .money: return "#16A34A"
+        case .clock: return "#F43F5E"
+        case .checkSeal: return "#059669"
+        case .lock: return "#475569"
+        case .globe: return "#0284C7"
+        case .megaphone: return "#EA580C"
+        case .flag: return "#7C3AED"
+        }
+    }
+
+    public var secondaryHex: String {
+        switch self {
+        case .rocket: return "#EF4444"
+        case .target: return "#F97316"
+        case .trophy: return "#F59E0B"
+        case .brain: return "#EC4899"
+        case .chart: return "#06B6D4"
+        case .calendar: return "#6366F1"
+        case .palette: return "#F43F5E"
+        case .shield: return "#2563EB"
+        case .sparkles: return "#6366F1"
+        case .lightbulb: return "#F97316"
+        case .crown: return "#F59E0B"
+        case .compass: return "#3B82F6"
+        case .gear: return "#334155"
+        case .bug: return "#991B1B"
+        case .code: return "#4F46E5"
+        case .book: return "#10B981"
+        case .team: return "#8B5CF6"
+        case .money: return "#10B981"
+        case .clock: return "#FB7185"
+        case .checkSeal: return "#10B981"
+        case .lock: return "#1E293B"
+        case .globe: return "#0EA5E9"
+        case .megaphone: return "#F59E0B"
+        case .flag: return "#A855F7"
+        }
+    }
+}
+
+/// Xmind SVIP Multi-Sheet Canvas Workspace Tab (independent structure, theme, folder/branch scope & dot grid!).
+public struct XmindCanvasSheet: Identifiable, Equatable, Hashable, Codable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var accentHex: String
+    public var flowDirectionRaw: String
+    public var themeRaw: String
+    public var folderFilterId: UUID?
+    public var drillDownRootId: UUID?
+    public var handDrawnStyle: Bool
+
+    public init(
+        id: UUID = UUID(),
+        title: String = "Sheet 1",
+        accentHex: String = "#3B82F6",
+        flowDirectionRaw: String = DiagramFlowDirection.mindMap.rawValue,
+        themeRaw: String = XmindColorTheme.rainbow.rawValue,
+        folderFilterId: UUID? = nil,
+        drillDownRootId: UUID? = nil,
+        handDrawnStyle: Bool = false
+    ) {
+        self.id = id
+        self.title = title
+        self.accentHex = accentHex
+        self.flowDirectionRaw = flowDirectionRaw
+        self.themeRaw = themeRaw
+        self.folderFilterId = folderFilterId
+        self.drillDownRootId = drillDownRootId
+        self.handDrawnStyle = handDrawnStyle
+    }
+}
+
+/// Saved point-in-time Mind Map Style & Structure Snapshot for Xmind SVIP Version Time-Machine!
+public struct XmindSavedMapSnapshot: Identifiable, Equatable, Codable, Sendable {
+    public let id: UUID
+    public var name: String
+    public let createdAt: Date
+    public let structureRaw: String
+    public let themeRaw: String
+    public let topicCount: Int
+    public let annotationCount: Int
+    public let styleSnapshot: XmindNodeStyleStore.Snapshot
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        createdAt: Date = Date(),
+        structureRaw: String,
+        themeRaw: String,
+        topicCount: Int,
+        annotationCount: Int,
+        styleSnapshot: XmindNodeStyleStore.Snapshot
+    ) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+        self.structureRaw = structureRaw
+        self.themeRaw = themeRaw
+        self.topicCount = topicCount
+        self.annotationCount = annotationCount
+        self.styleSnapshot = styleSnapshot
+    }
 }
 
 /// Quick smart-filter criterion for Xmind Pro Filter & Spotlight Bar.
@@ -696,6 +916,9 @@ public final class XmindNodeStyleStore: ObservableObject {
         public var customColorByNodeId: [UUID: String]
         public var markerByNodeId: [UUID: XmindTopicMarker]
         public var shapeByNodeId: [UUID: XmindTopicShape]
+        public var stickerByNodeId: [UUID: XmindSticker]
+        public var hyperlinkByNodeId: [UUID: String]
+        public var imagePathByNodeId: [UUID: String]
         public var siblingOrderByNodeId: [UUID: Int]
         public var boundaries: [XmindBoundary]
         public var summaries: [XmindSummary]
@@ -710,6 +933,9 @@ public final class XmindNodeStyleStore: ObservableObject {
             customColorByNodeId: [UUID: String] = [:],
             markerByNodeId: [UUID: XmindTopicMarker] = [:],
             shapeByNodeId: [UUID: XmindTopicShape] = [:],
+            stickerByNodeId: [UUID: XmindSticker] = [:],
+            hyperlinkByNodeId: [UUID: String] = [:],
+            imagePathByNodeId: [UUID: String] = [:],
             siblingOrderByNodeId: [UUID: Int] = [:],
             boundaries: [XmindBoundary] = [],
             summaries: [XmindSummary] = [],
@@ -723,6 +949,9 @@ public final class XmindNodeStyleStore: ObservableObject {
             self.customColorByNodeId = customColorByNodeId
             self.markerByNodeId = markerByNodeId
             self.shapeByNodeId = shapeByNodeId
+            self.stickerByNodeId = stickerByNodeId
+            self.hyperlinkByNodeId = hyperlinkByNodeId
+            self.imagePathByNodeId = imagePathByNodeId
             self.siblingOrderByNodeId = siblingOrderByNodeId
             self.boundaries = boundaries
             self.summaries = summaries
@@ -738,6 +967,9 @@ public final class XmindNodeStyleStore: ObservableObject {
     @Published public private(set) var customColorByNodeId: [UUID: String] = [:]
     @Published public private(set) var markerByNodeId: [UUID: XmindTopicMarker] = [:]
     @Published public private(set) var shapeByNodeId: [UUID: XmindTopicShape] = [:]
+    @Published public private(set) var stickerByNodeId: [UUID: XmindSticker] = [:]
+    @Published public private(set) var hyperlinkByNodeId: [UUID: String] = [:]
+    @Published public private(set) var imagePathByNodeId: [UUID: String] = [:]
     @Published public private(set) var siblingOrderByNodeId: [UUID: Int] = [:]
     @Published public private(set) var boundaries: [XmindBoundary] = []
     @Published public private(set) var summaries: [XmindSummary] = []
@@ -747,6 +979,9 @@ public final class XmindNodeStyleStore: ObservableObject {
     @Published public private(set) var equationByNodeId: [UUID: String] = [:]
     @Published public private(set) var taskByNodeId: [UUID: XmindTaskInfo] = [:]
     @Published public private(set) var branchStructureByNodeId: [UUID: DiagramFlowDirection] = [:]
+    @Published public private(set) var sheets: [XmindCanvasSheet] = []
+    @Published public private(set) var activeSheetId: UUID = UUID()
+    @Published public private(set) var savedSnapshots: [XmindSavedMapSnapshot] = []
     @Published public private(set) var styleClipboard: XmindTopicStyleClipboard? = nil
 
     @Published public private(set) var canUndo: Bool = false
@@ -759,6 +994,9 @@ public final class XmindNodeStyleStore: ObservableObject {
     private let colorKey: String
     private let markerKey: String
     private let shapeKey: String
+    private let stickerKey: String
+    private let hyperlinkKey: String
+    private let imagePathKey: String
     private let orderKey: String
     private let boundaryKey: String
     private let summaryKey: String
@@ -768,6 +1006,8 @@ public final class XmindNodeStyleStore: ObservableObject {
     private let equationKey: String
     private let taskKey: String
     private let branchStructureKey: String
+    private let sheetsKey: String
+    private let snapshotsKey: String
     private let defaults: UserDefaults
 
     public init(
@@ -775,6 +1015,9 @@ public final class XmindNodeStyleStore: ObservableObject {
         colorKey: String = "aexus.xmind.nodeCustomColors",
         markerKey: String = "aexus.xmind.nodeMarkers",
         shapeKey: String = "aexus.xmind.nodeShapes",
+        stickerKey: String = "aexus.xmind.nodeStickers",
+        hyperlinkKey: String = "aexus.xmind.nodeHyperlinks",
+        imagePathKey: String = "aexus.xmind.nodeImages",
         orderKey: String = "aexus.xmind.siblingOrders",
         boundaryKey: String = "aexus.xmind.boundaries",
         summaryKey: String = "aexus.xmind.summaries",
@@ -783,12 +1026,17 @@ public final class XmindNodeStyleStore: ObservableObject {
         labelsKey: String = "aexus.xmind.topicLabels",
         equationKey: String = "aexus.xmind.topicEquations",
         taskKey: String = "aexus.xmind.topicTasks",
-        branchStructureKey: String = "aexus.xmind.branchStructures"
+        branchStructureKey: String = "aexus.xmind.branchStructures",
+        sheetsKey: String = "aexus.xmind.canvasSheets",
+        snapshotsKey: String = "aexus.xmind.savedSnapshots"
     ) {
         self.defaults = defaults
         self.colorKey = colorKey
         self.markerKey = markerKey
         self.shapeKey = shapeKey
+        self.stickerKey = stickerKey
+        self.hyperlinkKey = hyperlinkKey
+        self.imagePathKey = imagePathKey
         self.orderKey = orderKey
         self.boundaryKey = boundaryKey
         self.summaryKey = summaryKey
@@ -798,7 +1046,16 @@ public final class XmindNodeStyleStore: ObservableObject {
         self.equationKey = equationKey
         self.taskKey = taskKey
         self.branchStructureKey = branchStructureKey
+        self.sheetsKey = sheetsKey
+        self.snapshotsKey = snapshotsKey
         load()
+        if sheets.isEmpty {
+            let initial = XmindCanvasSheet(title: "Main Map", accentHex: "#3B82F6")
+            sheets = [initial]
+            activeSheetId = initial.id
+        } else if !sheets.contains(where: { $0.id == activeSheetId }) {
+            activeSheetId = sheets[0].id
+        }
     }
 
     public var currentSnapshot: Snapshot {
@@ -806,6 +1063,9 @@ public final class XmindNodeStyleStore: ObservableObject {
             customColorByNodeId: customColorByNodeId,
             markerByNodeId: markerByNodeId,
             shapeByNodeId: shapeByNodeId,
+            stickerByNodeId: stickerByNodeId,
+            hyperlinkByNodeId: hyperlinkByNodeId,
+            imagePathByNodeId: imagePathByNodeId,
             siblingOrderByNodeId: siblingOrderByNodeId,
             boundaries: boundaries,
             summaries: summaries,
@@ -832,6 +1092,9 @@ public final class XmindNodeStyleStore: ObservableObject {
         customColorByNodeId = snap.customColorByNodeId
         markerByNodeId = snap.markerByNodeId
         shapeByNodeId = snap.shapeByNodeId
+        stickerByNodeId = snap.stickerByNodeId
+        hyperlinkByNodeId = snap.hyperlinkByNodeId
+        imagePathByNodeId = snap.imagePathByNodeId
         siblingOrderByNodeId = snap.siblingOrderByNodeId
         boundaries = snap.boundaries
         summaries = snap.summaries
@@ -1008,6 +1271,18 @@ public final class XmindNodeStyleStore: ObservableObject {
         saveRelationships()
     }
 
+    /// 120Hz live control-point bending for Relationship curves (records a single undo frame on drag begin and persists on end).
+    public func setRelationshipBendLive(id: UUID, bendOffset: CGSize, recordUndo: Bool, persist: Bool) {
+        guard let idx = relationships.firstIndex(where: { $0.id == id }) else { return }
+        if recordUndo {
+            recordUndoSnapshot()
+        }
+        relationships[idx].bendOffset = bendOffset
+        if persist {
+            saveRelationships()
+        }
+    }
+
     public func removeRelationship(id: UUID) {
         guard let idx = relationships.firstIndex(where: { $0.id == id }) else { return }
         recordUndoSnapshot()
@@ -1171,6 +1446,198 @@ public final class XmindNodeStyleStore: ObservableObject {
         saveBranchStructures()
     }
 
+    // MARK: - SVIP Stickers, Hyperlinks & Topic Cover Images
+
+    public func setSticker(_ sticker: XmindSticker?, for nodeId: UUID) {
+        guard stickerByNodeId[nodeId] != sticker else { return }
+        recordUndoSnapshot()
+        if let sticker { stickerByNodeId[nodeId] = sticker } else { stickerByNodeId.removeValue(forKey: nodeId) }
+        saveStickers()
+    }
+
+    public func setHyperlink(_ rawURL: String?, for nodeId: UUID) {
+        let trimmed = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var target: String? = (trimmed?.isEmpty == false) ? trimmed : nil
+        if let t = target, !t.contains("://") {
+            target = "https://\(t)"
+        }
+        guard hyperlinkByNodeId[nodeId] != target else { return }
+        recordUndoSnapshot()
+        if let target { hyperlinkByNodeId[nodeId] = target } else { hyperlinkByNodeId.removeValue(forKey: nodeId) }
+        saveHyperlinks()
+    }
+
+    public func setImagePath(_ path: String?, for nodeId: UUID) {
+        let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: String? = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard imagePathByNodeId[nodeId] != target else { return }
+        recordUndoSnapshot()
+        if let target { imagePathByNodeId[nodeId] = target } else { imagePathByNodeId.removeValue(forKey: nodeId) }
+        saveImagePaths()
+    }
+
+    // MARK: - SVIP Multi-Select Batch Styling (Single Atomic Undo Step!)
+
+    public func batchSetColor(_ hex: String?, for nodeIds: Set<UUID>) {
+        guard !nodeIds.isEmpty else { return }
+        recordUndoSnapshot()
+        for id in nodeIds {
+            if let hex, !hex.isEmpty { customColorByNodeId[id] = hex } else { customColorByNodeId.removeValue(forKey: id) }
+        }
+        saveColors()
+    }
+
+    public func batchSetShape(_ shape: XmindTopicShape?, for nodeIds: Set<UUID>) {
+        guard !nodeIds.isEmpty else { return }
+        recordUndoSnapshot()
+        for id in nodeIds {
+            if let shape { shapeByNodeId[id] = shape } else { shapeByNodeId.removeValue(forKey: id) }
+        }
+        saveShapes()
+    }
+
+    public func batchSetMarker(_ marker: XmindTopicMarker?, for nodeIds: Set<UUID>) {
+        guard !nodeIds.isEmpty else { return }
+        recordUndoSnapshot()
+        for id in nodeIds {
+            if let marker { markerByNodeId[id] = marker } else { markerByNodeId.removeValue(forKey: id) }
+        }
+        saveMarkers()
+    }
+
+    public func batchSetSticker(_ sticker: XmindSticker?, for nodeIds: Set<UUID>) {
+        guard !nodeIds.isEmpty else { return }
+        recordUndoSnapshot()
+        for id in nodeIds {
+            if let sticker { stickerByNodeId[id] = sticker } else { stickerByNodeId.removeValue(forKey: id) }
+        }
+        saveStickers()
+    }
+
+    // MARK: - SVIP Multi-Sheet Canvas Tabs
+
+    public var activeSheet: XmindCanvasSheet {
+        sheets.first(where: { $0.id == activeSheetId }) ?? sheets.first ?? XmindCanvasSheet()
+    }
+
+    @discardableResult
+    public func addSheet(
+        title: String? = nil,
+        flowDirectionRaw: String = DiagramFlowDirection.mindMap.rawValue,
+        themeRaw: String = XmindColorTheme.rainbow.rawValue,
+        folderFilterId: UUID? = nil,
+        drillDownRootId: UUID? = nil,
+        handDrawnStyle: Bool = false
+    ) -> XmindCanvasSheet {
+        let palette = XmindColorTheme.customColorSwatches
+        let hex = palette[sheets.count % palette.count].hex
+        let sheet = XmindCanvasSheet(
+            title: title ?? "Sheet \(sheets.count + 1)",
+            accentHex: hex,
+            flowDirectionRaw: flowDirectionRaw,
+            themeRaw: themeRaw,
+            folderFilterId: folderFilterId,
+            drillDownRootId: drillDownRootId,
+            handDrawnStyle: handDrawnStyle
+        )
+        sheets.append(sheet)
+        activeSheetId = sheet.id
+        saveSheets()
+        return sheet
+    }
+
+    public func selectSheet(id: UUID) {
+        guard sheets.contains(where: { $0.id == id }) else { return }
+        activeSheetId = id
+    }
+
+    public func updateActiveSheet(
+        title: String? = nil,
+        flowDirectionRaw: String? = nil,
+        themeRaw: String? = nil,
+        folderFilterId: UUID?? = nil,
+        drillDownRootId: UUID?? = nil,
+        handDrawnStyle: Bool? = nil
+    ) {
+        guard let idx = sheets.firstIndex(where: { $0.id == activeSheetId }) else { return }
+        if let title { sheets[idx].title = title }
+        if let flowDirectionRaw { sheets[idx].flowDirectionRaw = flowDirectionRaw }
+        if let themeRaw { sheets[idx].themeRaw = themeRaw }
+        if let folderFilterId { sheets[idx].folderFilterId = folderFilterId }
+        if let drillDownRootId { sheets[idx].drillDownRootId = drillDownRootId }
+        if let handDrawnStyle { sheets[idx].handDrawnStyle = handDrawnStyle }
+        saveSheets()
+    }
+
+    public func renameSheet(id: UUID, title: String) {
+        guard let idx = sheets.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sheets[idx].title = trimmed
+        saveSheets()
+    }
+
+    public func duplicateSheet(id: UUID) {
+        guard let source = sheets.first(where: { $0.id == id }) else { return }
+        _ = addSheet(
+            title: "\(source.title) Copy",
+            flowDirectionRaw: source.flowDirectionRaw,
+            themeRaw: source.themeRaw,
+            folderFilterId: source.folderFilterId,
+            drillDownRootId: source.drillDownRootId,
+            handDrawnStyle: source.handDrawnStyle
+        )
+    }
+
+    public func deleteSheet(id: UUID) {
+        guard sheets.count > 1, let idx = sheets.firstIndex(where: { $0.id == id }) else { return }
+        sheets.remove(at: idx)
+        if activeSheetId == id {
+            activeSheetId = sheets[max(0, idx - 1)].id
+        }
+        saveSheets()
+    }
+
+    // MARK: - SVIP Map Version Snapshots (Time-Machine)
+
+    @discardableResult
+    public func createMapSnapshot(
+        name: String,
+        structureRaw: String,
+        themeRaw: String,
+        topicCount: Int
+    ) -> XmindSavedMapSnapshot {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let annCount = boundaries.count + summaries.count + relationships.count + callouts.count + taskByNodeId.count
+        let snap = XmindSavedMapSnapshot(
+            name: trimmed.isEmpty ? "Snapshot \(savedSnapshots.count + 1)" : trimmed,
+            structureRaw: structureRaw,
+            themeRaw: themeRaw,
+            topicCount: topicCount,
+            annotationCount: annCount,
+            styleSnapshot: currentSnapshot
+        )
+        savedSnapshots.insert(snap, at: 0)
+        if savedSnapshots.count > 25 {
+            savedSnapshots = Array(savedSnapshots.prefix(25))
+        }
+        saveSnapshots()
+        return snap
+    }
+
+    @discardableResult
+    public func restoreMapSnapshot(id: UUID) -> XmindSavedMapSnapshot? {
+        guard let snap = savedSnapshots.first(where: { $0.id == id }) else { return nil }
+        recordUndoSnapshot()
+        applySnapshot(snap.styleSnapshot)
+        return snap
+    }
+
+    public func deleteMapSnapshot(id: UUID) {
+        savedSnapshots.removeAll { $0.id == id }
+        saveSnapshots()
+    }
+
     // MARK: - Format Painter: Copy & Paste Topic Style (⌥⌘C / ⌥⌘V)
 
     public func copyStyle(from nodeId: UUID) {
@@ -1178,6 +1645,7 @@ public final class XmindNodeStyleStore: ObservableObject {
             shape: shapeByNodeId[nodeId],
             customColorHex: customColorByNodeId[nodeId],
             marker: markerByNodeId[nodeId],
+            sticker: stickerByNodeId[nodeId],
             labels: labelsByNodeId[nodeId] ?? []
         )
     }
@@ -1189,10 +1657,12 @@ public final class XmindNodeStyleStore: ObservableObject {
         if let shape = clip.shape { shapeByNodeId[nodeId] = shape } else { shapeByNodeId.removeValue(forKey: nodeId) }
         if let hex = clip.customColorHex { customColorByNodeId[nodeId] = hex } else { customColorByNodeId.removeValue(forKey: nodeId) }
         if let marker = clip.marker { markerByNodeId[nodeId] = marker } else { markerByNodeId.removeValue(forKey: nodeId) }
+        if let sticker = clip.sticker { stickerByNodeId[nodeId] = sticker } else { stickerByNodeId.removeValue(forKey: nodeId) }
         if !clip.labels.isEmpty { labelsByNodeId[nodeId] = clip.labels } else { labelsByNodeId.removeValue(forKey: nodeId) }
         saveColors()
         saveMarkers()
         saveShapes()
+        saveStickers()
         saveLabels()
         return true
     }
@@ -1203,6 +1673,9 @@ public final class XmindNodeStyleStore: ObservableObject {
         customColorByNodeId.removeValue(forKey: nodeId)
         shapeByNodeId.removeValue(forKey: nodeId)
         markerByNodeId.removeValue(forKey: nodeId)
+        stickerByNodeId.removeValue(forKey: nodeId)
+        hyperlinkByNodeId.removeValue(forKey: nodeId)
+        imagePathByNodeId.removeValue(forKey: nodeId)
         labelsByNodeId.removeValue(forKey: nodeId)
         equationByNodeId.removeValue(forKey: nodeId)
         branchStructureByNodeId.removeValue(forKey: nodeId)
@@ -1303,12 +1776,41 @@ public final class XmindNodeStyleStore: ObservableObject {
             }
             branchStructureByNodeId = map
         }
+        if let data = defaults.data(forKey: stickerKey),
+           let raw = try? JSONDecoder().decode([String: XmindSticker].self, from: data) {
+            var map: [UUID: XmindSticker] = [:]
+            for (k, v) in raw { if let id = UUID(uuidString: k) { map[id] = v } }
+            stickerByNodeId = map
+        }
+        if let data = defaults.data(forKey: hyperlinkKey),
+           let raw = try? JSONDecoder().decode([String: String].self, from: data) {
+            var map: [UUID: String] = [:]
+            for (k, v) in raw { if let id = UUID(uuidString: k) { map[id] = v } }
+            hyperlinkByNodeId = map
+        }
+        if let data = defaults.data(forKey: imagePathKey),
+           let raw = try? JSONDecoder().decode([String: String].self, from: data) {
+            var map: [UUID: String] = [:]
+            for (k, v) in raw { if let id = UUID(uuidString: k) { map[id] = v } }
+            imagePathByNodeId = map
+        }
+        if let data = defaults.data(forKey: sheetsKey),
+           let decoded = try? JSONDecoder().decode([XmindCanvasSheet].self, from: data) {
+            sheets = decoded
+        }
+        if let data = defaults.data(forKey: snapshotsKey),
+           let decoded = try? JSONDecoder().decode([XmindSavedMapSnapshot].self, from: data) {
+            savedSnapshots = decoded
+        }
     }
 
     private func saveAll() {
         saveColors()
         saveMarkers()
         saveShapes()
+        saveStickers()
+        saveHyperlinks()
+        saveImagePaths()
         saveOrders()
         saveBoundaries()
         saveSummaries()
@@ -1318,6 +1820,29 @@ public final class XmindNodeStyleStore: ObservableObject {
         saveEquations()
         saveTasks()
         saveBranchStructures()
+    }
+
+    private func saveStickers() {
+        let raw = Dictionary(uniqueKeysWithValues: stickerByNodeId.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: stickerKey) }
+    }
+
+    private func saveHyperlinks() {
+        let raw = Dictionary(uniqueKeysWithValues: hyperlinkByNodeId.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: hyperlinkKey) }
+    }
+
+    private func saveImagePaths() {
+        let raw = Dictionary(uniqueKeysWithValues: imagePathByNodeId.map { ($0.key.uuidString, $0.value) })
+        if let data = try? JSONEncoder().encode(raw) { defaults.set(data, forKey: imagePathKey) }
+    }
+
+    private func saveSheets() {
+        if let data = try? JSONEncoder().encode(sheets) { defaults.set(data, forKey: sheetsKey) }
+    }
+
+    private func saveSnapshots() {
+        if let data = try? JSONEncoder().encode(savedSnapshots) { defaults.set(data, forKey: snapshotsKey) }
     }
 
     private func saveColors() {

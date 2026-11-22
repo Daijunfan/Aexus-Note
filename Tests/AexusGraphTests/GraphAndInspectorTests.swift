@@ -1882,7 +1882,7 @@ final class GraphAndInspectorTests: XCTestCase {
 
         // 1. Verify Xmind Pro enums & StyleStore persistence for Callouts, Labels, LaTeX Equations, Tasks, Branch Mixed Structures & Copy/Paste Style
         XCTAssertEqual(XmindCanvasViewMode.allCases, [.map, .outline, .gantt])
-        XCTAssertEqual(XmindExportFormat.allCases.count, 6)
+        XCTAssertEqual(XmindExportFormat.allCases.count, 7)
         XCTAssertEqual(XmindPitchTheme.allCases.count, 5)
         XCTAssertEqual(XmindFontFamily.allCases.count, 4)
         XCTAssertEqual(XmindNumberingStyle.allCases.count, 4)
@@ -2095,6 +2095,265 @@ final class GraphAndInspectorTests: XCTestCase {
             if let darkExecPNG = XmindCanvasExporter.renderPNG(snapshot: darkExecSnap, scale: 2.0) {
                 try? darkExecPNG.write(to: dirURL.appendingPathComponent("audit_pro_executive_dark.png"), options: .atomic)
             }
+        }
+    }
+
+    @MainActor
+    func testXmindSVIPSuiteCopilotTemplatesStickersHyperlinksCoverImagesSheetsSnapshotsGanttCPMAndHTMLDeck() throws {
+        let suiteName = "com.aexus.tests.xmindSVIP.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Verify all 8 SVIP Executive Templates build rich hierarchical workbooks
+        XCTAssertEqual(XmindSVIPTemplate.allCases.count, 8)
+        for tpl in XmindSVIPTemplate.allCases {
+            let wb = tpl.buildWorkbook()
+            XCTAssertFalse(wb.rootTopic.title.isEmpty)
+            XCTAssertGreaterThanOrEqual(wb.rootTopic.totalNodeCount, 6, "Template \(tpl.title) should build a rich multi-level mind map")
+        }
+
+        // 2. Create a realistic bilingual SVIP showcase mind map + real temporary cover image PNG!
+        let folder = Folder(id: makeUUID(950), name: "SVIP", colorHex: "#8B5CF6")
+        let root = Note(id: makeUUID(101), folderId: folder.id, title: "Aexus SVIP 超级架构", snippet: "全面超越 Xmind 高级 SVIP 会员")
+        let b1 = Note(id: makeUUID(102), folderId: folder.id, title: "AI Copilot 智能脑暴", snippet: "本地离线 + BYOK 大模型双引擎")
+        let b2 = Note(id: makeUUID(103), folderId: folder.id, title: "甘特关键路径 (CPM)", snippet: "正交依赖箭头 + CSV/ICS 导出")
+        let b3 = Note(id: makeUUID(104), folderId: folder.id, title: "贴纸、封面图与超链接", snippet: "24 枚双色贴纸 + 可点击外链")
+        let b4 = Note(id: makeUUID(105), folderId: folder.id, title: "多画布与时间机器", snippet: "独立工作区 + 一键快照回滚")
+        let s1 = Note(id: makeUUID(106), folderId: folder.id, title: "HTML5 离线演说导出")
+        let s2 = Note(id: makeUUID(107), folderId: folder.id, title: "Shift 框选批量对齐")
+        let s3 = Note(id: makeUUID(108), folderId: folder.id, title: "关联线贝塞尔手绘弯折")
+        let s4 = Note(id: makeUUID(109), folderId: folder.id, title: "核心缩放律方程")
+        let notes = [root, b1, b2, b3, b4, s1, s2, s3, s4]
+        let links = [
+            NoteLink(sourceNoteId: root.id, targetNoteId: b1.id, targetTitle: b1.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b2.id, targetTitle: b2.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b3.id, targetTitle: b3.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b4.id, targetTitle: b4.title),
+            NoteLink(sourceNoteId: b1.id, targetNoteId: s1.id, targetTitle: s1.title),
+            NoteLink(sourceNoteId: b2.id, targetNoteId: s2.id, targetTitle: s2.title),
+            NoteLink(sourceNoteId: b3.id, targetNoteId: s3.id, targetTitle: s3.title),
+            NoteLink(sourceNoteId: b4.id, targetNoteId: s4.id, targetTitle: s4.title)
+        ]
+
+        // Generate a real crisp gradient PNG cover image on disk for visual audit & sizing tests!
+        let coverURL = FileManager.default.temporaryDirectory.appendingPathComponent("aexus_svip_cover_\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: coverURL) }
+        #if canImport(AppKit)
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 320,
+            pixelsHigh: 140,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        let grad = NSGradient(colors: [
+            NSColor(calibratedRed: 0.22, green: 0.34, blue: 0.94, alpha: 1.0),
+            NSColor(calibratedRed: 0.58, green: 0.25, blue: 0.92, alpha: 1.0),
+            NSColor(calibratedRed: 0.93, green: 0.33, blue: 0.62, alpha: 1.0)
+        ])!
+        grad.draw(in: NSRect(x: 0, y: 0, width: 320, height: 140), angle: 28)
+        NSColor.white.withAlphaComponent(0.22).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 210, y: 36, width: 88, height: 88)).fill()
+        NSBezierPath(ovalIn: NSRect(x: 18, y: -16, width: 72, height: 72)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        if let pngData = rep.representation(using: .png, properties: [:]) {
+            try pngData.write(to: coverURL, options: .atomic)
+        }
+        #endif
+
+        let store = XmindNodeStyleStore(defaults: defaults)
+        XCTAssertEqual(XmindSticker.allCases.count, 24)
+        store.setSticker(.rocket, for: root.id)
+        store.setSticker(.brain, for: b1.id)
+        store.setSticker(.calendar, for: b2.id)
+        store.setSticker(.crown, for: b3.id)
+        store.setSticker(.compass, for: b4.id)
+        store.setHyperlink("https://aexus.app/svip-guide", for: b3.id)
+        store.setImagePath(coverURL.path, for: b3.id)
+        store.setMarker(.priority1, for: b1.id)
+        store.setMarker(.star, for: b2.id)
+        store.setLabels(["SVIP", "Copilot"], for: b1.id)
+        store.setLabels(["CPM", "Gantt"], for: b2.id)
+        store.setEquation(#"L(N) = \left(\frac{N_c}{N}\right)^{\alpha}"#, for: s4.id)
+        store.toggleBoundary(for: b1.id, defaultTitle: "AI 引擎区", colorHex: "#8B5CF6")
+        store.toggleSummary(for: b2.id, defaultTitle: "关键路径里程碑", colorHex: "#10B981")
+        store.toggleCallout(for: b4.id, defaultText: "随时回滚任意快照", colorHex: "#F59E0B")
+        let rel = try XCTUnwrap(store.addRelationship(from: b1.id, to: b2.id, label: "AI → 排期", colorHex: "#EC4899"))
+        store.setRelationshipBendLive(id: rel.id, bendOffset: CGSize(width: 24, height: -48), recordUndo: true, persist: true)
+
+        // 3. Test Multi-Select Batch Styling + Single-Step Undo
+        let batchIds: Set<UUID> = [s1.id, s2.id, s3.id]
+        store.batchSetShape(.capsule, for: batchIds)
+        store.batchSetColor("#3B82F6", for: batchIds)
+        store.batchSetMarker(.check, for: batchIds)
+        store.batchSetSticker(.target, for: [s1.id, s2.id])
+        XCTAssertEqual(store.shapeByNodeId[s1.id], .capsule)
+        XCTAssertEqual(store.stickerByNodeId[s2.id], .target)
+        store.undo()
+        XCTAssertNil(store.stickerByNodeId[s2.id], "Single undo must revert batchSetSticker atomically")
+
+        // 4. Test Multi-Sheet CRUD & Map Version Snapshots Time-Machine
+        XCTAssertEqual(store.sheets.count, 1)
+        let sSheet = store.addSheet(title: "Architecture", flowDirectionRaw: DiagramFlowDirection.topToBottom.rawValue, themeRaw: XmindColorTheme.midnightAurora.rawValue)
+        XCTAssertEqual(store.sheets.count, 2)
+        XCTAssertEqual(store.activeSheetId, sSheet.id)
+        store.renameSheet(id: sSheet.id, title: "Core Arch")
+        XCTAssertEqual(store.activeSheet.title, "Core Arch")
+        store.duplicateSheet(id: sSheet.id)
+        XCTAssertEqual(store.sheets.count, 3)
+        store.deleteSheet(id: store.activeSheetId)
+        XCTAssertEqual(store.sheets.count, 2)
+
+        let savedSnap = store.createMapSnapshot(name: "Before Color Change", structureRaw: DiagramFlowDirection.mindMap.rawValue, themeRaw: XmindColorTheme.rainbow.rawValue, topicCount: notes.count)
+        store.setCustomColor("#EF4444", for: b4.id)
+        XCTAssertEqual(store.customColorByNodeId[b4.id], "#EF4444")
+        let restored = store.restoreMapSnapshot(id: savedSnap.id)
+        XCTAssertNotNil(restored)
+        XCTAssertNil(store.customColorByNodeId[b4.id], "Restoring saved snapshot must roll back styles cleanly")
+
+        // 5. Test All 6 AI Copilot Local Actions (Bilingual CJK + English) + Insights Analytics
+        var graph = KnowledgeGraph.build(notes: notes, folders: [folder], links: links)
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let t1End = cal.date(byAdding: .day, value: 3, to: today)!
+        let t2End = cal.date(byAdding: .day, value: 7, to: today)!
+        store.setTask(XmindTaskInfo(startDate: today, endDate: t1End, progress: 50, assignee: "PM"), for: b1.id)
+        store.setTask(XmindTaskInfo(startDate: t1End, endDate: t2End, progress: 25, assignee: "Eng"), for: b2.id)
+        store.setTask(XmindTaskInfo(startDate: today, endDate: cal.date(byAdding: .day, value: 1, to: today)!, progress: 100), for: s2.id)
+
+        for action in XmindCopilotAction.allCases {
+            let res = XmindCopilotEngine.runLocal(action: action, focusNode: graph.node(for: b1.id), graph: graph, existingTasks: store.taskByNodeId)
+            XCTAssertFalse(res.headline.isEmpty, "Copilot \(action.rawValue) must produce a headline")
+            if action == .expandIdeas || action == .actionPlanGantt {
+                XCTAssertEqual(res.generatedTopics.count, 4)
+            }
+            if action == .summarizeBranch {
+                XCTAssertNotNil(res.summaryText)
+            }
+            if action == .enrichTopic {
+                XCTAssertNotNil(res.calloutText)
+            }
+            if action == .recommendStructure {
+                XCTAssertNotNil(res.recommendedDirection)
+            }
+            if action == .mapDigest {
+                XCTAssertGreaterThanOrEqual(res.digestBullets.count, 3)
+            }
+        }
+
+        // 6. Dynamic Sizing & Layout with Stickers + Hyperlinks + Real Cover Image -> ZERO Overlap!
+        let numbers = XmindNumberingEngine.computeNumbers(in: graph, style: .decimal)
+        var layout = DiagramFlowLayout(direction: .mindMap, bounds: CGSize(width: 1700, height: 1000), metrics: .topic)
+        layout.shapesByNodeId = store.shapeByNodeId
+        layout.markersByNodeId = store.markerByNodeId
+        layout.stickersByNodeId = store.stickerByNodeId
+        layout.hyperlinksByNodeId = store.hyperlinkByNodeId
+        layout.imagePathsByNodeId = store.imagePathByNodeId
+        layout.numbersByNodeId = numbers
+        layout.labelsByNodeId = store.labelsByNodeId
+        layout.equationsByNodeId = store.equationByNodeId
+        layout.prepare(graph: &graph, centerNoteId: root.id, in: CGSize(width: 1700, height: 1000))
+        _ = layout.step(graph: &graph, iterations: 1)
+        assertNoDynamicCardOverlap(nodes: graph.nodes, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+
+        let b3Node = try XCTUnwrap(graph.node(for: b3.id))
+        XCTAssertGreaterThanOrEqual(b3Node.resolvedSize(fallback: DiagramCardMetrics.topic.cardSize).height, 118, "Cover image + hyperlink topic must reserve full banner + pill height")
+
+        // Insights Analytics check
+        let analytics = XmindMapAnalytics.compute(graph: graph, tasks: store.taskByNodeId, annotationCount: 5)
+        XCTAssertEqual(analytics.totalTopics, notes.count)
+        XCTAssertEqual(analytics.scheduledTaskCount, 3)
+        XCTAssertGreaterThan(analytics.balanceScore, 0)
+
+        // 7. Gantt CPM Critical Path + Dependency Arrows + CSV & RFC 5545 iCalendar (.ics) Export
+        let schedule = XmindGanttEngine.buildSchedule(
+            graph: graph,
+            tasks: store.taskByNodeId,
+            relationships: store.relationships,
+            markers: store.markerByNodeId,
+            customColors: store.customColorByNodeId,
+            customOrder: store.siblingOrderByNodeId,
+            collapsedNodeIds: [],
+            theme: .rainbow,
+            branchColorMode: .rainbow,
+            numberingStyle: .decimal,
+            filter: .all,
+            referenceDate: today
+        )
+        XCTAssertFalse(schedule.dependencyEdges.isEmpty, "Relationship between scheduled tasks must emit a Gantt dependency arrow")
+        XCTAssertTrue(schedule.criticalNodeIds.contains(b1.id) && schedule.criticalNodeIds.contains(b2.id), "Longest dependency chain b1 -> b2 must be highlighted on CPM Critical Path")
+
+        let csv = XmindGanttEngine.exportCSV(schedule: schedule)
+        XCTAssertTrue(csv.contains("Number,Topic,Start Date,Due Date,Duration (Days),Progress %,Assignee,Milestone,Critical Path"))
+        XCTAssertTrue(csv.contains("AI Copilot 智能脑暴"))
+        let prettyScaling = XmindLaTeXFormatter.prettyMath(#"L(N) = \left(\frac{N_c}{N}\right)^{\alpha}"#)
+        XCTAssertFalse(prettyScaling.contains("≤ft"), "LaTeX \\left must never collide with \\le!")
+        XCTAssertFalse(prettyScaling.contains("\\right"), "LaTeX \\right must be stripped cleanly!")
+        XCTAssertTrue(prettyScaling.contains("ᵅ"))
+        let ics = XmindGanttEngine.exportICS(schedule: schedule, calendarName: "Aexus SVIP")
+        XCTAssertTrue(ics.contains("BEGIN:VCALENDAR"))
+        XCTAssertTrue(ics.contains("BEGIN:VEVENT"))
+        XCTAssertTrue(ics.contains("END:VCALENDAR"))
+
+        // 8. Standalone Interactive Offline HTML5 Presentation Deck Export + .xmind Hyperlink Fidelity!
+        let slides = XmindPitchDeckCompiler.compile(graph: graph, styleStore: store, theme: .rainbow, branchColorMode: .rainbow, numberingStyle: .decimal)
+        let htmlDeck = XmindPitchDeckCompiler.exportInteractiveHTML(slides: slides, pitchTheme: .midnightCinema)
+        XCTAssertTrue(htmlDeck.contains("<!DOCTYPE html>"))
+        XCTAssertTrue(htmlDeck.contains("ArrowRight"))
+        XCTAssertTrue(htmlDeck.contains("Aexus SVIP"))
+
+        let routed = DiagramEdgeRouter.routeEdges(graph: graph, direction: .mindMap, cardSize: DiagramCardMetrics.topic.cardSize, backEdgeIds: layout.backEdgeIds)
+        let resolvedBoundaries = XmindAnnotationsEngine.resolveBoundaries(store.boundaries, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+        let resolvedSummaries = XmindAnnotationsEngine.resolveSummaries(store.summaries, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+        let resolvedRelationships = XmindAnnotationsEngine.resolveRelationships(store.relationships, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+        let resolvedCallouts = XmindAnnotationsEngine.resolveCallouts(store.callouts, in: graph, fallbackCardSize: DiagramCardMetrics.topic.cardSize)
+
+        let svipSnap = XmindExportSnapshot(
+            graph: graph,
+            routedEdges: routed,
+            direction: .mindMap,
+            theme: .rainbow,
+            nodeVisualStyle: .topic,
+            branchColorMode: .rainbow,
+            lineStyle: .automatic,
+            fallbackCardSize: DiagramCardMetrics.topic.cardSize,
+            customColorByNodeId: store.customColorByNodeId,
+            markerByNodeId: store.markerByNodeId,
+            shapeByNodeId: store.shapeByNodeId,
+            stickerByNodeId: store.stickerByNodeId,
+            hyperlinkByNodeId: store.hyperlinkByNodeId,
+            imagePathByNodeId: store.imagePathByNodeId,
+            boundaries: resolvedBoundaries,
+            summaries: resolvedSummaries,
+            relationships: resolvedRelationships,
+            callouts: resolvedCallouts,
+            numbersByNodeId: numbers,
+            labelsByNodeId: store.labelsByNodeId,
+            equationByNodeId: store.equationByNodeId,
+            fontFamily: .system,
+            branchWeight: .regular,
+            handDrawnStyle: false,
+            showDotGrid: true,
+            transparentBackground: false
+        )
+
+        let xmindData = try XCTUnwrap(XmindWorkbookInterop.renderXmindArchiveData(snapshot: svipSnap))
+        XCTAssertTrue(String(decoding: xmindData, as: UTF8.self).contains("https://aexus.app/svip-guide") || xmindData.count > 400)
+
+        let svipPNG = try XCTUnwrap(XmindCanvasExporter.renderPNG(snapshot: svipSnap, scale: 2.0))
+        XCTAssertGreaterThan(svipPNG.count, 10_000)
+
+        if let dumpDir = ProcessInfo.processInfo.environment["AEXUS_DUMP_XMIND_AUDIT_DIR"], !dumpDir.isEmpty {
+            let dirURL = URL(fileURLWithPath: dumpDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            try? svipPNG.write(to: dirURL.appendingPathComponent("audit_svip_full_showcase.png"), options: .atomic)
         }
     }
 

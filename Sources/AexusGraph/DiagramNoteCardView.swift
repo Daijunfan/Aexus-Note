@@ -449,6 +449,9 @@ struct XmindTopicNodeView: View, Equatable {
     let theme: XmindColorTheme
     let accentHex: String
     let marker: XmindTopicMarker?
+    let sticker: XmindSticker?
+    let hyperlink: String?
+    let imagePath: String?
     let customShape: XmindTopicShape?
     let fontFamily: XmindFontFamily
     let numberingPrefix: String?
@@ -456,6 +459,7 @@ struct XmindTopicNodeView: View, Equatable {
     let equation: String?
     let taskInfo: XmindTaskInfo?
     let handDrawnStyle: Bool
+    let isMultiSelected: Bool
     let draggedSubtreeCount: Int
     let isFocused: Bool
     let isSelectedNote: Bool
@@ -476,6 +480,9 @@ struct XmindTopicNodeView: View, Equatable {
         theme: XmindColorTheme,
         accentHex: String,
         marker: XmindTopicMarker?,
+        sticker: XmindSticker? = nil,
+        hyperlink: String? = nil,
+        imagePath: String? = nil,
         customShape: XmindTopicShape? = nil,
         fontFamily: XmindFontFamily = .system,
         numberingPrefix: String? = nil,
@@ -483,6 +490,7 @@ struct XmindTopicNodeView: View, Equatable {
         equation: String? = nil,
         taskInfo: XmindTaskInfo? = nil,
         handDrawnStyle: Bool = false,
+        isMultiSelected: Bool = false,
         draggedSubtreeCount: Int = 0,
         isFocused: Bool,
         isSelectedNote: Bool,
@@ -502,6 +510,9 @@ struct XmindTopicNodeView: View, Equatable {
         self.theme = theme
         self.accentHex = accentHex
         self.marker = marker
+        self.sticker = sticker
+        self.hyperlink = hyperlink
+        self.imagePath = imagePath
         self.customShape = customShape
         self.fontFamily = fontFamily
         self.numberingPrefix = numberingPrefix
@@ -509,6 +520,7 @@ struct XmindTopicNodeView: View, Equatable {
         self.equation = equation
         self.taskInfo = taskInfo
         self.handDrawnStyle = handDrawnStyle
+        self.isMultiSelected = isMultiSelected
         self.draggedSubtreeCount = draggedSubtreeCount
         self.isFocused = isFocused
         self.isSelectedNote = isSelectedNote
@@ -530,6 +542,9 @@ struct XmindTopicNodeView: View, Equatable {
             && lhs.theme == rhs.theme
             && lhs.accentHex == rhs.accentHex
             && lhs.marker == rhs.marker
+            && lhs.sticker == rhs.sticker
+            && lhs.hyperlink == rhs.hyperlink
+            && lhs.imagePath == rhs.imagePath
             && lhs.customShape == rhs.customShape
             && lhs.fontFamily == rhs.fontFamily
             && lhs.numberingPrefix == rhs.numberingPrefix
@@ -537,6 +552,7 @@ struct XmindTopicNodeView: View, Equatable {
             && lhs.equation == rhs.equation
             && lhs.taskInfo == rhs.taskInfo
             && lhs.handDrawnStyle == rhs.handDrawnStyle
+            && lhs.isMultiSelected == rhs.isMultiSelected
             && lhs.draggedSubtreeCount == rhs.draggedSubtreeCount
             && lhs.isFocused == rhs.isFocused
             && lhs.isSelectedNote == rhs.isSelectedNote
@@ -612,6 +628,20 @@ struct XmindTopicNodeView: View, Equatable {
                     .background(Capsule().fill(accentColor))
                     .shadow(color: Color.black.opacity(0.22), radius: 4, y: 1)
                     .offset(x: 8, y: -8)
+            } else if isMultiSelected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.accentColor)
+                    .background(Circle().fill(Color.white).padding(2))
+                    .offset(x: 7, y: -7)
+            }
+        }
+        .overlay {
+            if isMultiSelected {
+                RoundedRectangle(cornerRadius: effectiveShape == .underline ? 8 : cornerRadius + 3, style: .continuous)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2.2, dash: [5, 3]))
+                    .padding(-3)
+                    .allowsHitTesting(false)
             }
         }
         .scaleEffect(
@@ -676,7 +706,29 @@ struct XmindTopicNodeView: View, Equatable {
         let isSolidFill = isCentralHero || useSolidBranchFill
 
         let content = VStack(alignment: isCentralHero || effectiveShape == .diamond ? .center : .leading, spacing: 3) {
+            #if canImport(AppKit)
+            if let path = imagePath, let nsImg = NSImage(contentsOfFile: path) {
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: max(80, size.width - hPad * 1.4), maxHeight: 62)
+                    .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                    .padding(.bottom, 2)
+            }
+            #endif
+
             HStack(spacing: 5.5) {
+                if let sticker {
+                    ZStack {
+                        Circle()
+                            .fill(LinearGradient(colors: [GraphTheme.swiftUIColor(hex: sticker.primaryHex), GraphTheme.swiftUIColor(hex: sticker.secondaryHex)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 1))
+                        Image(systemName: sticker.systemImage)
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
                 if let marker {
                     Image(systemName: marker.systemImage)
                         .font(.system(size: 13, weight: .bold))
@@ -719,6 +771,28 @@ struct XmindTopicNodeView: View, Equatable {
                     .padding(.vertical, 1.5)
                     .background(Capsule().fill(isSolidFill ? Color.white.opacity(0.16) : accentColor.opacity(0.11)))
                     .lineLimit(1)
+            }
+
+            if let rawLink = hyperlink, let url = URL(string: rawLink) {
+                Button {
+                    #if canImport(AppKit)
+                    NSWorkspace.shared.open(url)
+                    #endif
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "link")
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(url.host ?? rawLink)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSolidFill ? Color.white.opacity(0.92) : Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(isSolidFill ? Color.white.opacity(0.18) : Color.accentColor.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .help("Open \(rawLink)")
             }
 
             if !labels.isEmpty {
@@ -838,7 +912,28 @@ struct XmindTopicNodeView: View, Equatable {
 
         return VStack(alignment: .leading, spacing: 2) {
             Spacer(minLength: 0)
+            #if canImport(AppKit)
+            if let path = imagePath, let nsImg = NSImage(contentsOfFile: path) {
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: max(76, size.width - 18), maxHeight: 62)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 2)
+            }
+            #endif
             HStack(spacing: 5.5) {
+                if let sticker {
+                    ZStack {
+                        Circle()
+                            .fill(LinearGradient(colors: [GraphTheme.swiftUIColor(hex: sticker.primaryHex), GraphTheme.swiftUIColor(hex: sticker.secondaryHex)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 20, height: 20)
+                        Image(systemName: sticker.systemImage)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
                 if let marker {
                     Image(systemName: marker.systemImage)
                         .font(.system(size: 12, weight: .bold))
@@ -870,6 +965,28 @@ struct XmindTopicNodeView: View, Equatable {
                     .foregroundStyle(accentColor)
                     .padding(.horizontal, 9)
                     .lineLimit(1)
+            }
+
+            if let rawLink = hyperlink, let url = URL(string: rawLink) {
+                Button {
+                    #if canImport(AppKit)
+                    NSWorkspace.shared.open(url)
+                    #endif
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "link")
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(url.host ?? rawLink)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 9)
             }
 
             if !labels.isEmpty {

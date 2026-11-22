@@ -145,6 +145,9 @@ final class KnowledgeGraphController: ObservableObject {
         siblingOrderByNodeId: [UUID: Int] = [:],
         shapesByNodeId: [UUID: XmindTopicShape] = [:],
         markersByNodeId: [UUID: XmindTopicMarker] = [:],
+        stickersByNodeId: [UUID: XmindSticker] = [:],
+        hyperlinksByNodeId: [UUID: String] = [:],
+        imagePathsByNodeId: [UUID: String] = [:],
         numbersByNodeId: [UUID: String] = [:],
         labelsByNodeId: [UUID: [String]] = [:],
         equationsByNodeId: [UUID: String] = [:],
@@ -270,6 +273,9 @@ final class KnowledgeGraphController: ObservableObject {
             flowLayout.siblingOrderByNodeId = siblingOrderByNodeId
             flowLayout.shapesByNodeId = shapesByNodeId
             flowLayout.markersByNodeId = markersByNodeId
+            flowLayout.stickersByNodeId = stickersByNodeId
+            flowLayout.hyperlinksByNodeId = hyperlinksByNodeId
+            flowLayout.imagePathsByNodeId = imagePathsByNodeId
             flowLayout.numbersByNodeId = numbersByNodeId
             flowLayout.labelsByNodeId = labelsByNodeId
             flowLayout.equationsByNodeId = equationsByNodeId
@@ -1037,6 +1043,118 @@ final class KnowledgeGraphController: ObservableObject {
         }
     }
 
+    /// Starts a 120Hz group drag across multiple selected topics, returning each node's starting world position.
+    func beginMultiDrag(_ nodeIds: Set<UUID>) -> [UUID: CGPoint] {
+        cancelSmoothTransition()
+        var starts: [UUID: CGPoint] = [:]
+        for idx in graph.nodes.indices where nodeIds.contains(graph.nodes[idx].id) {
+            graph.nodes[idx].isFixed = true
+            graph.nodes[idx].velocity = .zero
+            starts[graph.nodes[idx].id] = graph.nodes[idx].position
+        }
+        return starts
+    }
+
+    /// Translates all selected topics atomically behind a single `objectWillChange.send()` for locked 120Hz multi-node drag.
+    func translateNodes(_ nodeIds: Set<UUID>, fromStarts starts: [UUID: CGPoint], screenTranslation: CGSize) {
+        let safeZoom = max(GraphViewportTransform.minZoom, viewport.zoomScale)
+        let dx = screenTranslation.width / safeZoom
+        let dy = screenTranslation.height / safeZoom
+        guard dx.isFinite && dy.isFinite else { return }
+        objectWillChange.send()
+        for idx in graph.nodes.indices {
+            let id = graph.nodes[idx].id
+            if nodeIds.contains(id), let start = starts[id] {
+                graph.nodes[idx].position = CGPoint(x: start.x + dx, y: start.y + dy)
+                graph.nodes[idx].velocity = .zero
+            }
+        }
+        if activeVisualizationMode.isDiagramFlowMode {
+            routedEdges = computeDiagramRoutes(for: graph)
+        }
+    }
+
+    func endMultiDrag(_ nodeIds: Set<UUID>) {
+        if activeVisualizationMode.isDiagramFlowMode && snapToGrid {
+            objectWillChange.send()
+            for idx in graph.nodes.indices where nodeIds.contains(graph.nodes[idx].id) {
+                graph.nodes[idx].position = DiagramFlowLayout.snapPoint(
+                    graph.nodes[idx].position,
+                    step: activeCardMetrics.gridSnapStep
+                )
+            }
+        }
+        if activeVisualizationMode.isDiagramFlowMode {
+            routedEdges = computeDiagramRoutes(for: graph)
+        }
+        draggingNodeId = nil
+    }
+
+    /// SVIP Precision Alignment & Distribution for Multi-Selected Topics (Left, Center, Top, Distribute H / V).
+    func alignNodes(_ nodeIds: Set<UUID>, axis: XmindAlignAxis) {
+        let indices = graph.nodes.indices.filter { nodeIds.contains(graph.nodes[$0].id) }
+        guard indices.count >= 2 else { return }
+        cancelSmoothTransition()
+        let fallback = activeCardMetrics.cardSize
+        var nextGraph = graph
+
+        switch axis {
+        case .alignLeft:
+            let minLeft = indices.map { idx -> CGFloat in
+                let sz = nextGraph.nodes[idx].resolvedSize(fallback: fallback)
+                return nextGraph.nodes[idx].position.x - sz.width * 0.5
+            }.min() ?? 0
+            for idx in indices {
+                let sz = nextGraph.nodes[idx].resolvedSize(fallback: fallback)
+                nextGraph.nodes[idx].position.x = minLeft + sz.width * 0.5
+                nextGraph.nodes[idx].isFixed = true
+            }
+
+        case .alignCenterX:
+            let avgX = indices.map { nextGraph.nodes[$0].position.x }.reduce(0, +) / CGFloat(indices.count)
+            for idx in indices {
+                nextGraph.nodes[idx].position.x = avgX
+                nextGraph.nodes[idx].isFixed = true
+            }
+
+        case .alignTop:
+            let minTop = indices.map { idx -> CGFloat in
+                let sz = nextGraph.nodes[idx].resolvedSize(fallback: fallback)
+                return nextGraph.nodes[idx].position.y - sz.height * 0.5
+            }.min() ?? 0
+            for idx in indices {
+                let sz = nextGraph.nodes[idx].resolvedSize(fallback: fallback)
+                nextGraph.nodes[idx].position.y = minTop + sz.height * 0.5
+                nextGraph.nodes[idx].isFixed = true
+            }
+
+        case .distributeHorizontal:
+            guard indices.count >= 3 else { break }
+            let sorted = indices.sorted { nextGraph.nodes[$0].position.x < nextGraph.nodes[$1].position.x }
+            let firstX = nextGraph.nodes[sorted.first!].position.x
+            let lastX = nextGraph.nodes[sorted.last!].position.x
+            let step = (lastX - firstX) / CGFloat(sorted.count - 1)
+            for (rank, idx) in sorted.enumerated() {
+                nextGraph.nodes[idx].position.x = firstX + step * CGFloat(rank)
+                nextGraph.nodes[idx].isFixed = true
+            }
+
+        case .distributeVertical:
+            guard indices.count >= 3 else { break }
+            let sorted = indices.sorted { nextGraph.nodes[$0].position.y < nextGraph.nodes[$1].position.y }
+            let firstY = nextGraph.nodes[sorted.first!].position.y
+            let lastY = nextGraph.nodes[sorted.last!].position.y
+            let step = (lastY - firstY) / CGFloat(sorted.count - 1)
+            for (rank, idx) in sorted.enumerated() {
+                nextGraph.nodes[idx].position.y = firstY + step * CGFloat(rank)
+                nextGraph.nodes[idx].isFixed = true
+            }
+        }
+
+        let nextRoutes = activeVisualizationMode.isDiagramFlowMode ? computeDiagramRoutes(for: nextGraph) : routedEdges
+        commitCanvasBatch(graph: nextGraph, routedEdges: nextRoutes, keepExistingGuide: true)
+    }
+
     private func computeDiagramRoutes(for targetGraph: KnowledgeGraph) -> [RoutedDiagramEdge] {
         guard let dir = activeVisualizationMode.flowDirection else { return [] }
         return DiagramEdgeRouter.routeEdges(
@@ -1175,6 +1293,19 @@ public struct KnowledgeGraphView: View {
     @State private var zenPomodoroActive: Bool = false
     @State private var drillDownRootId: UUID? = nil
     @State private var activeSmartFilter: XmindSmartFilter = .none
+
+    // Xmind SVIP flagship studio overlays, multi-select marquee & live relationship bend state
+    @State private var isCopilotPresented: Bool = false
+    @State private var isTemplateGalleryPresented: Bool = false
+    @State private var isInsightsPresented: Bool = false
+    @State private var isCommandPalettePresented: Bool = false
+    @State private var multiSelectedNodeIds: Set<UUID> = []
+    @State private var marqueeStartScreen: CGPoint? = nil
+    @State private var marqueeCurrentScreen: CGPoint? = nil
+    @State private var multiDragStartPositions: [UUID: CGPoint] = [:]
+    @State private var draggingRelationshipId: UUID? = nil
+    @State private var draggingRelationshipStartBend: CGSize = .zero
+    @State private var isApplyingSheetState: Bool = false
 
     // Xmind Pro structural annotations editing state (Relationships, Boundaries, Summaries & Callouts)
     private enum EditingAnnotationKind: Equatable {
@@ -1385,6 +1516,18 @@ public struct KnowledgeGraphView: View {
             hasher.combine(key)
             hasher.combine(styleStore.branchStructureByNodeId[key])
         }
+        for key in styleStore.stickerByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.stickerByNodeId[key])
+        }
+        for key in styleStore.hyperlinkByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.hyperlinkByNodeId[key])
+        }
+        for key in styleStore.imagePathByNodeId.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
+            hasher.combine(key)
+            hasher.combine(styleStore.imagePathByNodeId[key])
+        }
         return hasher.finalize()
     }
 
@@ -1573,6 +1716,106 @@ public struct KnowledgeGraphView: View {
                                 .zIndex(110)
                         }
 
+                        // Xmind SVIP AI Copilot Studio Overlay (⌘K — Zero external windows!)
+                        if !isMiniMode && isCopilotPresented && !isPitchModePresented {
+                            ZStack {
+                                Color.black.opacity(palette.isDark ? 0.40 : 0.16)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = false }
+                                    }
+                                let focusNode = controller.focusedNodeId.flatMap { controller.unfoldedGraphSnapshot.node(for: $0) }
+                                XmindCopilotStudioView(
+                                    focusNode: focusNode,
+                                    graph: controller.unfoldedGraphSnapshot,
+                                    palette: palette,
+                                    styleStore: styleStore,
+                                    onApplyResult: { res, targetId in
+                                        applyCopilotResult(res, targetNodeId: targetId)
+                                    },
+                                    onClose: {
+                                        withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = false }
+                                    }
+                                )
+                            }
+                            .transition(.opacity)
+                            .zIndex(125)
+                        }
+
+                        // Xmind SVIP Executive Template Gallery Overlay
+                        if !isMiniMode && isTemplateGalleryPresented && !isPitchModePresented {
+                            ZStack {
+                                Color.black.opacity(palette.isDark ? 0.40 : 0.16)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        withAnimation(.easeInOut(duration: 0.18)) { isTemplateGalleryPresented = false }
+                                    }
+                                XmindTemplateGalleryView(
+                                    palette: palette,
+                                    onSelectTemplate: { tpl in
+                                        applySVIPTemplate(tpl)
+                                    },
+                                    onClose: {
+                                        withAnimation(.easeInOut(duration: 0.18)) { isTemplateGalleryPresented = false }
+                                    }
+                                )
+                            }
+                            .transition(.opacity)
+                            .zIndex(126)
+                        }
+
+                        // Xmind SVIP Mind Map Health & Insights Dashboard Overlay
+                        if !isMiniMode && isInsightsPresented && !isPitchModePresented {
+                            ZStack {
+                                Color.black.opacity(palette.isDark ? 0.40 : 0.16)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        withAnimation(.easeInOut(duration: 0.18)) { isInsightsPresented = false }
+                                    }
+                                XmindMapInsightsView(
+                                    graph: controller.unfoldedGraphSnapshot,
+                                    palette: palette,
+                                    styleStore: styleStore,
+                                    onFocusTopic: { nodeId in
+                                        controller.focusedNodeId = nodeId
+                                        controller.centerCamera(on: nodeId, animated: true)
+                                    },
+                                    onOpenCopilot: {
+                                        withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = true }
+                                    },
+                                    onClose: {
+                                        withAnimation(.easeInOut(duration: 0.18)) { isInsightsPresented = false }
+                                    }
+                                )
+                            }
+                            .transition(.opacity)
+                            .zIndex(127)
+                        }
+
+                        // Xmind SVIP Spotlight Command Palette (⌘⇧P)
+                        if !isMiniMode && isCommandPalettePresented && !isPitchModePresented {
+                            ZStack {
+                                Color.black.opacity(palette.isDark ? 0.42 : 0.18)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        withAnimation(.easeInOut(duration: 0.16)) { isCommandPalettePresented = false }
+                                    }
+                                VStack {
+                                    XmindCommandPaletteView(
+                                        commands: buildPaletteCommands(),
+                                        palette: palette,
+                                        onClose: {
+                                            withAnimation(.easeInOut(duration: 0.16)) { isCommandPalettePresented = false }
+                                        }
+                                    )
+                                    .padding(.top, 56)
+                                    Spacer()
+                                }
+                            }
+                            .transition(.opacity)
+                            .zIndex(135)
+                        }
+
                         // Xmind Pro Full-Canvas Pitch Mode Presentation Deck (Zero external windows!)
                         if !isMiniMode && isPitchModePresented {
                             XmindPitchModeView(
@@ -1597,7 +1840,12 @@ public struct KnowledgeGraphView: View {
                     .background {
                         if !isMiniMode {
                             GraphCanvasEventMonitor(
-                                isPreviewOpen: previewingNodeId != nil || isPitchModePresented,
+                                isPreviewOpen: previewingNodeId != nil
+                                    || isPitchModePresented
+                                    || isCopilotPresented
+                                    || isTemplateGalleryPresented
+                                    || isInsightsPresented
+                                    || isCommandPalettePresented,
                                 onScroll: { deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localPoint in
                                     guard activeViewMode == .map, !controller.graph.isEmpty else { return }
                                     controller.cancelSmoothTransition()
@@ -1664,6 +1912,23 @@ public struct KnowledgeGraphView: View {
                                 drillDownRootId = nodeId
                             }
                         },
+                        onSaveSnapshot: { name in
+                            _ = styleStore.createMapSnapshot(
+                                name: name,
+                                structureRaw: flowDirectionRaw,
+                                themeRaw: xmindThemeRaw,
+                                topicCount: controller.graph.nodes.count
+                            )
+                        },
+                        onRestoreSnapshot: { snap in
+                            if let restored = styleStore.restoreMapSnapshot(id: snap.id) {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                    flowDirectionRaw = restored.structureRaw
+                                    xmindThemeRaw = restored.themeRaw
+                                }
+                                triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+                            }
+                        },
                         onExport: { format in
                             exportCurrentMindMap(format: format)
                         },
@@ -1679,10 +1944,51 @@ public struct KnowledgeGraphView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
+
+            // Xmind SVIP Multi-Sheet Bottom Workspace Tab Bar (Independent Structure, Theme, Filter & Drill-Down per Sheet!)
+            if !isMiniMode && !isZenMode && !isPitchModePresented {
+                XmindMultiSheetBarView(
+                    styleStore: styleStore,
+                    palette: palette,
+                    onSelectSheet: { sheet in
+                        applyCanvasSheet(sheet)
+                    },
+                    onAddSheet: {
+                        let created = styleStore.addSheet(
+                            flowDirectionRaw: flowDirectionRaw,
+                            themeRaw: xmindThemeRaw,
+                            folderFilterId: folderFilterId,
+                            drillDownRootId: drillDownRootId,
+                            handDrawnStyle: handDrawnStyle
+                        )
+                        applyCanvasSheet(created)
+                    }
+                )
+            }
         }
         .background(isMiniMode ? Color.clear : palette.canvasBackground)
         .animation(.easeInOut(duration: 0.22), value: activeViewMode)
         .animation(.easeInOut(duration: 0.24), value: activeTheme)
+        .onChange(of: flowDirectionRaw) { _, next in
+            guard !isMiniMode, !isApplyingSheetState else { return }
+            styleStore.updateActiveSheet(flowDirectionRaw: next)
+        }
+        .onChange(of: xmindThemeRaw) { _, next in
+            guard !isMiniMode, !isApplyingSheetState else { return }
+            styleStore.updateActiveSheet(themeRaw: next)
+        }
+        .onChange(of: folderFilterId) { _, next in
+            guard !isMiniMode, !isApplyingSheetState else { return }
+            styleStore.updateActiveSheet(folderFilterId: .some(next))
+        }
+        .onChange(of: drillDownRootId) { _, next in
+            guard !isMiniMode, !isApplyingSheetState else { return }
+            styleStore.updateActiveSheet(drillDownRootId: .some(next))
+        }
+        .onChange(of: handDrawnStyle) { _, next in
+            guard !isMiniMode, !isApplyingSheetState else { return }
+            styleStore.updateActiveSheet(handDrawnStyle: next)
+        }
     }
 
     // MARK: - Full Mode Minimalist Xmind Toolbar
@@ -2033,6 +2339,29 @@ public struct KnowledgeGraphView: View {
                 .fixedSize()
                 .help("Smart Filter (Priority / Tasks / Labels) & Fold to Level")
 
+                // Xmind SVIP AI Copilot Button (⌘K)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isCopilotPresented.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4.5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("AI")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(LinearGradient(colors: [Color(red: 0.56, green: 0.29, blue: 0.96), Color(red: 0.88, green: 0.28, blue: 0.62)], startPoint: .leading, endPoint: .trailing))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Open Xmind SVIP AI Copilot (⌘K — Expand Ideas, Summarize, Action Plan → Gantt)")
+
                 // Xmind Pro Pitch Mode Play Button (⌥⌘P)
                 Button {
                     withAnimation(.easeInOut(duration: 0.24)) {
@@ -2056,6 +2385,22 @@ public struct KnowledgeGraphView: View {
                 .buttonStyle(.plain)
                 .help("Launch Xmind Pro Pitch Presentation Mode (⌥⌘P)")
 
+                // Xmind SVIP Map Health & Insights Dashboard Button
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isInsightsPresented.toggle()
+                    }
+                } label: {
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isInsightsPresented ? Color.accentColor : palette.primaryText)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isInsightsPresented ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isInsightsPresented ? Color.accentColor.opacity(0.55) : palette.hudBorder, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .help("Mind Map Health & Executive Insights Dashboard")
+
                 // Xmind Pro ZEN Focus Mode Toggle (⇧⌘F)
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
@@ -2073,6 +2418,39 @@ public struct KnowledgeGraphView: View {
                 .buttonStyle(.plain)
                 .help("Enter Distraction-Free ZEN Mode with Focus Timer (⇧⌘F)")
             }
+
+            // SVIP Executive Templates Gallery & Spotlight Command Palette (⌘⇧P)
+            if onImportWorkbook != nil || onCreateNote != nil {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isTemplateGalleryPresented.toggle()
+                    }
+                } label: {
+                    Image(systemName: "rectangle.3.group.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isTemplateGalleryPresented ? Color.accentColor : palette.primaryText)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isTemplateGalleryPresented ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isTemplateGalleryPresented ? Color.accentColor.opacity(0.55) : palette.hudBorder, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .help("Xmind SVIP Executive Template Gallery (8 One-Click Templates)")
+            }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isCommandPalettePresented.toggle()
+                }
+            } label: {
+                Image(systemName: "command")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isCommandPalettePresented ? Color.accentColor : palette.primaryText)
+                    .frame(width: 30, height: 30)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isCommandPalettePresented ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(isCommandPalettePresented ? Color.accentColor.opacity(0.55) : palette.hudBorder, lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .help("SVIP Spotlight Command Palette (⌘⇧P)")
 
             // 6. Clean Animated Auto Layout Reset & Quick Export/Import Menu
             if activeViewMode == .map {
@@ -2281,17 +2659,46 @@ public struct KnowledgeGraphView: View {
                 }
             }
             .gesture(
-                DragGesture(minimumDistance: 6)
+                DragGesture(minimumDistance: 6, coordinateSpace: .named("diagramCanvasSpace"))
                     .onChanged { value in
-                        if panStartOffset == nil {
+                        if panStartOffset == nil && marqueeStartScreen == nil {
                             controller.cancelSmoothTransition()
-                            panStartOffset = controller.viewport.panOffset
                             controller.hoveredNodeId = nil
                             #if canImport(AppKit)
-                            NSCursor.closedHand.set()
+                            let isShift = !isMiniMode && NSEvent.modifierFlags.contains(.shift)
+                            #else
+                            let isShift = false
                             #endif
+                            if isShift {
+                                marqueeStartScreen = value.startLocation
+                                marqueeCurrentScreen = value.location
+                                #if canImport(AppKit)
+                                NSCursor.crosshair.set()
+                                #endif
+                            } else {
+                                panStartOffset = controller.viewport.panOffset
+                                #if canImport(AppKit)
+                                NSCursor.closedHand.set()
+                                #endif
+                            }
                         }
-                        if let start = panStartOffset {
+                        if let mStart = marqueeStartScreen {
+                            marqueeCurrentScreen = value.location
+                            let rect = CGRect(
+                                x: min(mStart.x, value.location.x),
+                                y: min(mStart.y, value.location.y),
+                                width: abs(value.location.x - mStart.x),
+                                height: abs(value.location.y - mStart.y)
+                            )
+                            var hits = Set<UUID>()
+                            for node in controller.graph.nodes {
+                                let pt = controller.viewport.worldToScreen(node.position, viewportSize: size)
+                                if rect.contains(pt) {
+                                    hits.insert(node.id)
+                                }
+                            }
+                            multiSelectedNodeIds = hits
+                        } else if let start = panStartOffset {
                             controller.viewport.panOffset = CGSize(
                                 width: start.width + value.translation.width,
                                 height: start.height + value.translation.height
@@ -2300,6 +2707,8 @@ public struct KnowledgeGraphView: View {
                     }
                     .onEnded { _ in
                         panStartOffset = nil
+                        marqueeStartScreen = nil
+                        marqueeCurrentScreen = nil
                         #if canImport(AppKit)
                         NSCursor.arrow.set()
                         #endif
@@ -2358,6 +2767,7 @@ public struct KnowledgeGraphView: View {
                         for: node,
                         numberingPrefix: numbersMap[node.id],
                         draggedSubtreeCount: draggedSubtreeCount,
+                        isMultiSelected: multiSelectedNodeIds.contains(node.id),
                         isFocused: isFocused,
                         isNeighbor: isNeighbor,
                         isDimmed: isDimmed,
@@ -2394,8 +2804,22 @@ public struct KnowledgeGraphView: View {
                         } else {
                             #if canImport(AppKit)
                             let mods = NSEvent.modifierFlags
+                            if mods.contains(.shift) {
+                                // Shift-Click toggles topic in SVIP Multi-Selection!
+                                if multiSelectedNodeIds.contains(node.id) {
+                                    multiSelectedNodeIds.remove(node.id)
+                                } else {
+                                    if let priorFocus = controller.focusedNodeId, multiSelectedNodeIds.isEmpty, priorFocus != node.id {
+                                        multiSelectedNodeIds.insert(priorFocus)
+                                    }
+                                    multiSelectedNodeIds.insert(node.id)
+                                }
+                                controller.focusedNodeId = node.id
+                                return
+                            }
                             if mods.contains(.command) || mods.contains(.option) {
                                 // ⌘-Click / ⌥-Click focuses topic in-place for keyboard Tab/Return/Space or Topic Format styling!
+                                multiSelectedNodeIds.removeAll()
                                 controller.focusedNodeId = node.id
                                 if isFormatInspectorVisible {
                                     inspectorTab = .topic
@@ -2403,6 +2827,7 @@ public struct KnowledgeGraphView: View {
                                 return
                             }
                             #endif
+                            multiSelectedNodeIds.removeAll()
                             openNodePreview(node.id)
                         }
                     }
@@ -2410,6 +2835,24 @@ public struct KnowledgeGraphView: View {
                         DragGesture(minimumDistance: 3, coordinateSpace: .named("diagramCanvasSpace"))
                             .onChanged { value in
                                 guard pendingWire == nil, renamingNodeId == nil else { return }
+                                let isGroupDrag = !isMiniMode && multiSelectedNodeIds.count >= 2 && multiSelectedNodeIds.contains(node.id)
+                                if isGroupDrag {
+                                    if multiDragStartPositions.isEmpty {
+                                        selectedEdgeId = nil
+                                        controller.hoveredNodeId = nil
+                                        controller.draggingNodeId = node.id
+                                        multiDragStartPositions = controller.beginMultiDrag(multiSelectedNodeIds)
+                                        #if canImport(AppKit)
+                                        NSCursor.closedHand.set()
+                                        #endif
+                                    }
+                                    controller.translateNodes(
+                                        multiSelectedNodeIds,
+                                        fromStarts: multiDragStartPositions,
+                                        screenTranslation: value.translation
+                                    )
+                                    return
+                                }
                                 if controller.draggingNodeId != node.id {
                                     selectedEdgeId = nil
                                     controller.hoveredNodeId = nil
@@ -2459,6 +2902,14 @@ public struct KnowledgeGraphView: View {
                                 }
                             }
                             .onEnded { _ in
+                                if !multiDragStartPositions.isEmpty {
+                                    controller.endMultiDrag(multiSelectedNodeIds)
+                                    multiDragStartPositions.removeAll()
+                                    #if canImport(AppKit)
+                                    NSCursor.arrow.set()
+                                    #endif
+                                    return
+                                }
                                 let dropPlan = pendingReparentPlan
                                 pendingReparentPlan = nil
                                 lastDragHitTargetId = nil
@@ -2581,11 +3032,11 @@ public struct KnowledgeGraphView: View {
                 .zIndex(Double(zPriority + 4))
             }
 
-            // Layer 3.5: Interactive Relationship Label Pills & Callout Text Overlays (click to edit / right-click to delete)
+            // Layer 3.5: Interactive Relationship Label Pills (drag pill to sculpt curve live!) & Callout Text Overlays
             if !isMiniMode {
                 ForEach(resolvedRelationships) { resolved in
                     let labelPos = viewport.worldToScreen(resolved.labelAnchor, viewportSize: size)
-                    relationshipLabelOverlay(resolved: resolved, palette: palette)
+                    relationshipLabelOverlay(resolved: resolved, viewport: viewport, palette: palette)
                         .scaleEffect(viewport.zoomScale)
                         .position(labelPos)
                         .zIndex(16)
@@ -2599,6 +3050,26 @@ public struct KnowledgeGraphView: View {
                         .position(pos)
                         .zIndex(17)
                 }
+            }
+
+            // Layer 3.8: SVIP Shift-Drag Marquee Box Selection Overlay
+            if !isMiniMode, let mStart = marqueeStartScreen, let mCurr = marqueeCurrentScreen {
+                let mRect = CGRect(
+                    x: min(mStart.x, mCurr.x),
+                    y: min(mStart.y, mCurr.y),
+                    width: abs(mCurr.x - mStart.x),
+                    height: abs(mCurr.y - mStart.y)
+                )
+                Rectangle()
+                    .fill(Color.accentColor.opacity(0.12))
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(Color.accentColor.opacity(0.75), style: StrokeStyle(lineWidth: 1.25, dash: [5, 3]))
+                    )
+                    .frame(width: max(2, mRect.width), height: max(2, mRect.height))
+                    .position(x: mRect.midX, y: mRect.midY)
+                    .allowsHitTesting(false)
+                    .zIndex(19)
             }
 
             // Layer 4: Live Drag-to-Connect Preview Wire (120Hz crisp rubber-band!)
@@ -2657,6 +3128,7 @@ public struct KnowledgeGraphView: View {
         for node: GraphNode,
         numberingPrefix: String? = nil,
         draggedSubtreeCount: Int = 0,
+        isMultiSelected: Bool = false,
         isFocused: Bool,
         isNeighbor: Bool,
         isDimmed: Bool,
@@ -2691,6 +3163,9 @@ public struct KnowledgeGraphView: View {
                     theme: activeTheme,
                     accentHex: accentHex,
                     marker: marker,
+                    sticker: styleStore.stickerByNodeId[node.id],
+                    hyperlink: styleStore.hyperlinkByNodeId[node.id],
+                    imagePath: styleStore.imagePathByNodeId[node.id],
                     customShape: customShape,
                     fontFamily: activeFontFamily,
                     numberingPrefix: numberingPrefix,
@@ -2698,6 +3173,7 @@ public struct KnowledgeGraphView: View {
                     equation: styleStore.equation(for: node.id),
                     taskInfo: styleStore.task(for: node.id),
                     handDrawnStyle: handDrawnStyle,
+                    isMultiSelected: isMultiSelected,
                     draggedSubtreeCount: draggedSubtreeCount,
                     isFocused: isFocused,
                     isSelectedNote: node.id == selectedNoteId,
@@ -3026,12 +3502,39 @@ public struct KnowledgeGraphView: View {
 
             Button {
                 controller.focusedNodeId = node.id
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    isCopilotPresented = true
+                }
+            } label: {
+                Label("Ask AI Copilot (⌘K)", systemImage: "sparkles")
+            }
+
+            Button {
+                controller.focusedNodeId = node.id
                 inspectorTab = .topic
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                     isFormatInspectorVisible = true
                 }
             } label: {
                 Label("Format Topic…", systemImage: "paintbrush.pointed")
+            }
+
+            Menu {
+                ForEach(XmindSticker.allCases) { st in
+                    Button {
+                        styleStore.setSticker(st, for: node.id)
+                    } label: {
+                        Label(st.displayName, systemImage: st.systemImage)
+                    }
+                }
+                if styleStore.stickerByNodeId[node.id] != nil {
+                    Divider()
+                    Button("Remove Sticker") {
+                        styleStore.setSticker(nil, for: node.id)
+                    }
+                }
+            } label: {
+                Label("Sticker (SVIP)", systemImage: "face.smiling")
             }
 
             Divider()
@@ -3777,10 +4280,43 @@ public struct KnowledgeGraphView: View {
             return false
         }
 
+        if isCommandPalettePresented {
+            if case .escape = action {
+                withAnimation(.easeInOut(duration: 0.16)) { isCommandPalettePresented = false }
+                return true
+            }
+            return false
+        }
+        if isCopilotPresented {
+            if case .escape = action {
+                withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = false }
+                return true
+            }
+            return false
+        }
+        if isTemplateGalleryPresented {
+            if case .escape = action {
+                withAnimation(.easeInOut(duration: 0.18)) { isTemplateGalleryPresented = false }
+                return true
+            }
+            return false
+        }
+        if isInsightsPresented {
+            if case .escape = action {
+                withAnimation(.easeInOut(duration: 0.18)) { isInsightsPresented = false }
+                return true
+            }
+            return false
+        }
+
         switch action {
         case .escape:
             if relationshipOriginNodeId != nil {
                 relationshipOriginNodeId = nil
+                return true
+            }
+            if !multiSelectedNodeIds.isEmpty {
+                multiSelectedNodeIds.removeAll()
                 return true
             }
             let hasActive = selectedEdgeId != nil
@@ -3895,6 +4431,14 @@ public struct KnowledgeGraphView: View {
         case .foldLevel(let depth):
             controller.foldToLevel(depth)
             triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+            return true
+
+        case .openCopilot:
+            withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented.toggle() }
+            return true
+
+        case .openCommandPalette:
+            withAnimation(.easeInOut(duration: 0.16)) { isCommandPalettePresented.toggle() }
             return true
 
         case .navigate(let dx, let dy):
@@ -4130,6 +4674,7 @@ public struct KnowledgeGraphView: View {
     private func clearCanvasSelection() {
         selectedEdgeId = nil
         pendingWire = nil
+        multiSelectedNodeIds.removeAll()
         controller.clearSelection()
     }
 
@@ -4787,9 +5332,14 @@ public struct KnowledgeGraphView: View {
     }
 
     @ViewBuilder
-    private func relationshipLabelOverlay(resolved: ResolvedXmindRelationship, palette: DiagramCanvasPalette) -> some View {
+    private func relationshipLabelOverlay(
+        resolved: ResolvedXmindRelationship,
+        viewport: GraphViewportTransform,
+        palette: DiagramCanvasPalette
+    ) -> some View {
         let accent = GraphTheme.swiftUIColor(hex: resolved.relationship.colorHex)
         let isEditing = (editingAnnotation == .relationship(resolved.id))
+        let isBending = (draggingRelationshipId == resolved.id)
         Group {
             if isEditing {
                 TextField("Relationship…", text: $editingAnnotationDraft)
@@ -4799,23 +5349,60 @@ public struct KnowledgeGraphView: View {
                     .focused($isAnnotationDraftFocused)
                     .onSubmit { commitAnnotationEditIfNeeded() }
             } else {
-                Text(resolved.relationship.label.isEmpty ? "Related" : resolved.relationship.label)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .background(Capsule().fill(palette.cardFill))
-                    .overlay(Capsule().strokeBorder(accent.opacity(0.85), lineWidth: 1.15))
-                    .shadow(color: Color.black.opacity(palette.isDark ? 0.30 : 0.08), radius: 4, y: 1)
-                    .onTapGesture {
-                        beginEditingAnnotation(.relationship(resolved.id), currentText: resolved.relationship.label)
-                    }
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(accent.opacity(0.65))
+                    Text(resolved.relationship.label.isEmpty ? "Related" : resolved.relationship.label)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(Capsule().fill(palette.cardFill))
+                .overlay(Capsule().strokeBorder(accent.opacity(isBending ? 1.0 : 0.85), lineWidth: isBending ? 1.8 : 1.15))
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.30 : 0.08), radius: isBending ? 7 : 4, y: 1)
+                .help("Click to rename · Drag to sculpt Relationship curve")
+                .onTapGesture {
+                    beginEditingAnnotation(.relationship(resolved.id), currentText: resolved.relationship.label)
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 3, coordinateSpace: .named("diagramCanvasSpace"))
+                        .onChanged { value in
+                            let isFirst = (draggingRelationshipId != resolved.id)
+                            if isFirst {
+                                draggingRelationshipId = resolved.id
+                                draggingRelationshipStartBend = resolved.relationship.bendOffset
+                            }
+                            let safeZoom = max(GraphViewportTransform.minZoom, viewport.zoomScale)
+                            // Quadratic Bézier midpoint shifts by 0.5 * controlPointDelta, so scale by 2.0 for 1:1 cursor tracking!
+                            let nextBend = CGSize(
+                                width: draggingRelationshipStartBend.width + (value.translation.width / safeZoom) * 2.0,
+                                height: draggingRelationshipStartBend.height + (value.translation.height / safeZoom) * 2.0
+                            )
+                            styleStore.setRelationshipBendLive(id: resolved.id, bendOffset: nextBend, recordUndo: isFirst, persist: false)
+                        }
+                        .onEnded { value in
+                            let safeZoom = max(GraphViewportTransform.minZoom, viewport.zoomScale)
+                            let finalBend = CGSize(
+                                width: draggingRelationshipStartBend.width + (value.translation.width / safeZoom) * 2.0,
+                                height: draggingRelationshipStartBend.height + (value.translation.height / safeZoom) * 2.0
+                            )
+                            styleStore.setRelationshipBendLive(id: resolved.id, bendOffset: finalBend, recordUndo: false, persist: true)
+                            draggingRelationshipId = nil
+                        }
+                )
             }
         }
         .contextMenu {
             Button("Edit Label") {
                 beginEditingAnnotation(.relationship(resolved.id), currentText: resolved.relationship.label)
+            }
+            if resolved.relationship.bendOffset != .zero {
+                Button("Reset Curve Bend") {
+                    styleStore.updateRelationship(id: resolved.id, bendOffset: .zero)
+                }
             }
             Divider()
             Button(role: .destructive) {
@@ -4939,6 +5526,9 @@ public struct KnowledgeGraphView: View {
             customColorByNodeId: styleStore.customColorByNodeId,
             markerByNodeId: styleStore.markerByNodeId,
             shapeByNodeId: styleStore.shapeByNodeId,
+            stickerByNodeId: styleStore.stickerByNodeId,
+            hyperlinkByNodeId: styleStore.hyperlinkByNodeId,
+            imagePathByNodeId: styleStore.imagePathByNodeId,
             boundaries: XmindAnnotationsEngine.resolveBoundaries(styleStore.boundaries, in: controller.graph, fallbackCardSize: fallback),
             summaries: XmindAnnotationsEngine.resolveSummaries(styleStore.summaries, in: controller.graph, fallbackCardSize: fallback),
             relationships: XmindAnnotationsEngine.resolveRelationships(styleStore.relationships, in: controller.graph, fallbackCardSize: fallback),
@@ -4997,6 +5587,250 @@ public struct KnowledgeGraphView: View {
             }
         }
         #endif
+    }
+
+    // MARK: - Xmind SVIP Multi-Sheet, Copilot, Templates & Command Palette Handlers
+
+    private func applyCanvasSheet(_ sheet: XmindCanvasSheet) {
+        isApplyingSheetState = true
+        multiSelectedNodeIds.removeAll()
+        styleStore.selectSheet(id: sheet.id)
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            flowDirectionRaw = sheet.flowDirectionRaw
+            xmindThemeRaw = sheet.themeRaw
+            folderFilterId = sheet.folderFilterId
+            drillDownRootId = sheet.drillDownRootId
+            handDrawnStyle = sheet.handDrawnStyle
+        }
+        DispatchQueue.main.async {
+            isApplyingSheetState = false
+        }
+    }
+
+    private func applyCopilotResult(_ result: XmindCopilotResult, targetNodeId: UUID?) {
+        let effectiveTargetId = targetNodeId
+            ?? controller.focusedNodeId
+            ?? controller.unfoldedGraphSnapshot.nodes.first(where: { $0.layerIndex == 0 })?.id
+            ?? controller.unfoldedGraphSnapshot.nodes.first?.id
+
+        if let recDir = result.recommendedDirection {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                setFlowDirection(recDir)
+            }
+        }
+
+        if let summary = result.summaryText, let tid = effectiveTargetId {
+            let hex = controller.unfoldedGraphSnapshot.node(for: tid).map {
+                styleStore.resolvedAccentHex(for: $0, theme: activeTheme, branchColorMode: branchColorMode)
+            } ?? activeTheme.branchColorHex(at: 0)
+            if let existing = styleStore.summary(for: tid) {
+                styleStore.updateSummary(id: existing.id, title: summary)
+            } else {
+                styleStore.toggleSummary(for: tid, defaultTitle: summary, colorHex: hex)
+            }
+        }
+
+        if let callout = result.calloutText, let tid = effectiveTargetId {
+            let hex = controller.unfoldedGraphSnapshot.node(for: tid).map {
+                styleStore.resolvedAccentHex(for: $0, theme: activeTheme, branchColorMode: branchColorMode)
+            } ?? activeTheme.branchColorHex(at: 1)
+            if let existing = styleStore.callout(for: tid) {
+                styleStore.updateCallout(id: existing.id, text: callout)
+            } else {
+                styleStore.toggleCallout(for: tid, defaultText: callout, colorHex: hex)
+            }
+        }
+
+        if !result.suggestedLabels.isEmpty, let tid = effectiveTargetId {
+            for lbl in result.suggestedLabels {
+                styleStore.addLabel(lbl, to: tid)
+            }
+        }
+
+        if !result.generatedTopics.isEmpty, let onCreateNote {
+            if let tid = effectiveTargetId, controller.collapsedNodeIds.contains(tid) {
+                controller.collapsedNodeIds.remove(tid)
+            }
+            controller.unpinAllNodesForCleanReflow()
+            let cal = Calendar.current
+            var cursorDay = cal.startOfDay(for: Date())
+            var prevTaskId: UUID? = nil
+
+            for item in result.generatedTopics {
+                suppressNextSelectionFocus = true
+                if let newId = onCreateNote(item.title) {
+                    suppressNextSelectionFocusNoteId = newId
+                    if let tid = effectiveTargetId {
+                        onConnectNotes?(tid, newId)
+                    }
+                    if let pri = item.priority {
+                        styleStore.setMarker(pri, for: newId)
+                    }
+                    if result.action == .actionPlanGantt {
+                        let start = cursorDay
+                        let end = cal.date(byAdding: .day, value: max(1, item.daysDuration), to: start) ?? start
+                        styleStore.setTask(XmindTaskInfo(startDate: start, endDate: end, progress: 0), for: newId)
+                        if let prev = prevTaskId {
+                            _ = styleStore.addRelationship(from: prev, to: newId, label: "Next", colorHex: "#10B981")
+                        }
+                        prevTaskId = newId
+                        cursorDay = end
+                    }
+                }
+            }
+            if result.action == .actionPlanGantt {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    viewModeRaw = XmindCanvasViewMode.gantt.rawValue
+                }
+            }
+        }
+    }
+
+    private func applySVIPTemplate(_ template: XmindSVIPTemplate) {
+        let workbook = template.buildWorkbook()
+        var idMap: [String: UUID] = [:]
+
+        if let onImportWorkbook {
+            idMap = onImportWorkbook(workbook)
+        } else if let onCreateNote {
+            func instantiate(_ topic: XmindImportedTopic, parentId: UUID?) {
+                suppressNextSelectionFocus = true
+                if let created = onCreateNote(topic.title) {
+                    suppressNextSelectionFocusNoteId = created
+                    idMap[topic.sourceId] = created
+                    if let parentId {
+                        onConnectNotes?(parentId, created)
+                    }
+                    for child in topic.children {
+                        instantiate(child, parentId: created)
+                    }
+                }
+            }
+            instantiate(workbook.rootTopic, parentId: nil)
+        }
+
+        func applyMetadata(_ topic: XmindImportedTopic) {
+            if let createdId = idMap[topic.sourceId] {
+                if let marker = topic.marker {
+                    styleStore.setMarker(marker, for: createdId)
+                }
+                if !topic.labels.isEmpty {
+                    styleStore.setLabels(topic.labels, for: createdId)
+                }
+                if let callout = topic.calloutText, !callout.isEmpty {
+                    styleStore.toggleCallout(for: createdId, defaultText: callout, colorHex: template.recommendedTheme.branchColorHex(at: 1))
+                }
+                if let bTitle = topic.boundaryTitle, !bTitle.isEmpty {
+                    styleStore.toggleBoundary(for: createdId, defaultTitle: bTitle, colorHex: template.recommendedTheme.branchColorHex(at: 0))
+                }
+                if let sTitle = topic.summaryTitle, !sTitle.isEmpty {
+                    styleStore.toggleSummary(for: createdId, defaultTitle: sTitle, colorHex: template.recommendedTheme.branchColorHex(at: 3))
+                }
+            }
+            for child in topic.children {
+                applyMetadata(child)
+            }
+        }
+        applyMetadata(workbook.rootTopic)
+        if let rootCreatedId = idMap[workbook.rootTopic.sourceId] {
+            styleStore.setSticker(template.sticker, for: rootCreatedId)
+            for rel in workbook.relationships {
+                if let src = idMap[rel.sourceTopicId], let dst = idMap[rel.targetTopicId] {
+                    _ = styleStore.addRelationship(from: src, to: dst, label: rel.title, colorHex: template.recommendedTheme.branchColorHex(at: 1))
+                }
+            }
+            let sheet = styleStore.addSheet(
+                title: template.title,
+                flowDirectionRaw: template.recommendedDirection.rawValue,
+                themeRaw: template.recommendedTheme.rawValue,
+                folderFilterId: nil,
+                drillDownRootId: rootCreatedId,
+                handDrawnStyle: template.recommendedTheme == .paperSketch
+            )
+            applyCanvasSheet(sheet)
+        }
+    }
+
+    private func buildPaletteCommands() -> [XmindPaletteCommand] {
+        var cmds: [XmindPaletteCommand] = [
+            XmindPaletteCommand(id: "svip.ai", title: "Open AI Copilot Studio", category: "SVIP AI", systemImage: "sparkles", shortcutHint: "⌘K") {
+                withAnimation(.easeInOut(duration: 0.18)) { isCopilotPresented = true }
+            },
+            XmindPaletteCommand(id: "svip.templates", title: "Open Executive Template Gallery (8 Templates)", category: "SVIP Studio", systemImage: "rectangle.3.group.fill", shortcutHint: "") {
+                withAnimation(.easeInOut(duration: 0.18)) { isTemplateGalleryPresented = true }
+            },
+            XmindPaletteCommand(id: "svip.insights", title: "Open Mind Map Health & Insights Dashboard", category: "SVIP Analytics", systemImage: "chart.xyaxis.line", shortcutHint: "") {
+                withAnimation(.easeInOut(duration: 0.18)) { isInsightsPresented = true }
+            },
+            XmindPaletteCommand(id: "svip.snapshot", title: "Save Version Snapshot (Time-Machine)", category: "SVIP History", systemImage: "clock.arrow.circlepath", shortcutHint: "") {
+                _ = styleStore.createMapSnapshot(
+                    name: "Checkpoint \(styleStore.savedSnapshots.count + 1)",
+                    structureRaw: flowDirectionRaw,
+                    themeRaw: xmindThemeRaw,
+                    topicCount: controller.graph.nodes.count
+                )
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    isFormatInspectorVisible = true
+                    inspectorTab = .map
+                }
+            },
+            XmindPaletteCommand(id: "svip.newsheet", title: "Add New Multi-Sheet Canvas Tab", category: "SVIP Workspace", systemImage: "plus.square.on.square", shortcutHint: "") {
+                let created = styleStore.addSheet(flowDirectionRaw: flowDirectionRaw, themeRaw: xmindThemeRaw)
+                applyCanvasSheet(created)
+            },
+            XmindPaletteCommand(id: "pro.pitch", title: "Launch Pitch Presentation Mode", category: "Views", systemImage: "play.fill", shortcutHint: "⌥⌘P") {
+                withAnimation(.easeInOut(duration: 0.24)) { isPitchModePresented = true }
+            },
+            XmindPaletteCommand(id: "pro.zen", title: "Toggle Distraction-Free ZEN Mode", category: "Views", systemImage: "sparkles.rectangle.stack", shortcutHint: "⇧⌘F") {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { isZenMode.toggle() }
+            },
+            XmindPaletteCommand(id: "pro.map", title: "Switch to Map Canvas View", category: "Views", systemImage: "point.3.connected.trianglepath.dotted", shortcutHint: "") {
+                viewModeRaw = XmindCanvasViewMode.map.rawValue
+            },
+            XmindPaletteCommand(id: "pro.outline", title: "Switch to Outliner View", category: "Views", systemImage: "list.bullet.indent", shortcutHint: "") {
+                viewModeRaw = XmindCanvasViewMode.outline.rawValue
+            },
+            XmindPaletteCommand(id: "pro.gantt", title: "Switch to Gantt Timeline & Critical Path View", category: "Views", systemImage: "chart.bar.xaxis", shortcutHint: "") {
+                viewModeRaw = XmindCanvasViewMode.gantt.rawValue
+            },
+            XmindPaletteCommand(id: "pro.sketch", title: "Toggle Hand-Drawn Sketch Style", category: "Style", systemImage: "pencil.and.scribble", shortcutHint: "") {
+                handDrawnStyle.toggle()
+            },
+            XmindPaletteCommand(id: "pro.autolayout", title: "Auto Layout & Fit Mind Map", category: "Canvas", systemImage: "wand.and.stars", shortcutHint: "⌘0") {
+                controller.resetAndReheat(centerNoteId: drillDownRootId ?? selectedNoteId, animated: true)
+            },
+            XmindPaletteCommand(id: "pro.inspector", title: "Toggle Right-Edge Format Inspector", category: "Style", systemImage: "paintbrush.pointed", shortcutHint: "") {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) { isFormatInspectorVisible.toggle() }
+            },
+            XmindPaletteCommand(id: "pro.minimap", title: "Toggle Mini-Map Navigator", category: "Canvas", systemImage: "map", shortcutHint: "") {
+                showMiniMap.toggle()
+            },
+            XmindPaletteCommand(id: "pro.fold1", title: "Fold Branches to Level 1", category: "Outline", systemImage: "arrow.up.and.down.text.horizontal", shortcutHint: "⌥⌘1") {
+                controller.foldToLevel(1)
+                triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+            },
+            XmindPaletteCommand(id: "pro.expand", title: "Expand All Branches", category: "Outline", systemImage: "arrow.up.left.and.down.right.magnifyingglass", shortcutHint: "⌥⌘4") {
+                controller.expandAllBranches()
+                triggerRebuild(preservePositions: false, fitCamera: true, animate: true)
+            }
+        ]
+        for dir in DiagramFlowDirection.allCases {
+            cmds.append(XmindPaletteCommand(id: "struct.\(dir.rawValue)", title: "Structure: \(dir.displayName)", category: "Structures (10)", systemImage: dir.systemImage, shortcutHint: "") {
+                viewModeRaw = XmindCanvasViewMode.map.rawValue
+                setFlowDirection(dir)
+            })
+        }
+        for theme in XmindColorTheme.allCases {
+            cmds.append(XmindPaletteCommand(id: "theme.\(theme.rawValue)", title: "Theme: \(theme.displayName)", category: "Color Themes (10)", systemImage: "paintpalette", shortcutHint: "") {
+                xmindThemeRaw = theme.rawValue
+            })
+        }
+        for fmt in XmindExportFormat.allCases {
+            cmds.append(XmindPaletteCommand(id: "export.\(fmt.rawValue)", title: "Export as \(fmt.displayName)", category: "Export (7 Formats)", systemImage: fmt.systemImage, shortcutHint: "") {
+                exportCurrentMindMap(format: fmt)
+            })
+        }
+        return cmds
     }
 
     private func nodeMatchesSmartFilter(_ nodeId: UUID) -> Bool {
@@ -5251,6 +6085,26 @@ public struct KnowledgeGraphView: View {
                     Spacer()
                 }
                 .padding(12)
+            }
+
+            // SVIP Multi-Select Floating Batch Styling & Alignment Bar (Shift-Click or Shift-Drag Marquee!)
+            if previewingNodeId == nil && multiSelectedNodeIds.count >= 2 {
+                VStack {
+                    Spacer()
+                    XmindMultiSelectBatchBarView(
+                        selectedIds: multiSelectedNodeIds,
+                        palette: palette,
+                        styleStore: styleStore,
+                        onAlign: { axis in
+                            controller.alignNodes(multiSelectedNodeIds, axis: axis)
+                        },
+                        onClearSelection: {
+                            multiSelectedNodeIds.removeAll()
+                        }
+                    )
+                    .padding(.bottom, 64)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Bottom stats capsule + Floating Interactive Mini-Map Navigator + Zoom controls
@@ -5682,6 +6536,9 @@ public struct KnowledgeGraphView: View {
             siblingOrderByNodeId: isMiniMode ? [:] : styleStore.siblingOrderByNodeId,
             shapesByNodeId: isMiniMode ? [:] : styleStore.shapeByNodeId,
             markersByNodeId: isMiniMode ? [:] : styleStore.markerByNodeId,
+            stickersByNodeId: isMiniMode ? [:] : styleStore.stickerByNodeId,
+            hyperlinksByNodeId: isMiniMode ? [:] : styleStore.hyperlinkByNodeId,
+            imagePathsByNodeId: isMiniMode ? [:] : styleStore.imagePathByNodeId,
             numbersByNodeId: preNumbers,
             labelsByNodeId: isMiniMode ? [:] : styleStore.labelsByNodeId,
             equationsByNodeId: isMiniMode ? [:] : styleStore.equationByNodeId,
@@ -5743,6 +6600,8 @@ private enum DiagramCanvasKeyAction {
     case copyTopicStyle
     case pasteTopicStyle
     case foldLevel(Int)
+    case openCopilot
+    case openCommandPalette
     case navigate(CGFloat, CGFloat)
 }
 
@@ -5873,6 +6732,8 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                             if self.onKeyAction(.undoStyle) { return nil }
                         case 18: // ⌘1 -> Reset zoom to 100%
                             if self.onKeyAction(.resetZoom100) { return nil }
+                        case 40: // ⌘K -> Xmind SVIP AI Copilot
+                            if self.onKeyAction(.openCopilot) { return nil }
                         default:
                             break
                         }
@@ -5886,6 +6747,8 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                             if self.onKeyAction(.toggleZenMode) { return nil }
                         case 8: // ⇧⌘C -> Toggle Callout
                             if self.onKeyAction(.toggleCallout) { return nil }
+                        case 35: // ⇧⌘P -> SVIP Command Palette
+                            if self.onKeyAction(.openCommandPalette) { return nil }
                         default:
                             break
                         }

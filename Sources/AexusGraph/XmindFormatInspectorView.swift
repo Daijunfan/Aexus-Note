@@ -1,6 +1,10 @@
 import Foundation
 import SwiftUI
 import AexusCore
+#if canImport(AppKit)
+import AppKit
+import UniformTypeIdentifiers
+#endif
 
 // MARK: - Xmind Right-Edge Sliding Format Inspector (Map | Topic Dual-Tab Pro Studio)
 
@@ -56,6 +60,8 @@ struct XmindFormatInspectorView: View {
     let onReorderSibling: (UUID, Int) -> Void
     let onToggleCollapse: (UUID) -> Void
     let onDrillDownBranch: (UUID) -> Void
+    let onSaveSnapshot: (String) -> Void
+    let onRestoreSnapshot: (XmindSavedMapSnapshot) -> Void
     let onExport: (XmindExportFormat) -> Void
     let onImportWorkbook: (() -> Void)?
     let onClose: () -> Void
@@ -66,6 +72,8 @@ struct XmindFormatInspectorView: View {
     @State private var newLabelDraft: String = ""
     @State private var equationDraft: String = ""
     @State private var assigneeDraft: String = ""
+    @State private var hyperlinkDraft: String = ""
+    @State private var snapshotNameDraft: String = ""
 
     private var activeDirection: DiagramFlowDirection {
         DiagramFlowDirection(rawValue: flowDirectionRaw) ?? .mindMap
@@ -198,6 +206,8 @@ struct XmindFormatInspectorView: View {
                         sectionDivider
                         canvasFiltersSection
                         sectionDivider
+                        snapshotsSection
+                        sectionDivider
                         exportSection
                     }
                     .padding(14)
@@ -231,6 +241,7 @@ struct XmindFormatInspectorView: View {
             newLabelDraft = ""
             equationDraft = ""
             assigneeDraft = ""
+            hyperlinkDraft = ""
             return
         }
         boundaryTitleDraft = styleStore.boundary(for: nodeId)?.title ?? ""
@@ -238,6 +249,7 @@ struct XmindFormatInspectorView: View {
         calloutTextDraft = styleStore.callout(for: nodeId)?.text ?? ""
         equationDraft = styleStore.equation(for: nodeId) ?? ""
         assigneeDraft = styleStore.task(for: nodeId)?.assignee ?? ""
+        hyperlinkDraft = styleStore.hyperlinkByNodeId[nodeId] ?? ""
         newLabelDraft = ""
     }
 
@@ -568,6 +580,75 @@ struct XmindFormatInspectorView: View {
                 .controlSize(.mini)
                 .font(.system(size: 12))
                 .foregroundStyle(palette.primaryText)
+        }
+    }
+
+    // MARK: - MAP TAB: 4.5. SVIP Map Version Snapshots (Time-Machine)
+
+    private var snapshotsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("VERSION SNAPSHOTS (SVIP)")
+            HStack(spacing: 5) {
+                TextField("Snapshot name…", text: $snapshotNameDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                    .onSubmit {
+                        onSaveSnapshot(snapshotNameDraft)
+                        snapshotNameDraft = ""
+                    }
+                Button {
+                    onSaveSnapshot(snapshotNameDraft)
+                    snapshotNameDraft = ""
+                } label: {
+                    Image(systemName: "camera.aperture")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 5.5, style: .continuous).fill(Color.accentColor))
+                }
+                .buttonStyle(.plain)
+                .help("Save Map Snapshot")
+            }
+
+            if !styleStore.savedSnapshots.isEmpty {
+                VStack(spacing: 5) {
+                    ForEach(styleStore.savedSnapshots.prefix(5)) { snap in
+                        HStack(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(snap.name)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                    .lineLimit(1)
+                                Text("\(snap.topicCount) topics · \(snap.annotationCount) annotations")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(palette.tertiaryText)
+                            }
+                            Spacer(minLength: 4)
+                            Button("Restore") {
+                                onRestoreSnapshot(snap)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+
+                            Button {
+                                styleStore.deleteMapSnapshot(id: snap.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(palette.tertiaryText)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5.5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                    }
+                }
+            }
         }
     }
 
@@ -1077,6 +1158,117 @@ struct XmindFormatInspectorView: View {
                             Text("Preview: \(preview)")
                                 .font(.system(size: 12, weight: .medium, design: .serif))
                                 .foregroundStyle(GraphTheme.swiftUIColor(hex: topic.accentHex))
+                        }
+                    }
+
+                    // Web Hyperlink (超链接)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Web Hyperlink (超链接)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            if styleStore.hyperlinkByNodeId[topic.id] != nil {
+                                Button("Clear") {
+                                    hyperlinkDraft = ""
+                                    styleStore.setHyperlink(nil, for: topic.id)
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        TextField("https://example.com", text: $hyperlinkDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                            .onSubmit {
+                                styleStore.setHyperlink(hyperlinkDraft, for: topic.id)
+                            }
+                    }
+
+                    // Topic Cover Image Banner (封面配图 — SVIP)
+                    #if canImport(AppKit)
+                    let hasImg = styleStore.imagePathByNodeId[topic.id] != nil
+                    HStack(spacing: 6) {
+                        Button {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = true
+                            panel.canChooseDirectories = false
+                            panel.allowsMultipleSelection = false
+                            panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff]
+                            panel.begin { resp in
+                                guard resp == .OK, let url = panel.url else { return }
+                                Task { @MainActor in
+                                    styleStore.setImagePath(url.path, for: topic.id)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "photo.badge.plus")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(hasImg ? "Change Cover Image" : "Attach Cover Image (配图)")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Spacer()
+                            }
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6.5)
+                            .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(hasImg ? Color.accentColor.opacity(0.14) : palette.chipFill))
+                        }
+                        .buttonStyle(.plain)
+
+                        if hasImg {
+                            Button {
+                                styleStore.setImagePath(nil, for: topic.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.red)
+                                    .frame(width: 28, height: 28)
+                                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    #endif
+
+                    // 24 Illustrated SVIP Stickers Grid (贴纸)
+                    VStack(alignment: .leading, spacing: 6) {
+                        let activeSticker = styleStore.stickerByNodeId[topic.id]
+                        HStack {
+                            Text("SVIP Stickers (24 矢量贴纸)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                            if activeSticker != nil {
+                                Button("Clear") { styleStore.setSticker(nil, for: topic.id) }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 6), spacing: 5) {
+                            ForEach(XmindSticker.allCases) { sticker in
+                                let selected = activeSticker == sticker
+                                Button {
+                                    styleStore.setSticker(selected ? nil : sticker, for: topic.id)
+                                } label: {
+                                    ZStack {
+                                        Circle()
+                                            .fill(LinearGradient(colors: [GraphTheme.swiftUIColor(hex: sticker.primaryHex), GraphTheme.swiftUIColor(hex: sticker.secondaryHex)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                                            .frame(width: 24, height: 24)
+                                        Image(systemName: sticker.systemImage)
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(selected ? Color.accentColor.opacity(0.22) : palette.chipFill))
+                                    .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.2))
+                                }
+                                .buttonStyle(.plain)
+                                .help(sticker.displayName)
+                            }
                         }
                     }
 

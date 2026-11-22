@@ -8,11 +8,12 @@ import UniformTypeIdentifiers
 
 // MARK: - Xmind Pro Headless High-DPI Export Engine (2x PNG, Vector PDF, Pure Vector SVG, Markdown Outline)
 
-/// Supported Xmind Pro export formats (including native `.xmind` Zen/2024 ZIP & OPML 2.0).
+/// Supported Xmind SVIP export formats (PNG 1x/2x/3x, Vector PDF, SVG, Interactive HTML5 Deck, `.xmind` ZIP, OPML 2.0, Markdown).
 public enum XmindExportFormat: String, CaseIterable, Identifiable, Sendable {
     case png
     case pdf
     case svg
+    case htmlDeck
     case xmind
     case opml
     case markdown
@@ -24,6 +25,7 @@ public enum XmindExportFormat: String, CaseIterable, Identifiable, Sendable {
         case .png: return "PNG (Retina)"
         case .pdf: return "PDF (Vector)"
         case .svg: return "SVG (Vector)"
+        case .htmlDeck: return "HTML5 Deck"
         case .xmind: return "Xmind (.xmind)"
         case .opml: return "OPML (.opml)"
         case .markdown: return "Markdown"
@@ -35,6 +37,7 @@ public enum XmindExportFormat: String, CaseIterable, Identifiable, Sendable {
         case .png: return "png"
         case .pdf: return "pdf"
         case .svg: return "svg"
+        case .htmlDeck: return "html"
         case .xmind: return "xmind"
         case .opml: return "opml"
         case .markdown: return "md"
@@ -46,6 +49,7 @@ public enum XmindExportFormat: String, CaseIterable, Identifiable, Sendable {
         case .png: return "photo"
         case .pdf: return "doc.richtext"
         case .svg: return "scribble.variable"
+        case .htmlDeck: return "play.rectangle"
         case .xmind: return "point.3.connected.trianglepath.dotted"
         case .opml: return "chevron.left.forwardslash.chevron.right"
         case .markdown: return "list.bullet.rectangle"
@@ -53,7 +57,7 @@ public enum XmindExportFormat: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Complete immutable snapshot of an Xmind Pro canvas ready for deterministic headless rendering & export.
+/// Complete immutable snapshot of an Xmind SVIP canvas ready for deterministic headless rendering & export.
 public struct XmindExportSnapshot: Sendable {
     public let graph: KnowledgeGraph
     public let routedEdges: [RoutedDiagramEdge]
@@ -67,6 +71,9 @@ public struct XmindExportSnapshot: Sendable {
     public let customColorByNodeId: [UUID: String]
     public let markerByNodeId: [UUID: XmindTopicMarker]
     public let shapeByNodeId: [UUID: XmindTopicShape]
+    public let stickerByNodeId: [UUID: XmindSticker]
+    public let hyperlinkByNodeId: [UUID: String]
+    public let imagePathByNodeId: [UUID: String]
     public let boundaries: [ResolvedXmindBoundary]
     public let summaries: [ResolvedXmindSummary]
     public let relationships: [ResolvedXmindRelationship]
@@ -93,6 +100,9 @@ public struct XmindExportSnapshot: Sendable {
         customColorByNodeId: [UUID: String] = [:],
         markerByNodeId: [UUID: XmindTopicMarker] = [:],
         shapeByNodeId: [UUID: XmindTopicShape] = [:],
+        stickerByNodeId: [UUID: XmindSticker] = [:],
+        hyperlinkByNodeId: [UUID: String] = [:],
+        imagePathByNodeId: [UUID: String] = [:],
         boundaries: [ResolvedXmindBoundary] = [],
         summaries: [ResolvedXmindSummary] = [],
         relationships: [ResolvedXmindRelationship] = [],
@@ -118,6 +128,9 @@ public struct XmindExportSnapshot: Sendable {
         self.customColorByNodeId = customColorByNodeId
         self.markerByNodeId = markerByNodeId
         self.shapeByNodeId = shapeByNodeId
+        self.stickerByNodeId = stickerByNodeId
+        self.hyperlinkByNodeId = hyperlinkByNodeId
+        self.imagePathByNodeId = imagePathByNodeId
         self.boundaries = boundaries
         self.summaries = summaries
         self.relationships = relationships
@@ -468,6 +481,7 @@ public enum XmindCanvasExporter {
         case .png: panel.allowedContentTypes = [.png]
         case .pdf: panel.allowedContentTypes = [.pdf]
         case .svg: panel.allowedContentTypes = [.svg]
+        case .htmlDeck: panel.allowedContentTypes = [.html]
         case .xmind:
             if let xmindType = UTType(filenameExtension: "xmind") {
                 panel.allowedContentTypes = [xmindType]
@@ -494,6 +508,23 @@ public enum XmindCanvasExporter {
             case .svg:
                 let svg = renderSVG(snapshot: snapshot)
                 try? svg.data(using: .utf8)?.write(to: url, options: .atomic)
+            case .htmlDeck:
+                let slides = XmindPitchDeckCompiler.compile(
+                    graph: snapshot.graph,
+                    customColorByNodeId: snapshot.customColorByNodeId,
+                    markerByNodeId: snapshot.markerByNodeId,
+                    labelsByNodeId: snapshot.labelsByNodeId,
+                    equationByNodeId: snapshot.equationByNodeId,
+                    callouts: snapshot.callouts.map(\.callout),
+                    summaries: snapshot.summaries.map(\.summary),
+                    theme: snapshot.theme,
+                    branchColorMode: snapshot.branchColorMode
+                )
+                let html = XmindPitchDeckCompiler.exportInteractiveHTML(
+                    slides: slides,
+                    pitchTheme: snapshot.theme.isDark ? .midnightCinema : .editorialPaper
+                )
+                try? html.data(using: .utf8)?.write(to: url, options: .atomic)
             case .xmind:
                 if let data = XmindWorkbookInterop.renderXmindArchiveData(snapshot: snapshot) {
                     try? data.write(to: url, options: .atomic)
@@ -841,6 +872,9 @@ public enum XmindCanvasExporter {
                 drawTopicText(
                     node: node,
                     marker: snapshot.markerByNodeId[node.id],
+                    sticker: snapshot.stickerByNodeId[node.id],
+                    hyperlink: snapshot.hyperlinkByNodeId[node.id],
+                    imagePath: snapshot.imagePathByNodeId[node.id],
                     numberingPrefix: snapshot.numbersByNodeId[node.id],
                     labels: snapshot.labelsByNodeId[node.id] ?? [],
                     equation: snapshot.equationByNodeId[node.id],
@@ -903,6 +937,9 @@ public enum XmindCanvasExporter {
                 drawTopicText(
                     node: node,
                     marker: snapshot.markerByNodeId[node.id],
+                    sticker: snapshot.stickerByNodeId[node.id],
+                    hyperlink: snapshot.hyperlinkByNodeId[node.id],
+                    imagePath: snapshot.imagePathByNodeId[node.id],
                     numberingPrefix: snapshot.numbersByNodeId[node.id],
                     labels: snapshot.labelsByNodeId[node.id] ?? [],
                     equation: snapshot.equationByNodeId[node.id],
@@ -1061,6 +1098,9 @@ public enum XmindCanvasExporter {
     private static func drawTopicText(
         node: GraphNode,
         marker: XmindTopicMarker?,
+        sticker: XmindSticker?,
+        hyperlink: String?,
+        imagePath: String?,
         numberingPrefix: String?,
         labels: [String],
         equation: String?,
@@ -1073,6 +1113,19 @@ public enum XmindCanvasExporter {
         centered: Bool,
         onSolidBackground: Bool
     ) {
+        var contentRect = rect
+        // Draw rounded Cover Image Banner if attached!
+        if let path = imagePath, let nsImg = NSImage(contentsOfFile: path), let cg = NSGraphicsContext.current?.cgContext {
+            let imgH: CGFloat = min(70.0, max(32.0, contentRect.height - 46.0))
+            let imgRect = CGRect(x: contentRect.minX, y: contentRect.minY + 1, width: contentRect.width, height: imgH)
+            cg.saveGState()
+            cg.addPath(CGPath(roundedRect: imgRect, cornerWidth: 7.0, cornerHeight: 7.0, transform: nil))
+            cg.clip()
+            nsImg.draw(in: imgRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+            cg.restoreGState()
+            contentRect = CGRect(x: contentRect.minX, y: imgRect.maxY + 4, width: contentRect.width, height: max(20, contentRect.maxY - (imgRect.maxY + 4)))
+        }
+
         let paraStyle = NSMutableParagraphStyle()
         paraStyle.alignment = centered ? .center : .left
         paraStyle.lineBreakMode = .byTruncatingTail
@@ -1091,61 +1144,87 @@ public enum XmindCanvasExporter {
         }()
         let prettyEq = equation.map { XmindLaTeXFormatter.prettyMath($0) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let hasEq = !prettyEq.isEmpty
+        let hasLink = (hyperlink?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         let hasLabels = !labels.isEmpty
-        let extraRowsH: CGFloat = (hasEq ? 19.0 : 0.0) + (hasLabels ? 18.0 : 0.0)
-        let titleRegion = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(18.0, rect.height - extraRowsH))
+        let extraRowsH: CGFloat = (hasEq ? 19.0 : 0.0) + (hasLink ? 17.0 : 0.0) + (hasLabels ? 18.0 : 0.0)
+        let titleRegion = CGRect(x: contentRect.minX, y: contentRect.minY, width: contentRect.width, height: max(18.0, contentRect.height - extraRowsH))
 
         var textRect = titleRegion
-        // Draw crisp compact 15pt vector marker badge matching live SwiftUI SF Symbol proportions (zero title truncation!)
-        if let marker, let cg = NSGraphicsContext.current?.cgContext {
-            let iconDiameter: CGFloat = 15.0
-            let iconGap: CGFloat = 5.5
+        // Draw SVIP Dual-Tone Vector Sticker Medallion + Optional Marker Badge cleanly inline!
+        if (sticker != nil || marker != nil), let cg = NSGraphicsContext.current?.cgContext {
+            let stickerD: CGFloat = sticker != nil ? 20.0 : 0.0
+            let stickerGap: CGFloat = sticker != nil ? 5.5 : 0.0
+            let markerD: CGFloat = marker != nil ? 15.0 : 0.0
+            let markerGap: CGFloat = marker != nil ? 5.5 : 0.0
+            let badgesW = stickerD + stickerGap + markerD + markerGap
             let titleWidth = (fullTitle as NSString).size(withAttributes: [.font: font]).width
-            let totalClusterW = min(titleRegion.width, iconDiameter + iconGap + titleWidth)
-            let startX = centered ? (titleRegion.midX - totalClusterW * 0.5) : titleRegion.minX
-            let badgeRect = CGRect(x: startX, y: titleRegion.midY - iconDiameter * 0.5, width: iconDiameter, height: iconDiameter)
+            let totalClusterW = min(titleRegion.width, badgesW + titleWidth)
+            var curBadgeX = centered ? (titleRegion.midX - totalClusterW * 0.5) : titleRegion.minX
 
-            cg.saveGState()
-            let badgeFill = onSolidBackground ? NSColor.white.withAlphaComponent(0.24).cgColor : cgColor(hex: marker.colorHex)
-            cg.setFillColor(badgeFill)
-            cg.fillEllipse(in: badgeRect)
-            if onSolidBackground {
-                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor)
-                cg.setLineWidth(1.0)
-                cg.strokeEllipse(in: badgeRect)
-            }
-            let glyph: String = {
-                switch marker {
-                case .priority1: return "1"
-                case .priority2: return "2"
-                case .priority3: return "3"
-                case .priority4: return "4"
-                case .priority5: return "5"
-                case .task0: return "○"
-                case .task25: return "◔"
-                case .task50: return "◑"
-                case .task75: return "◕"
-                case .task100, .check: return "✓"
-                case .star: return "★"
-                case .flag: return "⚑"
-                case .idea: return "!"
-                case .fire: return "✦"
-                case .heart: return "♥"
-                case .question: return "?"
-                case .warning: return "!"
+            if let sticker {
+                let sRect = CGRect(x: curBadgeX, y: titleRegion.midY - stickerD * 0.5, width: stickerD, height: stickerD)
+                cg.saveGState()
+                let circlePath = CGPath(ellipseIn: sRect, transform: nil)
+                cg.addPath(circlePath)
+                cg.clip()
+                let gradColors = [cgColor(hex: sticker.primaryHex), cgColor(hex: sticker.secondaryHex)] as CFArray
+                if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: gradColors, locations: [0, 1]) {
+                    cg.drawLinearGradient(grad, start: CGPoint(x: sRect.minX, y: sRect.minY), end: CGPoint(x: sRect.maxX, y: sRect.maxY), options: [])
                 }
-            }()
-            let glyphFont = NSFont.systemFont(ofSize: 9.5, weight: .bold)
-            let glyphAttrs: [NSAttributedString.Key: Any] = [.font: glyphFont, .foregroundColor: NSColor.white]
-            let gSz = (glyph as NSString).size(withAttributes: glyphAttrs)
-            (glyph as NSString).draw(
-                at: CGPoint(x: badgeRect.midX - gSz.width * 0.5, y: badgeRect.midY - gSz.height * 0.5),
-                withAttributes: glyphAttrs
-            )
-            cg.restoreGState()
+                cg.restoreGState()
+                cg.saveGState()
+                cg.setStrokeColor(NSColor.white.withAlphaComponent(0.65).cgColor)
+                cg.setLineWidth(1.0)
+                cg.strokeEllipse(in: sRect)
+                let glyphFont = NSFont.systemFont(ofSize: 10.5)
+                let gAttrs: [NSAttributedString.Key: Any] = [.font: glyphFont]
+                let gSz = (sticker.badgeGlyph as NSString).size(withAttributes: gAttrs)
+                (sticker.badgeGlyph as NSString).draw(at: CGPoint(x: sRect.midX - gSz.width * 0.5, y: sRect.midY - gSz.height * 0.5), withAttributes: gAttrs)
+                cg.restoreGState()
+                curBadgeX += stickerD + stickerGap
+            }
 
-            let shift = iconDiameter + iconGap
-            textRect = CGRect(x: startX + shift, y: titleRegion.minY, width: max(18, titleRegion.maxX - (startX + shift)), height: titleRegion.height)
+            if let marker {
+                let badgeRect = CGRect(x: curBadgeX, y: titleRegion.midY - markerD * 0.5, width: markerD, height: markerD)
+                cg.saveGState()
+                let badgeFill = onSolidBackground ? NSColor.white.withAlphaComponent(0.24).cgColor : cgColor(hex: marker.colorHex)
+                cg.setFillColor(badgeFill)
+                cg.fillEllipse(in: badgeRect)
+                if onSolidBackground {
+                    cg.setStrokeColor(NSColor.white.withAlphaComponent(0.85).cgColor)
+                    cg.setLineWidth(1.0)
+                    cg.strokeEllipse(in: badgeRect)
+                }
+                let glyph: String = {
+                    switch marker {
+                    case .priority1: return "1"
+                    case .priority2: return "2"
+                    case .priority3: return "3"
+                    case .priority4: return "4"
+                    case .priority5: return "5"
+                    case .task0: return "○"
+                    case .task25: return "◔"
+                    case .task50: return "◑"
+                    case .task75: return "◕"
+                    case .task100, .check: return "✓"
+                    case .star: return "★"
+                    case .flag: return "⚑"
+                    case .idea: return "!"
+                    case .fire: return "✦"
+                    case .heart: return "♥"
+                    case .question: return "?"
+                    case .warning: return "!"
+                    }
+                }()
+                let glyphFont = NSFont.systemFont(ofSize: 9.5, weight: .bold)
+                let glyphAttrs: [NSAttributedString.Key: Any] = [.font: glyphFont, .foregroundColor: NSColor.white]
+                let gSz = (glyph as NSString).size(withAttributes: glyphAttrs)
+                (glyph as NSString).draw(at: CGPoint(x: badgeRect.midX - gSz.width * 0.5, y: badgeRect.midY - gSz.height * 0.5), withAttributes: glyphAttrs)
+                cg.restoreGState()
+                curBadgeX += markerD + markerGap
+            }
+
+            textRect = CGRect(x: curBadgeX, y: titleRegion.minY, width: max(18, titleRegion.maxX - curBadgeX), height: titleRegion.height)
             paraStyle.alignment = .left
         }
 
@@ -1164,8 +1243,8 @@ public enum XmindCanvasExporter {
             let eqColor = onSolidBackground ? NSColor.white.withAlphaComponent(0.95) : nsColor(hex: accentHex)
             let eqAttrs: [NSAttributedString.Key: Any] = [.font: eqFont, .foregroundColor: eqColor]
             let eqSz = (prettyEq as NSString).size(withAttributes: eqAttrs)
-            let pillW = min(rect.width, eqSz.width + 12.0)
-            let pillX = centered ? (rect.midX - pillW * 0.5) : rect.minX
+            let pillW = min(contentRect.width, eqSz.width + 12.0)
+            let pillX = centered ? (contentRect.midX - pillW * 0.5) : contentRect.minX
             let pillRect = CGRect(x: pillX, y: nextRowY, width: pillW, height: 16.0)
             let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
             cg.setFillColor(onSolidBackground ? NSColor.white.withAlphaComponent(0.18).cgColor : cgColor(hex: accentHex, alpha: 0.12))
@@ -1178,15 +1257,33 @@ public enum XmindCanvasExporter {
             nextRowY += 18.0
         }
 
+        if hasLink, let rawLink = hyperlink, let cg = NSGraphicsContext.current?.cgContext {
+            let host = URL(string: rawLink)?.host ?? rawLink
+            let linkText = "🔗 \(host)"
+            let lFont = NSFont.systemFont(ofSize: 9.0, weight: .semibold)
+            let lColor = onSolidBackground ? NSColor.white.withAlphaComponent(0.94) : NSColor.systemBlue
+            let lAttrs: [NSAttributedString.Key: Any] = [.font: lFont, .foregroundColor: lColor]
+            let lSz = (linkText as NSString).size(withAttributes: lAttrs)
+            let pillW = min(contentRect.width, lSz.width + 10.0)
+            let pillX = centered ? (contentRect.midX - pillW * 0.5) : contentRect.minX
+            let pillRect = CGRect(x: pillX, y: nextRowY, width: pillW, height: 15.0)
+            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 7.5, cornerHeight: 7.5, transform: nil)
+            cg.setFillColor(onSolidBackground ? NSColor.white.withAlphaComponent(0.18).cgColor : NSColor.systemBlue.withAlphaComponent(0.12).cgColor)
+            cg.addPath(pillPath)
+            cg.fillPath()
+            (linkText as NSString).draw(at: CGPoint(x: pillRect.minX + 5.0, y: pillRect.midY - lSz.height * 0.5), withAttributes: lAttrs)
+            nextRowY += 17.0
+        }
+
         if hasLabels, let cg = NSGraphicsContext.current?.cgContext {
             let lFont = NSFont.systemFont(ofSize: 9.0, weight: .semibold)
             let lColor = onSolidBackground ? NSColor.white.withAlphaComponent(0.95) : nsColor(hex: accentHex)
             let lAttrs: [NSAttributedString.Key: Any] = [.font: lFont, .foregroundColor: lColor]
-            var curX = rect.minX
+            var curX = contentRect.minX
             for label in labels.prefix(3) {
                 let sz = (label as NSString).size(withAttributes: lAttrs)
                 let pw = sz.width + 10.0
-                if curX + pw > rect.maxX + 2.0 { break }
+                if curX + pw > contentRect.maxX + 2.0 { break }
                 let lr = CGRect(x: curX, y: nextRowY, width: pw, height: 15.0)
                 let lp = CGPath(roundedRect: lr, cornerWidth: 7.5, cornerHeight: 7.5, transform: nil)
                 cg.setFillColor(onSolidBackground ? NSColor.black.withAlphaComponent(0.22).cgColor : cgColor(hex: accentHex, alpha: 0.14))

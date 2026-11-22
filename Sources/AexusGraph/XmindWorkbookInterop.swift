@@ -178,6 +178,9 @@ public enum XmindWorkbookInterop {
             if let snippet = node?.snippet, !snippet.isEmpty, !(node?.isLocked ?? false) {
                 topic["notes"] = ["plain": ["content": snippet]]
             }
+            if let href = snapshot.hyperlinkByNodeId[nodeId], !href.isEmpty {
+                topic["href"] = href
+            }
             if let marker = snapshot.markerByNodeId[nodeId] {
                 topic["markers"] = [["markerId": xmindMarkerId(for: marker)]]
             }

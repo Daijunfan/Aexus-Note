@@ -315,6 +315,114 @@ public enum XmindPitchDeckCompiler {
 
         return slides
     }
+
+    /// Exports the compiled Pitch Mode deck into a stunning, zero-dependency, offline-playable standalone HTML5 presentation (`.html`)!
+    /// Opens in any browser with arrow keys / Space / click navigation, progress bar, kinetic animations, equations & callouts.
+    public static func exportInteractiveHTML(
+        slides: [XmindPitchSlide],
+        pitchTheme: XmindPitchTheme = .midnightCinema
+    ) -> String {
+        func esc(_ s: String) -> String {
+            s.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+        }
+        let textPrimary = pitchTheme.isDark ? "#F8FAFC" : "#0F172A"
+        let textSecondary = pitchTheme.isDark ? "rgba(248,250,252,0.68)" : "rgba(15,23,42,0.62)"
+        let cardBg = pitchTheme.isDark ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.88)"
+        let titleStr = slides.first?.title ?? "Aexus Presentation"
+
+        var slideBlocks: [String] = []
+        for (idx, s) in slides.enumerated() {
+            let crumbs = s.breadcrumb.isEmpty ? "" : "<div class=\"crumbs\">\(s.breadcrumb.map(esc).joined(separator: " › "))</div>"
+            let numSpan = (s.numberPrefix.map { "<span class=\"num\" style=\"color:\(s.accentHex)\">\(esc($0))</span> " }) ?? ""
+            let subBlock = s.subtitle.isEmpty ? "" : "<p class=\"sub\">\(esc(s.subtitle))</p>"
+            let eqBlock = (s.equation.map { "<div class=\"eq\">\(esc($0))</div>" }) ?? ""
+            let calloutBlock = (s.calloutText.map { "<div class=\"callout\">💬 \(esc($0))</div>" }) ?? ""
+            let labelsBlock = s.labels.isEmpty ? "" : "<div class=\"labels\">" + s.labels.map { "<span class=\"pill\" style=\"border-color:\(s.accentHex);color:\(s.accentHex)\">#\(esc($0))</span>" }.joined() + "</div>"
+            let bulletsHTML: String = s.bullets.isEmpty ? "" : ("<div class=\"grid\">" + s.bullets.map { b in
+                let bNum = b.numberPrefix.map { "<strong style=\"color:\(s.accentHex)\">\(esc($0))</strong> " } ?? ""
+                let bSnip = b.snippet.isEmpty ? "" : "<div class=\"bsnip\">\(esc(b.snippet))</div>"
+                let bEq = b.equation.map { "<div class=\"beq\">\(esc($0))</div>" } ?? ""
+                return "<div class=\"card\" style=\"border-left:4px solid \(s.accentHex)\"><div class=\"btitle\">\(bNum)\(esc(b.title))</div>\(bSnip)\(bEq)</div>"
+            }.joined() + "</div>")
+            let sumBlock = (s.summaryTitle.map { "<div class=\"summary\" style=\"border-color:\(s.accentHex)\"><strong>Summary:</strong> \(esc($0))</div>" }) ?? ""
+            let centeredClass = (s.kind == .title || s.kind == .closing) ? " centered" : ""
+
+            slideBlocks.append("""
+            <section class="slide\(centeredClass)\(idx == 0 ? " active" : "")" data-accent="\(s.accentHex)">
+              \(crumbs)
+              <h1>\(numSpan)\(esc(s.title))</h1>
+              \(subBlock)
+              \(labelsBlock)\(eqBlock)\(calloutBlock)
+              \(bulletsHTML)
+              \(sumBlock)
+            </section>
+            """)
+        }
+
+        return """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width,initial-scale=1"/>
+        <title>\(esc(titleStr)) — Aexus Pitch Deck</title>
+        <style>
+          *{box-sizing:border-box;margin:0;padding:0}
+          body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC',sans-serif;background:linear-gradient(135deg,\(pitchTheme.bgStartHex),\(pitchTheme.bgEndHex));color:\(textPrimary);min-height:100vh;overflow:hidden;user-select:none}
+          .deck{position:relative;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;padding:56px 72px 84px}
+          .slide{display:none;max-width:1020px;width:100%;animation:fadeIn .36s cubic-bezier(.22,1,.36,1)}
+          .slide.active{display:block}
+          .slide.centered{text-align:center}
+          .slide.centered .labels,.slide.centered .crumbs{justify-content:center}
+          .crumbs{display:flex;gap:8px;font-size:14px;font-weight:600;opacity:.78;margin-bottom:14px}
+          h1{font-size:clamp(32px,4.5vw,56px);font-weight:800;line-height:1.15;letter-spacing:-.02em;margin-bottom:16px}
+          .sub{font-size:19px;color:\(textSecondary);line-height:1.55;margin-bottom:24px;max-width:780px}
+          .slide.centered .sub{margin-left:auto;margin-right:auto}
+          .labels{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+          .pill{font-size:12px;font-weight:700;padding:4px 11px;border-radius:999px;border:1px solid;background:rgba(128,128,128,.12)}
+          .eq{display:inline-block;font-family:Georgia,'Times New Roman',serif;font-size:20px;padding:8px 16px;border-radius:10px;background:\(cardBg);margin:6px 0 18px}
+          .callout{display:inline-block;font-size:14px;font-weight:700;color:#F59E0B;background:rgba(245,158,11,.16);padding:7px 14px;border-radius:999px;margin:0 0 18px 8px}
+          .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:20px;text-align:left}
+          .card{background:\(cardBg);border-radius:14px;padding:18px 20px;backdrop-filter:blur(12px)}
+          .btitle{font-size:18px;font-weight:700;margin-bottom:6px}
+          .bsnip{font-size:14px;color:\(textSecondary);line-height:1.45}
+          .beq{font-family:Georgia,serif;font-size:14px;margin-top:6px;opacity:.9}
+          .summary{margin-top:24px;padding:14px 18px;border-radius:12px;border:1px solid;background:\(cardBg);font-size:15px}
+          .hud{position:fixed;left:0;right:0;bottom:0;padding:14px 36px 20px;display:flex;align-items:center;justify-content:space-between;font-size:13px;color:\(textSecondary)}
+          .bar{position:fixed;left:0;right:0;bottom:0;height:4px;background:rgba(128,128,128,.2)}
+          .bar-fill{height:100%;background:#3B82F6;transition:width .3s ease}
+          .nav button{background:\(cardBg);color:\(textPrimary);border:none;border-radius:999px;padding:7px 14px;font-weight:700;cursor:pointer;margin-left:8px}
+          @keyframes fadeIn{from{opacity:0;transform:translateY(14px) scale(.985)}to{opacity:1;transform:none}}
+        </style>
+        </head>
+        <body>
+        <main class="deck" onclick="next()">
+        \(slideBlocks.joined(separator: "\n"))
+        </main>
+        <div class="hud">
+          <div>Aexus Notes · Xmind SVIP Interactive Deck</div>
+          <div class="nav" onclick="event.stopPropagation()">
+            <span id="counter">1 / \(max(1, slides.count))</span>
+            <button onclick="prev()">← Prev</button>
+            <button onclick="next()">Next →</button>
+          </div>
+        </div>
+        <div class="bar"><div class="bar-fill" id="barFill"></div></div>
+        <script>
+        const slides=[...document.querySelectorAll('.slide')];let i=0;
+        function render(){slides.forEach((s,idx)=>s.classList.toggle('active',idx===i));document.getElementById('counter').textContent=(i+1)+' / '+slides.length;const p=slides.length>1?(i/(slides.length-1))*100:100;const fill=document.getElementById('barFill');fill.style.width=p+'%';fill.style.background=slides[i]?.dataset.accent||'#3B82F6';}
+        function next(){if(i<slides.length-1){i++;render();}}
+        function prev(){if(i>0){i--;render();}}
+        window.addEventListener('keydown',e=>{if(['ArrowRight','ArrowDown',' ','Enter'].includes(e.key)){e.preventDefault();next();}else if(['ArrowLeft','ArrowUp'].includes(e.key)){e.preventDefault();prev();}});
+        render();
+        </script>
+        </body>
+        </html>
+        """
+    }
 }
 
 /// Authentic Xmind Pro Full-Canvas Pitch Mode Presenter Overlay (in-canvas, zero external windows!).
@@ -556,6 +664,30 @@ struct XmindPitchModeView: View {
             }
             .buttonStyle(.plain)
             .help("Slide Strip (O)")
+
+            // Export Interactive Standalone HTML5 Deck (Surpasses Xmind SVIP!)
+            #if canImport(AppKit)
+            Button {
+                let html = XmindPitchDeckCompiler.exportInteractiveHTML(slides: slides, pitchTheme: pitchTheme)
+                let panel = NSSavePanel()
+                panel.canCreateDirectories = true
+                panel.nameFieldStringValue = "\(slides.first?.title ?? "Aexus Presentation").html"
+                panel.allowedContentTypes = [.html]
+                panel.begin { response in
+                    guard response == .OK, let url = panel.url else { return }
+                    try? html.data(using: .utf8)?.write(to: url, options: .atomic)
+                }
+            } label: {
+                Label("HTML5", systemImage: "square.and.arrow.up")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(primaryTextColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(cardSurfaceColor))
+            }
+            .buttonStyle(.plain)
+            .help("Export Offline Interactive HTML5 Presentation Deck (.html)")
+            #endif
 
             // Exit Pitch Mode (Esc)
             Button(action: onDismiss) {
