@@ -485,23 +485,25 @@ struct XmindMultiSheetBarView: View {
                                 Button {
                                     onSelectSheet(sheet)
                                 } label: {
-                                    HStack(spacing: 5) {
+                                    HStack(spacing: 6) {
                                         Image(systemName: sheet.icon.isEmpty ? "rectangle.3.group" : sheet.icon)
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundStyle(accent)
                                         Text(sheet.title)
-                                            .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                                            .font(.system(size: 13, weight: isActive ? .semibold : .medium))
                                             .foregroundStyle(isActive ? palette.primaryText : palette.secondaryText)
                                             .lineLimit(1)
                                         Text("\(nodeCount)")
-                                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                            .lineLimit(1)
+                                            .fixedSize()
                                             .foregroundStyle(isActive ? accent : palette.tertiaryText)
-                                            .padding(.horizontal, 4.5)
-                                            .padding(.vertical, 1)
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 1.5)
                                             .background(Capsule().fill(isActive ? accent.opacity(0.14) : palette.chipFill))
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
                                     .background(
                                         RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                                             .fill(isActive ? palette.cardFill : Color.clear)

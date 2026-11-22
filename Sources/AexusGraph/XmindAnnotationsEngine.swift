@@ -35,21 +35,21 @@ public enum XmindTopicSizing {
         let hasNoteBadge = !node.isLocked && !node.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let effectiveShape: XmindTopicShape = shape ?? (isSubtopic ? .underline : .roundedRect)
 
-        let fontSize: CGFloat = isCentralHero ? 15.5 : (isSubtopic ? 13.0 : 13.5)
+        let fontSize: CGFloat = isCentralHero ? 17.0 : (isSubtopic ? 14.5 : 15.0)
         let fontWeight: CGFloat = isCentralHero ? 0.4 : (isSubtopic ? 0.0 : 0.23) // bold / medium / semibold
         let horizontalPad: CGFloat = {
-            var pad: CGFloat = isCentralHero ? 38.0 : (isSubtopic ? 20.0 : 28.0)
-            if hasMarker { pad += 20.0 }
-            if hasSticker { pad += 28.0 }
-            if node.isLocked || hasNoteBadge { pad += 16.0 }
-            if effectiveShape == .diamond { pad += 34.0 }
-            else if effectiveShape == .hexagon { pad += 24.0 }
-            else if effectiveShape == .capsule { pad += 10.0 }
+            var pad: CGFloat = isCentralHero ? 48.0 : (isSubtopic ? 32.0 : 38.0)
+            if hasMarker { pad += 22.0 }
+            if hasSticker { pad += 30.0 }
+            if node.isLocked || hasNoteBadge { pad += 22.0 }
+            if effectiveShape == .diamond { pad += 38.0 }
+            else if effectiveShape == .hexagon { pad += 26.0 }
+            else if effectiveShape == .capsule { pad += 12.0 }
             return pad
         }()
 
-        let minW: CGFloat = hasCoverImage ? 176.0 : (isCentralHero ? 132.0 : (isSubtopic ? 82.0 : 96.0))
-        let maxW: CGFloat = isCentralHero ? 290.0 : (isSubtopic ? 256.0 : 268.0)
+        let minW: CGFloat = hasCoverImage ? 188.0 : (isCentralHero ? 148.0 : (isSubtopic ? 98.0 : 112.0))
+        let maxW: CGFloat = isCentralHero ? 320.0 : (isSubtopic ? 286.0 : 296.0)
 
         let displayTitleWithNumber: String = {
             if let num = numberingPrefix, !num.isEmpty {
@@ -60,23 +60,23 @@ public enum XmindTopicSizing {
         let singleLineTextW = measureTextWidth(displayTitleWithNumber, fontSize: fontSize, weight: fontWeight)
         let trimmedEquation = equation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let prettyEq = trimmedEquation.isEmpty ? "" : XmindLaTeXFormatter.prettyMath(trimmedEquation)
-        let eqW: CGFloat = prettyEq.isEmpty ? 0 : (measureTextWidth(prettyEq, fontSize: 11.5, weight: 0.1) + 22.0)
-        let labelsW: CGFloat = labels.isEmpty ? 0 : min(maxW, labels.prefix(3).reduce(0) { $0 + measureTextWidth($1, fontSize: 10.0, weight: 0.2) + 18.0 } + CGFloat(max(0, min(3, labels.count) - 1)) * 4.0)
-        let linkW: CGFloat = hasHyperlink ? 112.0 : 0.0
+        let eqW: CGFloat = prettyEq.isEmpty ? 0 : (measureTextWidth(prettyEq, fontSize: 12.0, weight: 0.1) + 24.0)
+        let labelsW: CGFloat = labels.isEmpty ? 0 : min(maxW, labels.prefix(3).reduce(0) { $0 + measureTextWidth($1, fontSize: 10.5, weight: 0.2) + 20.0 } + CGFloat(max(0, min(3, labels.count) - 1)) * 4.0)
+        let linkW: CGFloat = hasHyperlink ? 118.0 : 0.0
 
         let naturalW = ceil(max(singleLineTextW, max(eqW, max(labelsW, linkW))) + horizontalPad)
 
         let finalW = max(minW, min(maxW, naturalW))
-        let maxTextW = max(44.0, finalW - horizontalPad)
+        let maxTextW = max(48.0, finalW - horizontalPad)
         let needsTwoLines = singleLineTextW > maxTextW + 2.0
 
         let baseH: CGFloat
         if isCentralHero {
-            baseH = needsTwoLines ? 66.0 : 50.0
+            baseH = needsTwoLines ? 72.0 : 54.0
         } else if isSubtopic && effectiveShape == .underline {
-            baseH = needsTwoLines ? 48.0 : 34.0
+            baseH = needsTwoLines ? 54.0 : 38.0
         } else {
-            baseH = needsTwoLines ? 54.0 : 40.0
+            baseH = needsTwoLines ? 60.0 : 44.0
         }
 
         var extraH: CGFloat = 0
@@ -136,7 +136,8 @@ public enum XmindTopicSizing {
         }
         let font = NSFont.systemFont(ofSize: fontSize, weight: nsWeight)
         let size = (text as NSString).size(withAttributes: [.font: font])
-        return ceil(size.width)
+        // Include a small safety cushion so SwiftUI's PingFang SC / SF Pro layout never truncates trailing CJK glyphs.
+        return ceil(size.width * 1.05 + 4.0)
         #else
         var total: CGFloat = 0
         for scalar in text.unicodeScalars {

@@ -42,7 +42,7 @@ public struct MainWorkspaceView: View {
 
             if let toast = appState.toastItem {
                 ToastHUDView(toast: toast, accentColor: appState.accentColor)
-                    .padding(.bottom, 18)
+                    .padding(.bottom, 52)
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
@@ -431,9 +431,8 @@ public struct MainWorkspaceView: View {
                 appState.toggleSidebarPanel()
             } label: {
                 Image(systemName: "sidebar.left")
-                    .font(.system(size: 16.5, weight: .regular))
-                    .imageScale(.large)
-                    .frame(minWidth: 32, minHeight: 28)
+                    .font(.system(size: 16, weight: .regular))
+                    .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
             .help(sidebarStore.isSidebarPanelExpanded ? "Hide Sidebar (⌥⌘S)" : "Show Sidebar (⌥⌘S)")
@@ -445,9 +444,8 @@ public struct MainWorkspaceView: View {
                 _ = appState.createNewNote()
             } label: {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 16.5, weight: .regular))
-                    .imageScale(.large)
-                    .frame(minWidth: 32, minHeight: 28)
+                    .font(.system(size: 16, weight: .regular))
+                    .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
             .help("New Note (⌘N)")
@@ -473,9 +471,8 @@ public struct MainWorkspaceView: View {
                 appState.editorCommandController.send(.toggleChecklist)
             } label: {
                 Image(systemName: "checklist")
-                    .font(.system(size: 16.5, weight: .regular))
-                    .imageScale(.large)
-                    .frame(minWidth: 32, minHeight: 28)
+                    .font(.system(size: 16, weight: .regular))
+                    .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
             .disabled(!canEditActiveNote)
@@ -547,9 +544,8 @@ public struct MainWorkspaceView: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 16.5, weight: .medium))
-                    .imageScale(.large)
-                    .frame(minWidth: 32, minHeight: 28)
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
             .disabled(!canEditActiveNote)
@@ -562,9 +558,8 @@ public struct MainWorkspaceView: View {
                 appState.toggleInspector()
             } label: {
                 Image(systemName: "sidebar.trailing")
-                    .font(.system(size: 16.5, weight: .regular))
-                    .imageScale(.large)
-                    .frame(minWidth: 32, minHeight: 28)
+                    .font(.system(size: 16, weight: .regular))
+                    .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
             .disabled(sidebarStore.centerMode == .databaseStudio)

@@ -217,20 +217,20 @@ public struct DatabaseStudioView: View {
                         .foregroundStyle(listColor)
                 }
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(list.displayName)
-                            .font(.system(size: 20, weight: .bold))
+                            .font(.system(size: 24, weight: .bold))
                             .foregroundStyle(.primary)
                         Text("\(count)")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(listColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 2.5)
                             .background(listColor.opacity(0.12), in: Capsule())
                     }
                     Text("Smart List across all workspace databases")
-                        .font(.caption)
+                        .font(.system(size: 13.5))
                         .foregroundStyle(.secondary)
                 }
 
@@ -295,18 +295,18 @@ public struct DatabaseStudioView: View {
                             .foregroundStyle(dbColor)
                     }
 
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(database.title)
-                                .font(.system(size: 18, weight: .bold))
+                                .font(.system(size: 21, weight: .bold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                         }
                         Text(visibleCount == totalCount ? "\(totalCount) items" : "\(visibleCount) of \(totalCount) items")
-                            .font(.caption)
+                            .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -328,10 +328,12 @@ public struct DatabaseStudioView: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: viewType.iconName)
-                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            Text(viewType.displayName)
                                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                            Text(viewType.displayName)
+                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
                         }
+                        .fixedSize()
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .foregroundStyle(isSelected ? .primary : .secondary)

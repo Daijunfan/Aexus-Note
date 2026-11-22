@@ -736,13 +736,13 @@ struct XmindTopicNodeView: View, Equatable {
                 }
                 if let num = numberingPrefix, !num.isEmpty {
                     Text(num)
-                        .font(.system(size: isCentralHero ? 14 : 12.5, weight: .bold, design: .rounded))
+                        .font(.system(size: isCentralHero ? 15.5 : 13.5, weight: .bold, design: .rounded))
                         .foregroundStyle(isSolidFill ? Color.white.opacity(0.86) : accentColor)
                 }
 
                 Text(node.displayTitle)
                     .font(.system(
-                        size: isCentralHero ? 15.5 : 13.5,
+                        size: isCentralHero ? 17.0 : 15.0,
                         weight: isCentralHero ? .bold : .semibold,
                         design: fontFamily.swiftUIDesign
                     ))
@@ -753,11 +753,11 @@ struct XmindTopicNodeView: View, Equatable {
 
                 if node.isLocked {
                     Image(systemName: "lock.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(titleColor.opacity(0.75))
                 } else if hasRealNoteBody {
                     Image(systemName: "doc.text")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(titleColor.opacity(0.68))
                         .help("Click topic to preview note")
                 }
@@ -941,11 +941,11 @@ struct XmindTopicNodeView: View, Equatable {
                 }
                 if let num = numberingPrefix, !num.isEmpty {
                     Text(num)
-                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
                         .foregroundStyle(accentColor)
                 }
                 Text(node.displayTitle)
-                    .font(.system(size: 13, weight: isFocused || isHovered ? .semibold : .medium, design: fontFamily.swiftUIDesign))
+                    .font(.system(size: 14.5, weight: isFocused || isHovered ? .semibold : .medium, design: fontFamily.swiftUIDesign))
                     .foregroundStyle(palette.primaryText)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
@@ -953,7 +953,7 @@ struct XmindTopicNodeView: View, Equatable {
                 Spacer(minLength: 2)
                 if hasRealNoteBody {
                     Image(systemName: "doc.text")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.tertiaryText)
                 }
             }

@@ -112,7 +112,7 @@ struct XmindFormatInspectorView: View {
             // Inspector Header + Undo/Redo + Close
             HStack(spacing: 8) {
                 Text("Format")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
 
                 Spacer()
@@ -168,11 +168,12 @@ struct XmindFormatInspectorView: View {
                             activeTab = tab
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             Image(systemName: tab == .map ? "map" : "target")
-                                .font(.system(size: 10.5, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                             Text(tab.displayName)
-                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                .lineLimit(1)
                         }
                         .foregroundStyle(selected ? palette.primaryText : palette.secondaryText)
                         .frame(maxWidth: .infinity)
@@ -217,7 +218,7 @@ struct XmindFormatInspectorView: View {
                 }
             }
         }
-        .frame(width: 264)
+        .frame(width: 284)
         .background(palette.toolbarBackground)
         .overlay(alignment: .leading) {
             Rectangle()

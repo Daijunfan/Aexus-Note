@@ -2168,11 +2168,11 @@ public struct KnowledgeGraphView: View {
                     }
 
                     // 3. Clean Search Filter Input
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5.5) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 12.5))
                             .foregroundStyle(palette.tertiaryText)
-                        TextField("Filter cards…", text: $searchQuery)
+                        TextField("Filter…", text: $searchQuery)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                             .foregroundStyle(palette.primaryText)
@@ -2189,7 +2189,7 @@ public struct KnowledgeGraphView: View {
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6.5)
-                    .frame(minWidth: 110, idealWidth: 135, maxWidth: 180)
+                    .frame(minWidth: 96, idealWidth: 118, maxWidth: 165)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(palette.chipFill)
@@ -2259,16 +2259,16 @@ public struct KnowledgeGraphView: View {
                         pendingExistingNodeSpawnWorld = nil
                         isAddExistingNotePopoverPresented = true
                     } label: {
-                        HStack(spacing: 5.5) {
+                        HStack(spacing: 5) {
                             Image(systemName: "doc.badge.plus")
                                 .font(.system(size: 12.5, weight: .semibold))
-                            Text("Add Note")
+                            Text("Add")
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .lineLimit(1)
                         }
                         .fixedSize()
                         .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 11)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 6.5)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -2292,16 +2292,16 @@ public struct KnowledgeGraphView: View {
                             newNodeTitleDraft = ""
                             isNewNodePopoverPresented = true
                         } label: {
-                            HStack(spacing: 5.5) {
+                            HStack(spacing: 5) {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 13, weight: .bold))
-                                Text("New Note")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                Text("New")
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .lineLimit(1)
                             }
                             .fixedSize()
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 10.5)
                             .padding(.vertical, 6.5)
                             .background(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)

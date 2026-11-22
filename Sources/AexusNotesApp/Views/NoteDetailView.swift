@@ -376,25 +376,25 @@ private struct BottomStatsStripView: View {
 
                     Button(action: onResetZoom) {
                         Text("\(zoomPercentage)%")
-                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
                             .foregroundStyle(accessibleAccent)
-                            .padding(.horizontal, 2)
+                            .padding(.horizontal, 3)
                     }
                     .buttonStyle(.plain)
                     .help("Reset Zoom to 100% (⌘0)")
 
                     Button(action: onZoomIn) {
                         Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .bold))
-                            .frame(width: 16, height: 16)
+                            .font(.system(size: 10, weight: .bold))
+                            .frame(width: 18, height: 18)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Zoom In (⌘+)")
                 }
                 .foregroundStyle(AppleNotesTheme.secondaryText)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
                 .background(Capsule().fill(accentColor.opacity(0.14)))
             }
 
@@ -402,9 +402,9 @@ private struct BottomStatsStripView: View {
             Button {
                 onShowInspector()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 4.5) {
                     Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                     Text("\(statsStore.backlinksCount) backlinks")
                     if statsStore.outgoingLinksCount > 0 {
                         Text("· \(statsStore.outgoingLinksCount) out")
@@ -413,10 +413,10 @@ private struct BottomStatsStripView: View {
                 }
                 .lineLimit(1)
                 .fixedSize()
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(statsStore.backlinksCount == 0 ? AppleNotesTheme.secondaryText : accessibleAccent)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
                 .background(
                     Capsule().fill(
                         statsStore.backlinksCount == 0
@@ -433,17 +433,17 @@ private struct BottomStatsStripView: View {
             Button {
                 onToggleFocusMode()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 4.5) {
                     Image(systemName: isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                     Text(isFocusMode ? "Exit Focus" : "Focus")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                 }
                 .lineLimit(1)
                 .fixedSize()
                 .foregroundStyle(isFocusMode ? accessibleAccent : AppleNotesTheme.secondaryText)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
                 .background(
                     Capsule().fill(isFocusMode ? accentColor.opacity(0.15) : AppleNotesTheme.secondarySurface)
                 )

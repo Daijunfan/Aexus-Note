@@ -210,7 +210,7 @@ public final class AppState: ObservableObject {
     // MARK: Decoupled High-Performance UI Stores
     public let sidebarStore = SidebarStore()
     public let editorStatsStore = EditorStatsStore()
-    public let mapStore = XmindNodeStyleStore()
+    public let mapStore: XmindNodeStyleStore
 
     private struct StorageUnavailableError: LocalizedError {
         var errorDescription: String? { "Local database storage is unavailable." }
@@ -499,8 +499,13 @@ public final class AppState: ObservableObject {
 
     // MARK: Initialization
 
-    public init() {
-        let store = AttachmentStore()
+    public init(
+        databaseURL: URL? = nil,
+        attachmentsBaseURL: URL? = nil,
+        mapDefaults: UserDefaults = .standard
+    ) {
+        self.mapStore = XmindNodeStyleStore(defaults: mapDefaults)
+        let store = attachmentsBaseURL.map { AttachmentStore(baseURL: $0) } ?? AttachmentStore()
         self.attachmentStore = store
         self.ocrService = OCRService()
         self.importExportService = ImportExportService()
@@ -512,7 +517,7 @@ public final class AppState: ObservableObject {
         var initErrorMessage: String?
 
         do {
-            openedDB = try DatabaseManager()
+            openedDB = try databaseURL.map { try DatabaseManager(databaseURL: $0) } ?? DatabaseManager()
         } catch {
             initErrorMessage = "Primary database failed to open (\(error.localizedDescription)). Running in temporary storage."
             do {

@@ -9,14 +9,14 @@ public struct SidebarView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
 
-    @AppStorage("aexus.sidebarPanelWidth.v3") private var persistedPanelWidth: Double = 368
+    @AppStorage("aexus.sidebarPanelWidth.v4") private var persistedPanelWidth: Double = 332
     @State private var livePanelWidth: CGFloat? = nil
     @State private var dragStartWidth: CGFloat? = nil
     @State private var isHoveringResizeHandle: Bool = false
     @State private var isDraggingResizeHandle: Bool = false
 
-    private let baseMinPanelWidth: CGFloat = 300
-    private let baseMaxPanelWidth: CGFloat = 640
+    private let baseMinPanelWidth: CGFloat = 290
+    private let baseMaxPanelWidth: CGFloat = 600
 
     public init(appState: AppState) {
         self.appState = appState

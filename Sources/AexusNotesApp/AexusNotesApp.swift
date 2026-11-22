@@ -106,6 +106,19 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum AexusNotesEntryPoint {
+    @MainActor
+    static func main() {
+        #if DEBUG
+        if let dir = ProcessInfo.processInfo.environment["AEXUS_AUDIT_DIR"], !dir.isEmpty {
+            OffscreenVisualAudit.run(outputDirectory: dir)
+            Foundation.exit(0)
+        }
+        #endif
+        AexusNotesApp.main()
+    }
+}
+
 struct AexusNotesApp: App {
     @NSApplicationDelegateAdaptor(AexusNotesAppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
@@ -122,7 +135,7 @@ struct AexusNotesApp: App {
                     appState.handleOpenURL(url)
                 }
         }
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1380, height: 860)
         .commands {
             AexusMenuCommands(appState: appState)
         }

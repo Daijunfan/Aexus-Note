@@ -434,9 +434,9 @@ struct XmindGanttView: View {
     @State private var dragDeltaDaysByNodeId: [UUID: Int] = [:]
     @State private var resizeEndDeltaDaysByNodeId: [UUID: Int] = [:]
 
-    private let rowHeight: CGFloat = 38.0
-    private let headerHeight: CGFloat = 44.0
-    private let treeColumnWidth: CGFloat = 316.0
+    private let rowHeight: CGFloat = 42.0
+    private let headerHeight: CGFloat = 46.0
+    private let treeColumnWidth: CGFloat = 324.0
 
     private static let shortDateFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -569,12 +569,12 @@ struct XmindGanttView: View {
                                 withAnimation(.easeInOut(duration: 0.16)) { filter = f }
                             } label: {
                                 Text(f.displayName)
-                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                                     .lineLimit(1)
                                     .fixedSize()
                                     .foregroundStyle(active ? palette.primaryText : palette.secondaryText)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4.5)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
                                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? palette.cardFill : Color.clear))
                             }
                             .buttonStyle(.plain)
@@ -615,10 +615,10 @@ struct XmindGanttView: View {
                     }
                     .lineLimit(1)
                     .fixedSize()
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 4.5)
+                    .padding(.vertical, 5)
                     .background(Capsule().fill(palette.chipFill))
 
                     // Critical Path Toggle + Export CSV / ICS Menu (Surpasses Xmind SVIP!)
@@ -626,12 +626,12 @@ struct XmindGanttView: View {
                         withAnimation(.easeInOut(duration: 0.16)) { showCriticalPath.toggle() }
                     } label: {
                         Label("Critical Path", systemImage: "flame.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                             .fixedSize()
                             .foregroundStyle(showCriticalPath ? .white : palette.secondaryText)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
                             .background(Capsule().fill(showCriticalPath ? Color(red: 0.93, green: 0.30, blue: 0.24) : palette.chipFill))
                     }
                     .buttonStyle(.plain)
@@ -671,12 +671,12 @@ struct XmindGanttView: View {
                                 withAnimation(.easeInOut(duration: 0.18)) { scale = s }
                             } label: {
                                 Text(s.displayName)
-                                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                    .font(.system(size: 12, weight: active ? .semibold : .medium))
                                     .lineLimit(1)
                                     .fixedSize()
                                     .foregroundStyle(active ? palette.primaryText : palette.secondaryText)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
                                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? palette.cardFill : Color.clear))
                             }
                             .buttonStyle(.plain)
@@ -687,10 +687,10 @@ struct XmindGanttView: View {
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(palette.chipFill))
                 }
                 .padding(.horizontal, 14)
-                .frame(minWidth: geo.size.width, minHeight: 44, alignment: .leading)
+                .frame(minWidth: geo.size.width, minHeight: 48, alignment: .leading)
             }
         }
-        .frame(height: 44)
+        .frame(height: 48)
         .background(palette.toolbarBackground)
     }
 

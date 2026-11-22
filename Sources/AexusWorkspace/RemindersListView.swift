@@ -135,12 +135,12 @@ public struct RemindersListView: View {
     private var quickAddBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "plus.circle.fill")
-                .font(.system(size: compact ? 15 : 17))
+                .font(.system(size: compact ? 16 : 19))
                 .foregroundStyle(effectiveTint)
 
             TextField("New Reminder...", text: $quickAddTitle)
                 .textFieldStyle(.plain)
-                .font(.system(size: compact ? 13 : 13.5))
+                .font(.system(size: compact ? 14 : 15.5))
                 .focused($isQuickAddFocused)
                 .onSubmit {
                     submitQuickAdd()
@@ -421,7 +421,7 @@ private struct ReminderRowView: View {
                     }
 
                     Text(item.title)
-                        .font(.system(size: compact ? 13 : 13.5, weight: .medium))
+                        .font(.system(size: compact ? 14 : 15.5, weight: .medium))
                         .foregroundStyle(item.isCompleted ? .secondary : .primary)
                         .strikethrough(item.isCompleted, color: .secondary)
                         .lineLimit(compact ? 1 : 2)
@@ -431,7 +431,7 @@ private struct ReminderRowView: View {
                     let trimmedNotes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmedNotes.isEmpty {
                         Text(trimmedNotes)
-                            .font(.system(size: 12))
+                            .font(.system(size: 13.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
