@@ -256,6 +256,11 @@ struct DiagramConnectionPortHandle: View, Equatable {
             }
             #endif
         }
+        .onChange(of: isWireDragging) { _, dragging in
+            if !dragging {
+                isHovered = false
+            }
+        }
         .help(
             role == .output
                 ? "Output Port (出口) — Drag to another note card to connect"

@@ -917,6 +917,103 @@ final class GraphAndInspectorTests: XCTestCase {
         XCTAssertEqual(snapped.y, -32, accuracy: 1e-6)
     }
 
+    @MainActor
+    func testControllerPendingRightClickSpawnPlacesNewNodeAtSnappedPointWithoutMovingExistingCards() throws {
+        let folder = Folder(id: makeUUID(630), name: "Canvas", colorHex: "#E5A900")
+        let n1 = Note(id: makeUUID(1), folderId: folder.id, title: "Hello")
+        let n2 = Note(id: makeUUID(2), folderId: folder.id, title: "That")
+
+        let controller = KnowledgeGraphController(isMiniMode: false)
+        controller.updateCanvasSize(CGSize(width: 1000, height: 680))
+        controller.rebuild(
+            notes: [n1, n2],
+            folders: [folder],
+            links: [],
+            selectedNoteId: n1.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowLeftToRight
+        )
+
+        let beforePos1 = try XCTUnwrap(controller.graph.node(for: n1.id)?.position)
+        let beforePos2 = try XCTUnwrap(controller.graph.node(for: n2.id)?.position)
+
+        // Simulate canvas right-click -> New Node at world point (713, 295)
+        let newNote = Note(id: makeUUID(3), folderId: folder.id, title: "")
+        controller.registerPendingSpawnPosition(CGPoint(x: 713, y: 295), for: newNote.id, pinExistingNodes: true)
+        controller.rebuild(
+            notes: [n1, n2, newNote],
+            folders: [folder],
+            links: [],
+            selectedNoteId: newNote.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowLeftToRight,
+            preservePositions: true,
+            fitCamera: false
+        )
+
+        let placedNew = try XCTUnwrap(controller.graph.node(for: newNote.id))
+        let afterPos1 = try XCTUnwrap(controller.graph.node(for: n1.id)?.position)
+        let afterPos2 = try XCTUnwrap(controller.graph.node(for: n2.id)?.position)
+
+        // Grid step is 16: round(713/16)*16 = 720, round(295/16)*16 = 288
+        XCTAssertEqual(placedNew.position.x, 720, accuracy: 0.01)
+        XCTAssertEqual(placedNew.position.y, 288, accuracy: 0.01)
+        XCTAssertTrue(placedNew.isFixed)
+        XCTAssertEqual(afterPos1.x, beforePos1.x, accuracy: 0.01, "Existing cards must stay stationary when right-click spawning a new node")
+        XCTAssertEqual(afterPos1.y, beforePos1.y, accuracy: 0.01)
+        XCTAssertEqual(afterPos2.x, beforePos2.x, accuracy: 0.01)
+        XCTAssertEqual(afterPos2.y, beforePos2.y, accuracy: 0.01)
+
+        // Connecting the new node routes an edge cleanly while keeping card positions stable
+        let newLink = NoteLink(sourceNoteId: n1.id, targetNoteId: newNote.id, targetTitle: "Untitled Note")
+        controller.rebuild(
+            notes: [n1, n2, newNote],
+            folders: [folder],
+            links: [newLink],
+            selectedNoteId: newNote.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowLeftToRight,
+            preservePositions: true,
+            fitCamera: false
+        )
+        XCTAssertEqual(controller.routedEdges.count, 1)
+        XCTAssertEqual(controller.graph.node(for: newNote.id)?.position.x ?? 0, 720, accuracy: 0.01)
+
+        // Auto Layout clears pins and aligns all cards cleanly
+        controller.resetAndReheat(centerNoteId: n1.id)
+        XCTAssertTrue(controller.graph.nodes.allSatisfy { !$0.isFixed })
+    }
+
+    @MainActor
+    func testControllerClearSelectionAndResetZoomTo100() {
+        let controller = KnowledgeGraphController(isMiniMode: false)
+        controller.updateCanvasSize(CGSize(width: 960, height: 640))
+        controller.focusedNodeId = makeUUID(1)
+        controller.hoveredNodeId = makeUUID(2)
+        controller.draggingNodeId = makeUUID(3)
+
+        controller.clearSelection()
+        XCTAssertNil(controller.focusedNodeId)
+        XCTAssertNil(controller.hoveredNodeId)
+        XCTAssertNil(controller.draggingNodeId)
+
+        controller.viewport.zoomScale = 1.65
+        controller.resetZoomTo100()
+        XCTAssertEqual(controller.viewport.zoomScale, 1.0, accuracy: 1e-4)
+    }
+
     private func assertNoCardOverlap(nodes: [GraphNode], cardSize: CGSize) {
         let halfW = cardSize.width * 0.5
         let halfH = cardSize.height * 0.5

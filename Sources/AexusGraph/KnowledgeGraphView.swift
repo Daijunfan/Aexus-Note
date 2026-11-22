@@ -46,6 +46,10 @@ final class KnowledgeGraphController: ObservableObject {
     private var isMiniMode: Bool = false
     private var hasDoneInitialFit: Bool = false
     private var lastFlowDirection: DiagramFlowDirection = .leftToRight
+    private var pendingSpawnPositions: [UUID: CGPoint] = [:]
+
+    /// Latest right-click location in SwiftUI canvas coordinates (non-published to avoid re-rendering during menu open).
+    var lastRightClickScreenPoint: CGPoint?
 
     init(isMiniMode: Bool = false) {
         self.isMiniMode = isMiniMode
@@ -173,6 +177,18 @@ final class KnowledgeGraphController: ObservableObject {
             }
         }
 
+        var appliedPendingSpawns: [UUID: CGPoint] = [:]
+        if !pendingSpawnPositions.isEmpty {
+            for idx in workingGraph.nodes.indices {
+                let id = workingGraph.nodes[idx].id
+                if let spawnPos = pendingSpawnPositions.removeValue(forKey: id) {
+                    workingGraph.nodes[idx].position = spawnPos
+                    workingGraph.nodes[idx].isFixed = true
+                    appliedPendingSpawns[id] = spawnPos
+                }
+            }
+        }
+
         let effectiveSize = currentCanvasSize
         switch visualizationMode {
         case .flowLeftToRight, .flowTopToBottom:
@@ -185,9 +201,18 @@ final class KnowledgeGraphController: ObservableObject {
                 graph: &workingGraph,
                 centerNoteId: selectedNoteId,
                 in: effectiveSize,
-                preserveFixedPositions: effectivePreserve
+                preserveFixedPositions: effectivePreserve || !appliedPendingSpawns.isEmpty
             )
             _ = flowLayout.step(graph: &workingGraph, iterations: 1)
+            if !appliedPendingSpawns.isEmpty {
+                for idx in workingGraph.nodes.indices {
+                    if let exactPos = appliedPendingSpawns[workingGraph.nodes[idx].id] {
+                        workingGraph.nodes[idx].position = exactPos
+                        workingGraph.nodes[idx].isFixed = true
+                        workingGraph.nodes[idx].velocity = .zero
+                    }
+                }
+            }
             diagramBackEdgeIds = flowLayout.backEdgeIds
             routedEdges = DiagramEdgeRouter.routeEdges(
                 graph: workingGraph,
@@ -368,6 +393,48 @@ final class KnowledgeGraphController: ObservableObject {
         }
     }
 
+    func resetZoomTo100() {
+        let center = CGPoint(x: currentCanvasSize.width * 0.5, y: currentCanvasSize.height * 0.5)
+        let factor = 1.0 / max(GraphViewportTransform.minZoom, viewport.zoomScale)
+        viewport.zoom(by: factor, around: center, viewportSize: currentCanvasSize)
+    }
+
+    func clearSelection() {
+        focusedNodeId = nil
+        hoveredNodeId = nil
+        draggingNodeId = nil
+    }
+
+    /// Pins a newly created diagram node at a chosen world coordinate (e.g. from canvas right-click -> New Node)
+    /// while optionally keeping existing cards stationary so the canvas never jumps unexpectedly.
+    func registerPendingSpawnPosition(_ worldPoint: CGPoint, for nodeId: UUID, pinExistingNodes: Bool = true) {
+        guard worldPoint.x.isFinite && worldPoint.y.isFinite else { return }
+        let finalPoint = (activeVisualizationMode.isDiagramFlowMode && snapToGrid)
+            ? DiagramFlowLayout.snapPoint(worldPoint, step: activeCardMetrics.gridSnapStep)
+            : worldPoint
+
+        if pinExistingNodes && activeVisualizationMode.isDiagramFlowMode {
+            for idx in graph.nodes.indices where graph.nodes[idx].id != nodeId {
+                let pos = graph.nodes[idx].position
+                if pos.x.isFinite && pos.y.isFinite && (abs(pos.x) > 0.001 || abs(pos.y) > 0.001) {
+                    graph.nodes[idx].isFixed = true
+                }
+            }
+        }
+
+        if let idx = graph.indexOfNode(nodeId) {
+            graph.nodes[idx].position = finalPoint
+            graph.nodes[idx].isFixed = true
+            graph.nodes[idx].velocity = .zero
+            if activeVisualizationMode.isDiagramFlowMode {
+                recomputeDiagramRoutes()
+            }
+            pendingSpawnPositions.removeValue(forKey: nodeId)
+        } else {
+            pendingSpawnPositions[nodeId] = finalPoint
+        }
+    }
+
     func beginDraggingNode(_ nodeId: UUID) {
         guard let idx = graph.indexOfNode(nodeId) else { return }
         draggingNodeId = nodeId
@@ -536,6 +603,9 @@ public struct KnowledgeGraphView: View {
     @State private var selectedEdgeId: String? = nil
     @State private var isNewNodePopoverPresented: Bool = false
     @State private var newNodeTitleDraft: String = ""
+    @State private var pendingNewNodeSpawnWorld: CGPoint? = nil
+    @State private var suppressNextSelectionFocus: Bool = false
+    @State private var suppressNextSelectionFocusNoteId: UUID? = nil
     @FocusState private var isNewNodeTitleFocused: Bool
 
     // Gesture scratch state
@@ -670,9 +740,14 @@ public struct KnowledgeGraphView: View {
                 .onChange(of: selectedNoteId) { _, newId in
                     if isMiniMode || isLocalScope {
                         triggerRebuild(preservePositions: true, fitCamera: true)
-                    } else if let newId, controller.graph.node(for: newId) != nil {
-                        controller.focusedNodeId = newId
-                        controller.centerCamera(on: newId)
+                    } else if let newId {
+                        if suppressNextSelectionFocus || suppressNextSelectionFocusNoteId == newId {
+                            suppressNextSelectionFocus = false
+                            suppressNextSelectionFocusNoteId = nil
+                        } else if controller.graph.node(for: newId) != nil {
+                            controller.focusedNodeId = newId
+                            controller.centerCamera(on: newId)
+                        }
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .aexusDiagramZoomCommand)) { notification in
@@ -688,22 +763,36 @@ public struct KnowledgeGraphView: View {
                 }
                 .background {
                     if !isMiniMode {
-                        GraphScrollWheelMonitor { deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localPoint in
-                            guard !controller.graph.isEmpty else { return }
-                            if isPreciseTrackpad && !isCommandPressed {
-                                // Smooth Figma / draw.io 2-finger trackpad panning with native macOS inertia
-                                controller.viewport.panOffset.width += deltaX
-                                controller.viewport.panOffset.height += deltaY
-                            } else if isPreciseTrackpad && isCommandPressed {
-                                // Smooth cursor-anchored ⌘+scroll zoom
-                                let factor = max(0.86, min(1.16, exp(deltaY * 0.0085)))
-                                controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
-                            } else {
-                                // Classic discrete mouse wheel cursor-anchored zoom
-                                let factor: CGFloat = deltaY > 0 ? 1.10 : 0.91
-                                controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                        GraphCanvasEventMonitor(
+                            onScroll: { deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localPoint in
+                                guard !controller.graph.isEmpty else { return }
+                                if isPreciseTrackpad && !isCommandPressed {
+                                    // Smooth Figma / draw.io 2-finger trackpad panning with native macOS inertia
+                                    controller.viewport.panOffset.width += deltaX
+                                    controller.viewport.panOffset.height += deltaY
+                                } else if isPreciseTrackpad && isCommandPressed {
+                                    // Smooth cursor-anchored ⌘+scroll zoom
+                                    let factor = max(0.86, min(1.16, exp(deltaY * 0.0085)))
+                                    controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                                } else {
+                                    // Classic discrete mouse wheel cursor-anchored zoom
+                                    let factor: CGFloat = deltaY > 0 ? 1.10 : 0.91
+                                    controller.viewport.zoom(by: factor, around: localPoint, viewportSize: size)
+                                }
+                            },
+                            onRightClick: { localPoint in
+                                controller.lastRightClickScreenPoint = localPoint
+                            },
+                            onEscape: {
+                                let hasActive = selectedEdgeId != nil
+                                    || controller.focusedNodeId != nil
+                                    || controller.hoveredNodeId != nil
+                                    || pendingWire != nil
+                                guard hasActive else { return false }
+                                clearCanvasSelection()
+                                return true
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -847,6 +936,7 @@ public struct KnowledgeGraphView: View {
             // 3. + New Note Node directly on Diagram Canvas
             if onCreateNote != nil {
                 Button {
+                    pendingNewNodeSpawnWorld = nil
                     newNodeTitleDraft = ""
                     isNewNodePopoverPresented = true
                 } label: {
@@ -1120,19 +1210,20 @@ public struct KnowledgeGraphView: View {
                 if let hitEdge = hitTestExplicitEdge(atScreenPoint: tapPoint, routedEdges: routedEdges, viewport: viewport, canvasSize: size) {
                     selectedEdgeId = (selectedEdgeId == hitEdge.id) ? nil : hitEdge.id
                     controller.focusedNodeId = nil
+                    controller.hoveredNodeId = nil
                 } else if clickCount == 2 {
-                    selectedEdgeId = nil
+                    clearCanvasSelection()
                     controller.fitToViewport(padding: 64)
                 } else {
-                    selectedEdgeId = nil
-                    controller.focusedNodeId = nil
+                    clearCanvasSelection()
                 }
             }
             .gesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 6)
                     .onChanged { value in
                         if panStartOffset == nil {
                             panStartOffset = controller.viewport.panOffset
+                            controller.hoveredNodeId = nil
                             #if canImport(AppKit)
                             NSCursor.closedHand.set()
                             #endif
@@ -1151,6 +1242,9 @@ public struct KnowledgeGraphView: View {
                         #endif
                     }
             )
+            .conditionalContextMenu(!isMiniMode) {
+                canvasContextMenu(palette: palette)
+            }
 
             // Layer 3: Crisp Structured Note Cards + Interactive Input/Output Connection Ports
             ForEach(drawOrder) { node in
@@ -1241,15 +1335,13 @@ public struct KnowledgeGraphView: View {
                         )
                     }
                 }
-                .scaleEffect(viewport.zoomScale)
-                .position(screenCenter)
                 .onHover { hovering in
-                    if controller.draggingNodeId == nil && pendingWire == nil {
-                        if hovering {
+                    if hovering {
+                        if controller.draggingNodeId == nil && pendingWire == nil {
                             controller.hoveredNodeId = node.id
-                        } else if controller.hoveredNodeId == node.id {
-                            controller.hoveredNodeId = nil
                         }
+                    } else if controller.hoveredNodeId == node.id {
+                        controller.hoveredNodeId = nil
                     }
                 }
                 .contextMenu {
@@ -1273,6 +1365,7 @@ public struct KnowledgeGraphView: View {
                                 Menu {
                                     ForEach(candidates) { target in
                                         Button {
+                                            clearCanvasSelection()
                                             onConnectNotes(node.id, target.id)
                                         } label: {
                                             Text(target.displayTitle)
@@ -1295,6 +1388,7 @@ public struct KnowledgeGraphView: View {
                                         let peerId = isOut ? edge.targetId : edge.sourceId
                                         let peerTitle = nodeById[peerId]?.displayTitle ?? "Note"
                                         Button(role: .destructive) {
+                                            clearCanvasSelection()
                                             onDisconnectNotes(edge.sourceId, edge.targetId)
                                         } label: {
                                             Text(isOut ? "→ \(peerTitle)" : "← \(peerTitle)")
@@ -1334,12 +1428,15 @@ public struct KnowledgeGraphView: View {
                         Divider()
 
                         Button {
+                            clearCanvasSelection()
                             controller.resetAndReheat(centerNoteId: selectedNoteId)
                         } label: {
                             Label("Auto Layout All Cards", systemImage: "wand.and.stars")
                         }
                     }
                 }
+                .scaleEffect(viewport.zoomScale)
+                .position(screenCenter)
             }
 
             // Layer 4: Live Drag-to-Connect Preview Wire (120Hz crisp orthogonal rubber-band!)
@@ -1468,6 +1565,7 @@ public struct KnowledgeGraphView: View {
             DragGesture(minimumDistance: 1, coordinateSpace: .named("diagramCanvasSpace"))
                 .onChanged { value in
                     selectedEdgeId = nil
+                    controller.hoveredNodeId = nil
                     let cursor = value.location
                     let snapped = findSnapTargetNodeId(
                         nearScreenPoint: cursor,
@@ -1500,11 +1598,14 @@ public struct KnowledgeGraphView: View {
                     NSCursor.arrow.set()
                     #endif
                     if let targetId = resolvedTarget, targetId != node.id {
+                        clearCanvasSelection()
                         if role == .output {
                             onConnectNotes?(node.id, targetId)
                         } else {
                             onConnectNotes?(targetId, node.id)
                         }
+                    } else {
+                        controller.hoveredNodeId = nil
                     }
                 }
         )
@@ -1714,13 +1815,102 @@ public struct KnowledgeGraphView: View {
         return hypot(p.x - projX, p.y - projY)
     }
 
+    private func clearCanvasSelection() {
+        selectedEdgeId = nil
+        pendingWire = nil
+        controller.clearSelection()
+    }
+
+    private func createDiagramNode(title: String?, atWorldPoint spawnWorld: CGPoint?) {
+        suppressNextSelectionFocus = true
+        let createdId = onCreateNote?(title)
+        if let createdId {
+            suppressNextSelectionFocusNoteId = createdId
+            if let spawnWorld {
+                controller.registerPendingSpawnPosition(spawnWorld, for: createdId, pinExistingNodes: true)
+            }
+            clearCanvasSelection()
+        } else {
+            suppressNextSelectionFocus = false
+            suppressNextSelectionFocusNoteId = nil
+        }
+    }
+
     private func createDiagramNoteFromDraft() {
         let trimmed = newNodeTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spawnWorld = pendingNewNodeSpawnWorld
         isNewNodePopoverPresented = false
         newNodeTitleDraft = ""
-        if let createdId = onCreateNote?(trimmed.isEmpty ? nil : trimmed) {
-            selectedEdgeId = nil
-            controller.focusedNodeId = createdId
+        pendingNewNodeSpawnWorld = nil
+        createDiagramNode(title: trimmed.isEmpty ? nil : trimmed, atWorldPoint: spawnWorld)
+    }
+
+    @ViewBuilder
+    private func canvasContextMenu(palette: DiagramCanvasPalette) -> some View {
+        if onCreateNote != nil {
+            Button {
+                let screenPoint = controller.lastRightClickScreenPoint
+                    ?? CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+                let worldPoint = controller.viewport.screenToWorld(screenPoint, viewportSize: canvasSize)
+                createDiagramNode(title: nil, atWorldPoint: worldPoint)
+            } label: {
+                Label("New Node", systemImage: "plus.rectangle.on.rectangle")
+            }
+
+            Button {
+                let screenPoint = controller.lastRightClickScreenPoint
+                    ?? CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+                pendingNewNodeSpawnWorld = controller.viewport.screenToWorld(screenPoint, viewportSize: canvasSize)
+                newNodeTitleDraft = ""
+                isNewNodePopoverPresented = true
+            } label: {
+                Label("New Node with Title…", systemImage: "square.and.pencil")
+            }
+        }
+
+        if !controller.graph.isEmpty {
+            if onCreateNote != nil {
+                Divider()
+            }
+
+            Button {
+                clearCanvasSelection()
+                controller.resetAndReheat(centerNoteId: selectedNoteId)
+            } label: {
+                Label("Auto Layout", systemImage: "wand.and.stars")
+            }
+
+            Button {
+                controller.fitToViewport(padding: 64)
+            } label: {
+                Label("Fit to View", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+
+            Button {
+                controller.resetZoomTo100()
+            } label: {
+                Label("Reset Zoom (100%)", systemImage: "1.magnifyingglass")
+            }
+
+            Divider()
+
+            Button {
+                controller.snapToGrid.toggle()
+            } label: {
+                Label(
+                    "Snap to Grid",
+                    systemImage: controller.snapToGrid ? "checkmark" : "grid"
+                )
+            }
+
+            if selectedEdgeId != nil || controller.focusedNodeId != nil {
+                Divider()
+                Button {
+                    clearCanvasSelection()
+                } label: {
+                    Label("Clear Selection", systemImage: "xmark.circle")
+                }
+            }
         }
     }
 
@@ -2069,7 +2259,7 @@ public struct KnowledgeGraphView: View {
             }
 
             Button {
-                selectedEdgeId = nil
+                clearCanvasSelection()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11.5, weight: .semibold))
@@ -2141,7 +2331,7 @@ public struct KnowledgeGraphView: View {
             .buttonStyle(.plain)
 
             Button {
-                controller.focusedNodeId = nil
+                clearCanvasSelection()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11.5, weight: .semibold))
@@ -2224,6 +2414,7 @@ public struct KnowledgeGraphView: View {
 
                 if onCreateNote != nil {
                     Button {
+                        pendingNewNodeSpawnWorld = nil
                         newNodeTitleDraft = ""
                         isNewNodePopoverPresented = true
                     } label: {
@@ -2244,6 +2435,11 @@ public struct KnowledgeGraphView: View {
             }
         }
         .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .conditionalContextMenu(!isMiniMode) {
+            canvasContextMenu(palette: palette)
+        }
     }
 
     // MARK: - Helpers
@@ -2267,15 +2463,33 @@ public struct KnowledgeGraphView: View {
     }
 }
 
-// MARK: - Non-Blocking AppKit Trackpad Pan & Cursor-Anchored Zoom Monitor
+private extension View {
+    @ViewBuilder
+    func conditionalContextMenu<MenuItems: View>(
+        _ enabled: Bool,
+        @ViewBuilder menuItems: () -> MenuItems
+    ) -> some View {
+        if enabled {
+            self.contextMenu(menuItems: menuItems)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Non-Blocking AppKit Trackpad Pan, Right-Click Coordinate & Escape Monitor
 
 #if canImport(AppKit)
-private struct GraphScrollWheelMonitor: NSViewRepresentable {
-    /// Callback: `(deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localSwiftUIPoint)`.
+private struct GraphCanvasEventMonitor: NSViewRepresentable {
+    /// Scroll callback: `(deltaX, deltaY, isPreciseTrackpad, isCommandPressed, localSwiftUIPoint)`.
     let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
+    /// Right-click location callback in SwiftUI canvas coordinates (event is never consumed).
+    let onRightClick: (CGPoint) -> Void
+    /// Escape key callback; returns true if handled.
+    let onEscape: () -> Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onScroll: onScroll)
+        Coordinator(onScroll: onScroll, onRightClick: onRightClick, onEscape: onEscape)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -2286,6 +2500,8 @@ private struct GraphScrollWheelMonitor: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.onScroll = onScroll
+        context.coordinator.onRightClick = onRightClick
+        context.coordinator.onEscape = onEscape
         context.coordinator.attach(to: nsView)
     }
 
@@ -2295,11 +2511,19 @@ private struct GraphScrollWheelMonitor: NSViewRepresentable {
 
     final class Coordinator {
         var onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
+        var onRightClick: (CGPoint) -> Void
+        var onEscape: () -> Bool
         private weak var targetView: NSView?
         private var monitor: Any?
 
-        init(onScroll: @escaping (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void) {
+        init(
+            onScroll: @escaping (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void,
+            onRightClick: @escaping (CGPoint) -> Void,
+            onEscape: @escaping () -> Bool
+        ) {
             self.onScroll = onScroll
+            self.onRightClick = onRightClick
+            self.onEscape = onEscape
         }
 
         deinit {
@@ -2309,27 +2533,59 @@ private struct GraphScrollWheelMonitor: NSViewRepresentable {
         func attach(to view: NSView) {
             targetView = view
             guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            let mask: NSEvent.EventTypeMask = [.scrollWheel, .rightMouseDown, .leftMouseDown, .keyDown]
+            monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
                 guard let self,
                       let view = self.targetView,
                       let window = view.window,
                       event.window === window else {
                     return event
                 }
-                let pointInView = view.convert(event.locationInWindow, from: nil)
-                guard view.bounds.contains(pointInView) else {
+
+                switch event.type {
+                case .scrollWheel:
+                    let pointInView = view.convert(event.locationInWindow, from: nil)
+                    guard view.bounds.contains(pointInView) else { return event }
+                    let deltaX = event.scrollingDeltaX
+                    let deltaY = event.scrollingDeltaY
+                    if abs(deltaX) > 0.01 || abs(deltaY) > 0.01 {
+                        let swiftUIPoint = CGPoint(x: pointInView.x, y: view.bounds.height - pointInView.y)
+                        let isPrecise = event.hasPreciseScrollingDeltas
+                        let isCmd = event.modifierFlags.contains(.command)
+                        self.onScroll(deltaX, deltaY, isPrecise, isCmd, swiftUIPoint)
+                        return nil
+                    }
+                    return event
+
+                case .rightMouseDown:
+                    let pointInView = view.convert(event.locationInWindow, from: nil)
+                    if view.bounds.contains(pointInView) {
+                        let swiftUIPoint = CGPoint(x: pointInView.x, y: view.bounds.height - pointInView.y)
+                        self.onRightClick(swiftUIPoint)
+                    }
+                    return event
+
+                case .leftMouseDown:
+                    if event.modifierFlags.contains(.control) {
+                        let pointInView = view.convert(event.locationInWindow, from: nil)
+                        if view.bounds.contains(pointInView) {
+                            let swiftUIPoint = CGPoint(x: pointInView.x, y: view.bounds.height - pointInView.y)
+                            self.onRightClick(swiftUIPoint)
+                        }
+                    }
+                    return event
+
+                case .keyDown:
+                    if event.keyCode == 53, !(window.firstResponder is NSTextView) {
+                        if self.onEscape() {
+                            return nil
+                        }
+                    }
+                    return event
+
+                default:
                     return event
                 }
-                let deltaX = event.scrollingDeltaX
-                let deltaY = event.scrollingDeltaY
-                if abs(deltaX) > 0.01 || abs(deltaY) > 0.01 {
-                    let swiftUIPoint = CGPoint(x: pointInView.x, y: view.bounds.height - pointInView.y)
-                    let isPrecise = event.hasPreciseScrollingDeltas
-                    let isCmd = event.modifierFlags.contains(.command)
-                    self.onScroll(deltaX, deltaY, isPrecise, isCmd, swiftUIPoint)
-                    return nil
-                }
-                return event
             }
         }
 
@@ -2343,8 +2599,10 @@ private struct GraphScrollWheelMonitor: NSViewRepresentable {
     }
 }
 #else
-private struct GraphScrollWheelMonitor: View {
+private struct GraphCanvasEventMonitor: View {
     let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
+    let onRightClick: (CGPoint) -> Void
+    let onEscape: () -> Bool
     var body: some View { Color.clear }
 }
 #endif
