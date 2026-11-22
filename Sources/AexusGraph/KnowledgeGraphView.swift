@@ -16,6 +16,7 @@ public enum DiagramZoomCommand: String, Sendable {
 
 public extension Notification.Name {
     static let aexusDiagramZoomCommand = Notification.Name("com.aexus.notes.diagramZoomCommand")
+    static let aexusDiagramDeleteCommand = Notification.Name("com.aexus.notes.diagramDeleteCommand")
 }
 
 // MARK: - Graph & Draw.io Diagram Controller
@@ -1693,6 +1694,24 @@ public struct KnowledgeGraphView: View {
                                     return
                                 }
                                 controller.applyKeyboardZoom(cmd, animated: true)
+                            }
+                            .onReceive(NotificationCenter.default.publisher(for: .aexusDiagramDeleteCommand)) { _ in
+                                guard !isMiniMode, previewingNodeId == nil, !isPitchModePresented, let onDeleteNote else {
+                                    return
+                                }
+                                if !multiSelectedNodeIds.isEmpty {
+                                    let ids = multiSelectedNodeIds
+                                    clearCanvasSelection()
+                                    for id in ids {
+                                        onDeleteNote(id)
+                                    }
+                                } else if let focusId = controller.focusedNodeId {
+                                    clearCanvasSelection()
+                                    onDeleteNote(focusId)
+                                } else if let selId = selectedNoteId {
+                                    clearCanvasSelection()
+                                    onDeleteNote(selId)
+                                }
                             }
                             .onDisappear {
                                 if previewingNodeId != nil {

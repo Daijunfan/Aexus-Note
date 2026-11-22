@@ -1696,6 +1696,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.isEmpty && event.keyCode == 53 { // Escape exits text editing so ⌘⌫ / tree navigation work immediately
+            if selectedRange().length > 0 {
+                setSelectedRange(NSRange(location: selectedRange().location, length: 0))
+            } else {
+                window?.makeFirstResponder(nil)
+            }
+            return
+        }
         if flags.contains([.control, .command]) {
             if event.keyCode == 126 { applyCommand(.moveLineUp); return }
             if event.keyCode == 125 { applyCommand(.moveLineDown); return }
@@ -2459,6 +2467,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             applyTextColorToSelection(hex, registerUndo: true)
         case .showCustomColorPanel:
             openCustomColorPanel()
+        case .increaseFontSize:
+            _ = adjustSelectionFontSize(delta: Self.selectionFontSizeStep)
+        case .decreaseFontSize:
+            _ = adjustSelectionFontSize(delta: -Self.selectionFontSizeStep)
+        case .resetFontSize:
+            _ = adjustSelectionFontSize(delta: 0, reset: true)
         case .clearFormatting:
             clearFormattingInSelection()
         case .toggleChecklist:
@@ -2793,8 +2807,99 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
 
         publishActiveFormattingState()
+        recalculateIntrinsicHeight()
         emitDocumentChange()
         needsDisplay = true
+    }
+
+    // MARK: - Per-Selection Font Size Adjustment (⌘+ / ⌘- / ⌘0 on Selected Text)
+
+    public static let selectionFontSizeStep: CGFloat = 2.0
+    public static let minSelectionFontPointSize: CGFloat = 8.0
+    public static let maxSelectionFontPointSize: CGFloat = 96.0
+
+    /// Adjusts (or resets) the font size of the currently selected text range (or `typingAttributes` if caret-only),
+    /// persisting cleanly via `TextRun.fontSizeDelta` with full Undo/Redo and live intrinsic height reflow.
+    /// Returns the resulting unzoomed point size of the first adjusted span, or `nil` if nothing changed.
+    @discardableResult
+    public func adjustSelectionFontSize(delta: CGFloat, reset: Bool = false, registerUndo: Bool = true) -> CGFloat? {
+        guard isEditable, let storage = textStorage else { return nil }
+        let unzoomedSettings = AppSettings(defaultFontSize: settings.defaultFontSize, zoomScale: 1.0)
+        let actionName: String = reset ? "Reset Font Size" : (delta > 0 ? "Increase Font Size" : "Decrease Font Size")
+        let sel = selectedRange()
+
+        func updatedFontSizeAttributes(from attrs: [NSAttributedString.Key: Any]) -> (attrs: [NSAttributedString.Key: Any], changed: Bool, pointSize: CGFloat) {
+            if attrs[.aexusLatexExpression] != nil {
+                return (attrs, false, RichNoteConverter.baseFont(for: .body, settings: unzoomedSettings).pointSize)
+            }
+            let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+            let isChecked = (attrs[.aexusIsChecked] as? Bool) ?? false
+            var base = attrs
+            if base[.paragraphStyle] == nil {
+                let defaults = RichNoteConverter.baseAttributes(for: style, settings: settings, isChecked: isChecked)
+                for (k, v) in defaults where base[k] == nil {
+                    base[k] = v
+                }
+            }
+            var run = extractRunForFormatting(from: base)
+            let basePt = RichNoteConverter.baseFont(for: style, settings: unzoomedSettings).pointSize
+            let minDelta = Self.minSelectionFontPointSize - basePt
+            let maxDelta = Self.maxSelectionFontPointSize - basePt
+            let rawNext: CGFloat = reset ? 0 : max(minDelta, min(maxDelta, run.fontSizeDelta + delta))
+            let snappedNext: CGFloat = abs(rawNext) < 0.01 ? 0 : ((rawNext * 2.0).rounded() / 2.0)
+            let changed = abs(snappedNext - run.fontSizeDelta) > 0.001
+            run.fontSizeDelta = snappedNext
+            let updated = RichNoteConverter.runAttributes(
+                for: run,
+                paragraphStyle: style,
+                paragraphBase: base,
+                isChecked: isChecked,
+                settings: settings
+            )
+            return (updated, changed, basePt + snappedNext)
+        }
+
+        if sel.length == 0 {
+            let result = updatedFontSizeAttributes(from: typingAttributes)
+            guard result.changed else { return nil }
+            let previousTypingAttrs = typingAttributes
+            typingAttributes = result.attrs
+            if registerUndo, let undoManager = self.undoManager {
+                undoManager.registerUndo(withTarget: self) { target in
+                    target.restoreTypingAttributesForUndo(previousTypingAttrs, actionName: actionName)
+                }
+                if !undoManager.isUndoing && !undoManager.isRedoing {
+                    undoManager.setActionName(actionName)
+                }
+            }
+            publishActiveFormattingState()
+            return result.pointSize
+        }
+
+        guard NSMaxRange(sel) <= storage.length else { return nil }
+        var newSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
+        var anyChanged = false
+        var reportedPointSize: CGFloat?
+
+        storage.enumerateAttributes(in: sel, options: []) { attrs, spanRange, _ in
+            let res = updatedFontSizeAttributes(from: attrs)
+            newSlices.append((spanRange, res.attrs))
+            if res.changed {
+                anyChanged = true
+                if reportedPointSize == nil {
+                    reportedPointSize = res.pointSize
+                }
+            }
+        }
+
+        guard anyChanged else { return nil }
+
+        applyAttributeSlices(
+            newSlices,
+            actionName: actionName,
+            registerUndo: registerUndo
+        )
+        return reportedPointSize
     }
 
     private func restoreTypingAttributesForUndo(_ restored: [NSAttributedString.Key: Any], actionName: String) {

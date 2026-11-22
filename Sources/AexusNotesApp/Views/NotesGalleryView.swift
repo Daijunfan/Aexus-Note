@@ -218,6 +218,7 @@ public struct NotesGalleryView: View {
     // MARK: - Selection & Grouping
 
     private func handleSelection(for noteId: UUID, in orderedIds: [UUID]) {
+        NSApp.keyWindow?.makeFirstResponder(nil)
         let modifiers = NSApp.currentEvent?.modifierFlags ?? []
         if modifiers.contains(.command) {
             if selectedNoteIds.contains(noteId) {

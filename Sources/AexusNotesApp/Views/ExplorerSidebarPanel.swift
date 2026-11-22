@@ -981,6 +981,15 @@ public struct ExplorerSidebarPanel: View {
         case .selectNextFolder:
             moveFolderFocus(delta: 1, snapshot: snapshot)
 
+        case .deleteFocused:
+            guard let targetId = focusedFolderId,
+                  let folder = snapshot.folderRowsById[targetId],
+                  !folder.isDefault else {
+                return
+            }
+            focusedFolderId = nil
+            appState.deleteFolder(id: targetId)
+
         case .clearFocus:
             clearTreeSelection()
         }
@@ -1011,6 +1020,7 @@ public struct ExplorerSidebarPanel: View {
         isTreeSelectionCleared = false
         selectedNoteInPinnedSection = fromPinnedSection
         keyResponderBridge.resignIfFocused()
+        NSApp.keyWindow?.makeFirstResponder(nil)
         appState.selectedNoteId = note.id
         appState.selectedNoteIds = [note.id]
         appState.selectedDestination = .folder(note.folderId)
@@ -1892,13 +1902,14 @@ private struct ExplorerFolderCustomizationPopover: View {
 
 // MARK: - VS Code-Style Explorer Keyboard Responder (AppKit First Responder)
 
-private enum ExplorerKeyAction {
+internal enum ExplorerKeyAction {
     case beginRename
     case toggleExpand
     case collapseOrSelectParent
     case expandFocused
     case selectPreviousFolder
     case selectNextFolder
+    case deleteFocused
     case clearFocus
 }
 
@@ -1921,10 +1932,18 @@ private final class ExplorerKeyResponderBridge: ObservableObject {
     }
 }
 
-private final class ExplorerKeyResponderView: NSView {
+internal final class ExplorerKeyResponderView: NSView {
     var canHandleExplorerKeys: (() -> Bool)?
     var onKeyAction: ((ExplorerKeyAction) -> Void)?
     var onFocusChanged: ((Bool) -> Void)?
+
+    /// Invoked when the user presses ⌘⌫ while the Explorer folder tree has first-responder focus.
+    @discardableResult
+    func triggerCommandDelete() -> Bool {
+        guard canHandleExplorerKeys?() == true else { return false }
+        onKeyAction?(.deleteFocused)
+        return true
+    }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -1970,6 +1989,11 @@ private final class ExplorerKeyResponderView: NSView {
             return
         }
         let activeModifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if activeModifiers == .command && (event.keyCode == 51 || event.keyCode == 117) {
+            guard !event.isARepeat else { return }
+            onKeyAction?(.deleteFocused)
+            return
+        }
         guard activeModifiers.isEmpty else {
             super.keyDown(with: event)
             return

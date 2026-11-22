@@ -38,8 +38,8 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                   !flags.contains(.control) else {
                 return event
             }
-            // Intercept all ⌘+/⌘=/⌘-/⌘0 (main keyboard + numpad, with or without Shift, independent of IME layout)
-            // so NSTextView/AppKit responder chain never swallows ⌘- and shortcuts never double-fire.
+            // Intercept ⌘+/⌘=/⌘-/⌘0 (selected-text font resize when text is selected, otherwise global/diagram zoom)
+            // and ⌘⌫ / ⌘⌦ (native Finder/Notes file & folder Move to Trash when not typing in a text field/editor).
             switch event.keyCode {
             case 24, 69: // ⌘= / ⇧⌘= (⌘+) / Numpad +
                 DispatchQueue.main.async { [weak self] in
@@ -56,6 +56,37 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                     self?.appState?.resetZoom()
                 }
                 return nil
+            case 51 where !flags.contains(.shift), 117 where !flags.contains(.shift): // ⌘⌫ (Delete) / ⌘⌦ (Forward Delete)
+                guard !event.isARepeat,
+                      let keyWindow = NSApp.keyWindow,
+                      keyWindow.attachedSheet == nil else {
+                    return event
+                }
+                // 1. Explorer folder tree focused -> delete focused folder cleanly
+                if let explorerView = keyWindow.firstResponder as? ExplorerKeyResponderView,
+                   explorerView.triggerCommandDelete() {
+                    return nil
+                }
+                // 2. Active editable text input / editor -> preserve standard macOS ⌘⌫ delete-to-line-start
+                if let textView = keyWindow.firstResponder as? NSTextView, textView.isEditable {
+                    if event.keyCode == 51 {
+                        textView.deleteToBeginningOfLine(nil)
+                    } else {
+                        textView.deleteToEndOfParagraph(nil)
+                    }
+                    return nil
+                }
+                // 3. Main window file/note selection -> Move to Trash (or Permanently Delete in Recently Deleted)
+                let keyTitle = keyWindow.title
+                if keyTitle != "Quick Note" && keyTitle != "Note",
+                   let appState = self?.appState,
+                   appState.canHandleCommandDelete {
+                    DispatchQueue.main.async {
+                        appState.handleCommandDelete()
+                    }
+                    return nil
+                }
+                return event
             default:
                 return event
             }
@@ -392,6 +423,12 @@ private struct AexusMenuCommands: Commands {
             }
             .disabled(!canEdit)
 
+            Button(sidebarStore.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Move to Trash") {
+                appState.handleCommandDelete()
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .disabled(!appState.canHandleCommandDelete)
+
             Button("Open Note in New Window") {
                 if let id = sidebarStore.selectedNoteId {
                     openWindow(id: "detached-note", value: id)
@@ -531,6 +568,17 @@ private struct AexusMenuCommands: Commands {
                     .disabled(!canFormat)
 
                 Button("Inline Code") { activeEditorController.send(.inlineCode) }
+                    .disabled(!canFormat)
+
+                Divider()
+
+                Button("Bigger") { activeEditorController.send(.increaseFontSize) }
+                    .disabled(!canFormat)
+
+                Button("Smaller") { activeEditorController.send(.decreaseFontSize) }
+                    .disabled(!canFormat)
+
+                Button("Reset Font Size") { activeEditorController.send(.resetFontSize) }
                     .disabled(!canFormat)
 
                 Menu("Highlight") {

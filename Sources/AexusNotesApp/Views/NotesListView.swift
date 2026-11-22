@@ -591,6 +591,7 @@ public struct NotesListView: View {
             sidebarStore.selectedNoteId = note.id
             sidebarStore.selectedNoteIds = [note.id]
         }
+        NSApp.keyWindow?.makeFirstResponder(nil)
     }
 
     // MARK: - Grouping Computation

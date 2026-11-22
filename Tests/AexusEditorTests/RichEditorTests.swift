@@ -1503,4 +1503,62 @@ final class RichEditorTests: XCTestCase {
         let h70 = tv.computeContentHeight()
         XCTAssertLessThan(h70, h100, "Zooming out to 70% must shrink content height cleanly")
     }
+
+    func testPerSelectionFontSizeIncreaseDecreaseResetUndoAndRoundTripPersistence() throws {
+        let tv = AppleNotesTextView.makeTextKit1TextView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
+        let settings = AppSettings(defaultFontSize: 15, zoomScale: 1.0)
+        let paragraphs: [RichParagraph] = [
+            RichParagraph(style: .body, runs: [TextRun(text: "Hello World Testing")])
+        ]
+        tv.loadParagraphs(paragraphs, settings: settings, resetSelection: true)
+
+        // Select ONLY "World" (location 6, length 5) and grow twice (+4 pt)
+        let worldRange = NSRange(location: 6, length: 5)
+        tv.setSelectedRange(worldRange)
+
+        let pt1 = try XCTUnwrap(tv.adjustSelectionFontSize(delta: AppleNotesTextView.selectionFontSizeStep))
+        XCTAssertEqual(pt1, 17.0, accuracy: 0.01)
+        let pt2 = try XCTUnwrap(tv.adjustSelectionFontSize(delta: AppleNotesTextView.selectionFontSizeStep))
+        XCTAssertEqual(pt2, 19.0, accuracy: 0.01)
+        // Selection must remain intact after resizing!
+        XCTAssertEqual(tv.selectedRange(), worldRange)
+
+        // Verify ONLY "World" grew while "Hello " and " Testing" stayed at delta 0!
+        let exported = tv.currentParagraphs()
+        XCTAssertEqual(exported.count, 1)
+        let runs = exported[0].runs
+        XCTAssertEqual(runs.count, 3)
+        XCTAssertEqual(runs[0].text, "Hello ")
+        XCTAssertEqual(runs[0].fontSizeDelta, 0)
+        XCTAssertEqual(runs[1].text, "World")
+        XCTAssertEqual(runs[1].fontSizeDelta, 4.0)
+        XCTAssertEqual(runs[2].text, " Testing")
+        XCTAssertEqual(runs[2].fontSizeDelta, 0)
+
+        // Verify JSON Codable persistence (simulates ⌘Q quit + relaunch from SQLite!)
+        let doc = NoteDocument(segments: [.richText(id: UUID(), paragraphs: exported)])
+        let encoded = try JSONEncoder().encode(doc)
+        let decoded = try JSONDecoder().decode(NoteDocument.self, from: encoded)
+        guard case .richText(_, let reloadedParas) = decoded.segments.first else {
+            return XCTFail("Expected richText segment")
+        }
+        XCTAssertEqual(reloadedParas[0].runs[1].fontSizeDelta, 4.0)
+
+        // Reload into fresh text view & verify shrink and reset
+        let tv2 = AppleNotesTextView.makeTextKit1TextView(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
+        tv2.loadParagraphs(reloadedParas, settings: settings, resetSelection: true)
+        tv2.setSelectedRange(worldRange)
+
+        let shrunk = try XCTUnwrap(tv2.adjustSelectionFontSize(delta: -AppleNotesTextView.selectionFontSizeStep))
+        XCTAssertEqual(shrunk, 17.0, accuracy: 0.01)
+        XCTAssertEqual(tv2.currentParagraphs()[0].runs[1].fontSizeDelta, 2.0)
+
+        let resetPt = try XCTUnwrap(tv2.adjustSelectionFontSize(delta: 0, reset: true))
+        XCTAssertEqual(resetPt, 15.0, accuracy: 0.01)
+        XCTAssertEqual(tv2.currentParagraphs()[0].runs.count, 1, "Resetting delta back to 0 must cleanly merge adjacent runs")
+        XCTAssertEqual(tv2.currentParagraphs()[0].runs[0].fontSizeDelta, 0)
+
+        // Resetting again when already at delta 0 returns nil (allowing ⌘0 to fall through to global zoom reset)
+        XCTAssertNil(tv2.adjustSelectionFontSize(delta: 0, reset: true))
+    }
 }

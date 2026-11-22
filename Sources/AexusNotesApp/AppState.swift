@@ -3474,7 +3474,48 @@ public final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Display & Diagram Zoom (⌘+ / ⌘- / ⌘0)
+    // MARK: - Native ⌘⌫ Command-Delete & Display / Per-Selection Text Zoom (⌘+ / ⌘- / ⌘0)
+
+    /// Returns the active editable `AppleNotesTextView` ONLY when the user currently has a non-empty text selection.
+    private func activeEditableTextViewWithSelection() -> AppleNotesTextView? {
+        guard let tv = NSApp.keyWindow?.firstResponder as? AppleNotesTextView,
+              tv.isEditable,
+              tv.selectedRange().length > 0 else {
+            return nil
+        }
+        return tv
+    }
+
+    public var canHandleCommandDelete: Bool {
+        if shouldRouteZoomToDiagramCanvas {
+            return selectedNoteId != nil || !notes.isEmpty
+        }
+        if sidebarStore.centerMode == .noteEditor && !effectiveActionNoteIds().isEmpty {
+            return true
+        }
+        if case .folder(let folderId) = sidebarStore.selectedDestination,
+           foldersById[folderId] != nil,
+           folderId != defaultFolderId {
+            return true
+        }
+        return false
+    }
+
+    public func handleCommandDelete() {
+        if shouldRouteZoomToDiagramCanvas {
+            NotificationCenter.default.post(name: .aexusDiagramDeleteCommand, object: nil)
+            return
+        }
+        if sidebarStore.centerMode == .noteEditor && !effectiveActionNoteIds().isEmpty {
+            deleteSelectedNotes()
+            return
+        }
+        if case .folder(let folderId) = sidebarStore.selectedDestination,
+           foldersById[folderId] != nil,
+           folderId != defaultFolderId {
+            deleteFolder(id: folderId)
+        }
+    }
 
     private var shouldRouteZoomToDiagramCanvas: Bool {
         guard sidebarStore.centerMode == .noteEditor && sidebarStore.viewMode == .graph else {
@@ -3489,6 +3530,15 @@ public final class AppState: ObservableObject {
     }
 
     public func zoomIn() {
+        // When text is selected inside any note editor, ⌘+ enlarges ONLY the selected text!
+        if let tv = activeEditableTextViewWithSelection() {
+            if let newPt = tv.adjustSelectionFontSize(delta: AppleNotesTextView.selectionFontSizeStep) {
+                showToast("Text Size \(Int(newPt.rounded())) pt", icon: "textformat.size.larger")
+            } else {
+                showToast("Maximum Text Size", icon: "textformat.size.larger")
+            }
+            return
+        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(
                 name: .aexusDiagramZoomCommand,
@@ -3517,6 +3567,15 @@ public final class AppState: ObservableObject {
     }
 
     public func zoomOut() {
+        // When text is selected inside any note editor, ⌘- shrinks ONLY the selected text!
+        if let tv = activeEditableTextViewWithSelection() {
+            if let newPt = tv.adjustSelectionFontSize(delta: -AppleNotesTextView.selectionFontSizeStep) {
+                showToast("Text Size \(Int(newPt.rounded())) pt", icon: "textformat.size.smaller")
+            } else {
+                showToast("Minimum Text Size", icon: "textformat.size.smaller")
+            }
+            return
+        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(
                 name: .aexusDiagramZoomCommand,
@@ -3545,6 +3604,12 @@ public final class AppState: ObservableObject {
     }
 
     public func resetZoom() {
+        // When selected text has a custom font size delta, ⌘0 resets that selection back to default first!
+        if let tv = activeEditableTextViewWithSelection(),
+           tv.adjustSelectionFontSize(delta: 0, reset: true) != nil {
+            showToast("Reset Selected Text Size", icon: "textformat.size")
+            return
+        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(
                 name: .aexusDiagramZoomCommand,

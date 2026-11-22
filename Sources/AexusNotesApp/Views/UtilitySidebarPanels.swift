@@ -377,6 +377,7 @@ public struct TrashSidebarPanel: View {
                                     accentColor: accentColor,
                                     accentHex: accentHex,
                                     onSelect: {
+                                        NSApp.keyWindow?.makeFirstResponder(nil)
                                         appState.selectedDestination = .recentlyDeleted
                                         if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
                                             appState.viewMode = .list

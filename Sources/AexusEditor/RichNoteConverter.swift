@@ -440,7 +440,7 @@ public enum RichNoteConverter {
     ) -> NSFont {
         let base = baseFont(for: paragraphStyle, settings: settings)
         let scaledDelta = run.fontSizeDelta * settings.clampedZoomScale
-        let targetSize = max(9, base.pointSize + scaledDelta)
+        let targetSize = max(8, base.pointSize + scaledDelta)
 
         var workingFont: NSFont
         if run.isInlineCode && paragraphStyle != .monostyled {

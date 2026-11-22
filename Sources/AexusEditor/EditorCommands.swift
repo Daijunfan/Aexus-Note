@@ -96,6 +96,9 @@ public enum EditorCommand: Equatable, Sendable {
     case highlight(HighlightColor?)
     case setTextColor(String?)
     case showCustomColorPanel
+    case increaseFontSize
+    case decreaseFontSize
+    case resetFontSize
     case clearFormatting
     case toggleChecklist
     case checkAll
