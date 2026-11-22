@@ -158,8 +158,9 @@ public struct MainWorkspaceView: View {
                 && sidebarStore.viewMode == .list
                 && !appState.isFocusMode
                 && sidebarStore.isSplitNotesListVisible {
+                let splitWidth = round(320 * (1.0 + max(0, sidebarStore.uiZoomScale - 1.0) * 0.35))
                 NotesListView(appState: appState, isEmbeddedInSidebar: false)
-                    .frame(width: 280)
+                    .frame(width: splitWidth)
                 HairlineDivider(axis: .vertical)
             }
 

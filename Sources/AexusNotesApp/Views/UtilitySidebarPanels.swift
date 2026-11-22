@@ -35,33 +35,34 @@ public struct AttachmentsSidebarPanel: View {
     public var body: some View {
         let attSnapshot = attachmentsSnapshot
         let recent = recentVisibleAttachments
+        let z = sidebarStore.uiZoomScale
 
         VStack(spacing: 0) {
-            panelHeader(attSnapshot: attSnapshot)
+            panelHeader(attSnapshot: attSnapshot, z: z)
             HairlineDivider(axis: .horizontal)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    categoryFilterList(attSnapshot: attSnapshot)
+                VStack(alignment: .leading, spacing: 16 * min(1.3, z)) {
+                    categoryFilterList(attSnapshot: attSnapshot, z: z)
 
                     if !recent.isEmpty {
                         HairlineDivider(axis: .horizontal)
                             .padding(.horizontal, 4)
-                        recentAttachmentsSection(recent: recent)
+                        recentAttachmentsSection(recent: recent, z: z)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 14)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppleNotesTheme.sidebarBackground)
     }
 
-    private func panelHeader(attSnapshot: AttachmentsSidebarSnapshot) -> some View {
-        HStack(spacing: 6) {
+    private func panelHeader(attSnapshot: AttachmentsSidebarSnapshot, z: CGFloat) -> some View {
+        HStack(spacing: 8) {
             Text("ATTACHMENTS")
-                .font(AppleNotesTheme.panelHeaderFont)
+                .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
 
@@ -72,27 +73,27 @@ public struct AttachmentsSidebarPanel: View {
                     appState.selectedAttachmentKindFilter = nil
                 } label: {
                     Text("Show All")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 13.5 * z, weight: .semibold))
                         .foregroundStyle(sidebarStore.accessibleAccentColor)
                 }
                 .buttonStyle(.plain)
             } else if attSnapshot.totalCount > 0 {
                 Text(UtilityPanelFormatters.byteSize(attSnapshot.totalBytes))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    .font(.system(size: 13 * z, weight: .medium))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
                     .monospacedDigit()
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
+        .padding(.horizontal, 16)
+        .frame(height: round(54 * min(1.3, z)))
     }
 
-    private func categoryFilterList(attSnapshot: AttachmentsSidebarSnapshot) -> some View {
+    private func categoryFilterList(attSnapshot: AttachmentsSidebarSnapshot, z: CGFloat) -> some View {
         let selectedKind = sidebarStore.selectedAttachmentKindFilter
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
 
-        return LazyVStack(spacing: 2) {
+        return LazyVStack(spacing: 4) {
             ForEach(Self.allCategories) { category in
                 let count = attSnapshot.count(for: category.kind)
                 let bytes = attSnapshot.bytes(for: category.kind)
@@ -104,7 +105,8 @@ public struct AttachmentsSidebarPanel: View {
                     sizeLabel: count > 0 ? UtilityPanelFormatters.byteSize(bytes) : nil,
                     isSelected: isSelected,
                     accentColor: accentColor,
-                    accentHex: accentHex
+                    accentHex: accentHex,
+                    uiZoomScale: z
                 ) {
                     appState.selectedAttachmentKindFilter = category.kind
                     if sidebarStore.viewMode != .attachments {
@@ -116,20 +118,20 @@ public struct AttachmentsSidebarPanel: View {
         }
     }
 
-    private func recentAttachmentsSection(recent: [Attachment]) -> some View {
+    private func recentAttachmentsSection(recent: [Attachment], z: CGFloat) -> some View {
         let notesLookup = appState.notesById
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
 
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 6) {
             Text("RECENT")
-                .font(.system(size: 10, weight: .semibold))
+                .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                 .tracking(0.6)
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
-                .padding(.horizontal, 6)
+                .foregroundStyle(AppleNotesTheme.secondaryText)
+                .padding(.horizontal, 8)
                 .padding(.bottom, 2)
 
-            LazyVStack(spacing: 2) {
+            LazyVStack(spacing: 4) {
                 ForEach(recent) { attachment in
                     let rawTitle = notesLookup[attachment.noteId]?.title ?? "Untitled Note"
                     let noteTitle = rawTitle.isEmpty ? "Untitled Note" : rawTitle
@@ -137,7 +139,8 @@ public struct AttachmentsSidebarPanel: View {
                         attachment: attachment,
                         noteTitle: noteTitle,
                         accentColor: accentColor,
-                        accentHex: accentHex
+                        accentHex: accentHex,
+                        uiZoomScale: z
                     ) {
                         appState.navigateToNote(id: attachment.noteId)
                     }
@@ -174,28 +177,30 @@ public struct GraphSidebarPanel: View {
 
     public var body: some View {
         let graph = sidebarStore.snapshot.graph
+        let z = sidebarStore.uiZoomScale
 
         VStack(spacing: 0) {
-            panelHeader
+            panelHeader(z: z)
             HairlineDivider(axis: .horizontal)
 
             if graph.totalNotes == 0 {
-                emptyStateView
+                emptyStateView(z: z)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        // Quiet single-line summary — zero dashboard cards or progress bars
+                    VStack(alignment: .leading, spacing: 14 * min(1.3, z)) {
+                        // Clean single-line summary scaled for effortless readability
                         Text("\(graph.totalNotes) \(graph.totalNotes == 1 ? "note" : "notes") · \(graph.totalLinks) \(graph.totalLinks == 1 ? "link" : "links")")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .font(.system(size: 13.5 * z, weight: .medium))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
                             .monospacedDigit()
-                            .padding(.horizontal, 8)
-                            .padding(.top, 2)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 4)
 
                         if !graph.hubs.isEmpty {
                             sectionList(
                                 title: "CONNECTED",
-                                items: graph.hubs.map { (id: $0.id, title: $0.title, colorHex: $0.folderColorHex, degree: $0.degree) }
+                                items: graph.hubs.map { (id: $0.id, title: $0.title, colorHex: $0.folderColorHex, degree: $0.degree) },
+                                z: z
                             )
                         }
 
@@ -203,7 +208,8 @@ public struct GraphSidebarPanel: View {
                             let visible = showAllUnlinked ? graph.orphans : Array(graph.orphans.prefix(20))
                             sectionList(
                                 title: graph.hubs.isEmpty ? nil : "UNLINKED",
-                                items: visible.map { (id: $0.id, title: $0.title, colorHex: $0.folderColorHex, degree: 0) }
+                                items: visible.map { (id: $0.id, title: $0.title, colorHex: $0.folderColorHex, degree: 0) },
+                                z: z
                             )
 
                             if graph.orphans.count > 20 {
@@ -211,17 +217,17 @@ public struct GraphSidebarPanel: View {
                                     showAllUnlinked.toggle()
                                 } label: {
                                     Text(showAllUnlinked ? "Show fewer" : "Show all \(graph.orphans.count)")
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(.system(size: 13.5 * z, weight: .semibold))
                                         .foregroundStyle(sidebarStore.accessibleAccentColor)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 14)
                 }
             }
         }
@@ -229,10 +235,10 @@ public struct GraphSidebarPanel: View {
         .background(AppleNotesTheme.sidebarBackground)
     }
 
-    private var panelHeader: some View {
-        HStack(spacing: 6) {
+    private func panelHeader(z: CGFloat) -> some View {
+        HStack(spacing: 8) {
             Text("DIAGRAM")
-                .font(AppleNotesTheme.panelHeaderFont)
+                .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
 
@@ -245,38 +251,39 @@ public struct GraphSidebarPanel: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 21 * min(1.3, z), weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("New Note on Diagram")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 48)
+        .padding(.horizontal, 16)
+        .frame(height: round(54 * min(1.3, z)))
     }
 
     @ViewBuilder
     private func sectionList(
         title: String?,
-        items: [(id: UUID, title: String, colorHex: String, degree: Int)]
+        items: [(id: UUID, title: String, colorHex: String, degree: Int)],
+        z: CGFloat
     ) -> some View {
         let selectedId = sidebarStore.selectedNoteId
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
 
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 6) {
             if let title {
                 Text(title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                     .tracking(0.6)
-                    .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    .padding(.horizontal, 8)
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                    .padding(.horizontal, 10)
                     .padding(.bottom, 2)
             }
 
-            LazyVStack(spacing: 2) {
+            LazyVStack(spacing: 4) {
                 ForEach(items, id: \.id) { item in
                     GraphNoteHubRow(
                         noteId: item.id,
@@ -287,6 +294,7 @@ public struct GraphSidebarPanel: View {
                         isSelected: selectedId == item.id,
                         accentColor: accentColor,
                         accentHex: accentHex,
+                        uiZoomScale: z,
                         onSelect: {
                             selectInGraphOrOpen(item.id)
                         },
@@ -300,12 +308,12 @@ public struct GraphSidebarPanel: View {
         }
     }
 
-    private var emptyStateView: some View {
-        VStack(spacing: 10) {
+    private func emptyStateView(z: CGFloat) -> some View {
+        VStack(spacing: 12) {
             Spacer()
             Text("No notes yet")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
+                .font(.system(size: 15 * z, weight: .semibold))
+                .foregroundStyle(AppleNotesTheme.secondaryText)
             Button("New Note") {
                 if let createdId = appState.createNoteForDiagram(title: nil) {
                     appState.selectedNoteId = createdId
@@ -313,7 +321,7 @@ public struct GraphSidebarPanel: View {
                 }
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(.regular)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -353,29 +361,31 @@ public struct TrashSidebarPanel: View {
         let selectedId = sidebarStore.selectedNoteId
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
+        let z = sidebarStore.uiZoomScale
 
         VStack(spacing: 0) {
-            panelHeader(isEmpty: notes.isEmpty)
+            panelHeader(isEmpty: notes.isEmpty, z: z)
             HairlineDivider(axis: .horizontal)
 
             if notes.isEmpty {
-                emptyStateView
+                emptyStateView(z: z)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("Automatically removed after 30 days")
-                            .font(.system(size: 11))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 2)
+                            .font(.system(size: 13 * z, weight: .medium))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 4)
 
-                        LazyVStack(spacing: 3) {
+                        LazyVStack(spacing: 5) {
                             ForEach(notes) { note in
                                 TrashDeletedNoteRow(
                                     note: note,
                                     isSelected: selectedId == note.id,
                                     accentColor: accentColor,
                                     accentHex: accentHex,
+                                    uiZoomScale: z,
                                     onSelect: {
                                         NSApp.keyWindow?.makeFirstResponder(nil)
                                         appState.selectedDestination = .recentlyDeleted
@@ -406,8 +416,8 @@ public struct TrashSidebarPanel: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 14)
                 }
             }
         }
@@ -424,11 +434,11 @@ public struct TrashSidebarPanel: View {
         }
     }
 
-    private func panelHeader(isEmpty: Bool) -> some View {
-        HStack(spacing: 6) {
+    private func panelHeader(isEmpty: Bool, z: CGFloat) -> some View {
+        HStack(spacing: 8) {
             Text("RECENTLY DELETED")
-                .font(AppleNotesTheme.panelHeaderFont)
-                .tracking(0.8)
+                .font(AppleNotesTheme.panelHeaderFont(scale: z))
+                .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
                 .lineLimit(1)
 
@@ -438,20 +448,20 @@ public struct TrashSidebarPanel: View {
                 showEmptyConfirmation = true
             } label: {
                 Text("Empty")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 13 * z, weight: .semibold))
                     .foregroundStyle(
                         isEmpty
                             ? AppleNotesTheme.tertiaryText
                             : Color.red
                     )
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
                     .background(
                         Capsule()
                             .fill(
                                 isEmpty
                                     ? Color.clear
-                                    : Color.red.opacity(0.10)
+                                    : Color.red.opacity(0.11)
                             )
                     )
             }
@@ -459,24 +469,24 @@ public struct TrashSidebarPanel: View {
             .disabled(isEmpty)
             .help("Permanently delete all notes in Recently Deleted")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
+        .padding(.horizontal, 16)
+        .frame(height: round(54 * min(1.3, z)))
     }
 
-    private var emptyStateView: some View {
-        VStack(spacing: 9) {
+    private func emptyStateView(z: CGFloat) -> some View {
+        VStack(spacing: 12) {
             Spacer()
             Image(systemName: "trash")
-                .font(.system(size: 28, weight: .light))
+                .font(.system(size: 38 * z, weight: .light))
                 .foregroundStyle(AppleNotesTheme.tertiaryText)
             Text("No Deleted Notes")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 16 * z, weight: .semibold))
                 .foregroundStyle(AppleNotesTheme.secondaryText)
             Text("Deleted notes stay here for 30 days so you can restore them anytime.")
-                .font(.system(size: 11.5))
+                .font(.system(size: 13.5 * z))
                 .foregroundStyle(AppleNotesTheme.tertiaryText)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 22)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -512,6 +522,7 @@ private struct AttachmentCategoryRow: View, Equatable {
     let isSelected: Bool
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
@@ -522,52 +533,54 @@ private struct AttachmentCategoryRow: View, Equatable {
             && lhs.sizeLabel == rhs.sizeLabel
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     var body: some View {
+        let z = uiZoomScale
         Button(action: onTap) {
-            HStack(spacing: 8) {
+            HStack(spacing: 11) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(category.tint.opacity(isSelected ? 0.22 : 0.12))
-                        .frame(width: 24, height: 24)
+                        .frame(width: round(32 * z), height: round(32 * z))
 
                     Image(systemName: category.icon)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 15.5 * z, weight: .semibold))
                         .foregroundStyle(category.tint)
                 }
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(category.title)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     if let sizeLabel {
                         Text(sizeLabel)
-                            .font(.system(size: 10))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .font(.system(size: 12.5 * z))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
                             .monospacedDigit()
                     }
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 Text("\(count)")
-                    .font(AppleNotesTheme.compactBadgeFont)
+                    .font(AppleNotesTheme.compactBadgeFont(scale: z))
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 1.5)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 3)
                     .background(
                         Capsule()
                             .fill(isSelected ? accentColor.opacity(0.24) : AppleNotesTheme.secondarySurface)
                     )
                     .monospacedDigit()
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9 * min(1.3, z))
             .background(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .fill(
                         isSelected
                             ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -575,7 +588,7 @@ private struct AttachmentCategoryRow: View, Equatable {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .stroke(
                         isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
                         lineWidth: 1
@@ -593,6 +606,7 @@ private struct RecentAttachmentMiniRow: View, Equatable {
     let noteTitle: String
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
@@ -601,6 +615,7 @@ private struct RecentAttachmentMiniRow: View, Equatable {
         lhs.attachment == rhs.attachment
             && lhs.noteTitle == rhs.noteTitle
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     private var iconName: String {
@@ -614,32 +629,33 @@ private struct RecentAttachmentMiniRow: View, Equatable {
     }
 
     var body: some View {
+        let z = uiZoomScale
         Button(action: onTap) {
-            HStack(spacing: 7) {
+            HStack(spacing: 10) {
                 Image(systemName: iconName)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 15 * z, weight: .medium))
                     .foregroundStyle(accentColor)
-                    .frame(width: 16)
+                    .frame(width: round(20 * z))
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(attachment.filename)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 14 * z, weight: .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     Text("\(noteTitle) · \(UtilityPanelFormatters.byteSize(attachment.byteSize))")
-                        .font(.system(size: 10))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .font(.system(size: 12 * z))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
                         .lineLimit(1)
                 }
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8 * min(1.3, z))
             .background(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
             )
             .contentShape(Rectangle())
@@ -661,6 +677,7 @@ private struct GraphNoteHubRow: View, Equatable {
     let isSelected: Bool
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let onSelect: () -> Void
     let onOpenInEditor: () -> Void
 
@@ -674,52 +691,55 @@ private struct GraphNoteHubRow: View, Equatable {
             && lhs.badgeIcon == rhs.badgeIcon
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        let z = uiZoomScale
+        HStack(spacing: 10 * min(1.3, z)) {
             Circle()
                 .fill(Color(hex: folderColorHex))
-                .frame(width: 7.5, height: 7.5)
+                .frame(width: round(10 * z), height: round(10 * z))
 
             Text(title.isEmpty ? "Untitled Note" : title)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 15.5 * z, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
+                .truncationMode(.tail)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
             if isHovered {
                 Button(action: onOpenInEditor) {
                     Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 15 * z, weight: .medium))
                         .foregroundStyle(accentColor)
                 }
                 .buttonStyle(.plain)
                 .help("Open note in editor")
             } else if let badgeText {
-                HStack(spacing: 2.5) {
+                HStack(spacing: 3.5) {
                     if let badgeIcon {
                         Image(systemName: badgeIcon)
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: 11 * z, weight: .semibold))
                     }
                     Text(badgeText)
-                        .font(AppleNotesTheme.compactBadgeFont)
+                        .font(AppleNotesTheme.compactBadgeFont(scale: z))
                         .monospacedDigit()
                 }
                 .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
                 .background(
                     Capsule()
                         .fill(isSelected ? accentColor.opacity(0.24) : AppleNotesTheme.secondarySurface)
                 )
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5.5)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9.5 * min(1.3, z))
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(
                     isSelected
                         ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -727,10 +747,10 @@ private struct GraphNoteHubRow: View, Equatable {
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(
                     isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
-                    lineWidth: 1
+                    lineWidth: 1.1
                 )
         )
         .contentShape(Rectangle())
@@ -764,6 +784,7 @@ private struct TrashDeletedNoteRow: View, Equatable {
     let isSelected: Bool
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let onSelect: () -> Void
     let onRestore: () -> Void
 
@@ -773,6 +794,7 @@ private struct TrashDeletedNoteRow: View, Equatable {
         lhs.note == rhs.note
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     private var deletionDate: Date {
@@ -785,42 +807,43 @@ private struct TrashDeletedNoteRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
+        let z = uiZoomScale
+        HStack(spacing: 10) {
             Image(systemName: note.isLocked ? "lock.fill" : "doc.text")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 15.5 * z, weight: .medium))
                 .foregroundStyle(isSelected ? accentColor : AppleNotesTheme.secondaryText)
-                .frame(width: 15)
+                .frame(width: round(20 * z))
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(note.title.isEmpty ? "New Note" : note.title)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
 
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Text("Deleted \(UtilityPanelFormatters.shortDate(deletionDate))")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .font(.system(size: 12.5 * z))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
                         .lineLimit(1)
 
                     Text("·")
-                        .font(.system(size: 10))
+                        .font(.system(size: 12 * z))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
 
                     Text("\(daysRemaining)d left")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 12.5 * z, weight: .semibold))
                         .foregroundStyle(daysRemaining <= 5 ? Color.red : Color.orange)
                         .fixedSize()
                 }
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
 
             Button(action: onRestore) {
                 Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 13.5 * z, weight: .semibold))
                     .foregroundStyle(accentColor)
-                    .frame(width: 24, height: 24)
+                    .frame(width: round(30 * z), height: round(30 * z))
                     .background(
                         Circle()
                             .fill(
@@ -833,10 +856,10 @@ private struct TrashDeletedNoteRow: View, Equatable {
             .buttonStyle(.plain)
             .help("Restore Note")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9.5 * min(1.3, z))
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .fill(
                     isSelected
                         ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -844,7 +867,7 @@ private struct TrashDeletedNoteRow: View, Equatable {
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .stroke(
                     isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
                     lineWidth: 1

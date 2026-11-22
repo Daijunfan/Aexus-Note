@@ -9,29 +9,45 @@ public struct SidebarView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
 
-    @AppStorage("aexus.sidebarPanelWidth") private var persistedPanelWidth: Double = 264
+    @AppStorage("aexus.sidebarPanelWidth.v2") private var persistedPanelWidth: Double = 328
     @State private var livePanelWidth: CGFloat? = nil
     @State private var dragStartWidth: CGFloat? = nil
     @State private var isHoveringResizeHandle: Bool = false
     @State private var isDraggingResizeHandle: Bool = false
 
-    private let minPanelWidth: CGFloat = 210
-    private let maxPanelWidth: CGFloat = 380
+    private let baseMinPanelWidth: CGFloat = 280
+    private let baseMaxPanelWidth: CGFloat = 560
 
     public init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
+    private var zoomWidthFactor: CGFloat {
+        1.0 + max(0, sidebarStore.uiZoomScale - 1.0) * 0.45
+    }
+
+    private var effectiveMinPanelWidth: CGFloat {
+        round(baseMinPanelWidth * min(1.25, zoomWidthFactor))
+    }
+
+    private var effectiveMaxPanelWidth: CGFloat {
+        round(baseMaxPanelWidth * min(1.25, zoomWidthFactor))
+    }
+
     private var clampedPanelWidth: CGFloat {
-        let raw = livePanelWidth ?? CGFloat(persistedPanelWidth)
-        return min(max(raw, minPanelWidth), maxPanelWidth)
+        let raw = livePanelWidth ?? round(CGFloat(persistedPanelWidth) * zoomWidthFactor)
+        return min(max(raw, effectiveMinPanelWidth), effectiveMaxPanelWidth)
+    }
+
+    private var activityRailWidth: CGFloat {
+        round(68 * min(1.25, max(0.95, sidebarStore.uiZoomScale)))
     }
 
     public var body: some View {
         HStack(spacing: 0) {
             ActivityRailView(appState: appState)
-                .frame(width: 62)
+                .frame(width: activityRailWidth)
 
             HairlineDivider(axis: .vertical)
 
@@ -76,49 +92,54 @@ public struct SidebarView: View {
     }
 
     private var resizeHandle: some View {
-        Rectangle()
-            .fill(
-                isDraggingResizeHandle
-                    ? sidebarStore.accentColor.opacity(0.45)
-                    : (isHoveringResizeHandle ? AppleNotesTheme.hairlineDivider : Color.clear)
-            )
-            .frame(width: 4)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering && !isHoveringResizeHandle {
-                    NSCursor.resizeLeftRight.push()
-                } else if !hovering && isHoveringResizeHandle {
-                    NSCursor.pop()
-                }
-                isHoveringResizeHandle = hovering
+        ZStack(alignment: .trailing) {
+            Color.clear
+                .frame(width: 8)
+            Rectangle()
+                .fill(
+                    isDraggingResizeHandle
+                        ? sidebarStore.accentColor.opacity(0.55)
+                        : (isHoveringResizeHandle ? AppleNotesTheme.hairlineDivider : Color.clear)
+                )
+                .frame(width: 3)
+        }
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering && !isHoveringResizeHandle {
+                NSCursor.resizeLeftRight.push()
+            } else if !hovering && isHoveringResizeHandle {
+                NSCursor.pop()
             }
-            .onDisappear {
-                if isHoveringResizeHandle {
-                    NSCursor.pop()
-                    isHoveringResizeHandle = false
-                }
+            isHoveringResizeHandle = hovering
+        }
+        .onDisappear {
+            if isHoveringResizeHandle {
+                NSCursor.pop()
+                isHoveringResizeHandle = false
             }
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        if dragStartWidth == nil {
-                            dragStartWidth = clampedPanelWidth
-                            isDraggingResizeHandle = true
-                        }
-                        let base = dragStartWidth ?? clampedPanelWidth
-                        let proposed = base + value.translation.width
-                        let clamped = min(max(proposed, minPanelWidth), maxPanelWidth)
-                        livePanelWidth = round(clamped)
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartWidth == nil {
+                        dragStartWidth = clampedPanelWidth
+                        isDraggingResizeHandle = true
                     }
-                    .onEnded { _ in
-                        if let finalWidth = livePanelWidth {
-                            persistedPanelWidth = Double(finalWidth)
-                        }
-                        livePanelWidth = nil
-                        dragStartWidth = nil
-                        isDraggingResizeHandle = false
+                    let base = dragStartWidth ?? clampedPanelWidth
+                    let proposed = base + value.translation.width
+                    let clamped = min(max(proposed, effectiveMinPanelWidth), effectiveMaxPanelWidth)
+                    livePanelWidth = round(clamped)
+                }
+                .onEnded { _ in
+                    if let finalWidth = livePanelWidth {
+                        let normalizedBase = round(finalWidth / max(1.0, zoomWidthFactor))
+                        persistedPanelWidth = Double(min(max(normalizedBase, baseMinPanelWidth), baseMaxPanelWidth))
                     }
-            )
+                    livePanelWidth = nil
+                    dragStartWidth = nil
+                    isDraggingResizeHandle = false
+                }
+        )
     }
 }

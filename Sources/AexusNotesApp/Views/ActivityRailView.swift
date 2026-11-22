@@ -34,10 +34,15 @@ public struct ActivityRailView: View {
         let isExpanded = sidebarStore.isSidebarPanelExpanded
         let trashCount = sidebarStore.snapshot.trashNotes.count
         let hasActiveTagFilter = !sidebarStore.selectedTags.isEmpty
+        let scale = min(1.25, max(0.95, sidebarStore.uiZoomScale))
+        let railWidth = round(68 * scale)
+        let pillSize = round(50 * scale)
+        let rowHeight = round(52 * scale)
+        let iconSize = 24 * scale
 
         VStack(spacing: 0) {
             // 4 large, unmistakable primary workspace icons with generous breathing room
-            VStack(spacing: 12) {
+            VStack(spacing: 14 * scale) {
                 ForEach(Self.primaryTabs) { tab in
                     ActivityRailTabButton(
                         tab: tab,
@@ -45,19 +50,20 @@ public struct ActivityRailView: View {
                         isCollapsedSelection: activeTab == tab && !isExpanded,
                         showDotBadge: shouldShowDotBadge(for: tab),
                         accentColor: accentColor,
-                        accentHex: accentHex
+                        accentHex: accentHex,
+                        scale: scale
                     ) {
                         appState.selectSidebarTab(tab)
                     }
                     .equatable()
                 }
             }
-            .padding(.top, 14)
+            .padding(.top, 16)
 
             Spacer(minLength: 16)
 
             // 2 generous bottom utilities: More Views menu + Settings
-            VStack(spacing: 10) {
+            VStack(spacing: 12 * scale) {
                 Menu {
                     Button {
                         appState.selectSidebarTab(.tagsAndSmart)
@@ -90,27 +96,27 @@ public struct ActivityRailView: View {
                     }
                 } label: {
                     ZStack(alignment: .topTrailing) {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(
                                 isSecondaryTabActive
                                     ? AppleNotesTheme.railActivePillFill(accent: accentColor)
                                     : Color.clear
                             )
-                            .frame(width: 46, height: 46)
+                            .frame(width: pillSize, height: pillSize)
                             .overlay(
                                 Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: 22, weight: .medium))
+                                    .font(.system(size: iconSize, weight: .medium))
                                     .foregroundStyle(isSecondaryTabActive ? accentColor : AppleNotesTheme.secondaryText)
                             )
 
                         if hasActiveTagFilter || trashCount > 0 {
                             Circle()
                                 .fill(hasActiveTagFilter ? accentColor : AppleNotesTheme.tertiaryText)
-                                .frame(width: 7, height: 7)
+                                .frame(width: 8, height: 8)
                                 .offset(x: -5, y: 5)
                         }
                     }
-                    .frame(width: 62, height: 48)
+                    .frame(width: railWidth, height: rowHeight)
                     .contentShape(Rectangle())
                 }
                 .menuStyle(.button)
@@ -125,15 +131,16 @@ public struct ActivityRailView: View {
                     tooltip: "Settings (⌘,)",
                     isHighlighted: false,
                     accentColor: accentColor,
-                    accentHex: accentHex
+                    accentHex: accentHex,
+                    scale: scale
                 ) {
                     openSettings()
                 }
                 .equatable()
             }
-            .padding(.bottom, 14)
+            .padding(.bottom, 16)
         }
-        .frame(width: 62)
+        .frame(width: railWidth)
         .frame(maxHeight: .infinity)
         .background(AppleNotesTheme.activityRailBackground)
     }
@@ -157,6 +164,7 @@ private struct ActivityRailTabButton: View, Equatable {
     let showDotBadge: Bool
     let accentColor: Color
     let accentHex: String
+    let scale: CGFloat
     let action: () -> Void
 
     @State private var isHovered: Bool = false
@@ -167,6 +175,7 @@ private struct ActivityRailTabButton: View, Equatable {
             && lhs.isCollapsedSelection == rhs.isCollapsedSelection
             && lhs.showDotBadge == rhs.showDotBadge
             && lhs.accentHex == rhs.accentHex
+            && lhs.scale == rhs.scale
     }
 
     private var iconName: String {
@@ -199,20 +208,25 @@ private struct ActivityRailTabButton: View, Equatable {
     }
 
     var body: some View {
+        let railWidth = round(68 * scale)
+        let pillSize = round(50 * scale)
+        let rowHeight = round(52 * scale)
+        let iconSize = 24 * scale
+
         Button(action: action) {
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(isActive ? accentColor : Color.clear)
-                    .frame(width: 3, height: 24)
-                    .padding(.leading, 1)
+                    .frame(width: 3.5, height: round(28 * scale))
+                    .padding(.leading, 1.5)
 
                 HStack {
                     Spacer(minLength: 0)
                     ZStack(alignment: .topTrailing) {
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(pillFill)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .stroke(
                                         isActive
                                             ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor).opacity(0.65)
@@ -220,17 +234,17 @@ private struct ActivityRailTabButton: View, Equatable {
                                         lineWidth: 0.75
                                     )
                             )
-                            .frame(width: 46, height: 46)
+                            .frame(width: pillSize, height: pillSize)
                             .overlay(
                                 Image(systemName: iconName)
-                                    .font(.system(size: 22.5, weight: isActive ? .semibold : .medium))
+                                    .font(.system(size: iconSize, weight: isActive ? .semibold : .medium))
                                     .foregroundStyle(iconForeground)
                             )
 
                         if showDotBadge {
                             Circle()
                                 .fill(accentColor)
-                                .frame(width: 8, height: 8)
+                                .frame(width: 9, height: 9)
                                 .overlay(
                                     Circle()
                                         .stroke(AppleNotesTheme.activityRailBackground, lineWidth: 1.5)
@@ -241,7 +255,7 @@ private struct ActivityRailTabButton: View, Equatable {
                     Spacer(minLength: 0)
                 }
             }
-            .frame(width: 62, height: 48)
+            .frame(width: railWidth, height: rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -259,6 +273,7 @@ private struct ActivityRailUtilityButton: View, Equatable {
     let isHighlighted: Bool
     let accentColor: Color
     let accentHex: String
+    let scale: CGFloat
     let action: () -> Void
 
     @State private var isHovered: Bool = false
@@ -268,6 +283,7 @@ private struct ActivityRailUtilityButton: View, Equatable {
             && lhs.tooltip == rhs.tooltip
             && lhs.isHighlighted == rhs.isHighlighted
             && lhs.accentHex == rhs.accentHex
+            && lhs.scale == rhs.scale
     }
 
     private var iconForeground: Color {
@@ -281,21 +297,26 @@ private struct ActivityRailUtilityButton: View, Equatable {
     }
 
     var body: some View {
+        let railWidth = round(68 * scale)
+        let pillSize = round(50 * scale)
+        let rowHeight = round(52 * scale)
+        let iconSize = 24 * scale
+
         Button(action: action) {
             ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(
                         isHighlighted
                             ? AppleNotesTheme.railActivePillFill(accent: accentColor)
                             : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
                     )
-                    .frame(width: 46, height: 46)
+                    .frame(width: pillSize, height: pillSize)
 
                 Image(systemName: systemImage)
-                    .font(.system(size: 22, weight: isHighlighted ? .semibold : .medium))
+                    .font(.system(size: iconSize, weight: isHighlighted ? .semibold : .medium))
                     .foregroundStyle(iconForeground)
             }
-            .frame(width: 62, height: 48)
+            .frame(width: railWidth, height: rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

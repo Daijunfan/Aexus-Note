@@ -68,14 +68,14 @@ public struct TagsAndSmartSidebarPanel: View {
             HairlineDivider(axis: .horizontal)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 18) {
                     smartFoldersSection
                     HairlineDivider(axis: .horizontal)
                         .padding(.horizontal, 4)
                     tagsExplorerSection
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -124,9 +124,10 @@ public struct TagsAndSmartSidebarPanel: View {
     // MARK: - Panel Header
 
     private var panelHeader: some View {
-        HStack(spacing: 6) {
+        let z = sidebarStore.uiZoomScale
+        return HStack(spacing: 8) {
             Text("SMART FOLDERS & TAGS")
-                .font(AppleNotesTheme.panelHeaderFont)
+                .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
                 .lineLimit(1)
@@ -137,9 +138,9 @@ public struct TagsAndSmartSidebarPanel: View {
                 appState.openNewSmartFolderSheet()
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 21 * min(1.3, z), weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 40, height: 40)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(Color.clear)
@@ -149,8 +150,8 @@ public struct TagsAndSmartSidebarPanel: View {
             .buttonStyle(.plain)
             .help("New Smart Folder")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 48)
+        .padding(.horizontal, 16)
+        .frame(height: round(54 * min(1.3, z)))
     }
 
     // MARK: - Section 1: Smart Folders (Collapsible)
@@ -161,19 +162,20 @@ public struct TagsAndSmartSidebarPanel: View {
         let accessibleAccent = sidebarStore.accessibleAccentColor
         let accentHex = sidebarStore.snapshot.accentHex
         let destination = sidebarStore.selectedDestination
+        let z = sidebarStore.uiZoomScale
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
                 Button {
                     isSmartFoldersExpanded.toggle()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 11 * z, weight: .bold))
                             .rotationEffect(.degrees(isSmartFoldersExpanded ? 90 : 0))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                         Text("SMART FOLDERS")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                             .tracking(0.6)
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                     }
@@ -183,7 +185,7 @@ public struct TagsAndSmartSidebarPanel: View {
 
                 if !rows.isEmpty {
                     Text("\(rows.count)")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 12.5 * z, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .monospacedDigit()
                 }
@@ -197,7 +199,7 @@ public struct TagsAndSmartSidebarPanel: View {
                         }
                         appState.selectedDestination = .allNotes
                     }
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 13 * z, weight: .semibold))
                     .foregroundStyle(accessibleAccent)
                     .buttonStyle(.plain)
                 }
@@ -207,19 +209,20 @@ public struct TagsAndSmartSidebarPanel: View {
             if isSmartFoldersExpanded {
                 if rows.isEmpty {
                     Text("No smart folders")
-                        .font(.system(size: 12))
+                        .font(.system(size: 14 * z))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 6)
                 } else {
-                    LazyVStack(spacing: 4) {
+                    LazyVStack(spacing: 5) {
                         ForEach(rows) { row in
                             let isSelected = destination == .smartFolder(row.id)
                             SmartFolderSidebarRow(
                                 row: row,
                                 isSelected: isSelected,
                                 accentColor: accentColor,
-                                accentHex: accentHex
+                                accentHex: accentHex,
+                                uiZoomScale: z
                             ) {
                                 selectSmartFolder(row.smartFolder)
                             }
@@ -254,19 +257,20 @@ public struct TagsAndSmartSidebarPanel: View {
         let accentColor = sidebarStore.accentColor
         let accentForeground = sidebarStore.accentForegroundColor
         let accentHex = sidebarStore.snapshot.accentHex
+        let z = sidebarStore.uiZoomScale
 
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 5) {
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
                 Button {
                     isTagsExpanded.toggle()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 11 * z, weight: .bold))
                             .rotationEffect(.degrees(isTagsExpanded ? 90 : 0))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                         Text("TAGS")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                             .tracking(0.6)
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                     }
@@ -276,7 +280,7 @@ public struct TagsAndSmartSidebarPanel: View {
 
                 if !allTags.isEmpty {
                     Text("\(allTags.count)")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 12.5 * z, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .monospacedDigit()
                 }
@@ -291,10 +295,10 @@ public struct TagsAndSmartSidebarPanel: View {
                         appState.clearTagFilters()
                     } label: {
                         Text("All Tags")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 12.5 * z, weight: .semibold))
                             .foregroundStyle(accentForeground)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
                             .background(Capsule().fill(accentColor))
                     }
                     .buttonStyle(.plain)
@@ -304,16 +308,16 @@ public struct TagsAndSmartSidebarPanel: View {
             .padding(.horizontal, 4)
 
             if isTagsExpanded {
-                // Compact tag filter input
+                // Tag filter input
                 if !allTags.isEmpty {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11))
+                            .font(.system(size: 14 * z))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
 
                         TextField("Filter tags…", text: $tagSearchQuery)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12))
+                            .font(.system(size: 14 * z))
                             .foregroundStyle(AppleNotesTheme.primaryText)
 
                         if !tagSearchQuery.isEmpty {
@@ -321,43 +325,43 @@ public struct TagsAndSmartSidebarPanel: View {
                                 tagSearchQuery = ""
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11))
+                                    .font(.system(size: 14 * z))
                                     .foregroundStyle(AppleNotesTheme.tertiaryText)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8 * min(1.3, z))
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                             .fill(AppleNotesTheme.secondarySurface)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.6)
                     )
                 }
 
                 // Active multi-tag chips summary
                 if !selectedTags.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 6) {
                             ForEach(selectedTags.sorted(), id: \.self) { selectedTag in
-                                HStack(spacing: 3) {
+                                HStack(spacing: 4) {
                                     Text("#\(selectedTag)")
-                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .font(.system(size: 13 * z, weight: .semibold))
                                     Button {
                                         toggleTag(selectedTag)
                                     } label: {
                                         Image(systemName: "xmark")
-                                            .font(.system(size: 8, weight: .bold))
+                                            .font(.system(size: 10 * z, weight: .bold))
                                     }
                                     .buttonStyle(.plain)
                                 }
                                 .foregroundStyle(AppleNotesTheme.primaryText)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
                                 .background(
                                     Capsule()
                                         .fill(AppleNotesTheme.sidebarSelectedFill(accent: accentColor))
@@ -366,7 +370,7 @@ public struct TagsAndSmartSidebarPanel: View {
                                     Capsule()
                                         .stroke(
                                             AppleNotesTheme.sidebarSelectedBorder(accent: accentColor),
-                                            lineWidth: 0.75
+                                            lineWidth: 0.85
                                         )
                                 )
                             }
@@ -376,18 +380,18 @@ public struct TagsAndSmartSidebarPanel: View {
 
                 if allTags.isEmpty {
                     Text("Type #tag in any note to see tags organized here.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .font(.system(size: 13.5 * z))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 6)
                 } else if visibleTags.isEmpty {
                     Text("No tags match \"\(tagSearchQuery)\"")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .font(.system(size: 13.5 * z))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 6)
                 } else {
-                    LazyVStack(spacing: 3) {
+                    LazyVStack(spacing: 5) {
                         ForEach(visibleTags) { entry in
                             let isSelected = selectedTags.contains(entry.tag)
                             let fraction = Double(entry.count) / Double(maxCount)
@@ -398,7 +402,8 @@ public struct TagsAndSmartSidebarPanel: View {
                                 isSelected: isSelected,
                                 accentColor: accentColor,
                                 accentForeground: accentForeground,
-                                accentHex: accentHex
+                                accentHex: accentHex,
+                                uiZoomScale: z
                             ) {
                                 toggleTag(entry.tag)
                             }
@@ -440,19 +445,20 @@ public struct TagsAndSmartSidebarPanel: View {
         let accentColor = sidebarStore.accentColor
         let accessibleAccent = sidebarStore.accessibleAccentColor
         let accentHex = sidebarStore.snapshot.accentHex
+        let z = sidebarStore.uiZoomScale
 
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Button {
                     isPreviewExpanded.toggle()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 11 * z, weight: .bold))
                             .rotationEffect(.degrees(isPreviewExpanded ? 90 : 0))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                         Text(activeFilterHeadline)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 13.5 * z, weight: .semibold))
                             .foregroundStyle(AppleNotesTheme.primaryText)
                             .lineLimit(1)
                     }
@@ -461,10 +467,10 @@ public struct TagsAndSmartSidebarPanel: View {
                 .buttonStyle(.plain)
 
                 Text("\(notes.count)")
-                    .font(AppleNotesTheme.compactBadgeFont)
+                    .font(AppleNotesTheme.compactBadgeFont(scale: z))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 1)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 2)
                     .background(Capsule().fill(AppleNotesTheme.secondarySurface))
                     .monospacedDigit()
 
@@ -480,49 +486,50 @@ public struct TagsAndSmartSidebarPanel: View {
                     }
                 } label: {
                     Text("Reset")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 13 * z, weight: .semibold))
                         .foregroundStyle(accessibleAccent)
                 }
                 .buttonStyle(.plain)
                 .help("Clear Smart Folder and Tag filters")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(AppleNotesTheme.secondarySurface.opacity(0.45))
 
             if isPreviewExpanded {
                 HairlineDivider(axis: .horizontal)
 
                 if notes.isEmpty {
-                    VStack(spacing: 4) {
+                    VStack(spacing: 6) {
                         Text("No matching notes")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 14 * z, weight: .semibold))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                         Text("Adjust selected tags or smart folder rules.")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 12.5 * z))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 18)
+                    .padding(.vertical, 20)
                 } else {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
+                        LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(notes) { note in
                                 FilteredNotePreviewRow(
                                     note: note,
                                     isSelected: selectedId == note.id,
                                     accentColor: accentColor,
-                                    accentHex: accentHex
+                                    accentHex: accentHex,
+                                    uiZoomScale: z
                                 ) {
                                     appState.navigateToNote(id: note.id)
                                 }
                                 .equatable()
                             }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
                     }
-                    .frame(minHeight: 110, maxHeight: 225)
+                    .frame(minHeight: 130, maxHeight: 260)
                 }
             }
         }
@@ -571,6 +578,7 @@ private struct SmartFolderSidebarRow: View, Equatable {
     let isSelected: Bool
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
@@ -579,55 +587,57 @@ private struct SmartFolderSidebarRow: View, Equatable {
         lhs.row == rhs.row
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     var body: some View {
         let smartFolder = row.smartFolder
+        let z = uiZoomScale
         return Button(action: onTap) {
-            HStack(spacing: 8) {
+            HStack(spacing: 11) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             isSelected
                                 ? accentColor.opacity(0.22)
                                 : AppleNotesTheme.secondarySurface
                         )
-                        .frame(width: 26, height: 26)
+                        .frame(width: round(32 * z), height: round(32 * z))
 
                     Image(systemName: smartFolder.icon.isEmpty ? "gearshape.fill" : smartFolder.icon)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 15.5 * z, weight: .semibold))
                         .foregroundStyle(accentColor)
                 }
 
-                VStack(alignment: .leading, spacing: 1.5) {
+                VStack(alignment: .leading, spacing: 2.5) {
                     Text(smartFolder.name)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     Text(row.ruleSummary)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .font(.system(size: 12.5 * z))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
                         .lineLimit(1)
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 Text("\(row.matchCount)")
-                    .font(AppleNotesTheme.compactBadgeFont)
+                    .font(AppleNotesTheme.compactBadgeFont(scale: z))
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 3)
                     .background(
                         Capsule()
                             .fill(isSelected ? accentColor.opacity(0.24) : AppleNotesTheme.secondarySurface)
                     )
                     .monospacedDigit()
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6.5)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9 * min(1.3, z))
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .fill(
                         isSelected
                             ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -635,7 +645,7 @@ private struct SmartFolderSidebarRow: View, Equatable {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                     .stroke(
                         isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
                         lineWidth: 1
@@ -657,6 +667,7 @@ private struct TagFrequencyRow: View, Equatable {
     let accentColor: Color
     let accentForeground: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
@@ -666,6 +677,7 @@ private struct TagFrequencyRow: View, Equatable {
             && lhs.frequencyFraction == rhs.frequencyFraction
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     private var clampedFraction: CGFloat {
@@ -673,42 +685,43 @@ private struct TagFrequencyRow: View, Equatable {
     }
 
     var body: some View {
+        let z = uiZoomScale
         Button(action: onTap) {
             VStack(spacing: 0) {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "number")
-                        .font(.system(size: isSelected ? 11.5 : 10.5, weight: .semibold))
+                        .font(.system(size: (isSelected ? 14.5 : 13.5) * z, weight: .semibold))
                         .foregroundStyle(isSelected ? accentColor : accentColor.opacity(0.85))
-                        .frame(width: 14)
+                        .frame(width: round(18 * z))
 
                     Text("#\(item.tag)")
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
 
                     Text("\(item.count)")
-                        .font(AppleNotesTheme.compactBadgeFont)
+                        .font(AppleNotesTheme.compactBadgeFont(scale: z))
                         .foregroundStyle(isSelected ? accentForeground : AppleNotesTheme.secondaryText)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 1.5)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 2.5)
                         .background(
                             Capsule()
                                 .fill(isSelected ? accentColor : AppleNotesTheme.secondarySurface)
                         )
                         .monospacedDigit()
                 }
-                .padding(.horizontal, 8)
-                .padding(.top, 5.5)
-                .padding(.bottom, 4.5)
+                .padding(.horizontal, 11)
+                .padding(.top, 8.5 * min(1.3, z))
+                .padding(.bottom, 6.5 * min(1.3, z))
 
                 // Sleek proportional golden frequency indicator beneath the row
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(AppleNotesTheme.hairlineDivider.opacity(0.45))
-                            .frame(height: 2)
+                            .frame(height: 3)
 
                         Capsule()
                             .fill(
@@ -721,17 +734,17 @@ private struct TagFrequencyRow: View, Equatable {
                                     endPoint: .trailing
                                 )
                             )
-                            .frame(width: max(6, proxy.size.width * clampedFraction), height: 2)
+                            .frame(width: max(8, proxy.size.width * clampedFraction), height: 3)
                     }
                 }
-                .frame(height: 2)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 4)
+                .frame(height: 3)
+                .padding(.horizontal, 11)
+                .padding(.bottom, 6)
             }
             .background(
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                             .fill(
                                 isSelected
                                     ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -739,14 +752,14 @@ private struct TagFrequencyRow: View, Equatable {
                             )
 
                         // Whisper-subtle proportional golden frequency wash behind the row
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                             .fill(accentColor.opacity(isSelected ? 0.08 : 0.055))
                             .frame(width: proxy.size.width * clampedFraction)
                     }
                 }
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                     .stroke(
                         isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
                         lineWidth: 1
@@ -766,6 +779,7 @@ private struct FilteredNotePreviewRow: View, Equatable {
     let isSelected: Bool
     let accentColor: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let onTap: () -> Void
 
     @State private var isHovered: Bool = false
@@ -774,6 +788,7 @@ private struct FilteredNotePreviewRow: View, Equatable {
         lhs.note == rhs.note
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     private var folderColor: Color {
@@ -781,41 +796,42 @@ private struct FilteredNotePreviewRow: View, Equatable {
     }
 
     var body: some View {
+        let z = uiZoomScale
         Button(action: onTap) {
-            HStack(spacing: 7) {
+            HStack(spacing: 9) {
                 Image(systemName: note.isLocked ? "lock.fill" : (note.isPinned ? "pin.fill" : "doc.text"))
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 14 * z, weight: .medium))
                     .foregroundStyle(isSelected || note.isPinned ? accentColor : AppleNotesTheme.secondaryText)
-                    .frame(width: 14)
+                    .frame(width: round(18 * z))
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2.5) {
                     Text(note.title.isEmpty ? "New Note" : note.title)
-                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        .font(.system(size: 14.5 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Circle()
                             .fill(folderColor)
-                            .frame(width: 5.5, height: 5.5)
+                            .frame(width: round(7 * z), height: round(7 * z))
                         Text(note.folderName)
-                            .font(.system(size: 10))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .font(.system(size: 12 * z))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     }
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 Text(note.formattedCompactDate)
-                    .font(.system(size: 10))
-                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    .font(.system(size: 12 * z))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
                     .fixedSize()
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 5.5)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8 * min(1.3, z))
             .background(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(
                         isSelected
                             ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -823,7 +839,7 @@ private struct FilteredNotePreviewRow: View, Equatable {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(
                         isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
                         lineWidth: 1

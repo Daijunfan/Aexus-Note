@@ -39,16 +39,18 @@ public struct WorkspaceSidebarPanel: View {
         let accentColor = sidebarStore.accentColor
         let accessibleAccent = sidebarStore.accessibleAccentColor
         let accentHex = sidebarStore.snapshot.accentHex
+        let z = sidebarStore.uiZoomScale
 
         VStack(spacing: 0) {
-            panelHeader
+            panelHeader(z: z)
             HairlineDivider(axis: .horizontal)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 18 * min(1.3, z)) {
                     smartListsSection(
                         isStudioActive: isStudioActive,
-                        accessibleAccent: accessibleAccent
+                        accessibleAccent: accessibleAccent,
+                        z: z
                     )
 
                     HairlineDivider(axis: .horizontal)
@@ -59,17 +61,18 @@ public struct WorkspaceSidebarPanel: View {
                         isStudioActive: isStudioActive,
                         accentColor: accentColor,
                         accessibleAccent: accessibleAccent,
-                        accentHex: accentHex
+                        accentHex: accentHex,
+                        z: z
                     )
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if sidebarStore.selectedNoteId != nil && isStudioActive {
                 HairlineDivider(axis: .horizontal)
-                returnToNoteFooter(accessibleAccent: accessibleAccent)
+                returnToNoteFooter(accessibleAccent: accessibleAccent, z: z)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -114,10 +117,10 @@ public struct WorkspaceSidebarPanel: View {
 
     // MARK: - Panel Header
 
-    private var panelHeader: some View {
-        HStack(spacing: 6) {
+    private func panelHeader(z: CGFloat) -> some View {
+        HStack(spacing: 8) {
             Text("TASKS & DATABASES")
-                .font(AppleNotesTheme.panelHeaderFont)
+                .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
                 .lineLimit(1)
@@ -159,9 +162,9 @@ public struct WorkspaceSidebarPanel: View {
                 }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 21 * min(1.3, z), weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .menuStyle(.button)
@@ -170,27 +173,28 @@ public struct WorkspaceSidebarPanel: View {
             .fixedSize()
             .help("Create Reminder List, Kanban Board, or Database")
         }
-        .padding(.horizontal, 12)
-        .frame(height: 48)
+        .padding(.horizontal, 16)
+        .frame(height: round(54 * min(1.3, z)))
     }
 
     // MARK: - Smart Lists Grid (Apple Reminders Style)
 
     private func smartListsSection(
         isStudioActive: Bool,
-        accessibleAccent: Color
+        accessibleAccent: Color,
+        z: CGFloat
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 11 * min(1.3, z)) {
             Button {
                 isSmartListsExpanded.toggle()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 11 * z, weight: .bold))
                         .rotationEffect(.degrees(isSmartListsExpanded ? 90 : 0))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                     Text("SMART LISTS")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                         .tracking(0.6)
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                     Spacer()
@@ -202,17 +206,18 @@ public struct WorkspaceSidebarPanel: View {
             if isSmartListsExpanded {
                 LazyVGrid(
                     columns: [
-                        GridItem(.flexible(), spacing: 7),
-                        GridItem(.flexible(), spacing: 7)
+                        GridItem(.flexible(), spacing: 10),
+                        GridItem(.flexible(), spacing: 10)
                     ],
-                    spacing: 7
+                    spacing: 10
                 ) {
                     ForEach(Self.primarySmartLists) { smartList in
                         SmartListGridTile(
                             smartList: smartList,
                             count: workspaceStore.smartListCounts[smartList] ?? 0,
                             isSelected: isStudioActive && workspaceStore.selectionMode == .smartList(smartList),
-                            accessibleAccent: accessibleAccent
+                            accessibleAccent: accessibleAccent,
+                            uiZoomScale: z
                         ) {
                             appState.openWorkspaceStudio(smartList: smartList)
                         }
@@ -220,11 +225,12 @@ public struct WorkspaceSidebarPanel: View {
                     }
                 }
 
-                // Completed full-width compact pill underneath the 2x2 Smart List grid
+                // Completed full-width pill underneath the 2x2 Smart List grid
                 CompletedSmartListRow(
                     count: workspaceStore.smartListCounts[.completed] ?? 0,
                     isSelected: isStudioActive && workspaceStore.selectionMode == .smartList(.completed),
-                    accessibleAccent: accessibleAccent
+                    accessibleAccent: accessibleAccent,
+                    uiZoomScale: z
                 ) {
                     appState.openWorkspaceStudio(smartList: .completed)
                 }
@@ -240,22 +246,23 @@ public struct WorkspaceSidebarPanel: View {
         isStudioActive: Bool,
         accentColor: Color,
         accessibleAccent: Color,
-        accentHex: String
+        accentHex: String,
+        z: CGFloat
     ) -> some View {
         let databases = workspaceStore.databases
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
+        return VStack(alignment: .leading, spacing: 10 * min(1.3, z)) {
+            HStack(spacing: 6) {
                 Button {
                     isDatabasesExpanded.toggle()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 11 * z, weight: .bold))
                             .rotationEffect(.degrees(isDatabasesExpanded ? 90 : 0))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                         Text("DATABASES & BOARDS")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                             .tracking(0.6)
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                     }
@@ -265,7 +272,7 @@ public struct WorkspaceSidebarPanel: View {
 
                 if !databases.isEmpty {
                     Text("\(databases.count)")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 12.5 * z, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
                         .monospacedDigit()
                 }
@@ -275,25 +282,30 @@ public struct WorkspaceSidebarPanel: View {
 
             if isDatabasesExpanded {
                 if databases.isEmpty {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 12) {
                         Text("No databases yet")
-                            .font(.system(size: 12))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        Button("Create Reminders List") {
+                            .font(.system(size: 14.5 * z, weight: .medium))
+                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                        Button {
                             createAndOpenDatabase(
                                 baseTitle: "Tasks & Reminders",
                                 icon: "checklist",
                                 colorHex: "#007AFF",
                                 defaultView: .reminders
                             )
+                        } label: {
+                            Text("Create Reminders List")
+                                .font(.system(size: 14 * z, weight: .semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(.regular)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 18)
                 } else {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(spacing: 4) {
                         ForEach(databases) { db in
                             let isSelected = isStudioActive && workspaceStore.selectionMode == .database(db.id)
                             WorkspaceDatabaseRow(
@@ -305,7 +317,8 @@ public struct WorkspaceSidebarPanel: View {
                                 isSelected: isSelected,
                                 accentColor: accentColor,
                                 accessibleAccent: accessibleAccent,
-                                accentHex: accentHex
+                                accentHex: accentHex,
+                                uiZoomScale: z
                             ) {
                                 appState.openWorkspaceStudio(databaseId: db.id)
                             }
@@ -368,7 +381,7 @@ public struct WorkspaceSidebarPanel: View {
 
     // MARK: - Footer Quick Link
 
-    private func returnToNoteFooter(accessibleAccent: Color) -> some View {
+    private func returnToNoteFooter(accessibleAccent: Color, z: CGFloat) -> some View {
         let activeNoteTitle: String? = sidebarStore.selectedNoteId.flatMap { noteId in
             let title = appState.notesById[noteId]?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return title.isEmpty ? "Untitled Note" : title
@@ -377,19 +390,19 @@ public struct WorkspaceSidebarPanel: View {
         return Button {
             sidebarStore.centerMode = .noteEditor
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Image(systemName: "arrow.uturn.backward.circle.fill")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 18 * z, weight: .medium))
                     .foregroundStyle(accessibleAccent)
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Return to Active Note")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 14 * z, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
                     if let activeNoteTitle {
                         Text(activeNoteTitle)
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 12.5 * z))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     }
@@ -398,11 +411,11 @@ public struct WorkspaceSidebarPanel: View {
                 Spacer(minLength: 4)
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 12 * z, weight: .semibold))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12 * min(1.3, z))
             .background(AppleNotesTheme.notesListBackground.opacity(0.75))
             .contentShape(Rectangle())
         }
@@ -453,6 +466,7 @@ private struct SmartListGridTile: View, Equatable {
     let count: Int
     let isSelected: Bool
     let accessibleAccent: Color
+    let uiZoomScale: CGFloat
     let action: () -> Void
 
     @State private var isHovered: Bool = false
@@ -461,41 +475,43 @@ private struct SmartListGridTile: View, Equatable {
         lhs.smartList == rhs.smartList
             && lhs.count == rhs.count
             && lhs.isSelected == rhs.isSelected
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     var body: some View {
         let badgeColor = Color(hex: smartList.colorHex)
+        let z = uiZoomScale
 
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 10 * min(1.3, z)) {
                 HStack(alignment: .center) {
                     ZStack {
                         Circle()
                             .fill(badgeColor)
-                            .frame(width: 24, height: 24)
+                            .frame(width: round(32 * z), height: round(32 * z))
                         Image(systemName: smartList.iconName)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 15.5 * z, weight: .semibold))
                             .foregroundStyle(.white)
                     }
 
                     Spacer(minLength: 4)
 
                     Text("\(count)")
-                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .font(.system(size: 24 * z, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? badgeColor : AppleNotesTheme.primaryText)
                 }
 
                 Text(smartList.displayName)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 14.5 * z, weight: .semibold))
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 12 * min(1.3, z))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(
                         isSelected
                             ? badgeColor.opacity(0.14)
@@ -503,10 +519,10 @@ private struct SmartListGridTile: View, Equatable {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(
                         isSelected ? badgeColor.opacity(0.45) : AppleNotesTheme.hairlineDivider,
-                        lineWidth: isSelected ? 1.0 : 0.65
+                        lineWidth: isSelected ? 1.15 : 0.75
                     )
             )
             .contentShape(Rectangle())
@@ -522,44 +538,48 @@ private struct CompletedSmartListRow: View, Equatable {
     let count: Int
     let isSelected: Bool
     let accessibleAccent: Color
+    let uiZoomScale: CGFloat
     let action: () -> Void
 
     @State private var isHovered: Bool = false
 
     static func == (lhs: CompletedSmartListRow, rhs: CompletedSmartListRow) -> Bool {
-        lhs.count == rhs.count && lhs.isSelected == rhs.isSelected
+        lhs.count == rhs.count
+            && lhs.isSelected == rhs.isSelected
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     var body: some View {
         let badgeColor = Color(hex: ReminderSmartList.completed.colorHex)
+        let z = uiZoomScale
 
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 ZStack {
                     Circle()
                         .fill(badgeColor)
-                        .frame(width: 22, height: 22)
+                        .frame(width: round(30 * z), height: round(30 * z))
                     Image(systemName: ReminderSmartList.completed.iconName)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 14.5 * z, weight: .semibold))
                         .foregroundStyle(.white)
                 }
 
                 Text(ReminderSmartList.completed.displayName)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 14.5 * z, weight: .semibold))
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
 
                 Spacer()
 
                 Text("\(count)")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .font(.system(size: 18 * z, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(isSelected ? badgeColor : AppleNotesTheme.primaryText)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10.5 * min(1.3, z))
             .frame(maxWidth: .infinity)
             .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(
                         isSelected
                             ? badgeColor.opacity(0.14)
@@ -567,10 +587,10 @@ private struct CompletedSmartListRow: View, Equatable {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .stroke(
                         isSelected ? badgeColor.opacity(0.45) : AppleNotesTheme.hairlineDivider,
-                        lineWidth: isSelected ? 1.0 : 0.65
+                        lineWidth: isSelected ? 1.15 : 0.75
                     )
             )
             .contentShape(Rectangle())
@@ -592,6 +612,7 @@ private struct WorkspaceDatabaseRow: View, Equatable {
     let accentColor: Color
     let accessibleAccent: Color
     let accentHex: String
+    let uiZoomScale: CGFloat
     let action: () -> Void
 
     @State private var isHovered: Bool = false
@@ -604,39 +625,41 @@ private struct WorkspaceDatabaseRow: View, Equatable {
             && lhs.itemCount == rhs.itemCount
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
     }
 
     var body: some View {
         let iconColor = Color(hex: colorHex)
+        let z = uiZoomScale
 
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(iconColor.opacity(isSelected ? 0.22 : 0.14))
-                        .frame(width: 22, height: 22)
+                        .frame(width: round(30 * z), height: round(30 * z))
                     Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 15 * z, weight: .semibold))
                         .foregroundStyle(iconColor)
                 }
 
                 Text(title)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 Text("\(itemCount)")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 13 * z, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.tertiaryText)
+                    .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.secondaryText)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9 * min(1.3, z))
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(
                         isSelected
                             ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -644,10 +667,10 @@ private struct WorkspaceDatabaseRow: View, Equatable {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .stroke(
                         isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
-                        lineWidth: 0.75
+                        lineWidth: 0.9
                     )
             )
             .contentShape(Rectangle())

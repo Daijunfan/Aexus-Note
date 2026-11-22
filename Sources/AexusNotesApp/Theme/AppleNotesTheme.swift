@@ -200,15 +200,37 @@ public enum AppleNotesTheme {
 
     // MARK: - Typography
 
-    public static let listTitleFont: Font = .system(size: 13.5, weight: .semibold)
-    public static let listMetaFont: Font = .system(size: 12, weight: .regular)
-    public static let listBadgeFont: Font = .system(size: 11, weight: .medium)
-    public static let sidebarRowFont: Font = .system(size: 13, weight: .regular)
-    public static let sidebarSectionFont: Font = .system(size: 11, weight: .semibold)
-    public static let detailTimestampFont: Font = .system(size: 11.5, weight: .medium)
-    public static let statusStripFont: Font = .system(size: 11, weight: .regular)
-    public static let panelHeaderFont: Font = .system(size: 11.5, weight: .semibold)
-    public static let compactBadgeFont: Font = .system(size: 10.5, weight: .medium)
+    public static let listTitleFont: Font = .system(size: 15.5, weight: .semibold)
+    public static let listMetaFont: Font = .system(size: 13.5, weight: .regular)
+    public static let listBadgeFont: Font = .system(size: 12.5, weight: .medium)
+    public static let sidebarRowFont: Font = .system(size: 15.5, weight: .regular)
+    public static let sidebarSectionFont: Font = .system(size: 12.5, weight: .bold)
+    public static let detailTimestampFont: Font = .system(size: 13, weight: .medium)
+    public static let statusStripFont: Font = .system(size: 12.5, weight: .regular)
+    public static let panelHeaderFont: Font = .system(size: 14, weight: .bold)
+    public static let compactBadgeFont: Font = .system(size: 12.5, weight: .semibold)
+
+    // MARK: - Zoom-Responsive Sidebar Typography Helpers
+
+    public static func panelHeaderFont(scale: CGFloat) -> Font {
+        .system(size: 14 * scale, weight: .bold)
+    }
+
+    public static func sidebarSectionFont(scale: CGFloat) -> Font {
+        .system(size: 12.5 * scale, weight: .bold)
+    }
+
+    public static func sidebarRowFont(scale: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: 15.5 * scale, weight: weight)
+    }
+
+    public static func sidebarSecondaryFont(scale: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: 13 * scale, weight: weight)
+    }
+
+    public static func compactBadgeFont(scale: CGFloat) -> Font {
+        .system(size: 12.5 * scale, weight: .semibold)
+    }
 }
 
 // MARK: - Hairline Divider View

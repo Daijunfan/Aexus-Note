@@ -421,7 +421,7 @@ public final class SidebarStore: ObservableObject {
 
     /// Clamped UI chrome scale for sidebar & list typography/icons so rows scale harmoniously without clipping.
     public var uiZoomScale: CGFloat {
-        min(1.40, max(0.80, AppSettings.clampedZoomScale(zoomScale)))
+        min(1.80, max(0.85, AppSettings.clampedZoomScale(zoomScale)))
     }
 
     public init() {}
