@@ -220,7 +220,7 @@ public enum RichNoteConverter {
 
     public static func typographyScale(for settings: AppSettings) -> CGFloat {
         let zoom = settings.clampedZoomScale
-        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 15)
+        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 18)
         return max(0.55, (rawBody / 15.0) * zoom)
     }
 
@@ -253,7 +253,7 @@ public enum RichNoteConverter {
 
     public static func baseFont(for style: ParagraphStyle, settings: AppSettings) -> NSFont {
         let zoom = settings.clampedZoomScale
-        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 15)
+        let rawBody = max(11, settings.defaultFontSize > 0 ? settings.defaultFontSize : 18)
         let bodySize = max(9.0, (rawBody * zoom * 2.0).rounded() / 2.0)
         let scale = (rawBody / 15.0) * zoom
         switch style {

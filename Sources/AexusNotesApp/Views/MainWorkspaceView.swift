@@ -207,6 +207,9 @@ public struct MainWorkspaceView: View {
                             sidebarStore.selectedNoteId = id
                             sidebarStore.selectedNoteIds = [id]
                         },
+                        onOpenNoteInEditor: { id in
+                            appState.navigateToNote(id: id)
+                        },
                         onOpenInNewWindow: { id in
                             openWindow(id: "detached-note", value: id)
                         },

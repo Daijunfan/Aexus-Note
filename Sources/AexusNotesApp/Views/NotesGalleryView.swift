@@ -13,6 +13,7 @@ public struct NotesGalleryView: View {
     public let groupByDate: Bool
     public let accentColor: Color
     public let onSelectNote: (UUID) -> Void
+    public let onOpenNoteInEditor: ((UUID) -> Void)?
     public let onOpenInNewWindow: (UUID) -> Void
     public let onTogglePin: (UUID) -> Void
     public let onToggleLock: (UUID) -> Void
@@ -35,6 +36,7 @@ public struct NotesGalleryView: View {
         groupByDate: Bool,
         accentColor: Color,
         onSelectNote: @escaping (UUID) -> Void,
+        onOpenNoteInEditor: ((UUID) -> Void)? = nil,
         onOpenInNewWindow: @escaping (UUID) -> Void,
         onTogglePin: @escaping (UUID) -> Void,
         onToggleLock: @escaping (UUID) -> Void,
@@ -50,6 +52,7 @@ public struct NotesGalleryView: View {
         self.groupByDate = groupByDate
         self.accentColor = accentColor
         self.onSelectNote = onSelectNote
+        self.onOpenNoteInEditor = onOpenNoteInEditor
         self.onOpenInNewWindow = onOpenInNewWindow
         self.onTogglePin = onTogglePin
         self.onToggleLock = onToggleLock
@@ -93,7 +96,7 @@ public struct NotesGalleryView: View {
                                                 selectedNoteId = note.id
                                                 selectedNoteIds = [note.id]
                                                 onSelectNote(note.id)
-                                                onOpenInNewWindow(note.id)
+                                                onOpenNoteInEditor?(note.id)
                                             } else {
                                                 handleSelection(for: note.id, in: orderedIds)
                                             }

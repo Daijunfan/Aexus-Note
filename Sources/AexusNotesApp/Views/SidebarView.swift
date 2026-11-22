@@ -9,14 +9,14 @@ public struct SidebarView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
 
-    @AppStorage("aexus.sidebarPanelWidth.v2") private var persistedPanelWidth: Double = 328
+    @AppStorage("aexus.sidebarPanelWidth.v3") private var persistedPanelWidth: Double = 368
     @State private var livePanelWidth: CGFloat? = nil
     @State private var dragStartWidth: CGFloat? = nil
     @State private var isHoveringResizeHandle: Bool = false
     @State private var isDraggingResizeHandle: Bool = false
 
-    private let baseMinPanelWidth: CGFloat = 280
-    private let baseMaxPanelWidth: CGFloat = 560
+    private let baseMinPanelWidth: CGFloat = 300
+    private let baseMaxPanelWidth: CGFloat = 640
 
     public init(appState: AppState) {
         self.appState = appState
@@ -41,7 +41,7 @@ public struct SidebarView: View {
     }
 
     private var activityRailWidth: CGFloat {
-        round(68 * min(1.25, max(0.95, sidebarStore.uiZoomScale)))
+        round(50 * min(1.15, max(1.0, sidebarStore.uiZoomScale)))
     }
 
     public var body: some View {

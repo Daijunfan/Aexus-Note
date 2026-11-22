@@ -86,7 +86,7 @@ public struct AttachmentsSidebarPanel: View {
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: round(54 * min(1.3, z)))
+        .frame(height: round(58 * min(1.3, z)))
     }
 
     private func categoryFilterList(attSnapshot: AttachmentsSidebarSnapshot, z: CGFloat) -> some View {
@@ -268,7 +268,7 @@ public struct GraphSidebarPanel: View {
             .help("Create New Blank Map")
         }
         .padding(.horizontal, 16)
-        .frame(height: round(54 * min(1.3, z)))
+        .frame(height: round(58 * min(1.3, z)))
     }
 
     // MARK: - Section 1: Independent Maps List
@@ -459,16 +459,16 @@ public struct GraphSidebarPanel: View {
                         ensureGraphViewVisible()
                         isAddExistingPopoverPresented = true
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Image(systemName: "doc.badge.plus")
-                                .font(.system(size: 13 * z, weight: .semibold))
+                                .font(.system(size: 14 * z, weight: .semibold))
                             Text("Add Note")
-                                .font(.system(size: 13 * z, weight: .semibold))
+                                .font(.system(size: 14 * z, weight: .semibold))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(mapAccent)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8 * min(1.25, z))
+                        .padding(.vertical, 9.5 * min(1.25, z))
                         .background(
                             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                                 .fill(mapAccent.opacity(0.12))
@@ -514,16 +514,16 @@ public struct GraphSidebarPanel: View {
                         newNoteTitleDraft = ""
                         isNewNotePopoverPresented = true
                     } label: {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 6) {
                             Image(systemName: "plus")
-                                .font(.system(size: 13 * z, weight: .bold))
+                                .font(.system(size: 14 * z, weight: .bold))
                             Text("New Note")
-                                .font(.system(size: 13 * z, weight: .semibold))
+                                .font(.system(size: 14 * z, weight: .semibold))
                                 .lineLimit(1)
                         }
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8 * min(1.25, z))
+                        .padding(.vertical, 9.5 * min(1.25, z))
                         .background(
                             RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                                 .fill(AppleNotesTheme.secondarySurface)
@@ -803,7 +803,7 @@ public struct TrashSidebarPanel: View {
             .help("Permanently delete all notes in Recently Deleted")
         }
         .padding(.horizontal, 16)
-        .frame(height: round(54 * min(1.3, z)))
+        .frame(height: round(58 * min(1.3, z)))
     }
 
     private func emptyStateView(z: CGFloat) -> some View {
@@ -874,24 +874,24 @@ private struct AttachmentCategoryRow: View, Equatable {
         Button(action: onTap) {
             HStack(spacing: 11) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                         .fill(category.tint.opacity(isSelected ? 0.22 : 0.12))
-                        .frame(width: round(32 * z), height: round(32 * z))
+                        .frame(width: round(34 * z), height: round(34 * z))
 
                     Image(systemName: category.icon)
-                        .font(.system(size: 15.5 * z, weight: .semibold))
+                        .font(.system(size: 17 * z, weight: .semibold))
                         .foregroundStyle(category.tint)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2.5) {
                     Text(category.title)
-                        .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     if let sizeLabel {
                         Text(sizeLabel)
-                            .font(.system(size: 12.5 * z))
+                            .font(.system(size: 13.5 * z))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .monospacedDigit()
                     }
@@ -1024,18 +1024,18 @@ private struct MapWorkspaceSidebarRow: View {
 
         HStack(spacing: 11) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                     .fill(mapAccent.opacity(isSelected ? 0.22 : 0.14))
-                    .frame(width: round(30 * z), height: round(30 * z))
+                    .frame(width: round(34 * z), height: round(34 * z))
                 Image(systemName: sheet.icon.isEmpty ? "rectangle.3.group" : sheet.icon)
-                    .font(.system(size: 14.5 * z, weight: .semibold))
+                    .font(.system(size: 16 * z, weight: .semibold))
                     .foregroundStyle(mapAccent)
             }
 
             if isRenaming {
                 TextField("Map Name", text: $renameDraft)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 14.5 * z, weight: .medium))
+                    .font(.system(size: 16 * z, weight: .medium))
                     .focused($isRenameFocused)
                     .onAppear {
                         DispatchQueue.main.async {
@@ -1051,7 +1051,7 @@ private struct MapWorkspaceSidebarRow: View {
                     }
             } else {
                 Text(sheet.title.isEmpty ? "Untitled Map" : sheet.title)
-                    .font(.system(size: 15.5 * z, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 17 * z, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1061,8 +1061,8 @@ private struct MapWorkspaceSidebarRow: View {
                 Text("\(nodeCount)")
                     .font(AppleNotesTheme.compactBadgeFont(scale: z))
                     .foregroundStyle(isSelected ? mapAccent : AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2.5)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 3)
                     .background(
                         Capsule()
                             .fill(isSelected ? mapAccent.opacity(0.16) : AppleNotesTheme.secondarySurface)
@@ -1071,7 +1071,7 @@ private struct MapWorkspaceSidebarRow: View {
             }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 9 * min(1.3, z))
+        .padding(.vertical, 10 * min(1.3, z))
         .background(
             RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .fill(
@@ -1133,10 +1133,10 @@ private struct GraphNoteHubRow: View, Equatable {
         HStack(spacing: 10 * min(1.3, z)) {
             Circle()
                 .fill(Color(hex: folderColorHex))
-                .frame(width: round(10 * z), height: round(10 * z))
+                .frame(width: round(11 * z), height: round(11 * z))
 
             Text(title.isEmpty ? "Untitled Note" : title)
-                .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
+                .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1260,28 +1260,28 @@ private struct TrashDeletedNoteRow: View, Equatable {
         let z = uiZoomScale
         HStack(spacing: 10) {
             Image(systemName: note.isLocked ? "lock.fill" : "doc.text")
-                .font(.system(size: 15.5 * z, weight: .medium))
+                .font(.system(size: 17 * z, weight: .medium))
                 .foregroundStyle(isSelected ? accentColor : AppleNotesTheme.secondaryText)
-                .frame(width: round(20 * z))
+                .frame(width: round(22 * z))
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(note.title.isEmpty ? "New Note" : note.title)
-                    .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
 
                 HStack(spacing: 5) {
                     Text("Deleted \(UtilityPanelFormatters.shortDate(deletionDate))")
-                        .font(.system(size: 12.5 * z))
+                        .font(.system(size: 13.5 * z))
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                         .lineLimit(1)
 
                     Text("·")
-                        .font(.system(size: 12 * z))
+                        .font(.system(size: 12.5 * z))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
 
                     Text("\(daysRemaining)d left")
-                        .font(.system(size: 12.5 * z, weight: .semibold))
+                        .font(.system(size: 13.5 * z, weight: .semibold))
                         .foregroundStyle(daysRemaining <= 5 ? Color.red : Color.orange)
                         .fixedSize()
                 }

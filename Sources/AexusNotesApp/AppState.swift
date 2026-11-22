@@ -585,7 +585,24 @@ public final class AppState: ObservableObject {
         do {
             _ = try repository.purgeDeletedNotes(olderThanDays: 30)
             defaultFolderId = try repository.defaultNotesFolder().id
-            settings = try repository.loadSettings()
+            var loadedSettings = try repository.loadSettings()
+            let typographyMigrationKey = "aexus.typographyDefaultsMigration.v2"
+            if !UserDefaults.standard.bool(forKey: typographyMigrationKey) {
+                UserDefaults.standard.set(true, forKey: typographyMigrationKey)
+                var didUpgrade = false
+                if loadedSettings.defaultFontSize <= 16.0 {
+                    loadedSettings.defaultFontSize = 18
+                    didUpgrade = true
+                }
+                if loadedSettings.zoomScale < 1.0 {
+                    loadedSettings.zoomScale = 1.0
+                    didUpgrade = true
+                }
+                if didUpgrade {
+                    try? repository.saveSettings(loadedSettings)
+                }
+            }
+            settings = loadedSettings
             lastAppliedSortOption = settings.defaultSort
             lastAppliedSortDirection = settings.sortDirection
             sidebarStore.zoomScale = settings.clampedZoomScale

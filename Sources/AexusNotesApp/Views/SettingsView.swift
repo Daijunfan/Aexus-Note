@@ -181,7 +181,7 @@ public struct SettingsView: View {
                                 get: { Double(settings.defaultFontSize) },
                                 set: { settings.defaultFontSize = CGFloat($0.rounded()) }
                             ),
-                            in: 12...24,
+                            in: 12...28,
                             step: 1
                         )
                         Text("A")

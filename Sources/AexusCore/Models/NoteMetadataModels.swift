@@ -123,7 +123,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         sortDirection: SortDirection = .descending,
         groupByDate: Bool = true,
         newNoteStartsWith: ParagraphStyle = .title,
-        defaultFontSize: CGFloat = 15,
+        defaultFontSize: CGFloat = 18,
         zoomScale: CGFloat = 1.0,
         sortCheckedItemsToBottom: Bool = false,
         enableMarkdownShortcuts: Bool = true,
@@ -187,7 +187,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.sortDirection = try container.decodeIfPresent(SortDirection.self, forKey: .sortDirection) ?? .descending
         self.groupByDate = try container.decodeIfPresent(Bool.self, forKey: .groupByDate) ?? true
         self.newNoteStartsWith = try container.decodeIfPresent(ParagraphStyle.self, forKey: .newNoteStartsWith) ?? .title
-        self.defaultFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .defaultFontSize) ?? 15
+        self.defaultFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .defaultFontSize) ?? 18
         let rawZoom = try container.decodeIfPresent(CGFloat.self, forKey: .zoomScale) ?? 1.0
         self.zoomScale = Self.clampedZoomScale(rawZoom)
         self.sortCheckedItemsToBottom = try container.decodeIfPresent(Bool.self, forKey: .sortCheckedItemsToBottom) ?? false

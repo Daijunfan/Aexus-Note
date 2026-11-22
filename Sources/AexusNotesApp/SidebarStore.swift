@@ -419,9 +419,9 @@ public final class SidebarStore: ObservableObject {
     @Published public var viewMode: WorkspaceViewMode = .list
     @Published public var zoomScale: CGFloat = 1.0
 
-    /// Clamped UI chrome scale for sidebar & list typography/icons so rows scale harmoniously without clipping.
+    /// Clamped UI chrome scale for sidebar & list typography/icons so rows scale harmoniously and never shrink below 100%.
     public var uiZoomScale: CGFloat {
-        min(1.80, max(0.85, AppSettings.clampedZoomScale(zoomScale)))
+        min(1.80, max(1.00, AppSettings.clampedZoomScale(zoomScale)))
     }
 
     public init() {}

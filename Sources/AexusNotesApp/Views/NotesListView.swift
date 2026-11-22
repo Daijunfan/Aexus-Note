@@ -474,12 +474,7 @@ public struct NotesListView: View {
         .padding(.vertical, isEmbeddedInSidebar ? 1.5 : 2)
         .contentShape(Rectangle())
         .onTapGesture {
-            if NSApp.currentEvent?.clickCount == 2 {
-                selectNote(note, handleModifiers: false)
-                openWindow(id: "detached-note", value: note.id)
-            } else {
-                selectNote(note, handleModifiers: true)
-            }
+            selectNote(note, handleModifiers: true)
         }
         .draggable("note:\(note.id.uuidString)")
         .contextMenu {
@@ -777,15 +772,15 @@ private struct NoteListRowCard: View, Equatable {
     }
 
     private var titleFontSize: CGFloat {
-        (isCompact ? 15.0 : 15.5) * uiZoomScale
+        (isCompact ? 16.5 : 17.0) * uiZoomScale
     }
 
     private var metaFontSize: CGFloat {
-        (isCompact ? 13.0 : 13.5) * uiZoomScale
+        (isCompact ? 14.0 : 14.5) * uiZoomScale
     }
 
     private var badgeFontSize: CGFloat {
-        (isCompact ? 12.0 : 12.5) * uiZoomScale
+        (isCompact ? 13.0 : 13.5) * uiZoomScale
     }
 
     var body: some View {

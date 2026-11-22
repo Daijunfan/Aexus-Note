@@ -151,7 +151,7 @@ public struct TagsAndSmartSidebarPanel: View {
             .help("New Smart Folder")
         }
         .padding(.horizontal, 16)
-        .frame(height: round(54 * min(1.3, z)))
+        .frame(height: round(58 * min(1.3, z)))
     }
 
     // MARK: - Section 1: Smart Folders (Collapsible)
@@ -611,12 +611,12 @@ private struct SmartFolderSidebarRow: View, Equatable {
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(smartFolder.name)
-                        .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     Text(row.ruleSummary)
-                        .font(.system(size: 12.5 * z))
+                        .font(.system(size: 13.5 * z))
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                         .lineLimit(1)
                 }
@@ -695,7 +695,7 @@ private struct TagFrequencyRow: View, Equatable {
                         .frame(width: round(18 * z))
 
                     Text("#\(item.tag)")
-                        .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
@@ -806,16 +806,16 @@ private struct FilteredNotePreviewRow: View, Equatable {
 
                 VStack(alignment: .leading, spacing: 2.5) {
                     Text(note.title.isEmpty ? "New Note" : note.title)
-                        .font(.system(size: 14.5 * z, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 16 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     HStack(spacing: 5) {
                         Circle()
                             .fill(folderColor)
-                            .frame(width: round(7 * z), height: round(7 * z))
+                            .frame(width: round(7.5 * z), height: round(7.5 * z))
                         Text(note.folderName)
-                            .font(.system(size: 12 * z))
+                            .font(.system(size: 13 * z))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     }

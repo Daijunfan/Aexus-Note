@@ -280,7 +280,7 @@ public struct ExplorerSidebarPanel: View {
             .help("Explorer View & Filter Options")
         }
         .padding(.horizontal, 16)
-        .frame(height: round(54 * min(1.3, z)))
+        .frame(height: round(58 * min(1.3, z)))
     }
 
     // Shown ONLY when an explicit filter scope (All / Quick / Locked) is active
@@ -1458,17 +1458,17 @@ private struct ExplorerFolderRowView: View, Equatable {
 
     var body: some View {
         let chevronW = ExplorerTreeMetrics.chevronWidth * uiZoomScale
-        let iconSize = 17.5 * uiZoomScale
-        let iconBox = 23 * uiZoomScale
+        let iconSize = 19 * uiZoomScale
+        let iconBox = 25 * uiZoomScale
 
-        HStack(spacing: 6.5 * min(1.3, uiZoomScale)) {
+        HStack(spacing: 7 * min(1.3, uiZoomScale)) {
             // Instant disclosure chevron (plain indicator; whole row toggles expand/collapse like VS Code)
             if hasExpandableContent {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11.5 * uiZoomScale, weight: .bold))
+                    .font(.system(size: 12.5 * uiZoomScale, weight: .bold))
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    .frame(width: chevronW, height: 22 * uiZoomScale)
+                    .frame(width: chevronW, height: 24 * uiZoomScale)
             } else {
                 Spacer()
                     .frame(width: chevronW)
@@ -1482,11 +1482,11 @@ private struct ExplorerFolderRowView: View, Equatable {
             if isRenaming {
                 ExplorerInlineRenameField(
                     initialText: folder.name,
-                    fontSize: 15.5 * uiZoomScale,
+                    fontSize: 17 * uiZoomScale,
                     onCommit: onCommitRename,
                     onCancel: onCancelRename
                 )
-                .frame(height: 24 * uiZoomScale)
+                .frame(height: 26 * uiZoomScale)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(
@@ -1499,7 +1499,7 @@ private struct ExplorerFolderRowView: View, Equatable {
                 )
             } else {
                 Text(folder.name)
-                    .font(.system(size: 15.5 * uiZoomScale, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 17 * uiZoomScale, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1508,7 +1508,7 @@ private struct ExplorerFolderRowView: View, Equatable {
 
                 if folder.noteCount > 0 {
                     Text("\(folder.noteCount)")
-                        .font(.system(size: 13 * uiZoomScale, weight: .semibold))
+                        .font(.system(size: 14 * uiZoomScale, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
                         .padding(.leading, 2)
@@ -1517,7 +1517,7 @@ private struct ExplorerFolderRowView: View, Equatable {
         }
         .padding(.leading, ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep)
         .padding(.trailing, 12)
-        .padding(.vertical, 8.5 * min(1.3, uiZoomScale))
+        .padding(.vertical, 10 * min(1.3, uiZoomScale))
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(rowBackgroundFill)
@@ -1686,14 +1686,14 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 9 * min(1.3, uiZoomScale)) {
+        HStack(spacing: 10 * min(1.3, uiZoomScale)) {
             Image(systemName: leadingIconName)
-                .font(.system(size: 16.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 18.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(leadingIconColor)
-                .frame(width: 22 * uiZoomScale, height: 22 * uiZoomScale)
+                .frame(width: 24 * uiZoomScale, height: 24 * uiZoomScale)
 
             Text(note.title.isEmpty ? "New Note" : note.title)
-                .font(.system(size: 15.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 17 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -1702,20 +1702,20 @@ private struct ExplorerInlineNoteRow: View, Equatable {
 
             if !isInPinnedSection && note.isPinned {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 12.5 * uiZoomScale, weight: .medium))
+                    .font(.system(size: 13.5 * uiZoomScale, weight: .medium))
                     .foregroundStyle(accentColor.opacity(0.85))
             }
         }
         .padding(.leading, noteLeadingPadding)
         .padding(.trailing, 12)
-        .padding(.vertical, 8.5 * min(1.3, uiZoomScale))
+        .padding(.vertical, 10 * min(1.3, uiZoomScale))
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                 .fill(rowFill)
                 .padding(.vertical, 1)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                 .stroke(rowStroke, lineWidth: isDropTargeted ? 1.5 : 1.0)
                 .padding(.vertical, 1)
         )
@@ -1725,12 +1725,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         .opacity(isBeingDragged ? 0.45 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture {
-            if NSApp.currentEvent?.clickCount == 2 {
-                onSelect()
-                onOpenDetached()
-            } else {
-                onSelect()
-            }
+            onSelect()
         }
         .gesture(
             DragGesture(minimumDistance: 6, coordinateSpace: .named("explorerTreeSpace"))
@@ -2062,7 +2057,7 @@ private struct ExplorerKeyResponderHost: NSViewRepresentable {
 
 private struct ExplorerInlineRenameField: NSViewRepresentable {
     let initialText: String
-    var fontSize: CGFloat = 15.5
+    var fontSize: CGFloat = 17
     let onCommit: (String, Bool) -> Void
     let onCancel: (Bool) -> Void
 

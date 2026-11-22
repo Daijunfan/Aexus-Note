@@ -174,7 +174,7 @@ public struct WorkspaceSidebarPanel: View {
             .help("Create Reminder List, Kanban Board, or Database")
         }
         .padding(.horizontal, 16)
-        .frame(height: round(54 * min(1.3, z)))
+        .frame(height: round(58 * min(1.3, z)))
     }
 
     // MARK: - Smart Lists Grid (Apple Reminders Style)
@@ -503,7 +503,7 @@ private struct SmartListGridTile: View, Equatable {
                 }
 
                 Text(smartList.displayName)
-                    .font(.system(size: 14.5 * z, weight: .semibold))
+                    .font(.system(size: 16 * z, weight: .semibold))
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
                     .lineLimit(1)
             }
@@ -565,7 +565,7 @@ private struct CompletedSmartListRow: View, Equatable {
                 }
 
                 Text(ReminderSmartList.completed.displayName)
-                    .font(.system(size: 14.5 * z, weight: .semibold))
+                    .font(.system(size: 16 * z, weight: .semibold))
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
 
                 Spacer()
@@ -635,16 +635,16 @@ private struct WorkspaceDatabaseRow: View, Equatable {
         Button(action: action) {
             HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
                         .fill(iconColor.opacity(isSelected ? 0.22 : 0.14))
-                        .frame(width: round(30 * z), height: round(30 * z))
+                        .frame(width: round(34 * z), height: round(34 * z))
                     Image(systemName: icon)
-                        .font(.system(size: 15 * z, weight: .semibold))
+                        .font(.system(size: 16.5 * z, weight: .semibold))
                         .foregroundStyle(iconColor)
                 }
 
                 Text(title)
-                    .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -652,12 +652,12 @@ private struct WorkspaceDatabaseRow: View, Equatable {
                 Spacer(minLength: 6)
 
                 Text("\(itemCount)")
-                    .font(.system(size: 13 * z, weight: .semibold))
+                    .font(.system(size: 14 * z, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.secondaryText)
             }
             .padding(.horizontal, 11)
-            .padding(.vertical, 9 * min(1.3, z))
+            .padding(.vertical, 10 * min(1.3, z))
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(
