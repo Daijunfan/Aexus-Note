@@ -264,6 +264,30 @@ public struct MainWorkspaceView: View {
                     },
                     onCreateNote: { title in
                         appState.createNoteForDiagram(title: title)
+                    },
+                    onReparentNotes: { plan in
+                        let draggedTitle = appState.note(for: plan.draggedId)?.title ?? ""
+                        let targetTitle = appState.note(for: plan.targetId)?.title ?? ""
+                        let dLabel = draggedTitle.isEmpty ? "Untitled Note" : draggedTitle
+                        let tLabel = targetTitle.isEmpty ? "Untitled Note" : targetTitle
+                        let message = plan.isReversal
+                            ? "Reversed: \(tLabel) → \(dLabel)"
+                            : "Connected: \(tLabel) → \(dLabel)"
+                        appState.applyDiagramLinkMutations(
+                            disconnect: plan.edgesToDisconnect.map { ($0.sourceId, $0.targetId) },
+                            connect: plan.edgesToConnect.map { ($0.sourceId, $0.targetId) },
+                            toastMessage: message,
+                            toastIcon: plan.isReversal ? "arrow.triangle.2.circlepath" : "arrow.triangle.branch"
+                        )
+                    },
+                    onRenameNote: { noteId, newTitle in
+                        appState.renameNoteForDiagram(noteId: noteId, newTitle: newTitle)
+                    },
+                    onDeleteNote: { noteId in
+                        appState.deleteNote(noteId: noteId)
+                    },
+                    onMoveNoteToFolder: { noteId, folderId in
+                        appState.moveNote(noteId: noteId, toFolder: folderId)
                     }
                 )
             }

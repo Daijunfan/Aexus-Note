@@ -113,58 +113,78 @@ public enum DeterministicHash {
 
 // MARK: - Visualization Modes & Layout Protocol (Phase 2 Mindmap Foundation)
 
-/// Extensible visualization modes supporting draw.io-style directional flow diagrams (LR & TB) plus legacy layouts.
+/// Extensible visualization modes supporting Xmind structures & draw.io directional flow diagrams plus legacy layouts.
 public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
+    case flowMindMap
     case flowLeftToRight
+    case flowRightToLeft
     case flowTopToBottom
+    case flowTreeChart
+    case flowFishbone
+    case flowTimeline
     case forceGraph
     case radialLocal
     case mindmapReady
 
     public var id: String { rawValue }
 
-    /// Primary draw.io diagram modes exposed in the Notes Flow Diagram toolbar.
+    /// Primary Xmind / draw.io diagram modes exposed in the Notes Flow Diagram toolbar.
     public static let diagramModes: [GraphVisualizationMode] = [
+        .flowMindMap,
         .flowLeftToRight,
-        .flowTopToBottom
+        .flowRightToLeft,
+        .flowTopToBottom,
+        .flowTreeChart,
+        .flowFishbone,
+        .flowTimeline
     ]
 
     public var isDiagramFlowMode: Bool {
-        self == .flowLeftToRight || self == .flowTopToBottom
+        flowDirection != nil
     }
 
     public var flowDirection: DiagramFlowDirection? {
         switch self {
+        case .flowMindMap: return .mindMap
         case .flowLeftToRight: return .leftToRight
+        case .flowRightToLeft: return .rightToLeft
         case .flowTopToBottom: return .topToBottom
+        case .flowTreeChart: return .treeChart
+        case .flowFishbone: return .fishbone
+        case .flowTimeline: return .timeline
         default: return nil
         }
     }
 
     public var displayName: String {
+        if let dir = flowDirection {
+            return dir.displayName
+        }
         switch self {
-        case .flowLeftToRight: return "Left → Right"
-        case .flowTopToBottom: return "Top → Down"
         case .forceGraph: return "Force Graph"
         case .radialLocal: return "Radial"
         case .mindmapReady: return "Mindmap"
+        default: return "Flow"
         }
     }
 
     public var systemImage: String {
+        if let dir = flowDirection {
+            return dir.systemImage
+        }
         switch self {
-        case .flowLeftToRight: return "arrow.right.square"
-        case .flowTopToBottom: return "arrow.down.square"
         case .forceGraph: return "circle.hexagongrid.fill"
         case .radialLocal: return "target"
         case .mindmapReady: return "point.3.connected.trianglepath.dotted"
+        default: return "arrow.right.square"
         }
     }
 
     public var badgeText: String? {
+        if let dir = flowDirection {
+            return dir.shortLabel
+        }
         switch self {
-        case .flowLeftToRight: return "LR Flow"
-        case .flowTopToBottom: return "TB Flow"
         case .mindmapReady: return "Phase 2 Preview"
         default: return nil
         }
@@ -230,6 +250,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
     public var layerIndex: Int
     public var orderInLayer: Int
     public var layerCountInRank: Int
+    /// Branch orientation relative to central root/spine: `-1` = left/top, `0` = center/neutral, `+1` = right/bottom.
+    public var branchSide: Int
 
     public init(
         id: UUID,
@@ -259,7 +281,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         nodeCode: String = "",
         layerIndex: Int = 0,
         orderInLayer: Int = 0,
-        layerCountInRank: Int = 1
+        layerCountInRank: Int = 1,
+        branchSide: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -289,6 +312,7 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         self.layerIndex = layerIndex
         self.orderInLayer = orderInLayer
         self.layerCountInRank = layerCountInRank
+        self.branchSide = branchSide
     }
 
     /// Display-friendly title falling back when a note title is blank.
@@ -334,7 +358,8 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         lhs.nodeCode == rhs.nodeCode &&
         lhs.layerIndex == rhs.layerIndex &&
         lhs.orderInLayer == rhs.orderInLayer &&
-        lhs.layerCountInRank == rhs.layerCountInRank
+        lhs.layerCountInRank == rhs.layerCountInRank &&
+        lhs.branchSide == rhs.branchSide
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -357,6 +382,7 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         hasher.combine(layerIndex)
         hasher.combine(orderInLayer)
         hasher.combine(layerCountInRank)
+        hasher.combine(branchSide)
     }
 }
 

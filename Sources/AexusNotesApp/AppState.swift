@@ -2369,6 +2369,121 @@ public final class AppState: ObservableObject {
         showToast("Disconnected link", icon: "link.badge.plus")
     }
 
+    /// Atomically applies a batch of link disconnections and connections from Xmind drag-reparenting or link reversal.
+    public func applyDiagramLinkMutations(
+        disconnect: [(UUID, UUID)],
+        connect: [(UUID, UUID)],
+        toastMessage: String? = nil,
+        toastIcon: String = "arrow.triangle.branch"
+    ) {
+        guard !disconnect.isEmpty || !connect.isEmpty else { return }
+
+        var affectedSources = Set<UUID>()
+        var mutatedDocs: [UUID: NoteDocument] = [:]
+
+        // Validate every source note is unlocked before mutating so partial states never happen
+        let allSourceIds = Set(disconnect.map(\.0) + connect.map(\.0))
+        for srcId in allSourceIds {
+            guard let src = note(for: srcId), !src.isDeleted else { continue }
+            guard isNoteUnlocked(srcId) else {
+                showToast("Unlock \"\(src.title.isEmpty ? "Untitled Note" : src.title)\" before changing connections", icon: "lock.fill", isError: true)
+                return
+            }
+        }
+
+        for (srcId, dstId) in disconnect {
+            guard srcId != dstId, let srcNote = note(for: srcId), !srcNote.isDeleted else { continue }
+            let targetTitle = note(for: dstId)?.title
+                ?? allLinks.first(where: { $0.sourceNoteId == srcId && $0.targetNoteId == dstId })?.targetTitle
+                ?? ""
+            let baseDoc = mutatedDocs[srcId] ?? liveDraftDocuments[srcId] ?? srcNote.document
+            let updatedDoc = LinkAndTagParser.removingNoteLink(
+                from: baseDoc,
+                targetId: dstId,
+                targetTitle: targetTitle
+            )
+            if updatedDoc != baseDoc {
+                mutatedDocs[srcId] = updatedDoc
+                affectedSources.insert(srcId)
+            }
+        }
+
+        for (srcId, dstId) in connect {
+            guard srcId != dstId,
+                  let srcNote = note(for: srcId), !srcNote.isDeleted,
+                  let dstNote = note(for: dstId), !dstNote.isDeleted else {
+                continue
+            }
+            let targetTitle = dstNote.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Untitled Note"
+                : dstNote.title
+            let baseDoc = mutatedDocs[srcId] ?? liveDraftDocuments[srcId] ?? srcNote.document
+            let updatedDoc = LinkAndTagParser.addingNoteLink(
+                to: baseDoc,
+                targetId: dstId,
+                targetTitle: targetTitle
+            )
+            if updatedDoc != baseDoc {
+                mutatedDocs[srcId] = updatedDoc
+                affectedSources.insert(srcId)
+            }
+        }
+
+        guard !affectedSources.isEmpty else { return }
+        for srcId in affectedSources {
+            if let doc = mutatedDocs[srcId] {
+                updateNoteDocument(noteId: srcId, document: doc)
+                commitDocumentSave(noteId: srcId)
+            }
+        }
+        if let activeId = sidebarStore.selectedNoteId, affectedSources.contains(activeId) {
+            objectWillChange.send()
+        }
+        if let toastMessage, !toastMessage.isEmpty {
+            showToast(toastMessage, icon: toastIcon)
+        }
+    }
+
+    /// Renames a note inline directly from the Xmind / Flow Diagram canvas without losing body paragraphs or links.
+    public func renameNoteForDiagram(noteId: UUID, newTitle: String) {
+        guard let target = note(for: noteId), !target.isDeleted else { return }
+        guard isNoteUnlocked(noteId) else {
+            showToast("Unlock note before renaming", icon: "lock.fill", isError: true)
+            return
+        }
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        var doc = liveDraftDocuments[noteId] ?? target.document
+        if let firstRichIdx = doc.segments.firstIndex(where: {
+            if case .richText = $0 { return true }
+            return false
+        }), case .richText(let segId, var paragraphs) = doc.segments[firstRichIdx] {
+            if paragraphs.isEmpty {
+                paragraphs = [
+                    RichParagraph(style: .title, runs: [TextRun(text: trimmed)]),
+                    RichParagraph(style: .body, runs: [TextRun(text: "")])
+                ]
+            } else {
+                let existingLinkOnly = paragraphs[0].runs.contains(where: { $0.link != nil })
+                if existingLinkOnly {
+                    paragraphs.insert(RichParagraph(style: .title, runs: [TextRun(text: trimmed)]), at: 0)
+                } else {
+                    paragraphs[0].runs = [TextRun(text: trimmed)]
+                }
+            }
+            doc.segments[firstRichIdx] = .richText(id: segId, paragraphs: paragraphs)
+        } else {
+            doc.segments.insert(
+                .richText(id: UUID(), paragraphs: [RichParagraph(style: .title, runs: [TextRun(text: trimmed)])]),
+                at: 0
+            )
+        }
+        updateNoteDocument(noteId: noteId, document: doc)
+        commitDocumentSave(noteId: noteId)
+        if sidebarStore.selectedNoteId == noteId {
+            objectWillChange.send()
+        }
+    }
+
     /// Creates a brand-new note node while keeping the user inside the Draw.io Flow Diagram canvas.
     @discardableResult
     public func createNoteForDiagram(title: String? = nil) -> UUID? {

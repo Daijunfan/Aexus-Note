@@ -872,14 +872,26 @@ final class GraphAndInspectorTests: XCTestCase {
             XCTAssertEqual(routed.count, graph.edges.count)
             for item in routed {
                 XCTAssertGreaterThanOrEqual(item.waypoints.count, 2)
-                for idx in 1..<item.waypoints.count {
-                    let prev = item.waypoints[idx - 1]
-                    let curr = item.waypoints[idx]
-                    let isHorizontal = abs(prev.y - curr.y) < 0.01
-                    let isVertical = abs(prev.x - curr.x) < 0.01
-                    XCTAssertTrue(isHorizontal || isVertical, "Every routed segment must be strictly orthogonal")
+                if item.curveStyle == .orthogonal {
+                    for idx in 1..<item.waypoints.count {
+                        let prev = item.waypoints[idx - 1]
+                        let curr = item.waypoints[idx]
+                        let isHorizontal = abs(prev.y - curr.y) < 0.01
+                        let isVertical = abs(prev.x - curr.x) < 0.01
+                        XCTAssertTrue(isHorizontal || isVertical, "Every orthogonal routed segment must be strictly horizontal or vertical in \(direction)")
+                    }
                 }
-                let cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: item.waypoints, cornerRadius: 10)
+                let cgPath: CGPath
+                if item.curveStyle == .smoothBezier {
+                    cgPath = DiagramEdgeRouter.smoothBezierPath(
+                        from: item.sourcePort,
+                        to: item.targetPort,
+                        sourceSide: item.sourceSide,
+                        targetSide: item.targetSide
+                    )
+                } else {
+                    cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: item.waypoints, cornerRadius: 10)
+                }
                 XCTAssertFalse(cgPath.isEmpty)
             }
         }
@@ -1012,6 +1024,235 @@ final class GraphAndInspectorTests: XCTestCase {
         controller.viewport.zoomScale = 1.65
         controller.resetZoomTo100()
         XCTAssertEqual(controller.viewport.zoomScale, 1.0, accuracy: 1e-4)
+    }
+
+    // MARK: - 9. Xmind Structures, Drag-Drop Reparenting, Father→Son Reversal & Branch Folding Tests
+
+    func testAllSevenXmindStructuresProduceNonOverlappingCardsAndExpectedGeometry() throws {
+        let folder = Folder(id: makeUUID(700), name: "Xmind", colorHex: "#007AFF")
+        let root = Note(id: makeUUID(1), folderId: folder.id, title: "Central Topic")
+        let b1 = Note(id: makeUUID(2), folderId: folder.id, title: "Branch 1")
+        let b2 = Note(id: makeUUID(3), folderId: folder.id, title: "Branch 2")
+        let b3 = Note(id: makeUUID(4), folderId: folder.id, title: "Branch 3")
+        let b4 = Note(id: makeUUID(5), folderId: folder.id, title: "Branch 4")
+        let sub1 = Note(id: makeUUID(6), folderId: folder.id, title: "Subtopic 1A")
+        let sub2 = Note(id: makeUUID(7), folderId: folder.id, title: "Subtopic 2A")
+        let orphan = Note(id: makeUUID(8), folderId: folder.id, title: "Floating Idea")
+
+        let links = [
+            NoteLink(sourceNoteId: root.id, targetNoteId: b1.id, targetTitle: b1.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b2.id, targetTitle: b2.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b3.id, targetTitle: b3.title),
+            NoteLink(sourceNoteId: root.id, targetNoteId: b4.id, targetTitle: b4.title),
+            NoteLink(sourceNoteId: b1.id, targetNoteId: sub1.id, targetTitle: sub1.title),
+            NoteLink(sourceNoteId: b2.id, targetNoteId: sub2.id, targetTitle: sub2.title)
+        ]
+        let allNotes = [root, b1, b2, b3, b4, sub1, sub2, orphan]
+
+        XCTAssertEqual(DiagramFlowDirection.allCases.count, 7)
+
+        for structure in DiagramFlowDirection.allCases {
+            var graph = KnowledgeGraph.build(notes: allNotes, folders: [folder], links: links)
+            var layout = DiagramFlowLayout(direction: structure, bounds: CGSize(width: 1400, height: 900))
+            layout.prepare(graph: &graph, centerNoteId: root.id, in: CGSize(width: 1400, height: 900))
+            _ = layout.step(graph: &graph, iterations: 1)
+
+            assertNoCardOverlap(nodes: graph.nodes, cardSize: DiagramCardMetrics.full.cardSize)
+
+            let routed = DiagramEdgeRouter.routeEdges(
+                graph: graph,
+                direction: structure,
+                cardSize: DiagramCardMetrics.full.cardSize,
+                backEdgeIds: layout.backEdgeIds
+            )
+            XCTAssertEqual(routed.count, 6)
+
+            switch structure {
+            case .mindMap:
+                // Balanced Mind Map must place children on BOTH left (-1) and right (+1) of central root
+                let leftBranches = graph.nodes.filter { $0.branchSide < 0 && [b1.id, b2.id, b3.id, b4.id].contains($0.id) }
+                let rightBranches = graph.nodes.filter { $0.branchSide > 0 && [b1.id, b2.id, b3.id, b4.id].contains($0.id) }
+                XCTAssertFalse(leftBranches.isEmpty, "Mind Map must balance branches onto the left side")
+                XCTAssertFalse(rightBranches.isEmpty, "Mind Map must balance branches onto the right side")
+                XCTAssertTrue(routed.allSatisfy { $0.curveStyle == .smoothBezier })
+
+            case .rightToLeft:
+                let rNode = try XCTUnwrap(graph.node(for: root.id))
+                let childNode = try XCTUnwrap(graph.node(for: b1.id))
+                XCTAssertGreaterThan(rNode.position.x, childNode.position.x, "Right-to-Left flow must place children to the left of root")
+
+            case .treeChart:
+                let rNode = try XCTUnwrap(graph.node(for: root.id))
+                let childNode = try XCTUnwrap(graph.node(for: b1.id))
+                let grandChild = try XCTUnwrap(graph.node(for: sub1.id))
+                XCTAssertLessThan(rNode.position.x, childNode.position.x)
+                XCTAssertLessThan(childNode.position.x, grandChild.position.x)
+                XCTAssertLessThan(rNode.position.y, childNode.position.y)
+                XCTAssertLessThan(childNode.position.y, grandChild.position.y)
+
+            case .fishbone:
+                XCTAssertEqual(layout.structuralGuide?.kind, .fishboneSpine)
+                let head = try XCTUnwrap(graph.node(for: root.id))
+                let topRibs = graph.nodes.filter { $0.branchSide < 0 }
+                let bottomRibs = graph.nodes.filter { $0.branchSide > 0 }
+                XCTAssertFalse(topRibs.isEmpty)
+                XCTAssertFalse(bottomRibs.isEmpty)
+                XCTAssertTrue(topRibs.allSatisfy { $0.position.x < head.position.x })
+
+            case .timeline:
+                XCTAssertEqual(layout.structuralGuide?.kind, .timelineRail)
+                XCTAssertGreaterThanOrEqual(layout.structuralGuide?.anchorPoints.count ?? 0, 5)
+
+            case .leftToRight, .topToBottom:
+                break
+            }
+        }
+    }
+
+    func testXmindDragOntoNodeReparentingAndFatherOntoSonReversal() {
+        let folder = Folder(id: makeUUID(710), name: "Tree")
+        let nG = Note(id: makeUUID(1), folderId: folder.id, title: "Grandfather")
+        let nF = Note(id: makeUUID(2), folderId: folder.id, title: "Father")
+        let nS = Note(id: makeUUID(3), folderId: folder.id, title: "Son")
+        let nD = Note(id: makeUUID(4), folderId: folder.id, title: "Daughter")
+        let nX = Note(id: makeUUID(5), folderId: folder.id, title: "Unlinked")
+
+        // Graph: G -> F -> S, F -> D, X (unlinked)
+        let graph = KnowledgeGraph.build(
+            notes: [nG, nF, nS, nD, nX],
+            folders: [folder],
+            links: [
+                NoteLink(sourceNoteId: nG.id, targetNoteId: nF.id, targetTitle: "Father"),
+                NoteLink(sourceNoteId: nF.id, targetNoteId: nS.id, targetTitle: "Son"),
+                NoteLink(sourceNoteId: nF.id, targetNoteId: nD.id, targetTitle: "Daughter")
+            ]
+        )
+
+        // 1. Drag unlinked node X onto S -> S points to X (S -> X)
+        let attachPlan = DiagramReparentEngine.planReparent(draggedId: nX.id, targetId: nS.id, graph: graph)
+        XCTAssertFalse(attachPlan.isReversal)
+        XCTAssertEqual(attachPlan.edgesToDisconnect, [])
+        XCTAssertEqual(attachPlan.edgesToConnect, [DiagramEdgePair(sourceId: nS.id, targetId: nX.id)])
+
+        // 2. Drag child D onto sibling S -> detaches F -> D and connects S -> D
+        let reparentPlan = DiagramReparentEngine.planReparent(draggedId: nD.id, targetId: nS.id, graph: graph)
+        XCTAssertFalse(reparentPlan.isReversal)
+        XCTAssertEqual(reparentPlan.edgesToDisconnect, [DiagramEdgePair(sourceId: nF.id, targetId: nD.id)])
+        XCTAssertEqual(reparentPlan.edgesToConnect, [DiagramEdgePair(sourceId: nS.id, targetId: nD.id)])
+
+        // 3. Drag child S onto its OWN current parent F -> No-Op
+        let noopPlan = DiagramReparentEngine.planReparent(draggedId: nS.id, targetId: nF.id, graph: graph)
+        XCTAssertTrue(noopPlan.isNoOp)
+
+        // 4. Drag FATHER (F) onto SON (S) with Grandfather (G -> F -> S):
+        //    Reverses cleanly to G -> S -> F (disconnects F->S and G->F, connects G->S and S->F; keeps F->D!)
+        let fatherOntoSon = DiagramReparentEngine.planReparent(draggedId: nF.id, targetId: nS.id, graph: graph)
+        XCTAssertTrue(fatherOntoSon.isReversal)
+        XCTAssertEqual(
+            Set(fatherOntoSon.edgesToDisconnect),
+            Set([DiagramEdgePair(sourceId: nF.id, targetId: nS.id), DiagramEdgePair(sourceId: nG.id, targetId: nF.id)])
+        )
+        XCTAssertEqual(
+            Set(fatherOntoSon.edgesToConnect),
+            Set([DiagramEdgePair(sourceId: nG.id, targetId: nS.id), DiagramEdgePair(sourceId: nS.id, targetId: nF.id)])
+        )
+
+        // 5. Drag GRANDFATHER (G) onto GRANDSON (S) in G -> F -> S:
+        //    Reverses cleanly without cycle: disconnects F->S, connects S->G (forming S -> G -> F -> D)
+        let grandOntoGrandson = DiagramReparentEngine.planReparent(draggedId: nG.id, targetId: nS.id, graph: graph)
+        XCTAssertTrue(grandOntoGrandson.isReversal)
+        XCTAssertEqual(grandOntoGrandson.edgesToDisconnect, [DiagramEdgePair(sourceId: nF.id, targetId: nS.id)])
+        XCTAssertEqual(grandOntoGrandson.edgesToConnect, [DiagramEdgePair(sourceId: nS.id, targetId: nG.id)])
+
+        // 6. Direct 2-node Father -> Son reversal without grandparent
+        let simpleGraph = KnowledgeGraph.build(
+            notes: [nF, nS],
+            folders: [folder],
+            links: [NoteLink(sourceNoteId: nF.id, targetNoteId: nS.id, targetTitle: "Son")]
+        )
+        let simpleReverse = DiagramReparentEngine.planReparent(draggedId: nF.id, targetId: nS.id, graph: simpleGraph)
+        XCTAssertTrue(simpleReverse.isReversal)
+        XCTAssertEqual(simpleReverse.edgesToDisconnect, [DiagramEdgePair(sourceId: nF.id, targetId: nS.id)])
+        XCTAssertEqual(simpleReverse.edgesToConnect, [DiagramEdgePair(sourceId: nS.id, targetId: nF.id)])
+
+        // 7. 1-click edge reverse helper
+        let edgeFlip = DiagramReparentEngine.planReverseEdge(sourceId: nF.id, targetId: nS.id, graph: simpleGraph)
+        XCTAssertEqual(edgeFlip.edgesToDisconnect, [DiagramEdgePair(sourceId: nF.id, targetId: nS.id)])
+        XCTAssertEqual(edgeFlip.edgesToConnect, [DiagramEdgePair(sourceId: nS.id, targetId: nF.id)])
+    }
+
+    @MainActor
+    func testXmindBranchCollapseExpandAndSpatialArrowNavigation() {
+        let folder = Folder(id: makeUUID(720), name: "Mind")
+        let nRoot = Note(id: makeUUID(1), folderId: folder.id, title: "Root")
+        let nA = Note(id: makeUUID(2), folderId: folder.id, title: "Branch A")
+        let nA1 = Note(id: makeUUID(3), folderId: folder.id, title: "Leaf A1")
+        let nA2 = Note(id: makeUUID(4), folderId: folder.id, title: "Leaf A2")
+        let nB = Note(id: makeUUID(5), folderId: folder.id, title: "Branch B")
+        let links = [
+            NoteLink(sourceNoteId: nRoot.id, targetNoteId: nA.id, targetTitle: "Branch A"),
+            NoteLink(sourceNoteId: nA.id, targetNoteId: nA1.id, targetTitle: "Leaf A1"),
+            NoteLink(sourceNoteId: nA.id, targetNoteId: nA2.id, targetTitle: "Leaf A2"),
+            NoteLink(sourceNoteId: nRoot.id, targetNoteId: nB.id, targetTitle: "Branch B")
+        ]
+
+        let controller = KnowledgeGraphController(isMiniMode: false)
+        controller.updateCanvasSize(CGSize(width: 1200, height: 800))
+        controller.rebuild(
+            notes: [nRoot, nA, nA1, nA2, nB],
+            folders: [folder],
+            links: links,
+            selectedNoteId: nRoot.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowLeftToRight
+        )
+        XCTAssertEqual(controller.graph.nodes.count, 5)
+        XCTAssertTrue(controller.hasExplicitChildren(nA.id))
+        XCTAssertEqual(controller.firstExplicitParentId(of: nA1.id), nA.id)
+
+        // Spatial navigation: moving Right from Root finds a child in layer 1
+        let rightTarget = controller.nearestNode(from: nRoot.id, direction: CGVector(dx: 1, dy: 0))
+        XCTAssertTrue(rightTarget == nA.id || rightTarget == nB.id)
+
+        // Collapse Branch A -> hides A1 and A2, reports hidden count = 2
+        controller.toggleCollapseBranch(nA.id)
+        controller.rebuild(
+            notes: [nRoot, nA, nA1, nA2, nB],
+            folders: [folder],
+            links: links,
+            selectedNoteId: nRoot.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowLeftToRight
+        )
+        XCTAssertEqual(controller.graph.nodes.count, 3)
+        XCTAssertNil(controller.graph.node(for: nA1.id))
+        XCTAssertNil(controller.graph.node(for: nA2.id))
+        XCTAssertEqual(controller.hiddenCountByParent[nA.id], 2)
+
+        // Expand All -> restores all 5 nodes cleanly
+        controller.expandAllBranches()
+        controller.rebuild(
+            notes: [nRoot, nA, nA1, nA2, nB],
+            folders: [folder],
+            links: links,
+            selectedNoteId: nRoot.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowLeftToRight
+        )
+        XCTAssertEqual(controller.graph.nodes.count, 5)
+        XCTAssertTrue(controller.hiddenCountByParent.isEmpty)
     }
 
     private func assertNoCardOverlap(nodes: [GraphNode], cardSize: CGSize) {

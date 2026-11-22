@@ -269,11 +269,72 @@ struct DiagramConnectionPortHandle: View, Equatable {
     }
 }
 
-// MARK: - Architectural Draw.io Note Card (Full Mode, 260 × 130 pt)
+// MARK: - Xmind Subtree Collapse / Expand Pill
 
-/// Clean architectural draw.io note card — retains the crisp hatched header, recessed surface,
-/// tactile focus border, and connection ports, while showing ONLY meaningful note information
-/// (folder, title, 2-line content excerpt, tags/links/checklist signals, and date).
+/// Compact tactile Xmind branch-folding pill anchored on the outgoing side of parent cards.
+/// Displays `−` on hover when expanded and `+N` (hidden descendant count) when collapsed.
+struct DiagramBranchCollapsePill: View, Equatable {
+    let isCollapsed: Bool
+    let hiddenCount: Int
+    let accentColor: Color
+    let palette: DiagramCanvasPalette
+    let isVisible: Bool
+    let onToggle: () -> Void
+
+    static func == (lhs: DiagramBranchCollapsePill, rhs: DiagramBranchCollapsePill) -> Bool {
+        lhs.isCollapsed == rhs.isCollapsed
+            && lhs.hiddenCount == rhs.hiddenCount
+            && lhs.palette.isDark == rhs.palette.isDark
+            && lhs.isVisible == rhs.isVisible
+    }
+
+    var body: some View {
+        if isVisible || isCollapsed {
+            Button(action: onToggle) {
+                HStack(spacing: 2) {
+                    if isCollapsed {
+                        Text("+\(max(1, hiddenCount))")
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    } else {
+                        Image(systemName: "minus")
+                            .font(.system(size: 8.5, weight: .black))
+                    }
+                }
+                .foregroundStyle(isCollapsed ? Color.white : palette.secondaryText)
+                .padding(.horizontal, isCollapsed ? 6.5 : 5.5)
+                .frame(minWidth: 20, minHeight: 20)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(isCollapsed ? accentColor : palette.cardFill)
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isCollapsed ? accentColor : accentColor.opacity(0.65),
+                            lineWidth: 1.25
+                        )
+                )
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.42 : 0.14), radius: 3, y: 1)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                #if canImport(AppKit)
+                if hovering {
+                    NSCursor.pointingHand.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+                #endif
+            }
+            .help(isCollapsed ? "Expand \(hiddenCount) hidden branch node\(hiddenCount == 1 ? "" : "s") (⌘/)" : "Collapse child branch (⌘/)")
+        }
+    }
+}
+
+// MARK: - Architectural Xmind & Draw.io Note Card (Full Mode, 268 × 138 pt)
+
+/// Clean architectural draw.io / Xmind note card — retains the crisp hatched header, recessed surface,
+/// tactile focus border, hand-grab cursor, drop-to-reparent highlight, and connection ports.
 struct DiagramNoteCardView: View, Equatable {
     let node: GraphNode
     let isFocused: Bool
@@ -283,8 +344,41 @@ struct DiagramNoteCardView: View, Equatable {
     let isHovered: Bool
     let isDragging: Bool
     let isWireSnapTarget: Bool
+    let isReparentDropTarget: Bool
+    let isReparentReverseTarget: Bool
+    let isDraggingOverDropTarget: Bool
     let palette: DiagramCanvasPalette
     let onOpenNote: () -> Void
+
+    init(
+        node: GraphNode,
+        isFocused: Bool,
+        isSelectedNote: Bool,
+        isConnectedNeighbor: Bool,
+        isDimmed: Bool,
+        isHovered: Bool,
+        isDragging: Bool,
+        isWireSnapTarget: Bool,
+        isReparentDropTarget: Bool = false,
+        isReparentReverseTarget: Bool = false,
+        isDraggingOverDropTarget: Bool = false,
+        palette: DiagramCanvasPalette,
+        onOpenNote: @escaping () -> Void
+    ) {
+        self.node = node
+        self.isFocused = isFocused
+        self.isSelectedNote = isSelectedNote
+        self.isConnectedNeighbor = isConnectedNeighbor
+        self.isDimmed = isDimmed
+        self.isHovered = isHovered
+        self.isDragging = isDragging
+        self.isWireSnapTarget = isWireSnapTarget
+        self.isReparentDropTarget = isReparentDropTarget
+        self.isReparentReverseTarget = isReparentReverseTarget
+        self.isDraggingOverDropTarget = isDraggingOverDropTarget
+        self.palette = palette
+        self.onOpenNote = onOpenNote
+    }
 
     static func == (lhs: DiagramNoteCardView, rhs: DiagramNoteCardView) -> Bool {
         lhs.node == rhs.node
@@ -295,6 +389,9 @@ struct DiagramNoteCardView: View, Equatable {
             && lhs.isHovered == rhs.isHovered
             && lhs.isDragging == rhs.isDragging
             && lhs.isWireSnapTarget == rhs.isWireSnapTarget
+            && lhs.isReparentDropTarget == rhs.isReparentDropTarget
+            && lhs.isReparentReverseTarget == rhs.isReparentReverseTarget
+            && lhs.isDraggingOverDropTarget == rhs.isDraggingOverDropTarget
             && lhs.palette.isDark == rhs.palette.isDark
     }
 
@@ -334,7 +431,16 @@ struct DiagramNoteCardView: View, Equatable {
         isHovered || isFocused
     }
 
+    private var reparentHighlightColor: Color {
+        isReparentReverseTarget
+            ? Color(red: 0.56, green: 0.34, blue: 0.96) // Vivid violet for Father⇄Son reversal
+            : Color(red: 0.14, green: 0.77, blue: 0.45) // Vivid emerald for Target→Dragged attach
+    }
+
     private var effectiveBorderColor: Color {
+        if isReparentDropTarget {
+            return reparentHighlightColor
+        }
         if isWireSnapTarget {
             return Color(red: 0.14, green: 0.77, blue: 0.45)
         }
@@ -351,6 +457,7 @@ struct DiagramNoteCardView: View, Equatable {
     }
 
     private var effectiveBorderWidth: CGFloat {
+        if isReparentDropTarget { return 2.6 }
         if isWireSnapTarget { return 2.2 }
         if isFocused || isDragging { return 1.9 }
         if isConnectedNeighbor || isHovered { return 1.4 }
@@ -358,6 +465,7 @@ struct DiagramNoteCardView: View, Equatable {
     }
 
     private var glowRadius: CGFloat {
+        if isReparentDropTarget { return palette.isDark ? 22 : 16 }
         if isWireSnapTarget { return palette.isDark ? 18 : 13 }
         if isFocused || isDragging { return palette.isDark ? 16 : 11 }
         if isConnectedNeighbor || isHovered { return palette.isDark ? 9 : 6 }
@@ -365,6 +473,9 @@ struct DiagramNoteCardView: View, Equatable {
     }
 
     private var glowColor: Color {
+        if isReparentDropTarget {
+            return reparentHighlightColor.opacity(palette.isDark ? 0.55 : 0.36)
+        }
         if isWireSnapTarget {
             return Color(red: 0.14, green: 0.77, blue: 0.45).opacity(palette.isDark ? 0.46 : 0.30)
         }
@@ -399,14 +510,31 @@ struct DiagramNoteCardView: View, Equatable {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(palette.cardFill)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isReparentDropTarget ? reparentHighlightColor.opacity(palette.isDark ? 0.14 : 0.08) : Color.clear)
+                .allowsHitTesting(false)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(effectiveBorderColor, lineWidth: effectiveBorderWidth)
         )
-        .shadow(color: glowColor, radius: glowRadius, x: 0, y: isFocused ? 2 : 3)
-        .opacity(isDimmed ? 0.34 : 1.0)
+        .shadow(color: glowColor, radius: glowRadius, x: 0, y: isFocused || isDragging ? 4 : 3)
+        .scaleEffect(isDraggingOverDropTarget ? 0.94 : (isReparentDropTarget ? 1.02 : 1.0))
+        .opacity(isDraggingOverDropTarget ? 0.84 : (isDimmed ? 0.34 : 1.0))
         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .onHover { hovering in
+            #if canImport(AppKit)
+            if !isDragging {
+                if hovering {
+                    NSCursor.openHand.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            #endif
+        }
     }
 
     private var headerStrip: some View {
@@ -464,6 +592,15 @@ struct DiagramNoteCardView: View, Equatable {
                         )
                     }
                     .buttonStyle(.plain)
+                    .onHover { hovering in
+                        #if canImport(AppKit)
+                        if hovering {
+                            NSCursor.pointingHand.set()
+                        } else if !isDragging {
+                            NSCursor.openHand.set()
+                        }
+                        #endif
+                    }
                     .help("Open \"\(node.displayTitle)\" in Editor")
                 }
             }

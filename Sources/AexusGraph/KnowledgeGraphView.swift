@@ -26,6 +26,7 @@ public extension Notification.Name {
 final class KnowledgeGraphController: ObservableObject {
     @Published var graph: KnowledgeGraph = KnowledgeGraph()
     @Published var routedEdges: [RoutedDiagramEdge] = []
+    @Published var structuralGuide: DiagramStructuralGuide? = nil
     @Published var viewport: GraphViewportTransform = GraphViewportTransform()
     @Published var isSimulating: Bool = false
     @Published var hoveredNodeId: UUID?
@@ -35,6 +36,10 @@ final class KnowledgeGraphController: ObservableObject {
     @Published var mindmapParentByNodeId: [UUID: UUID] = [:]
     @Published var diagramBackEdgeIds: Set<String> = []
     @Published var snapToGrid: Bool = true
+    @Published var collapsedNodeIds: Set<UUID> = []
+    @Published var hiddenCountByParent: [UUID: Int] = [:]
+
+    private var fullUnfoldedGraph: KnowledgeGraph = KnowledgeGraph()
 
     private var flowLayout: DiagramFlowLayout
     private var forceLayout: ForceDirectedGraphLayout
@@ -168,6 +173,22 @@ final class KnowledgeGraphController: ObservableObject {
             workingGraph = fullGraph
         }
 
+        fullUnfoldedGraph = workingGraph
+
+        // Apply Xmind branch folding cleanly (hiding descendants of collapsed nodes without mutating SQLite).
+        if !isMiniMode && !collapsedNodeIds.isEmpty {
+            let fold = DiagramReparentEngine.hiddenDescendants(collapsedNodeIds: collapsedNodeIds, in: workingGraph)
+            hiddenCountByParent = fold.hiddenCountByParent
+            if !fold.hiddenNodeIds.isEmpty {
+                let visibleNodes = workingGraph.nodes.filter { !fold.hiddenNodeIds.contains($0.id) }
+                let visibleIds = Set(visibleNodes.map(\.id))
+                let visibleEdges = workingGraph.edges.filter { visibleIds.contains($0.sourceId) && visibleIds.contains($0.targetId) }
+                workingGraph = KnowledgeGraph(nodes: visibleNodes, edges: visibleEdges)
+            }
+        } else {
+            hiddenCountByParent = [:]
+        }
+
         if effectivePreserve && !previousById.isEmpty {
             for idx in workingGraph.nodes.indices {
                 if let prev = previousById[workingGraph.nodes[idx].id] {
@@ -190,11 +211,9 @@ final class KnowledgeGraphController: ObservableObject {
         }
 
         let effectiveSize = currentCanvasSize
-        switch visualizationMode {
-        case .flowLeftToRight, .flowTopToBottom:
+        if let dir = visualizationMode.flowDirection {
             stopSimulation()
             mindmapParentByNodeId = [:]
-            let dir = visualizationMode.flowDirection ?? .leftToRight
             flowLayout.direction = dir
             flowLayout.metrics = activeCardMetrics
             flowLayout.prepare(
@@ -214,51 +233,58 @@ final class KnowledgeGraphController: ObservableObject {
                 }
             }
             diagramBackEdgeIds = flowLayout.backEdgeIds
+            structuralGuide = flowLayout.structuralGuide
             routedEdges = DiagramEdgeRouter.routeEdges(
                 graph: workingGraph,
                 direction: dir,
                 cardSize: activeCardMetrics.cardSize,
                 backEdgeIds: diagramBackEdgeIds
             )
+        } else {
+            structuralGuide = nil
+            switch visualizationMode {
+            case .forceGraph:
+                mindmapParentByNodeId = [:]
+                diagramBackEdgeIds = []
+                routedEdges = []
+                forceLayout.prepare(
+                    graph: &workingGraph,
+                    centerNoteId: selectedNoteId,
+                    in: effectiveSize,
+                    preserveExistingPositions: effectivePreserve && !previousById.isEmpty
+                )
+                let preSteps = effectivePreserve && !previousById.isEmpty ? 12 : (isMiniMode ? 55 : 65)
+                _ = forceLayout.step(graph: &workingGraph, iterations: preSteps)
 
-        case .forceGraph:
-            mindmapParentByNodeId = [:]
-            diagramBackEdgeIds = []
-            routedEdges = []
-            forceLayout.prepare(
-                graph: &workingGraph,
-                centerNoteId: selectedNoteId,
-                in: effectiveSize,
-                preserveExistingPositions: effectivePreserve && !previousById.isEmpty
-            )
-            let preSteps = effectivePreserve && !previousById.isEmpty ? 12 : (isMiniMode ? 55 : 65)
-            _ = forceLayout.step(graph: &workingGraph, iterations: preSteps)
+            case .radialLocal:
+                mindmapParentByNodeId = [:]
+                diagramBackEdgeIds = []
+                routedEdges = []
+                forceLayout.prepare(
+                    graph: &workingGraph,
+                    centerNoteId: selectedNoteId,
+                    in: effectiveSize,
+                    preserveExistingPositions: true
+                )
+                radialLayout.prepare(graph: &workingGraph, centerNoteId: selectedNoteId, in: effectiveSize)
+                _ = radialLayout.step(graph: &workingGraph, iterations: effectivePreserve ? 3 : 22)
 
-        case .radialLocal:
-            mindmapParentByNodeId = [:]
-            diagramBackEdgeIds = []
-            routedEdges = []
-            forceLayout.prepare(
-                graph: &workingGraph,
-                centerNoteId: selectedNoteId,
-                in: effectiveSize,
-                preserveExistingPositions: true
-            )
-            radialLayout.prepare(graph: &workingGraph, centerNoteId: selectedNoteId, in: effectiveSize)
-            _ = radialLayout.step(graph: &workingGraph, iterations: effectivePreserve ? 3 : 22)
+            case .mindmapReady:
+                diagramBackEdgeIds = []
+                routedEdges = []
+                forceLayout.prepare(
+                    graph: &workingGraph,
+                    centerNoteId: selectedNoteId,
+                    in: effectiveSize,
+                    preserveExistingPositions: true
+                )
+                mindmapLayout.prepare(graph: &workingGraph, centerNoteId: selectedNoteId, in: effectiveSize)
+                mindmapParentByNodeId = mindmapLayout.parentByNodeId
+                _ = mindmapLayout.step(graph: &workingGraph, iterations: effectivePreserve ? 3 : 24)
 
-        case .mindmapReady:
-            diagramBackEdgeIds = []
-            routedEdges = []
-            forceLayout.prepare(
-                graph: &workingGraph,
-                centerNoteId: selectedNoteId,
-                in: effectiveSize,
-                preserveExistingPositions: true
-            )
-            mindmapLayout.prepare(graph: &workingGraph, centerNoteId: selectedNoteId, in: effectiveSize)
-            mindmapParentByNodeId = mindmapLayout.parentByNodeId
-            _ = mindmapLayout.step(graph: &workingGraph, iterations: effectivePreserve ? 3 : 24)
+            default:
+                break
+            }
         }
 
         graph = workingGraph
@@ -287,10 +313,8 @@ final class KnowledgeGraphController: ObservableObject {
             graph.nodes[i].position = .zero
             graph.nodes[i].velocity = .zero
         }
-        switch activeVisualizationMode {
-        case .flowLeftToRight, .flowTopToBottom:
+        if let dir = activeVisualizationMode.flowDirection {
             stopSimulation()
-            let dir = activeVisualizationMode.flowDirection ?? .leftToRight
             flowLayout.direction = dir
             flowLayout.metrics = activeCardMetrics
             flowLayout.prepare(
@@ -301,35 +325,42 @@ final class KnowledgeGraphController: ObservableObject {
             )
             _ = flowLayout.step(graph: &graph, iterations: 1)
             diagramBackEdgeIds = flowLayout.backEdgeIds
+            structuralGuide = flowLayout.structuralGuide
             recomputeDiagramRoutes()
             fitToViewport(padding: isMiniMode ? 20 : 64)
+        } else {
+            structuralGuide = nil
+            switch activeVisualizationMode {
+            case .forceGraph:
+                forceLayout.prepare(
+                    graph: &graph,
+                    centerNoteId: centerNoteId ?? lastCenterNoteId,
+                    in: currentCanvasSize,
+                    preserveExistingPositions: false
+                )
+                _ = forceLayout.step(graph: &graph, iterations: 28)
+                forceLayout.reheat(alpha: 0.95)
+                fitToViewport(padding: isMiniMode ? 24 : 56)
+                startAnimationLoop()
 
-        case .forceGraph:
-            forceLayout.prepare(
-                graph: &graph,
-                centerNoteId: centerNoteId ?? lastCenterNoteId,
-                in: currentCanvasSize,
-                preserveExistingPositions: false
-            )
-            _ = forceLayout.step(graph: &graph, iterations: 28)
-            forceLayout.reheat(alpha: 0.95)
-            fitToViewport(padding: isMiniMode ? 24 : 56)
-            startAnimationLoop()
+            case .radialLocal:
+                radialLayout.prepare(graph: &graph, centerNoteId: centerNoteId ?? lastCenterNoteId, in: currentCanvasSize)
+                radialLayout.reheat(alpha: 0.95)
+                _ = radialLayout.step(graph: &graph, iterations: 4)
+                fitToViewport(padding: isMiniMode ? 24 : 56)
+                startAnimationLoop()
 
-        case .radialLocal:
-            radialLayout.prepare(graph: &graph, centerNoteId: centerNoteId ?? lastCenterNoteId, in: currentCanvasSize)
-            radialLayout.reheat(alpha: 0.95)
-            _ = radialLayout.step(graph: &graph, iterations: 4)
-            fitToViewport(padding: isMiniMode ? 24 : 56)
-            startAnimationLoop()
+            case .mindmapReady:
+                mindmapLayout.prepare(graph: &graph, centerNoteId: centerNoteId ?? lastCenterNoteId, in: currentCanvasSize)
+                mindmapParentByNodeId = mindmapLayout.parentByNodeId
+                mindmapLayout.reheat(alpha: 0.95)
+                _ = mindmapLayout.step(graph: &graph, iterations: 4)
+                fitToViewport(padding: isMiniMode ? 24 : 56)
+                startAnimationLoop()
 
-        case .mindmapReady:
-            mindmapLayout.prepare(graph: &graph, centerNoteId: centerNoteId ?? lastCenterNoteId, in: currentCanvasSize)
-            mindmapParentByNodeId = mindmapLayout.parentByNodeId
-            mindmapLayout.reheat(alpha: 0.95)
-            _ = mindmapLayout.step(graph: &graph, iterations: 4)
-            fitToViewport(padding: isMiniMode ? 24 : 56)
-            startAnimationLoop()
+            default:
+                break
+            }
         }
     }
 
@@ -403,6 +434,64 @@ final class KnowledgeGraphController: ObservableObject {
         focusedNodeId = nil
         hoveredNodeId = nil
         draggingNodeId = nil
+    }
+
+    func unpinNodeForAutoPlacement(_ nodeId: UUID) {
+        if let idx = graph.indexOfNode(nodeId) {
+            graph.nodes[idx].isFixed = false
+        }
+        pendingSpawnPositions.removeValue(forKey: nodeId)
+    }
+
+    func hasExplicitChildren(_ nodeId: UUID) -> Bool {
+        fullUnfoldedGraph.edges.contains { $0.kind == .explicitLink && $0.sourceId == nodeId }
+    }
+
+    func firstExplicitParentId(of nodeId: UUID) -> UUID? {
+        fullUnfoldedGraph.edges.first(where: { $0.kind == .explicitLink && $0.targetId == nodeId })?.sourceId
+    }
+
+    func toggleCollapseBranch(_ nodeId: UUID) {
+        if collapsedNodeIds.contains(nodeId) {
+            collapsedNodeIds.remove(nodeId)
+        } else if hasExplicitChildren(nodeId) {
+            collapsedNodeIds.insert(nodeId)
+        }
+    }
+
+    func expandAllBranches() {
+        collapsedNodeIds.removeAll()
+        hiddenCountByParent.removeAll()
+    }
+
+    /// Spatial arrow-key navigation (Xmind-style ↑↓←→ focus traversal between visible cards).
+    func nearestNode(from nodeId: UUID, direction: CGVector) -> UUID? {
+        guard let origin = graph.node(for: nodeId) else { return nil }
+        let len = hypot(direction.dx, direction.dy)
+        guard len > 0.01 else { return nil }
+        let ux = direction.dx / len
+        let uy = direction.dy / len
+
+        var bestId: UUID?
+        var bestScore = CGFloat.greatestFiniteMagnitude
+
+        for candidate in graph.nodes where candidate.id != nodeId {
+            let dx = candidate.position.x - origin.position.x
+            let dy = candidate.position.y - origin.position.y
+            let dist = hypot(dx, dy)
+            guard dist > 1.0 else { continue }
+            let proj = dx * ux + dy * uy
+            guard proj > 12.0 else { continue }
+            let cosAngle = proj / dist
+            guard cosAngle >= 0.35 else { continue }
+            let perp = abs(dx * (-uy) + dy * ux)
+            let score = proj + perp * 2.1
+            if score < bestScore {
+                bestScore = score
+                bestId = candidate.id
+            }
+        }
+        return bestId
     }
 
     /// Pins a newly created diagram node at a chosen world coordinate (e.g. from canvas right-click -> New Node)
@@ -521,15 +610,19 @@ final class KnowledgeGraphController: ObservableObject {
                 frames += 1
 
                 let settled: Bool
-                switch self.activeVisualizationMode {
-                case .flowLeftToRight, .flowTopToBottom:
+                if self.activeVisualizationMode.isDiagramFlowMode {
                     settled = true
-                case .forceGraph:
-                    settled = self.forceLayout.isSettled(energy: energy) && self.draggingNodeId == nil
-                case .radialLocal:
-                    settled = self.radialLayout.isSettled(energy: energy)
-                case .mindmapReady:
-                    settled = self.mindmapLayout.isSettled(energy: energy)
+                } else {
+                    switch self.activeVisualizationMode {
+                    case .forceGraph:
+                        settled = self.forceLayout.isSettled(energy: energy) && self.draggingNodeId == nil
+                    case .radialLocal:
+                        settled = self.radialLayout.isSettled(energy: energy)
+                    case .mindmapReady:
+                        settled = self.mindmapLayout.isSettled(energy: energy)
+                    default:
+                        settled = true
+                    }
                 }
 
                 if settled { break }
@@ -548,15 +641,19 @@ final class KnowledgeGraphController: ObservableObject {
     private func stepSingleFrame() -> Double {
         var nextGraph = graph
         let energy: Double
-        switch activeVisualizationMode {
-        case .flowLeftToRight, .flowTopToBottom:
+        if activeVisualizationMode.isDiagramFlowMode {
             energy = 0.0
-        case .forceGraph:
-            energy = forceLayout.step(graph: &nextGraph, iterations: 1)
-        case .radialLocal:
-            energy = radialLayout.step(graph: &nextGraph, iterations: 1)
-        case .mindmapReady:
-            energy = mindmapLayout.step(graph: &nextGraph, iterations: 1)
+        } else {
+            switch activeVisualizationMode {
+            case .forceGraph:
+                energy = forceLayout.step(graph: &nextGraph, iterations: 1)
+            case .radialLocal:
+                energy = radialLayout.step(graph: &nextGraph, iterations: 1)
+            case .mindmapReady:
+                energy = mindmapLayout.step(graph: &nextGraph, iterations: 1)
+            default:
+                energy = 0.0
+            }
         }
         graph = nextGraph
         return energy
@@ -578,12 +675,16 @@ public struct KnowledgeGraphView: View {
     public let onConnectNotes: ((UUID, UUID) -> Void)?
     public let onDisconnectNotes: ((UUID, UUID) -> Void)?
     public let onCreateNote: ((String?) -> UUID?)?
+    public let onReparentNotes: ((DiagramReparentPlan) -> Void)?
+    public let onRenameNote: ((UUID, String) -> Void)?
+    public let onDeleteNote: ((UUID) -> Void)?
+    public let onMoveNoteToFolder: ((UUID, UUID) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var controller: KnowledgeGraphController
 
-    // Draw.io toolbar controls
-    @State private var flowDirection: DiagramFlowDirection = .leftToRight
+    // Xmind / Draw.io toolbar controls (structure persisted cleanly across restarts)
+    @AppStorage("aexus.diagramFlowDirection") private var flowDirectionRaw: String = DiagramFlowDirection.leftToRight.rawValue
     @State private var isLocalScope: Bool = false
     @State private var localDepth: Int = 1
     @State private var includeSharedTagEdges: Bool = false
@@ -591,7 +692,7 @@ public struct KnowledgeGraphView: View {
     @State private var searchQuery: String = ""
     @AppStorage("aexus.diagramCanvasTheme") private var canvasThemeRaw: String = DiagramCanvasThemeMode.auto.rawValue
 
-    // Interactive wiring, edge selection & node creation state
+    // Interactive wiring, drag-reparenting, inline rename, edge selection & node creation state
     private struct PendingWireDrag: Equatable {
         let originNodeId: UUID
         let originRole: DiagramPortRole
@@ -600,10 +701,14 @@ public struct KnowledgeGraphView: View {
     }
 
     @State private var pendingWire: PendingWireDrag? = nil
+    @State private var pendingReparentPlan: DiagramReparentPlan? = nil
     @State private var selectedEdgeId: String? = nil
     @State private var isNewNodePopoverPresented: Bool = false
     @State private var newNodeTitleDraft: String = ""
     @State private var pendingNewNodeSpawnWorld: CGPoint? = nil
+    @State private var renamingNodeId: UUID? = nil
+    @State private var renamingDraft: String = ""
+    @FocusState private var isInlineRenameFocused: Bool
     @State private var suppressNextSelectionFocus: Bool = false
     @State private var suppressNextSelectionFocusNoteId: UUID? = nil
     @FocusState private var isNewNodeTitleFocused: Bool
@@ -624,7 +729,11 @@ public struct KnowledgeGraphView: View {
         onSelectNote: @escaping (UUID) -> Void,
         onConnectNotes: ((UUID, UUID) -> Void)? = nil,
         onDisconnectNotes: ((UUID, UUID) -> Void)? = nil,
-        onCreateNote: ((String?) -> UUID?)? = nil
+        onCreateNote: ((String?) -> UUID?)? = nil,
+        onReparentNotes: ((DiagramReparentPlan) -> Void)? = nil,
+        onRenameNote: ((UUID, String) -> Void)? = nil,
+        onDeleteNote: ((UUID) -> Void)? = nil,
+        onMoveNoteToFolder: ((UUID, UUID) -> Void)? = nil
     ) {
         self.notes = notes
         self.folders = folders
@@ -635,7 +744,19 @@ public struct KnowledgeGraphView: View {
         self.onConnectNotes = onConnectNotes
         self.onDisconnectNotes = onDisconnectNotes
         self.onCreateNote = onCreateNote
+        self.onReparentNotes = onReparentNotes
+        self.onRenameNote = onRenameNote
+        self.onDeleteNote = onDeleteNote
+        self.onMoveNoteToFolder = onMoveNoteToFolder
         _controller = StateObject(wrappedValue: KnowledgeGraphController(isMiniMode: isMiniMode))
+    }
+
+    private var flowDirection: DiagramFlowDirection {
+        DiagramFlowDirection(rawValue: flowDirectionRaw) ?? .leftToRight
+    }
+
+    private func setFlowDirection(_ next: DiagramFlowDirection) {
+        flowDirectionRaw = next.rawValue
     }
 
     private var canvasThemeMode: DiagramCanvasThemeMode {
@@ -783,14 +904,8 @@ public struct KnowledgeGraphView: View {
                             onRightClick: { localPoint in
                                 controller.lastRightClickScreenPoint = localPoint
                             },
-                            onEscape: {
-                                let hasActive = selectedEdgeId != nil
-                                    || controller.focusedNodeId != nil
-                                    || controller.hoveredNodeId != nil
-                                    || pendingWire != nil
-                                guard hasActive else { return false }
-                                clearCanvasSelection()
-                                return true
+                            onKeyAction: { action in
+                                handleCanvasKeyAction(action)
                             }
                         )
                     }
@@ -800,56 +915,55 @@ public struct KnowledgeGraphView: View {
         .background(isMiniMode ? Color.clear : palette.canvasBackground)
     }
 
-    // MARK: - Full Mode Draw.io Toolbar (4 Clean, Airy Control Groups)
+    // MARK: - Full Mode Xmind & Draw.io Toolbar (4 Clean, Airy Control Groups)
 
     private var hasActiveDiagramFilterOrOption: Bool {
-        isLocalScope || folderFilterId != nil || includeSharedTagEdges
+        isLocalScope || folderFilterId != nil || includeSharedTagEdges || !controller.collapsedNodeIds.isEmpty
     }
 
     private func fullModeToolbar(palette: DiagramCanvasPalette) -> some View {
         HStack(spacing: 12) {
-            // 1. Primary Orientation Switch: Left → Right (LR) | Top → Down (TB)
-            HStack(spacing: 3) {
+            // 1. Unified Xmind Structure Picker (Mind Map, Logic LR/RL, Org TB, Tree, Fishbone, Timeline)
+            Menu {
                 ForEach(DiagramFlowDirection.allCases) { dir in
-                    let isSelected = flowDirection == dir
                     Button {
-                        flowDirection = dir
+                        setFlowDirection(dir)
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: dir.systemImage)
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Text(dir.displayName)
-                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        if flowDirection == dir {
+                            Label(dir.displayName, systemImage: "checkmark")
+                        } else {
+                            Label(dir.displayName, systemImage: dir.systemImage)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(palette.isDark ? 0.24 : 0.16) : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? Color.accentColor.opacity(0.75) : Color.clear,
-                                    lineWidth: 1
-                                )
-                        )
-                        .foregroundStyle(isSelected ? palette.primaryText : palette.secondaryText)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help(dir == .leftToRight ? "Horizontal Left-to-Right flow diagram" : "Vertical Top-to-Bottom flow diagram")
                 }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: flowDirection.systemImage)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text(flowDirection.compactMenuLabel)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.primaryText)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(palette.tertiaryText)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(palette.chipFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(palette.hudBorder, lineWidth: 0.75)
+                )
+                .contentShape(Rectangle())
             }
-            .padding(3)
-            .background(
-                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                    .fill(palette.chipFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                    .strokeBorder(palette.hudBorder, lineWidth: 0.75)
-            )
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Switch Xmind structure: Mind Map, Logic Chart, Org Chart, Tree, Fishbone, or Timeline")
 
             // 2. Clean Search Filter Input
             HStack(spacing: 6) {
@@ -1106,7 +1220,8 @@ public struct KnowledgeGraphView: View {
                         .strokeBorder(palette.hudBorder, lineWidth: 0.75)
                 )
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
             .fixedSize()
             .help("Scope, Folder Filter, #Tag Links, Snap to Grid, and Canvas Theme")
 
@@ -1160,7 +1275,7 @@ public struct KnowledgeGraphView: View {
         }
 
         return ZStack {
-            // Layer 1 & 2: Screen-space crisp Dot-Grid + Orthogonal Rounded Connectors + Ports + Edge Pills
+            // Layer 1 & 2: Screen-space crisp Dot-Grid + Structural Guides (Fishbone/Timeline) + Connectors + Edge Pills
             Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasRectSize in
                 if !isMiniMode {
                     drawBackgroundDotGrid(
@@ -1169,6 +1284,15 @@ public struct KnowledgeGraphView: View {
                         viewport: viewport,
                         palette: palette
                     )
+                    if let guide = controller.structuralGuide {
+                        drawStructuralGuide(
+                            guide,
+                            in: &context,
+                            viewport: viewport,
+                            canvasSize: canvasRectSize,
+                            palette: palette
+                        )
+                    }
                 }
 
                 // Draw idle edges first, highlighted spotlight edges last on top
@@ -1202,6 +1326,7 @@ public struct KnowledgeGraphView: View {
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .named("diagramCanvasSpace")) { tapPoint in
                 guard !isMiniMode else { return }
+                commitInlineRenameIfNeeded()
                 #if canImport(AppKit)
                 let clickCount = NSApp.currentEvent?.clickCount ?? 1
                 #else
@@ -1246,7 +1371,7 @@ public struct KnowledgeGraphView: View {
                 canvasContextMenu(palette: palette)
             }
 
-            // Layer 3: Crisp Structured Note Cards + Interactive Input/Output Connection Ports
+            // Layer 3: Crisp Structured Note Cards + Xmind Drag-Drop Reparent + Branch Folding + Ports
             ForEach(drawOrder) { node in
                 let screenCenter = viewport.worldToScreen(node.position, viewportSize: size)
                 let isFocused = (node.id == focusedId)
@@ -1255,6 +1380,12 @@ public struct KnowledgeGraphView: View {
                 let isHovered = (node.id == hoveredId)
                 let isDragging = (node.id == controller.draggingNodeId)
                 let isWireSnapTarget = pendingWire?.snappedTargetNodeId == node.id
+                let isReparentTarget = pendingReparentPlan?.targetId == node.id
+                let isReparentReverse = isReparentTarget && (pendingReparentPlan?.isReversal == true)
+                let isDraggingOverTarget = isDragging && pendingReparentPlan != nil
+                let isCollapsed = controller.collapsedNodeIds.contains(node.id)
+                let hiddenCount = controller.hiddenCountByParent[node.id] ?? 0
+                let hasChildren = controller.hasExplicitChildren(node.id)
 
                 ZStack {
                     cardOverlay(
@@ -1265,9 +1396,15 @@ public struct KnowledgeGraphView: View {
                         isHovered: isHovered,
                         isDragging: isDragging,
                         isWireSnapTarget: isWireSnapTarget,
+                        isReparentDropTarget: isReparentTarget,
+                        isReparentReverseTarget: isReparentReverse,
+                        isDraggingOverDropTarget: isDraggingOverTarget,
                         palette: palette
                     )
                     .onTapGesture {
+                        if renamingNodeId != nil && renamingNodeId != node.id {
+                            commitInlineRenameIfNeeded()
+                        }
                         #if canImport(AppKit)
                         let clickCount = NSApp.currentEvent?.clickCount ?? 1
                         #else
@@ -1289,9 +1426,10 @@ public struct KnowledgeGraphView: View {
                     .gesture(
                         DragGesture(minimumDistance: 3, coordinateSpace: .named("diagramCanvasSpace"))
                             .onChanged { value in
-                                guard pendingWire == nil else { return }
+                                guard pendingWire == nil, renamingNodeId == nil else { return }
                                 if controller.draggingNodeId != node.id {
                                     selectedEdgeId = nil
+                                    controller.hoveredNodeId = nil
                                     controller.beginDraggingNode(node.id)
                                     activeCardDragStartWorld = controller.graph.node(for: node.id)?.position ?? node.position
                                     #if canImport(AppKit)
@@ -1305,18 +1443,53 @@ public struct KnowledgeGraphView: View {
                                         screenTranslation: value.translation
                                     )
                                 }
+                                // Xmind Drag-Onto-Node Reparenting & Father→Son Reversal detection!
+                                if !isMiniMode && (onReparentNotes != nil || onConnectNotes != nil) {
+                                    if let hitTargetId = findReparentDropTargetNodeId(
+                                        draggedNodeId: node.id,
+                                        cursorScreenPoint: value.location,
+                                        viewport: viewport,
+                                        canvasSize: size
+                                    ) {
+                                        let plan = DiagramReparentEngine.planReparent(
+                                            draggedId: node.id,
+                                            targetId: hitTargetId,
+                                            graph: controller.graph
+                                        )
+                                        pendingReparentPlan = plan.isNoOp ? nil : plan
+                                    } else {
+                                        pendingReparentPlan = nil
+                                    }
+                                }
                             }
                             .onEnded { _ in
+                                let dropPlan = pendingReparentPlan
+                                pendingReparentPlan = nil
                                 activeCardDragStartWorld = nil
-                                controller.endDraggingNode(node.id, keepPinned: true)
                                 #if canImport(AppKit)
                                 NSCursor.arrow.set()
                                 #endif
+                                if let plan = dropPlan, !plan.isNoOp {
+                                    controller.draggingNodeId = nil
+                                    controller.unpinNodeForAutoPlacement(plan.draggedId)
+                                    if plan.isReversal {
+                                        controller.unpinNodeForAutoPlacement(plan.targetId)
+                                    }
+                                    clearCanvasSelection()
+                                    executeReparentPlan(plan)
+                                } else {
+                                    controller.endDraggingNode(node.id, keepPinned: true)
+                                }
                             }
                     )
 
+                    // Inline Xmind Quick-Rename Overlay (triggered via Space or Right-Click -> Rename)
+                    if !isMiniMode && renamingNodeId == node.id {
+                        inlineRenameOverlay(for: node, palette: palette)
+                    }
+
                     // Interactive Input (入口) & Output (出口) Ports straddling the card boundary
-                    if !isMiniMode && onConnectNotes != nil {
+                    if !isMiniMode && onConnectNotes != nil && renamingNodeId != node.id {
                         cardPortOverlay(
                             for: node,
                             role: .input,
@@ -1334,6 +1507,24 @@ public struct KnowledgeGraphView: View {
                             palette: palette
                         )
                     }
+
+                    // Xmind Subtree Collapse / Expand Pill (− / +N)
+                    if !isMiniMode && hasChildren && renamingNodeId != node.id {
+                        let collapseOffset = branchCollapsePillOffset(for: node)
+                        DiagramBranchCollapsePill(
+                            isCollapsed: isCollapsed,
+                            hiddenCount: hiddenCount,
+                            accentColor: GraphTheme.swiftUIColor(hex: node.folderColorHex),
+                            palette: palette,
+                            isVisible: isHovered || isFocused || isCollapsed,
+                            onToggle: {
+                                controller.toggleCollapseBranch(node.id)
+                                triggerRebuild(preservePositions: true, fitCamera: false)
+                            }
+                        )
+                        .equatable()
+                        .offset(x: collapseOffset.x, y: collapseOffset.y)
+                    }
                 }
                 .onHover { hovering in
                     if hovering {
@@ -1345,101 +1536,19 @@ public struct KnowledgeGraphView: View {
                     }
                 }
                 .contextMenu {
-                    Button {
-                        onSelectNote(node.id)
-                    } label: {
-                        Label("Open Note in Editor", systemImage: "arrow.up.right.square")
-                    }
-
-                    if !isMiniMode {
-                        if let onConnectNotes {
-                            let existingOutTargets = Set(
-                                graph.edges
-                                    .filter { $0.kind == .explicitLink && $0.sourceId == node.id }
-                                    .map(\.targetId)
-                            )
-                            let candidates = graph.nodes
-                                .filter { $0.id != node.id && !existingOutTargets.contains($0.id) }
-                                .sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
-                            if !candidates.isEmpty {
-                                Menu {
-                                    ForEach(candidates) { target in
-                                        Button {
-                                            clearCanvasSelection()
-                                            onConnectNotes(node.id, target.id)
-                                        } label: {
-                                            Text(target.displayTitle)
-                                        }
-                                    }
-                                } label: {
-                                    Label("Connect Output → Note", systemImage: "arrow.right.circle")
-                                }
-                            }
-                        }
-
-                        if let onDisconnectNotes {
-                            let incidentExplicit = graph.edges.filter {
-                                $0.kind == .explicitLink && ($0.sourceId == node.id || $0.targetId == node.id)
-                            }
-                            if !incidentExplicit.isEmpty {
-                                Menu {
-                                    ForEach(incidentExplicit) { edge in
-                                        let isOut = edge.sourceId == node.id
-                                        let peerId = isOut ? edge.targetId : edge.sourceId
-                                        let peerTitle = nodeById[peerId]?.displayTitle ?? "Note"
-                                        Button(role: .destructive) {
-                                            clearCanvasSelection()
-                                            onDisconnectNotes(edge.sourceId, edge.targetId)
-                                        } label: {
-                                            Text(isOut ? "→ \(peerTitle)" : "← \(peerTitle)")
-                                        }
-                                    }
-                                } label: {
-                                    Label("Disconnect Link", systemImage: "link.badge.minus")
-                                }
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            selectedEdgeId = nil
-                            controller.focusedNodeId = node.id
-                            controller.centerCamera(on: node.id)
-                        } label: {
-                            Label("Spotlight Connections", systemImage: "scope")
-                        }
-
-                        Button {
-                            controller.centerCamera(on: node.id)
-                        } label: {
-                            Label("Center View on Card", systemImage: "viewfinder")
-                        }
-
-                        if node.isFixed {
-                            Divider()
-                            Button {
-                                controller.resetSingleCardPosition(node.id)
-                            } label: {
-                                Label("Reset Card Position", systemImage: "arrow.uturn.backward")
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            clearCanvasSelection()
-                            controller.resetAndReheat(centerNoteId: selectedNoteId)
-                        } label: {
-                            Label("Auto Layout All Cards", systemImage: "wand.and.stars")
-                        }
-                    }
+                    cardContextMenu(
+                        for: node,
+                        graph: graph,
+                        nodeById: nodeById,
+                        hasChildren: hasChildren,
+                        isCollapsed: isCollapsed
+                    )
                 }
                 .scaleEffect(viewport.zoomScale)
                 .position(screenCenter)
             }
 
-            // Layer 4: Live Drag-to-Connect Preview Wire (120Hz crisp orthogonal rubber-band!)
+            // Layer 4: Live Drag-to-Connect Preview Wire (120Hz crisp rubber-band!)
             if !isMiniMode, let wire = pendingWire, let originNode = nodeById[wire.originNodeId] {
                 liveWirePreviewOverlay(
                     wire: wire,
@@ -1448,6 +1557,20 @@ public struct KnowledgeGraphView: View {
                     viewport: viewport,
                     canvasSize: size,
                     palette: palette
+                )
+            }
+
+            // Layer 5: Live Xmind Drag-Onto-Node Reparent / Reversal Preview Badge
+            if !isMiniMode,
+               let plan = pendingReparentPlan,
+               let targetNode = nodeById[plan.targetId],
+               let draggedNode = nodeById[plan.draggedId] {
+                liveReparentPreviewOverlay(
+                    plan: plan,
+                    targetNode: targetNode,
+                    draggedNode: draggedNode,
+                    viewport: viewport,
+                    canvasSize: size
                 )
             }
         }
@@ -1482,6 +1605,9 @@ public struct KnowledgeGraphView: View {
         isHovered: Bool,
         isDragging: Bool,
         isWireSnapTarget: Bool,
+        isReparentDropTarget: Bool,
+        isReparentReverseTarget: Bool,
+        isDraggingOverDropTarget: Bool,
         palette: DiagramCanvasPalette
     ) -> some View {
         if isMiniMode {
@@ -1502,6 +1628,9 @@ public struct KnowledgeGraphView: View {
                 isHovered: isHovered,
                 isDragging: isDragging,
                 isWireSnapTarget: isWireSnapTarget,
+                isReparentDropTarget: isReparentDropTarget,
+                isReparentReverseTarget: isReparentReverseTarget,
+                isDraggingOverDropTarget: isDraggingOverDropTarget,
                 palette: palette,
                 onOpenNote: {
                     onSelectNote(node.id)
@@ -1511,7 +1640,319 @@ public struct KnowledgeGraphView: View {
         }
     }
 
-    // MARK: - Interactive Port Handles & Live Wiring Helpers
+    // MARK: - Xmind Inline Rename, Reparent Drop & Adaptive Ports
+
+    private func inlineRenameOverlay(for node: GraphNode, palette: DiagramCanvasPalette) -> some View {
+        let cardSize = DiagramCardMetrics.full.cardSize
+        let accent = GraphTheme.swiftUIColor(hex: node.folderColorHex)
+        return VStack(spacing: 8) {
+            Text("Rename Node")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            TextField("Node title…", text: $renamingDraft)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 13, weight: .semibold))
+                .focused($isInlineRenameFocused)
+                .onAppear {
+                    DispatchQueue.main.async {
+                        isInlineRenameFocused = true
+                    }
+                }
+                .onSubmit {
+                    commitInlineRenameIfNeeded()
+                }
+
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    renamingNodeId = nil
+                    renamingDraft = ""
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.secondaryText)
+
+                Spacer()
+
+                Button("Save") {
+                    commitInlineRenameIfNeeded()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(width: cardSize.width, height: cardSize.height)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(palette.cardFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(accent, lineWidth: 2)
+        )
+        .shadow(color: accent.opacity(0.28), radius: 12, y: 3)
+    }
+
+    private func startInlineRename(for nodeId: UUID) {
+        guard onRenameNote != nil, let node = controller.graph.node(for: nodeId) else { return }
+        selectedEdgeId = nil
+        renamingNodeId = nodeId
+        renamingDraft = node.title
+        DispatchQueue.main.async {
+            isInlineRenameFocused = true
+        }
+    }
+
+    private func commitInlineRenameIfNeeded() {
+        guard let id = renamingNodeId else { return }
+        let draft = renamingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingNodeId = nil
+        renamingDraft = ""
+        if !draft.isEmpty {
+            onRenameNote?(id, draft)
+        }
+    }
+
+    private func portOffsets(for node: GraphNode, role: DiagramPortRole) -> CGPoint {
+        let halfW = DiagramCardMetrics.full.cardSize.width * 0.5
+        let halfH = DiagramCardMetrics.full.cardSize.height * 0.5
+        switch flowDirection {
+        case .leftToRight, .timeline:
+            return role == .input ? CGPoint(x: -halfW, y: 0) : CGPoint(x: halfW, y: 0)
+        case .rightToLeft:
+            return role == .input ? CGPoint(x: halfW, y: 0) : CGPoint(x: -halfW, y: 0)
+        case .topToBottom:
+            return role == .input ? CGPoint(x: 0, y: -halfH) : CGPoint(x: 0, y: halfH)
+        case .treeChart:
+            return role == .input ? CGPoint(x: -halfW, y: 0) : CGPoint(x: -halfW + 26, y: halfH)
+        case .mindMap:
+            if node.branchSide < 0 {
+                return role == .input ? CGPoint(x: halfW, y: 0) : CGPoint(x: -halfW, y: 0)
+            } else {
+                return role == .input ? CGPoint(x: -halfW, y: 0) : CGPoint(x: halfW, y: 0)
+            }
+        case .fishbone:
+            if node.branchSide < 0 {
+                return role == .input ? CGPoint(x: 0, y: halfH) : CGPoint(x: 0, y: -halfH)
+            } else if node.branchSide > 0 {
+                return role == .input ? CGPoint(x: 0, y: -halfH) : CGPoint(x: 0, y: halfH)
+            } else {
+                return role == .input ? CGPoint(x: -halfW, y: 0) : CGPoint(x: halfW, y: 0)
+            }
+        }
+    }
+
+    private func branchCollapsePillOffset(for node: GraphNode) -> CGPoint {
+        let halfW = DiagramCardMetrics.full.cardSize.width * 0.5
+        let halfH = DiagramCardMetrics.full.cardSize.height * 0.5
+        switch flowDirection {
+        case .leftToRight, .timeline:
+            return CGPoint(x: halfW + 22, y: -halfH + 14)
+        case .rightToLeft:
+            return CGPoint(x: -halfW - 22, y: -halfH + 14)
+        case .topToBottom:
+            return CGPoint(x: 24, y: halfH + 14)
+        case .treeChart:
+            return CGPoint(x: -halfW + 52, y: halfH + 14)
+        case .mindMap:
+            return node.branchSide < 0
+                ? CGPoint(x: -halfW - 22, y: -halfH + 14)
+                : CGPoint(x: halfW + 22, y: -halfH + 14)
+        case .fishbone:
+            if node.branchSide < 0 {
+                return CGPoint(x: 24, y: -halfH - 14)
+            } else if node.branchSide > 0 {
+                return CGPoint(x: 24, y: halfH + 14)
+            } else {
+                return CGPoint(x: -halfW - 22, y: -halfH + 14)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cardContextMenu(
+        for node: GraphNode,
+        graph: KnowledgeGraph,
+        nodeById: [UUID: GraphNode],
+        hasChildren: Bool,
+        isCollapsed: Bool
+    ) -> some View {
+        Button {
+            onSelectNote(node.id)
+        } label: {
+            Label("Open Note in Editor", systemImage: "arrow.up.right.square")
+        }
+
+        if !isMiniMode {
+            if onRenameNote != nil {
+                Button {
+                    startInlineRename(for: node.id)
+                } label: {
+                    Label("Rename Node", systemImage: "pencil")
+                }
+            }
+
+            if onCreateNote != nil && onConnectNotes != nil {
+                Divider()
+
+                Button {
+                    addChildNode(under: node.id)
+                } label: {
+                    Label("Add Child Node (Tab)", systemImage: "plus.rectangle.on.rectangle")
+                }
+
+                Button {
+                    addSiblingNode(nextTo: node.id)
+                } label: {
+                    Label("Add Sibling Node (Return)", systemImage: "rectangle.stack.badge.plus")
+                }
+            }
+
+            if hasChildren {
+                Button {
+                    controller.toggleCollapseBranch(node.id)
+                    triggerRebuild(preservePositions: true, fitCamera: false)
+                } label: {
+                    Label(
+                        isCollapsed ? "Expand Branch" : "Collapse Branch",
+                        systemImage: isCollapsed ? "plus.circle" : "minus.circle"
+                    )
+                }
+            }
+
+            Divider()
+
+            if let onConnectNotes {
+                let existingOutTargets = Set(
+                    graph.edges
+                        .filter { $0.kind == .explicitLink && $0.sourceId == node.id }
+                        .map(\.targetId)
+                )
+                let candidates = graph.nodes
+                    .filter { $0.id != node.id && !existingOutTargets.contains($0.id) }
+                    .sorted { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
+                if !candidates.isEmpty {
+                    Menu {
+                        ForEach(candidates) { target in
+                            Button {
+                                clearCanvasSelection()
+                                onConnectNotes(node.id, target.id)
+                            } label: {
+                                Text(target.displayTitle)
+                            }
+                        }
+                    } label: {
+                        Label("Connect Output → Note", systemImage: "arrow.right.circle")
+                    }
+                }
+            }
+
+            let incidentExplicit = graph.edges.filter {
+                $0.kind == .explicitLink && ($0.sourceId == node.id || $0.targetId == node.id)
+            }
+            if !incidentExplicit.isEmpty {
+                Menu {
+                    ForEach(incidentExplicit) { edge in
+                        let isOut = edge.sourceId == node.id
+                        let peerId = isOut ? edge.targetId : edge.sourceId
+                        let peerTitle = nodeById[peerId]?.displayTitle ?? "Note"
+                        Button {
+                            let plan = DiagramReparentEngine.planReverseEdge(
+                                sourceId: edge.sourceId,
+                                targetId: edge.targetId,
+                                graph: graph
+                            )
+                            clearCanvasSelection()
+                            executeReparentPlan(plan)
+                        } label: {
+                            Text(isOut ? "⇄ Reverse → \(peerTitle)" : "⇄ Reverse ← \(peerTitle)")
+                        }
+                    }
+                } label: {
+                    Label("Reverse Link Direction", systemImage: "arrow.triangle.2.circlepath")
+                }
+
+                if let onDisconnectNotes {
+                    Menu {
+                        ForEach(incidentExplicit) { edge in
+                            let isOut = edge.sourceId == node.id
+                            let peerId = isOut ? edge.targetId : edge.sourceId
+                            let peerTitle = nodeById[peerId]?.displayTitle ?? "Note"
+                            Button(role: .destructive) {
+                                clearCanvasSelection()
+                                onDisconnectNotes(edge.sourceId, edge.targetId)
+                            } label: {
+                                Text(isOut ? "→ \(peerTitle)" : "← \(peerTitle)")
+                            }
+                        }
+                    } label: {
+                        Label("Disconnect Link", systemImage: "link.badge.minus")
+                    }
+                }
+            }
+
+            if let onMoveNoteToFolder, folders.count > 1 {
+                Menu {
+                    ForEach(folders.sorted(by: { $0.sortOrder < $1.sortOrder })) { folder in
+                        Button {
+                            onMoveNoteToFolder(node.id, folder.id)
+                        } label: {
+                            if folder.id == node.folderId {
+                                Label(folder.name, systemImage: "checkmark")
+                            } else {
+                                Label(folder.name, systemImage: folder.icon)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Move to Folder", systemImage: "folder")
+                }
+            }
+
+            Divider()
+
+            Button {
+                selectedEdgeId = nil
+                controller.focusedNodeId = node.id
+                controller.centerCamera(on: node.id)
+            } label: {
+                Label("Spotlight Connections", systemImage: "scope")
+            }
+
+            Button {
+                controller.centerCamera(on: node.id)
+            } label: {
+                Label("Center View on Card", systemImage: "viewfinder")
+            }
+
+            if node.isFixed {
+                Button {
+                    controller.resetSingleCardPosition(node.id)
+                } label: {
+                    Label("Reset Card Position", systemImage: "arrow.uturn.backward")
+                }
+            }
+
+            Button {
+                clearCanvasSelection()
+                controller.resetAndReheat(centerNoteId: selectedNoteId)
+            } label: {
+                Label("Auto Layout All Cards", systemImage: "wand.and.stars")
+            }
+
+            if let onDeleteNote {
+                Divider()
+                Button(role: .destructive) {
+                    clearCanvasSelection()
+                    onDeleteNote(node.id)
+                } label: {
+                    Label("Move Note to Trash", systemImage: "trash")
+                }
+            }
+        }
+    }
 
     private func cardPortOverlay(
         for node: GraphNode,
@@ -1521,23 +1962,9 @@ public struct KnowledgeGraphView: View {
         canvasSize: CGSize,
         palette: DiagramCanvasPalette
     ) -> some View {
-        let cardSize = DiagramCardMetrics.full.cardSize
-        let offsetX: CGFloat
-        let offsetY: CGFloat
-        switch (flowDirection, role) {
-        case (.leftToRight, .input):
-            offsetX = -cardSize.width * 0.5
-            offsetY = 0
-        case (.leftToRight, .output):
-            offsetX = cardSize.width * 0.5
-            offsetY = 0
-        case (.topToBottom, .input):
-            offsetX = 0
-            offsetY = -cardSize.height * 0.5
-        case (.topToBottom, .output):
-            offsetX = 0
-            offsetY = cardSize.height * 0.5
-        }
+        let portOffset = portOffsets(for: node, role: role)
+        let offsetX = portOffset.x
+        let offsetY = portOffset.y
 
         let isOrigin = pendingWire?.originNodeId == node.id && pendingWire?.originRole == role
         let expectedTargetRole: DiagramPortRole? = pendingWire.map { $0.originRole == .output ? .input : .output }
@@ -1612,17 +2039,217 @@ public struct KnowledgeGraphView: View {
     }
 
     private func portWorldPoint(for node: GraphNode, role: DiagramPortRole) -> CGPoint {
-        let halfW = DiagramCardMetrics.full.cardSize.width * 0.5
-        let halfH = DiagramCardMetrics.full.cardSize.height * 0.5
-        switch (flowDirection, role) {
-        case (.leftToRight, .input):
-            return CGPoint(x: node.position.x - halfW, y: node.position.y)
-        case (.leftToRight, .output):
-            return CGPoint(x: node.position.x + halfW, y: node.position.y)
-        case (.topToBottom, .input):
-            return CGPoint(x: node.position.x, y: node.position.y - halfH)
-        case (.topToBottom, .output):
-            return CGPoint(x: node.position.x, y: node.position.y + halfH)
+        let offset = portOffsets(for: node, role: role)
+        return CGPoint(x: node.position.x + offset.x, y: node.position.y + offset.y)
+    }
+
+    private func findReparentDropTargetNodeId(
+        draggedNodeId: UUID,
+        cursorScreenPoint cursor: CGPoint,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize
+    ) -> UUID? {
+        let scaledHalfW = DiagramCardMetrics.full.cardSize.width * 0.5 * viewport.zoomScale
+        let scaledHalfH = DiagramCardMetrics.full.cardSize.height * 0.5 * viewport.zoomScale
+        let cushion: CGFloat = 10.0
+
+        var bestId: UUID?
+        var bestDist = CGFloat.greatestFiniteMagnitude
+
+        for candidate in controller.graph.nodes where candidate.id != draggedNodeId {
+            let center = viewport.worldToScreen(candidate.position, viewportSize: canvasSize)
+            let rect = CGRect(
+                x: center.x - scaledHalfW - cushion,
+                y: center.y - scaledHalfH - cushion,
+                width: (scaledHalfW + cushion) * 2,
+                height: (scaledHalfH + cushion) * 2
+            )
+            if rect.contains(cursor) {
+                let d = hypot(cursor.x - center.x, cursor.y - center.y)
+                if d < bestDist {
+                    bestDist = d
+                    bestId = candidate.id
+                }
+            }
+        }
+        return bestId
+    }
+
+    private func liveReparentPreviewOverlay(
+        plan: DiagramReparentPlan,
+        targetNode: GraphNode,
+        draggedNode: GraphNode,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize
+    ) -> some View {
+        let targetScreen = viewport.worldToScreen(targetNode.position, viewportSize: canvasSize)
+        let draggedScreen = viewport.worldToScreen(draggedNode.position, viewportSize: canvasSize)
+        let scaledHalfH = DiagramCardMetrics.full.cardSize.height * 0.5 * viewport.zoomScale
+        let badgeColor = plan.isReversal
+            ? Color(red: 0.56, green: 0.34, blue: 0.96)
+            : Color(red: 0.14, green: 0.77, blue: 0.45)
+        let badgeIcon = plan.isReversal ? "arrow.triangle.2.circlepath" : "arrow.turn.down.right"
+        let badgeText = plan.isReversal
+            ? "Reverse: \(targetNode.displayTitle) → \(draggedNode.displayTitle)"
+            : "Attach: \(targetNode.displayTitle) → \(draggedNode.displayTitle)"
+
+        return ZStack {
+            Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
+                var line = Path()
+                line.move(to: targetScreen)
+                line.addLine(to: draggedScreen)
+                context.stroke(
+                    line,
+                    with: .color(badgeColor.opacity(0.75)),
+                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [6, 5])
+                )
+            }
+
+            HStack(spacing: 5) {
+                Image(systemName: badgeIcon)
+                    .font(.system(size: 10.5, weight: .bold))
+                Text(badgeText)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(badgeColor))
+            .shadow(color: Color.black.opacity(0.24), radius: 7, y: 2)
+            .position(x: targetScreen.x, y: max(26, targetScreen.y - scaledHalfH - 22))
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func executeReparentPlan(_ plan: DiagramReparentPlan) {
+        guard !plan.isNoOp else { return }
+        if let onReparentNotes {
+            onReparentNotes(plan)
+        } else {
+            for edge in plan.edgesToDisconnect {
+                onDisconnectNotes?(edge.sourceId, edge.targetId)
+            }
+            for edge in plan.edgesToConnect {
+                onConnectNotes?(edge.sourceId, edge.targetId)
+            }
+        }
+    }
+
+    private func addChildNode(under parentId: UUID) {
+        guard onCreateNote != nil else { return }
+        if controller.collapsedNodeIds.contains(parentId) {
+            controller.collapsedNodeIds.remove(parentId)
+        }
+        suppressNextSelectionFocus = true
+        if let childId = onCreateNote?(nil) {
+            suppressNextSelectionFocusNoteId = childId
+            onConnectNotes?(parentId, childId)
+            clearCanvasSelection()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                if onRenameNote != nil {
+                    startInlineRename(for: childId)
+                }
+            }
+        } else {
+            suppressNextSelectionFocus = false
+        }
+    }
+
+    private func addSiblingNode(nextTo nodeId: UUID) {
+        guard onCreateNote != nil else { return }
+        let parentId = controller.firstExplicitParentId(of: nodeId)
+        suppressNextSelectionFocus = true
+        if let siblingId = onCreateNote?(nil) {
+            suppressNextSelectionFocusNoteId = siblingId
+            if let parentId {
+                onConnectNotes?(parentId, siblingId)
+            }
+            clearCanvasSelection()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                if onRenameNote != nil {
+                    startInlineRename(for: siblingId)
+                }
+            }
+        } else {
+            suppressNextSelectionFocus = false
+        }
+    }
+
+    private func handleCanvasKeyAction(_ action: DiagramCanvasKeyAction) -> Bool {
+        if isNewNodePopoverPresented {
+            if case .escape = action {
+                isNewNodePopoverPresented = false
+                return true
+            }
+            return false
+        }
+        if renamingNodeId != nil {
+            if case .escape = action {
+                renamingNodeId = nil
+                renamingDraft = ""
+                return true
+            }
+            return false
+        }
+
+        switch action {
+        case .escape:
+            let hasActive = selectedEdgeId != nil
+                || controller.focusedNodeId != nil
+                || controller.hoveredNodeId != nil
+                || pendingWire != nil
+                || pendingReparentPlan != nil
+            guard hasActive else { return false }
+            pendingReparentPlan = nil
+            clearCanvasSelection()
+            return true
+
+        case .addChild:
+            guard let focusId = controller.focusedNodeId else { return false }
+            addChildNode(under: focusId)
+            return true
+
+        case .addSibling:
+            guard let focusId = controller.focusedNodeId else { return false }
+            addSiblingNode(nextTo: focusId)
+            return true
+
+        case .rename:
+            guard let focusId = controller.focusedNodeId, onRenameNote != nil else { return false }
+            startInlineRename(for: focusId)
+            return true
+
+        case .deleteSelected:
+            if let selEdgeId = selectedEdgeId,
+               let routed = controller.routedEdges.first(where: { $0.id == selEdgeId }),
+               let onDisconnectNotes {
+                selectedEdgeId = nil
+                onDisconnectNotes(routed.edge.sourceId, routed.edge.targetId)
+                return true
+            }
+            return false
+
+        case .toggleCollapse:
+            guard let focusId = controller.focusedNodeId, controller.hasExplicitChildren(focusId) else { return false }
+            controller.toggleCollapseBranch(focusId)
+            triggerRebuild(preservePositions: true, fitCamera: false)
+            return true
+
+        case .navigate(let dx, let dy):
+            guard let focusId = controller.focusedNodeId else {
+                if let first = controller.graph.nodes.first {
+                    controller.focusedNodeId = first.id
+                    return true
+                }
+                return false
+            }
+            if let nextId = controller.nearestNode(from: focusId, direction: CGVector(dx: dx, dy: dy)) {
+                selectedEdgeId = nil
+                controller.focusedNodeId = nextId
+                return true
+            }
+            return false
         }
     }
 
@@ -1691,7 +2318,7 @@ public struct KnowledgeGraphView: View {
 
         let points: [CGPoint] = {
             switch flowDirection {
-            case .leftToRight:
+            case .leftToRight, .rightToLeft, .mindMap, .treeChart, .timeline:
                 let midX = (startScreen.x + endScreen.x) * 0.5
                 if abs(startScreen.y - endScreen.y) < 3 {
                     return [startScreen, endScreen]
@@ -1702,7 +2329,7 @@ public struct KnowledgeGraphView: View {
                     CGPoint(x: midX, y: endScreen.y),
                     endScreen
                 ]
-            case .topToBottom:
+            case .topToBottom, .fishbone:
                 let midY = (startScreen.y + endScreen.y) * 0.5
                 if abs(startScreen.x - endScreen.x) < 3 {
                     return [startScreen, endScreen]
@@ -1873,6 +2500,22 @@ public struct KnowledgeGraphView: View {
                 Divider()
             }
 
+            Menu {
+                ForEach(DiagramFlowDirection.allCases) { dir in
+                    Button {
+                        setFlowDirection(dir)
+                    } label: {
+                        if flowDirection == dir {
+                            Label(dir.displayName, systemImage: "checkmark")
+                        } else {
+                            Label(dir.displayName, systemImage: dir.systemImage)
+                        }
+                    }
+                }
+            } label: {
+                Label("Structure", systemImage: flowDirection.systemImage)
+            }
+
             Button {
                 clearCanvasSelection()
                 controller.resetAndReheat(centerNoteId: selectedNoteId)
@@ -1890,6 +2533,15 @@ public struct KnowledgeGraphView: View {
                 controller.resetZoomTo100()
             } label: {
                 Label("Reset Zoom (100%)", systemImage: "1.magnifyingglass")
+            }
+
+            if !controller.collapsedNodeIds.isEmpty {
+                Button {
+                    controller.expandAllBranches()
+                    triggerRebuild(preservePositions: true, fitCamera: false)
+                } label: {
+                    Label("Expand All Branches", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+                }
             }
 
             Divider()
@@ -1945,6 +2597,57 @@ public struct KnowledgeGraphView: View {
         context.fill(path, with: .color(palette.dotGridColor))
     }
 
+    private func drawStructuralGuide(
+        _ guide: DiagramStructuralGuide,
+        in context: inout GraphicsContext,
+        viewport: GraphViewportTransform,
+        canvasSize: CGSize,
+        palette: DiagramCanvasPalette
+    ) {
+        let start = viewport.worldToScreen(guide.startPoint, viewportSize: canvasSize)
+        let end = viewport.worldToScreen(guide.endPoint, viewportSize: canvasSize)
+        let spineColor = palette.idleEdgeColor.opacity(palette.isDark ? 1.5 : 1.35)
+        let strokeWidth = max(2.0, min(4.2, 2.8 * viewport.zoomScale))
+
+        var spine = Path()
+        spine.move(to: start)
+        spine.addLine(to: end)
+        context.stroke(
+            spine,
+            with: .color(spineColor),
+            style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
+        )
+
+        // Arrowhead into Fish Head or Timeline end
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let len = hypot(dx, dy)
+        if len > 16 {
+            let ux = dx / len
+            let uy = dy / len
+            let arrowLen = 10.5 * min(1.25, max(0.7, viewport.zoomScale))
+            let arrowHalfW = 5.2 * min(1.25, max(0.7, viewport.zoomScale))
+            let base = CGPoint(x: end.x - ux * arrowLen, y: end.y - uy * arrowLen)
+            let left = CGPoint(x: base.x - uy * arrowHalfW, y: base.y + ux * arrowHalfW)
+            let right = CGPoint(x: base.x + uy * arrowHalfW, y: base.y - ux * arrowHalfW)
+            var arrow = Path()
+            arrow.move(to: end)
+            arrow.addLine(to: left)
+            arrow.addLine(to: right)
+            arrow.closeSubpath()
+            context.fill(arrow, with: .color(spineColor))
+        }
+
+        // Milestone / rib junction nodes along the spine/rail
+        let dotR = max(3.2, min(5.5, 4.2 * viewport.zoomScale))
+        for ptWorld in guide.anchorPoints {
+            let pt = viewport.worldToScreen(ptWorld, viewportSize: canvasSize)
+            let rect = CGRect(x: pt.x - dotR, y: pt.y - dotR, width: dotR * 2, height: dotR * 2)
+            context.fill(Path(ellipseIn: rect), with: .color(palette.cardFill))
+            context.stroke(Path(ellipseIn: rect), with: .color(Color.accentColor.opacity(0.85)), lineWidth: 1.6)
+        }
+    }
+
     private func drawRoutedConnector(
         _ routed: RoutedDiagramEdge,
         sourceNode: GraphNode?,
@@ -1960,7 +2663,22 @@ public struct KnowledgeGraphView: View {
         guard screenPoints.count >= 2 else { return }
 
         let cornerRadius = max(4.0, min(14.0, 10.0 * viewport.zoomScale))
-        let cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: screenPoints, cornerRadius: cornerRadius)
+        let cgPath: CGPath
+        switch routed.curveStyle {
+        case .smoothBezier:
+            let srcPt = viewport.worldToScreen(routed.sourcePort, viewportSize: canvasSize)
+            let dstPt = viewport.worldToScreen(routed.targetPort, viewportSize: canvasSize)
+            cgPath = DiagramEdgeRouter.smoothBezierPath(
+                from: srcPt,
+                to: dstPt,
+                sourceSide: routed.sourceSide,
+                targetSide: routed.targetSide
+            )
+        case .polyline:
+            cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: screenPoints, cornerRadius: 0)
+        case .orthogonal:
+            cgPath = DiagramEdgeRouter.roundedOrthogonalPath(points: screenPoints, cornerRadius: cornerRadius)
+        }
         let swiftUIPath = Path(cgPath)
 
         // Choose vivid edge color matching reference style (source/target accent on focus; cyan/emerald/violet feel)
@@ -2236,6 +2954,35 @@ public struct KnowledgeGraphView: View {
                     .lineLimit(1)
             }
 
+            if onReparentNotes != nil || (onConnectNotes != nil && onDisconnectNotes != nil) {
+                Button {
+                    let plan = DiagramReparentEngine.planReverseEdge(
+                        sourceId: routed.edge.sourceId,
+                        targetId: routed.edge.targetId,
+                        graph: controller.graph
+                    )
+                    clearCanvasSelection()
+                    executeReparentPlan(plan)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Reverse")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.primaryText)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6.5)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.chipFill))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(palette.hudBorder, lineWidth: 0.85)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Reverse the direction of this link (\(dstTitle) → \(srcTitle))")
+            }
+
             if let onDisconnectNotes {
                 Button {
                     let src = routed.edge.sourceId
@@ -2477,7 +3224,17 @@ private extension View {
     }
 }
 
-// MARK: - Non-Blocking AppKit Trackpad Pan, Right-Click Coordinate & Escape Monitor
+// MARK: - Xmind Canvas Keyboard Actions & Non-Blocking AppKit Event Monitor
+
+private enum DiagramCanvasKeyAction {
+    case escape
+    case addChild
+    case addSibling
+    case rename
+    case deleteSelected
+    case toggleCollapse
+    case navigate(CGFloat, CGFloat)
+}
 
 #if canImport(AppKit)
 private struct GraphCanvasEventMonitor: NSViewRepresentable {
@@ -2485,11 +3242,11 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
     let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
     /// Right-click location callback in SwiftUI canvas coordinates (event is never consumed).
     let onRightClick: (CGPoint) -> Void
-    /// Escape key callback; returns true if handled.
-    let onEscape: () -> Bool
+    /// Xmind keyboard shortcut callback; returns true if handled.
+    let onKeyAction: (DiagramCanvasKeyAction) -> Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onScroll: onScroll, onRightClick: onRightClick, onEscape: onEscape)
+        Coordinator(onScroll: onScroll, onRightClick: onRightClick, onKeyAction: onKeyAction)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -2501,7 +3258,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.onScroll = onScroll
         context.coordinator.onRightClick = onRightClick
-        context.coordinator.onEscape = onEscape
+        context.coordinator.onKeyAction = onKeyAction
         context.coordinator.attach(to: nsView)
     }
 
@@ -2512,18 +3269,18 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
     final class Coordinator {
         var onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
         var onRightClick: (CGPoint) -> Void
-        var onEscape: () -> Bool
+        var onKeyAction: (DiagramCanvasKeyAction) -> Bool
         private weak var targetView: NSView?
         private var monitor: Any?
 
         init(
             onScroll: @escaping (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void,
             onRightClick: @escaping (CGPoint) -> Void,
-            onEscape: @escaping () -> Bool
+            onKeyAction: @escaping (DiagramCanvasKeyAction) -> Bool
         ) {
             self.onScroll = onScroll
             self.onRightClick = onRightClick
-            self.onEscape = onEscape
+            self.onKeyAction = onKeyAction
         }
 
         deinit {
@@ -2576,10 +3333,39 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
                     return event
 
                 case .keyDown:
-                    if event.keyCode == 53, !(window.firstResponder is NSTextView) {
-                        if self.onEscape() {
-                            return nil
-                        }
+                    let isEditingText = (window.firstResponder is NSTextView)
+                    if event.keyCode == 53 { // Escape
+                        if self.onKeyAction(.escape) { return nil }
+                        return event
+                    }
+                    guard !isEditingText else { return event }
+
+                    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                    if mods == .command && event.keyCode == 44 { // ⌘/ -> Collapse/Expand Branch
+                        if self.onKeyAction(.toggleCollapse) { return nil }
+                        return event
+                    }
+                    guard mods.isEmpty else { return event }
+
+                    switch event.keyCode {
+                    case 48: // Tab -> Add Child Node
+                        if self.onKeyAction(.addChild) { return nil }
+                    case 36, 76: // Return / Enter -> Add Sibling Node
+                        if self.onKeyAction(.addSibling) { return nil }
+                    case 49: // Space -> Inline Rename Node
+                        if self.onKeyAction(.rename) { return nil }
+                    case 51, 117: // Backspace / Forward Delete -> Disconnect selected edge
+                        if self.onKeyAction(.deleteSelected) { return nil }
+                    case 123: // Left Arrow
+                        if self.onKeyAction(.navigate(-1, 0)) { return nil }
+                    case 124: // Right Arrow
+                        if self.onKeyAction(.navigate(1, 0)) { return nil }
+                    case 125: // Down Arrow
+                        if self.onKeyAction(.navigate(0, 1)) { return nil }
+                    case 126: // Up Arrow
+                        if self.onKeyAction(.navigate(0, -1)) { return nil }
+                    default:
+                        break
                     }
                     return event
 
@@ -2602,7 +3388,7 @@ private struct GraphCanvasEventMonitor: NSViewRepresentable {
 private struct GraphCanvasEventMonitor: View {
     let onScroll: (CGFloat, CGFloat, Bool, Bool, CGPoint) -> Void
     let onRightClick: (CGPoint) -> Void
-    let onEscape: () -> Bool
+    let onKeyAction: (DiagramCanvasKeyAction) -> Bool
     var body: some View { Color.clear }
 }
 #endif
