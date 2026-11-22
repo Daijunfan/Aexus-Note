@@ -161,11 +161,11 @@ public struct DiagramCardMetrics: Equatable, Sendable {
         gridSnapStep: 16
     )
 
-    /// Sleek compact Xmind Topic capsule metrics (crisp, dense, airy mind-map proportions).
+    /// Sleek compact Xmind Topic capsule metrics (crisp, balanced, zero wasted empty box space).
     public static let topic = DiagramCardMetrics(
-        cardSize: CGSize(width: 214, height: 64),
-        layerGap: 92,
-        siblingGap: 24,
+        cardSize: CGSize(width: 176, height: 48),
+        layerGap: 88,
+        siblingGap: 22,
         gridSnapStep: 16
     )
 
@@ -234,7 +234,8 @@ public enum DiagramReparentEngine {
     public static func planReparent(
         draggedId: UUID,
         targetId: UUID,
-        graph: KnowledgeGraph
+        graph: KnowledgeGraph,
+        preserveExistingParents: Bool = false
     ) -> DiagramReparentPlan {
         guard draggedId != targetId,
               graph.node(for: draggedId) != nil,
@@ -332,7 +333,28 @@ public enum DiagramReparentEngine {
             )
         } else {
             // Standard Xmind drag-onto-node reparenting: targetId becomes the parent of draggedId (targetId -> draggedId).
+            // When preserveExistingParents == true (Option-drag), adds an additional parent link without detaching prior parents.
             let existingParents = inMap[draggedId] ?? []
+            if preserveExistingParents {
+                if existingParents.contains(targetId) {
+                    return DiagramReparentPlan(
+                        draggedId: draggedId,
+                        targetId: targetId,
+                        isReversal: false,
+                        edgesToDisconnect: [],
+                        edgesToConnect: []
+                    )
+                }
+                scheduleConnect(targetId, draggedId)
+                return DiagramReparentPlan(
+                    draggedId: draggedId,
+                    targetId: targetId,
+                    isReversal: false,
+                    edgesToDisconnect: [],
+                    edgesToConnect: connectList
+                )
+            }
+
             if existingParents == [targetId] {
                 return DiagramReparentPlan(
                     draggedId: draggedId,
@@ -1750,7 +1772,8 @@ public enum DiagramEdgeRouter {
             case .bottomToTop:
                 isForward = !markedBack && (dstRect.maxY + 18.0 < srcRect.minY)
             case .mindMap:
-                isForward = !markedBack && (srcRect.maxX + 12.0 < dstRect.minX || dstRect.maxX + 12.0 < srcRect.minX)
+                // In Mind Map, every non-cycle edge flows smoothly via organic Bézier regardless of angle
+                isForward = !markedBack
             case .braceMap:
                 isForward = !markedBack && (srcRect.maxX + 12.0 < dstRect.minX)
             case .treeChart:
@@ -1929,30 +1952,64 @@ public enum DiagramEdgeRouter {
 
                 case .mindMap:
                     curveStyle = .smoothBezier
-                    let goesRight = item.target.position.x >= item.source.position.x
-                    if goesRight {
+                    let horizontalGapRight = dstRect.minX - srcRect.maxX
+                    let horizontalGapLeft = srcRect.minX - dstRect.maxX
+                    if horizontalGapRight >= 16.0 {
                         sourceSide = .right
                         targetSide = .left
                         sourcePort = CGPoint(x: srcRect.maxX, y: srcRect.midY)
                         targetPort = CGPoint(x: dstRect.minX, y: dstRect.midY)
-                    } else {
+                        let midX = (sourcePort.x + targetPort.x) * 0.5
+                        if abs(sourcePort.y - targetPort.y) < 1.0 {
+                            rawWaypoints = [sourcePort, targetPort]
+                            labelAnchor = CGPoint(x: midX, y: sourcePort.y)
+                        } else {
+                            rawWaypoints = [
+                                sourcePort,
+                                CGPoint(x: midX, y: sourcePort.y),
+                                CGPoint(x: midX, y: targetPort.y),
+                                targetPort
+                            ]
+                            labelAnchor = CGPoint(x: midX, y: (sourcePort.y + targetPort.y) * 0.5)
+                        }
+                    } else if horizontalGapLeft >= 16.0 {
                         sourceSide = .left
                         targetSide = .right
                         sourcePort = CGPoint(x: srcRect.minX, y: srcRect.midY)
                         targetPort = CGPoint(x: dstRect.maxX, y: dstRect.midY)
-                    }
-                    let midX = (sourcePort.x + targetPort.x) * 0.5
-                    if abs(sourcePort.y - targetPort.y) < 1.0 {
-                        rawWaypoints = [sourcePort, targetPort]
-                        labelAnchor = CGPoint(x: midX, y: sourcePort.y)
+                        let midX = (sourcePort.x + targetPort.x) * 0.5
+                        if abs(sourcePort.y - targetPort.y) < 1.0 {
+                            rawWaypoints = [sourcePort, targetPort]
+                            labelAnchor = CGPoint(x: midX, y: sourcePort.y)
+                        } else {
+                            rawWaypoints = [
+                                sourcePort,
+                                CGPoint(x: midX, y: sourcePort.y),
+                                CGPoint(x: midX, y: targetPort.y),
+                                targetPort
+                            ]
+                            labelAnchor = CGPoint(x: midX, y: (sourcePort.y + targetPort.y) * 0.5)
+                        }
                     } else {
-                        rawWaypoints = [
-                            sourcePort,
-                            CGPoint(x: midX, y: sourcePort.y),
-                            CGPoint(x: midX, y: targetPort.y),
-                            targetPort
-                        ]
-                        labelAnchor = CGPoint(x: midX, y: (sourcePort.y + targetPort.y) * 0.5)
+                        // Cards are vertically stacked (e.g. during manual drag): route smoothly top↔bottom with zero ugly S-kink!
+                        let targetBelow = item.target.position.y >= item.source.position.y
+                        sourceSide = targetBelow ? .bottom : .top
+                        targetSide = targetBelow ? .top : .bottom
+                        sourcePort = CGPoint(x: srcRect.midX, y: targetBelow ? srcRect.maxY : srcRect.minY)
+                        targetPort = CGPoint(x: dstRect.midX, y: targetBelow ? dstRect.minY : dstRect.maxY)
+                        let midY = (sourcePort.y + targetPort.y) * 0.5
+                        if abs(sourcePort.x - targetPort.x) < 1.0 {
+                            rawWaypoints = [sourcePort, targetPort]
+                            labelAnchor = CGPoint(x: sourcePort.x, y: midY)
+                        } else {
+                            rawWaypoints = [
+                                sourcePort,
+                                CGPoint(x: sourcePort.x, y: midY),
+                                CGPoint(x: targetPort.x, y: midY),
+                                targetPort
+                            ]
+                            labelAnchor = CGPoint(x: (sourcePort.x + targetPort.x) * 0.5, y: midY)
+                        }
                     }
 
                 case .treeChart:
@@ -2143,8 +2200,8 @@ public enum DiagramEdgeRouter {
         path.move(to: start)
         let dx = abs(end.x - start.x)
         let dy = abs(end.y - start.y)
-        let handleH = max(36.0, dx * 0.52)
-        let handleV = max(36.0, dy * 0.52)
+        let handleH = min(130.0, max(26.0, dx * 0.48))
+        let handleV = min(110.0, max(26.0, dy * 0.48))
 
         func controlOffset(for side: DiagramPortSide) -> CGSize {
             switch side {
@@ -2196,8 +2253,8 @@ public enum DiagramEdgeRouter {
     ) -> CGPath {
         let dx = abs(end.x - start.x)
         let dy = abs(end.y - start.y)
-        let handleH = max(36.0, dx * 0.52)
-        let handleV = max(36.0, dy * 0.52)
+        let handleH = min(130.0, max(26.0, dx * 0.48))
+        let handleV = min(110.0, max(26.0, dy * 0.48))
 
         func controlOffset(for side: DiagramPortSide) -> CGSize {
             switch side {
@@ -2336,22 +2393,8 @@ public enum DiagramEdgeRouter {
             }
             return "#tag"
         case .explicitLink:
-            let raw = edge.contextSnippet
-                .replacingOccurrences(of: "[[", with: "")
-                .replacingOccurrences(of: "]]", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if raw.isEmpty {
-                return isBackEdge ? "backlink" : "link"
-            }
-            let words = raw.split(whereSeparator: { $0.isWhitespace })
-            if let firstWord = words.first {
-                let token = String(firstWord)
-                if token.count <= 12 {
-                    return token
-                }
-                return String(token.prefix(11)) + "…"
-            }
-            return isBackEdge ? "backlink" : "link"
+            // Pure Xmind branches stay sculptural and clutter-free: never stamp ugly "[→]" or "[link]" boxes on branches!
+            return ""
         }
     }
 }

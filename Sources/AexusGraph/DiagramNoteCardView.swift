@@ -70,7 +70,7 @@ struct DiagramCanvasPalette: Equatable {
             return DiagramCanvasPalette(
                 isDark: true,
                 canvasBackground: bg,
-                dotGridColor: Color.white.opacity(0.11),
+                dotGridColor: Color.white.opacity(0.068),
                 toolbarBackground: toolbar,
                 cardFill: card,
                 insetFill: Color.black.opacity(0.22),
@@ -91,7 +91,7 @@ struct DiagramCanvasPalette: Equatable {
             return DiagramCanvasPalette(
                 isDark: false,
                 canvasBackground: bg,
-                dotGridColor: Color.black.opacity(0.11),
+                dotGridColor: Color.black.opacity(0.065),
                 toolbarBackground: toolbar,
                 cardFill: card,
                 insetFill: bg.opacity(0.72),
@@ -188,8 +188,8 @@ enum DiagramPortRole: Hashable, Sendable {
     case output
 }
 
-/// Tactile circular socket straddling a note card edge, inspired by draw.io / Agent orchestration canvases.
-/// Always visible so users immediately see each node's Input (入口) and Output (出口) and can drag to wire nodes.
+/// Sleek Xmind-native hover branch handle: completely invisible on idle nodes so the canvas stays pure and uncluttered,
+/// and fades cleanly in on hover / wire-drag. Click `+` to add a child topic immediately, or drag to wire to ANY node.
 struct DiagramConnectionPortHandle: View, Equatable {
     let role: DiagramPortRole
     let accentColor: Color
@@ -200,8 +200,33 @@ struct DiagramConnectionPortHandle: View, Equatable {
     let isValidDropTarget: Bool
     let isSnappedTarget: Bool
     let isOriginPort: Bool
+    let onTapAddChild: (() -> Void)?
 
     @State private var isHovered: Bool = false
+
+    init(
+        role: DiagramPortRole,
+        accentColor: Color,
+        palette: DiagramCanvasPalette,
+        isConnected: Bool,
+        isCardActive: Bool,
+        isWireDragging: Bool,
+        isValidDropTarget: Bool,
+        isSnappedTarget: Bool,
+        isOriginPort: Bool,
+        onTapAddChild: (() -> Void)? = nil
+    ) {
+        self.role = role
+        self.accentColor = accentColor
+        self.palette = palette
+        self.isConnected = isConnected
+        self.isCardActive = isCardActive
+        self.isWireDragging = isWireDragging
+        self.isValidDropTarget = isValidDropTarget
+        self.isSnappedTarget = isSnappedTarget
+        self.isOriginPort = isOriginPort
+        self.onTapAddChild = onTapAddChild
+    }
 
     static func == (lhs: DiagramConnectionPortHandle, rhs: DiagramConnectionPortHandle) -> Bool {
         lhs.role == rhs.role
@@ -214,86 +239,69 @@ struct DiagramConnectionPortHandle: View, Equatable {
             && lhs.isOriginPort == rhs.isOriginPort
     }
 
+    private var shouldShowHandle: Bool {
+        isCardActive || isHovered || isOriginPort || isSnappedTarget || isValidDropTarget
+    }
+
     private var highlightColor: Color {
         if isSnappedTarget {
-            return Color(red: 0.14, green: 0.77, blue: 0.45) // Vivid emerald snap feedback
+            return Color(red: 0.14, green: 0.77, blue: 0.45)
         }
         return accentColor
     }
 
     private var dotDiameter: CGFloat {
-        if isSnappedTarget { return 20.0 }
-        if isHovered || isOriginPort { return 18.0 }
-        if isValidDropTarget { return 16.5 }
-        return 14.5
-    }
-
-    private var haloDiameter: CGFloat {
-        if isSnappedTarget { return 32 }
-        if isHovered || isOriginPort { return 28 }
-        if isValidDropTarget { return 26 }
-        return 0
-    }
-
-    private var strokeColor: Color {
-        if isSnappedTarget || isHovered || isOriginPort || isValidDropTarget {
-            return highlightColor
-        }
-        if isConnected || isCardActive {
-            return accentColor.opacity(0.88)
-        }
-        return palette.isDark
-            ? Color(red: 0.62, green: 0.72, blue: 0.85).opacity(0.68)
-            : Color(red: 0.30, green: 0.38, blue: 0.48).opacity(0.55)
-    }
-
-    private var fillColor: Color {
-        if isSnappedTarget || isOriginPort {
-            return highlightColor
-        }
-        if isHovered {
-            return role == .output ? highlightColor : palette.cardFill
-        }
-        if isConnected && role == .output {
-            return accentColor.opacity(palette.isDark ? 0.30 : 0.16)
-        }
-        return palette.cardFill
+        if isSnappedTarget { return 22.0 }
+        if isHovered || isOriginPort { return 20.0 }
+        if isValidDropTarget { return 16.0 }
+        return 17.5
     }
 
     var body: some View {
         ZStack {
-            if haloDiameter > 0 {
+            if isSnappedTarget || isOriginPort {
                 Circle()
-                    .fill(highlightColor.opacity(isSnappedTarget ? 0.32 : (isValidDropTarget ? 0.18 : 0.22)))
-                    .frame(width: haloDiameter, height: haloDiameter)
+                    .fill(highlightColor.opacity(0.26))
+                    .frame(width: 30, height: 30)
             }
 
             Circle()
-                .fill(fillColor)
+                .fill(isSnappedTarget || isOriginPort || isHovered || role == .output ? highlightColor : palette.cardFill)
                 .frame(width: dotDiameter, height: dotDiameter)
                 .overlay(
                     Circle()
-                        .strokeBorder(strokeColor, lineWidth: isSnappedTarget || isHovered || isOriginPort ? 2.1 : 1.6)
+                        .strokeBorder(
+                            isSnappedTarget || isOriginPort || isHovered || role == .output
+                                ? palette.cardFill.opacity(0.9)
+                                : highlightColor.opacity(0.85),
+                            lineWidth: 1.5
+                        )
                 )
-                .shadow(color: Color.black.opacity(palette.isDark ? 0.42 : 0.14), radius: 2.5, x: 0, y: 1)
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.36 : 0.14), radius: 3, x: 0, y: 1.5)
 
-            // Crisp micro-indicator inside the socket so Output (出口) vs Input (入口) is unmistakable
-            if isSnappedTarget || isOriginPort || (isHovered && role == .output) {
-                Image(systemName: role == .output ? "plus" : "checkmark")
-                    .font(.system(size: 8.5, weight: .black))
+            if isSnappedTarget {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .black))
                     .foregroundStyle(.white)
             } else if role == .output {
+                Image(systemName: "plus")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+            } else {
                 Circle()
-                    .fill(isConnected || isCardActive ? accentColor : strokeColor)
-                    .frame(width: 5.5, height: 5.5)
-            } else if isConnected || isValidDropTarget {
-                Circle()
-                    .fill(isValidDropTarget ? highlightColor : accentColor.opacity(0.75))
-                    .frame(width: 4.5, height: 4.5)
+                    .fill(highlightColor)
+                    .frame(width: 5, height: 5)
             }
         }
-        .frame(width: 38, height: 38)
+        .opacity(shouldShowHandle ? 1.0 : 0.001)
+        .scaleEffect(shouldShowHandle ? 1.0 : 0.65)
+        .frame(width: 32, height: 32)
         .contentShape(Circle())
+        .onTapGesture {
+            if role == .output, let onTapAddChild {
+                onTapAddChild()
+            }
+        }
         .onHover { hovering in
             isHovered = hovering
             #if canImport(AppKit)
@@ -313,8 +321,8 @@ struct DiagramConnectionPortHandle: View, Equatable {
         }
         .help(
             role == .output
-                ? "Output Port (出口) — Drag to another note card to connect"
-                : "Input Port (入口) — Drop a wire here or drag to an upstream note"
+                ? "Click to add a child topic, or drag onto any node to connect"
+                : "Drop a wire here to connect into this topic"
         )
     }
 }
@@ -381,12 +389,14 @@ struct DiagramBranchCollapsePill: View, Equatable {
     }
 }
 
-// MARK: - Sleek Xmind Topic Capsule (Central Hero / Main Branch / Subtopic, 214 × 64 pt)
+// MARK: - Editorial Xmind 2024 Topic Node (Central Hero / Main Branch Pill / Clean Underlined Subtopic)
 
-/// Authentic Xmind topic node with crisp visual hierarchy:
-/// - Central Topic (Depth 0 root): rich dual-stop gradient hero capsule with bold white title.
-/// - Main Branch (Depth 1): vibrant branch-tinted rounded pill with accent border & soft glow.
-/// - Subtopic (Depth 2+ / floating): ultra-clean capsule with vivid branch-colored accent bar.
+/// Authentic Xmind 2024 topic design with crisp 3-tier hierarchy & zero toy clutter:
+/// - Tier 0 (Central Topic): Sculpted dark/rich gradient hero pill with centered bold white title.
+/// - Tier 1 (Main Branch): Vibrant solid-accent or jewel-tinted Xmind rounded pill with crisp typography.
+/// - Tier 2+ (Subtopic): Signature Xmind borderless text resting on a branch-colored underline.
+/// - Floating Topic: Clean subtle rounded pill ready to drag onto any branch.
+/// Zero animations while dragging so 120Hz cursor tracking has 0ms lag.
 struct XmindTopicNodeView: View, Equatable {
     let node: GraphNode
     let theme: XmindColorTheme
@@ -435,6 +445,14 @@ struct XmindTopicNodeView: View, Equatable {
         node.layerIndex == 1
     }
 
+    private var isSubtopic: Bool {
+        node.layerIndex >= 2
+    }
+
+    private var hasRealNoteBody: Bool {
+        !node.isLocked && !node.snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var reparentColor: Color {
         isReparentReverseTarget
             ? Color(red: 0.56, green: 0.34, blue: 0.96)
@@ -442,149 +460,24 @@ struct XmindTopicNodeView: View, Equatable {
     }
 
     private var cornerRadius: CGFloat {
-        isCentralHero ? 16 : (isMainBranch ? 12 : 10)
-    }
-
-    private var borderColor: Color {
-        if isReparentDropTarget { return reparentColor }
-        if isWireSnapTarget { return Color(red: 0.14, green: 0.77, blue: 0.45) }
-        if isFocused || isDragging { return isCentralHero ? Color.white.opacity(0.92) : accentColor }
-        if isHovered || isConnectedNeighbor { return accentColor.opacity(0.88) }
-        if isCentralHero { return Color.white.opacity(0.18) }
-        if isMainBranch { return accentColor.opacity(palette.isDark ? 0.62 : 0.48) }
-        return accentColor.opacity(palette.isDark ? 0.34 : 0.28)
-    }
-
-    private var borderWidth: CGFloat {
-        if isReparentDropTarget { return 2.8 }
-        if isWireSnapTarget { return 2.3 }
-        if isFocused || isDragging { return 2.1 }
-        if isHovered { return 1.6 }
-        return isMainBranch ? 1.35 : 1.1
-    }
-
-    private var shadowColor: Color {
-        if isReparentDropTarget { return reparentColor.opacity(0.45) }
-        if isWireSnapTarget { return Color(red: 0.14, green: 0.77, blue: 0.45).opacity(0.38) }
-        if isCentralHero { return GraphTheme.swiftUIColor(hex: theme.centralTopicHex).opacity(palette.isDark ? 0.48 : 0.30) }
-        if isFocused || isDragging { return accentColor.opacity(palette.isDark ? 0.46 : 0.28) }
-        if isHovered { return accentColor.opacity(palette.isDark ? 0.30 : 0.18) }
-        return Color.black.opacity(palette.isDark ? 0.32 : 0.07)
-    }
-
-    private var shadowRadius: CGFloat {
-        if isReparentDropTarget { return 18 }
-        if isFocused || isDragging { return 14 }
-        if isCentralHero { return 12 }
-        if isHovered { return 9 }
-        return 4.5
+        isCentralHero ? 14 : (isMainBranch ? 10 : 8)
     }
 
     var body: some View {
         let size = DiagramCardMetrics.topic.cardSize
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
-        HStack(spacing: 8) {
-            if !isCentralHero {
-                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
-                    .fill(accentColor)
-                    .frame(width: isMainBranch ? 4.5 : 3.5, height: isMainBranch ? 30 : 26)
-            }
-
-            if let marker {
-                Image(systemName: marker.systemImage)
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(isCentralHero ? Color.white : GraphTheme.swiftUIColor(hex: marker.colorHex))
-            }
-
-            VStack(alignment: .leading, spacing: 2.5) {
-                Text(node.displayTitle)
-                    .font(.system(
-                        size: isCentralHero ? 15 : (isMainBranch ? 13.5 : 12.5),
-                        weight: isCentralHero ? .bold : (isMainBranch ? .semibold : .medium)
-                    ))
-                    .foregroundStyle(isCentralHero ? Color.white : palette.primaryText)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                if let subtitle = compactSubtitle {
-                    Text(subtitle)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(isCentralHero ? Color.white.opacity(0.78) : palette.tertiaryText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-
-            Spacer(minLength: 2)
-
-            if isHovered || isFocused {
-                Button(action: onOpenNote) {
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(isCentralHero ? Color.white : accentColor)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            Circle().fill(
-                                isCentralHero
-                                    ? Color.white.opacity(0.20)
-                                    : accentColor.opacity(palette.isDark ? 0.22 : 0.12)
-                            )
-                        )
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    #if canImport(AppKit)
-                    if hovering {
-                        NSCursor.pointingHand.set()
-                    } else if !isDragging {
-                        NSCursor.openHand.set()
-                    }
-                    #endif
-                }
-                .help("Open \"\(node.displayTitle)\" in Editor")
-                .transition(.scale(scale: 0.7).combined(with: .opacity))
+        Group {
+            if isSubtopic {
+                subtopicBody(size: size)
+            } else {
+                pillTopicBody(size: size)
             }
         }
-        .padding(.horizontal, isCentralHero ? 16 : 12)
-        .padding(.vertical, 8)
-        .frame(width: size.width, height: size.height, alignment: .leading)
-        .background(
-            Group {
-                if isCentralHero {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [
-                                GraphTheme.swiftUIColor(hex: theme.centralTopicHex),
-                                GraphTheme.swiftUIColor(hex: theme.centralTopicSecondaryHex)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                } else if isMainBranch {
-                    shape.fill(palette.cardFill)
-                        .overlay(shape.fill(accentColor.opacity(palette.isDark ? 0.16 : 0.08)))
-                } else {
-                    shape.fill(palette.cardFill)
-                }
-            }
+        .scaleEffect(
+            isDraggingOverDropTarget ? 0.94
+                : (isReparentDropTarget ? 1.04
+                   : (isDragging ? 1.03 : 1.0))
         )
-        .overlay(
-            shape
-                .fill(isReparentDropTarget ? reparentColor.opacity(palette.isDark ? 0.18 : 0.11) : Color.clear)
-                .allowsHitTesting(false)
-        )
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
-        .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: isHovered || isDragging || isCentralHero ? 4 : 2)
-        .scaleEffect(isDraggingOverDropTarget ? 0.94 : (isReparentDropTarget ? 1.035 : (isHovered && !isDragging ? 1.02 : 1.0)))
-        .opacity(isDraggingOverDropTarget ? 0.84 : (isDimmed ? 0.30 : 1.0))
-        .animation(.spring(response: 0.24, dampingFraction: 0.80), value: isHovered)
-        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isReparentDropTarget)
-        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isFocused)
-        .animation(.easeOut(duration: 0.18), value: isDimmed)
-        .contentShape(shape)
+        .opacity(isDraggingOverDropTarget ? 0.84 : (isDimmed ? 0.28 : 1.0))
         .onHover { hovering in
             #if canImport(AppKit)
             if !isDragging {
@@ -598,13 +491,155 @@ struct XmindTopicNodeView: View, Equatable {
         }
     }
 
-    private var compactSubtitle: String? {
-        if node.isLocked { return "Locked" }
-        let trimmed = node.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        if node.checklistTotal > 0 { return "\(node.checklistCompleted)/\(node.checklistTotal) tasks" }
-        if !node.tags.isEmpty { return node.tags.prefix(2).map { "#\($0)" }.joined(separator: " ") }
-        return node.folderName
+    /// Central Hero (Tier 0), Main Branch Pill (Tier 1), and Floating Topic
+    private func pillTopicBody(size: CGSize) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let useSolidBranchFill = isMainBranch && theme != .minimalMono
+        let titleColor: Color = {
+            if isCentralHero { return .white }
+            if useSolidBranchFill { return .white }
+            return palette.primaryText
+        }()
+        let borderColor: Color = {
+            if isReparentDropTarget { return reparentColor }
+            if isWireSnapTarget { return Color(red: 0.14, green: 0.77, blue: 0.45) }
+            if isFocused || isDragging { return isCentralHero || useSolidBranchFill ? Color.white.opacity(0.9) : accentColor }
+            if isHovered { return useSolidBranchFill ? Color.white.opacity(0.55) : accentColor.opacity(0.85) }
+            if isCentralHero || useSolidBranchFill { return Color.white.opacity(0.14) }
+            return palette.idleCardBorder
+        }()
+        let borderWidth: CGFloat = {
+            if isReparentDropTarget { return 2.8 }
+            if isWireSnapTarget { return 2.2 }
+            if isFocused || isDragging { return 2.0 }
+            if isHovered { return 1.5 }
+            return 1.0
+        }()
+        let shadowColor: Color = {
+            if isReparentDropTarget { return reparentColor.opacity(0.45) }
+            if isDragging { return Color.black.opacity(palette.isDark ? 0.55 : 0.22) }
+            if isCentralHero { return GraphTheme.swiftUIColor(hex: theme.centralTopicHex).opacity(palette.isDark ? 0.50 : 0.28) }
+            if useSolidBranchFill { return accentColor.opacity(palette.isDark ? 0.34 : 0.22) }
+            if isHovered || isFocused { return accentColor.opacity(0.22) }
+            return Color.black.opacity(palette.isDark ? 0.28 : 0.06)
+        }()
+        let shadowRadius: CGFloat = isDragging ? 18 : (isReparentDropTarget ? 16 : (isCentralHero ? 12 : (isHovered ? 8 : 4)))
+        let cardHeight: CGFloat = isCentralHero ? size.height + 2 : size.height - 4
+
+        return HStack(spacing: 7) {
+            if let marker {
+                Image(systemName: marker.systemImage)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(isCentralHero || useSolidBranchFill ? Color.white.opacity(0.95) : GraphTheme.swiftUIColor(hex: marker.colorHex))
+            }
+
+            Text(node.displayTitle)
+                .font(.system(
+                    size: isCentralHero ? 15.5 : 13.5,
+                    weight: isCentralHero ? .bold : .semibold
+                ))
+                .foregroundStyle(titleColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if node.isLocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(titleColor.opacity(0.75))
+            } else if hasRealNoteBody {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(titleColor.opacity(0.68))
+                    .help("Click topic to preview note")
+            }
+        }
+        .padding(.horizontal, isCentralHero ? 18 : 14)
+        .frame(width: size.width, height: cardHeight, alignment: isCentralHero ? .center : .leading)
+        .background(
+            Group {
+                if isCentralHero {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [
+                                GraphTheme.swiftUIColor(hex: theme.centralTopicHex),
+                                GraphTheme.swiftUIColor(hex: theme.centralTopicSecondaryHex)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                } else if useSolidBranchFill {
+                    shape.fill(accentColor.opacity(palette.isDark ? 0.88 : 0.94))
+                } else {
+                    shape.fill(palette.cardFill)
+                }
+            }
+        )
+        .overlay(
+            shape
+                .fill(isReparentDropTarget ? reparentColor.opacity(0.18) : Color.clear)
+                .allowsHitTesting(false)
+        )
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+        .shadow(color: shadowColor, radius: shadowRadius, x: 0, y: isDragging ? 8 : (isCentralHero ? 4 : 2))
+        .contentShape(shape)
+    }
+
+    /// Signature Xmind Tier 2+ Subtopic: crisp editorial text anchored cleanly on a branch-colored bottom line.
+    private func subtopicBody(size: CGSize) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let showSurface = isHovered || isFocused || isDragging || isReparentDropTarget || isWireSnapTarget
+        let activeHighlight = isReparentDropTarget ? reparentColor : (isWireSnapTarget ? Color(red: 0.14, green: 0.77, blue: 0.45) : accentColor)
+
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                if let marker {
+                    Image(systemName: marker.systemImage)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(GraphTheme.swiftUIColor(hex: marker.colorHex))
+                }
+                Text(node.displayTitle)
+                    .font(.system(size: 13, weight: isFocused || isHovered ? .semibold : .medium))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 2)
+                if hasRealNoteBody {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(palette.tertiaryText)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 6)
+
+            // Signature Xmind branch-colored underline continuing the organic curve!
+            Capsule(style: .continuous)
+                .fill(activeHighlight.opacity(showSurface ? 1.0 : 0.82))
+                .frame(height: showSurface ? 2.6 : 2.0)
+        }
+        .frame(width: size.width, height: size.height - 6)
+        .background(
+            shape.fill(
+                isReparentDropTarget
+                    ? reparentColor.opacity(palette.isDark ? 0.22 : 0.12)
+                    : (showSurface ? palette.cardFill.opacity(palette.isDark ? 0.90 : 0.94) : Color.clear)
+            )
+        )
+        .overlay(
+            shape.strokeBorder(
+                isReparentDropTarget ? reparentColor : (isFocused || isDragging ? accentColor.opacity(0.8) : Color.clear),
+                lineWidth: isReparentDropTarget ? 2.2 : 1.2
+            )
+        )
+        .shadow(
+            color: isDragging ? Color.black.opacity(0.24) : (showSurface ? Color.black.opacity(0.08) : .clear),
+            radius: isDragging ? 14 : 6,
+            y: isDragging ? 6 : 2
+        )
+        .contentShape(Rectangle())
     }
 }
 
@@ -806,12 +841,8 @@ struct DiagramNoteCardView: View, Equatable {
                 .strokeBorder(effectiveBorderColor, lineWidth: effectiveBorderWidth)
         )
         .shadow(color: glowColor, radius: glowRadius, x: 0, y: isFocused || isDragging ? 4 : 3)
-        .scaleEffect(isDraggingOverDropTarget ? 0.94 : (isReparentDropTarget ? 1.025 : (isHovered && !isDragging ? 1.015 : 1.0)))
+        .scaleEffect(isDraggingOverDropTarget ? 0.94 : (isReparentDropTarget ? 1.025 : (isDragging ? 1.02 : 1.0)))
         .opacity(isDraggingOverDropTarget ? 0.84 : (isDimmed ? 0.34 : 1.0))
-        .animation(.spring(response: 0.24, dampingFraction: 0.80), value: isHovered)
-        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isReparentDropTarget)
-        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isFocused)
-        .animation(.easeOut(duration: 0.18), value: isDimmed)
         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .onHover { hovering in
             #if canImport(AppKit)

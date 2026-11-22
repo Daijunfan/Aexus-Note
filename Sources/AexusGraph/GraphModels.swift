@@ -656,7 +656,12 @@ public struct KnowledgeGraph: Equatable, Sendable {
             if isLocked {
                 safeSnippet = ""
             } else {
-                let raw = note.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Filter out auto-generated diagram link footer lines ("→ NoteA · NoteB") so topic pills show real content only.
+                let cleanedLines = note.snippet
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && !$0.hasPrefix("→ ") && $0 != "→" }
+                let raw = cleanedLines.joined(separator: " ")
                 safeSnippet = raw.count > 120 ? String(raw.prefix(119)) + "…" : raw
             }
 

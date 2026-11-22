@@ -938,6 +938,7 @@ final class GraphAndInspectorTests: XCTestCase {
         let n2 = Note(id: makeUUID(2), folderId: folder.id, title: "That")
 
         let controller = KnowledgeGraphController(isMiniMode: false)
+        controller.snapToGrid = true
         controller.updateCanvasSize(CGSize(width: 1000, height: 680))
         controller.rebuild(
             notes: [n1, n2],
@@ -1403,6 +1404,136 @@ final class GraphAndInspectorTests: XCTestCase {
         )
         XCTAssertEqual(controller.graph.nodes.count, 5)
         XCTAssertTrue(controller.hiddenCountByParent.isEmpty)
+    }
+
+    @MainActor
+    func testMultiTargetFanOutOptionDragMultiParentCleanSnippetsAndZeroLagLiveDrag() throws {
+        let folder = Folder(id: makeUUID(790), name: "Xmind2024", colorHex: "#2563EB")
+        // 1. Clean snippet filtering: auto-generated "→ Child1 · Child2" flow-link lines must NEVER leak into topic pills!
+        let rootNote = Note(
+            id: makeUUID(1),
+            folderId: folder.id,
+            title: "Hello",
+            snippet: "→ Child 1 · Child 2",
+            plainText: "Hello\n→ Child 1  ·  Child 2"
+        )
+        let children = (2...6).map { i in
+            Note(id: makeUUID(i), folderId: folder.id, title: "Branch \(i - 1)", plainText: "Branch \(i - 1)\nDetails \(i)")
+        }
+        let allNotes = [rootNote] + children
+        // 1 parent pointing to 5 distinct targets simultaneously (A -> B, C, D, E, F)
+        let fanOutLinks = children.map { child in
+            NoteLink(sourceNoteId: rootNote.id, targetNoteId: child.id, targetTitle: child.title, contextSnippet: "→ \(child.title)")
+        }
+
+        let built = KnowledgeGraph.build(notes: allNotes, folders: [folder], links: fanOutLinks)
+        let rootNode = try XCTUnwrap(built.node(for: rootNote.id))
+        XCTAssertEqual(rootNode.outDegree, 5, "One node must cleanly point to 5 distinct target nodes")
+        XCTAssertEqual(rootNode.snippet, "", "Auto-generated '→ ...' flow-link footer must be stripped from topic snippet")
+
+        // Verify all 10 structures lay out 1->5 fan-out cleanly with zero overlap and zero '[→]' branch pill clutter
+        for structure in DiagramFlowDirection.allCases {
+            var g = built
+            var layout = DiagramFlowLayout(direction: structure, bounds: CGSize(width: 1400, height: 900), metrics: .topic)
+            layout.prepare(graph: &g, centerNoteId: rootNote.id, in: CGSize(width: 1400, height: 900))
+            _ = layout.step(graph: &g, iterations: 1)
+
+            assertNoCardOverlap(nodes: g.nodes, cardSize: DiagramCardMetrics.topic.cardSize)
+            let routes = DiagramEdgeRouter.routeEdges(
+                graph: g,
+                direction: structure,
+                cardSize: DiagramCardMetrics.topic.cardSize,
+                backEdgeIds: layout.backEdgeIds
+            )
+            XCTAssertEqual(routes.count, 5, "All 5 outgoing targets must route cleanly in \(structure)")
+            XCTAssertTrue(routes.allSatisfy { $0.labelText.isEmpty }, "Explicit mind-map branches must have zero '[→]' label clutter")
+        }
+
+        // 2. Option-drag multi-parent attachment: Child 3 already has parent Root; Option-drag onto Child 1 adds Child 1 -> Child 3 while preserving Root -> Child 3!
+        let child1 = children[0]
+        let child3 = children[2]
+        let multiParentPlan = DiagramReparentEngine.planReparent(
+            draggedId: child3.id,
+            targetId: child1.id,
+            graph: built,
+            preserveExistingParents: true
+        )
+        XCTAssertFalse(multiParentPlan.isNoOp)
+        XCTAssertFalse(multiParentPlan.isReversal)
+        XCTAssertTrue(multiParentPlan.edgesToDisconnect.isEmpty, "Option-drag multi-parent link must preserve existing parents")
+        XCTAssertEqual(multiParentPlan.edgesToConnect, [DiagramEdgePair(sourceId: child1.id, targetId: child3.id)])
+
+        // Verify DAG with multi-parent (Root -> Child 3 AND Child 1 -> Child 3) routes BOTH as forward non-cycle Mind Map edges
+        let multiParentGraph = KnowledgeGraph.build(
+            notes: allNotes,
+            folders: [folder],
+            links: fanOutLinks + [NoteLink(sourceNoteId: child1.id, targetNoteId: child3.id, targetTitle: child3.title)]
+        )
+        var mpLayout = DiagramFlowLayout(direction: .mindMap, bounds: CGSize(width: 1400, height: 900), metrics: .topic)
+        var mpPositioned = multiParentGraph
+        mpLayout.prepare(graph: &mpPositioned, centerNoteId: rootNote.id, in: CGSize(width: 1400, height: 900))
+        _ = mpLayout.step(graph: &mpPositioned, iterations: 1)
+        XCTAssertTrue(mpLayout.backEdgeIds.isEmpty, "Multi-parent DAG edge must not be falsely flagged as a cycle back-edge")
+        let mpRoutes = DiagramEdgeRouter.routeEdges(
+            graph: mpPositioned,
+            direction: .mindMap,
+            cardSize: DiagramCardMetrics.topic.cardSize,
+            backEdgeIds: mpLayout.backEdgeIds
+        )
+        XCTAssertEqual(mpRoutes.count, 6)
+
+        // 3. Mind Map vertical-stack routing switches cleanly to top<->bottom instead of horizontal S-kink
+        var verticalPair = KnowledgeGraph.build(
+            notes: [rootNote, child1],
+            folders: [folder],
+            links: [NoteLink(sourceNoteId: rootNote.id, targetNoteId: child1.id, targetTitle: child1.title)]
+        )
+        verticalPair.nodes[0].position = CGPoint(x: 400, y: 460)
+        verticalPair.nodes[1].position = CGPoint(x: 420, y: 260) // Stacked directly above root!
+        let vRoutes = DiagramEdgeRouter.routeEdges(
+            graph: verticalPair,
+            direction: .mindMap,
+            cardSize: DiagramCardMetrics.topic.cardSize,
+            backEdgeIds: []
+        )
+        let vEdge = try XCTUnwrap(vRoutes.first)
+        XCTAssertEqual(vEdge.sourceSide, .top, "Vertically stacked Mind Map cards must exit smoothly from top port")
+        XCTAssertEqual(vEdge.targetSide, .bottom, "Vertically stacked Mind Map cards must enter smoothly at bottom port")
+
+        // 4. Zero-lag live drag: snapToGrid defaults to false, AND even when snapToGrid == true live drag stays raw/unquantized and only snaps on drop!
+        let controller = KnowledgeGraphController(isMiniMode: false)
+        XCTAssertFalse(controller.snapToGrid, "Live dragging must default to silky unquantized movement")
+        controller.nodeVisualStyle = .topic
+        controller.updateCanvasSize(CGSize(width: 1200, height: 800))
+        controller.rebuild(
+            notes: [rootNote, child1],
+            folders: [folder],
+            links: [NoteLink(sourceNoteId: rootNote.id, targetNoteId: child1.id, targetTitle: child1.title)],
+            selectedNoteId: rootNote.id,
+            isLocalScope: false,
+            localDepth: 1,
+            includeSharedTagEdges: false,
+            folderFilterId: nil,
+            searchQuery: "",
+            visualizationMode: .flowMindMap
+        )
+
+        controller.snapToGrid = true
+        let startWorld = try XCTUnwrap(controller.graph.node(for: child1.id)?.position)
+        controller.viewport.zoomScale = 1.0
+        controller.beginDraggingNode(child1.id)
+        // Small sub-grid movement (+5.25pt, +3.75pt): MUST track raw position with zero 16pt quantization during drag!
+        controller.updateDraggingCard(child1.id, fromWorldStart: startWorld, screenTranslation: CGSize(width: 5.25, height: 3.75))
+        let midDragPos = try XCTUnwrap(controller.graph.node(for: child1.id)?.position)
+        XCTAssertEqual(midDragPos.x, startWorld.x + 5.25, accuracy: 0.01, "Live drag must NEVER quantize to 16pt staircase steps")
+        XCTAssertEqual(midDragPos.y, startWorld.y + 3.75, accuracy: 0.01)
+
+        // Dropping with snapToGrid == true snaps cleanly once on release
+        controller.endDraggingNode(child1.id, keepPinned: true)
+        let dropPos = try XCTUnwrap(controller.graph.node(for: child1.id)?.position)
+        let expectedSnap = DiagramFlowLayout.snapPoint(midDragPos, step: DiagramCardMetrics.topic.gridSnapStep)
+        XCTAssertEqual(dropPos.x, expectedSnap.x, accuracy: 0.01)
+        XCTAssertEqual(dropPos.y, expectedSnap.y, accuracy: 0.01)
     }
 
     private func assertNoCardOverlap(nodes: [GraphNode], cardSize: CGSize) {
