@@ -540,6 +540,36 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         if bounds.origin != .zero {
             setBoundsOrigin(.zero)
         }
+        // Propagate caret/find scrolling to the hosting SwiftUI ScrollView's NSScrollView
+        guard let enclosing = enclosingScrollView,
+              let docView = enclosing.documentView,
+              let layoutManager,
+              let textContainer,
+              let storage = textStorage else { return }
+        layoutManager.ensureLayout(for: textContainer)
+        var targetRect: NSRect = .zero
+        if storage.length == 0 || (range.location >= storage.length && storage.string.hasSuffix("\n")) {
+            let extra = layoutManager.extraLineFragmentRect
+            if extra.height > 0 {
+                targetRect = extra.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+            }
+        } else {
+            let safeLoc = max(0, min(range.location, storage.length - 1))
+            let safeLen = max(1, min(max(1, range.length), storage.length - safeLoc))
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: safeLoc, length: safeLen),
+                actualCharacterRange: nil
+            )
+            if glyphRange.length > 0 {
+                targetRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+                    .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+            }
+        }
+        if targetRect.height > 0 {
+            let padded = targetRect.insetBy(dx: 0, dy: -24)
+            let rectInDoc = convert(padded, to: docView)
+            docView.scrollToVisible(rectInDoc)
+        }
     }
 
     public override var intrinsicContentSize: NSSize {
@@ -622,20 +652,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
         }
 
-        if let lastParagraph = paragraphs.last, lastParagraph.plainText.isEmpty {
-            trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
-                for: lastParagraph.style,
-                settings: settings,
-                paragraphId: lastParagraph.id,
-                isChecked: lastParagraph.isChecked,
-                indentLevel: lastParagraph.indentLevel,
-                isCollapsed: lastParagraph.isCollapsed,
-                codeLanguage: lastParagraph.codeLanguage,
-                alignment: lastParagraph.alignment
-            )
-        } else {
-            trailingEmptyParagraphAttributes = nil
-        }
+        syncTrailingEmptyParagraphAttributes(from: paragraphs)
 
         // Sync typingAttributes to the paragraph AT THE CURRENT CARET (never blindly to paragraphs.last!)
         if paragraphs.isEmpty {
@@ -664,13 +681,112 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         needsDisplay = true
     }
 
+    /// Canonical attributes for an empty trailing paragraph (either empty storage or storage ending in `\n`).
+    private var effectiveTrailingParagraphAttributes: [NSAttributedString.Key: Any]? {
+        if let trailingEmptyParagraphAttributes {
+            return trailingEmptyParagraphAttributes
+        }
+        return typingAttributes.isEmpty ? nil : typingAttributes
+    }
+
+    /// Keeps `trailingEmptyParagraphAttributes` strictly synchronized with the last paragraph whenever
+    /// storage is empty or ends with `\n`, eliminating stale ghost list markers (`| 7.`).
+    private func syncTrailingEmptyParagraphAttributes(from paragraphs: [RichParagraph]) {
+        guard let storage = textStorage else {
+            trailingEmptyParagraphAttributes = nil
+            return
+        }
+        if (storage.length == 0 || storage.string.hasSuffix("\n")),
+           let lastParagraph = paragraphs.last,
+           lastParagraph.plainText.isEmpty {
+            trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
+                for: lastParagraph.style,
+                settings: settings,
+                paragraphId: lastParagraph.id,
+                isChecked: lastParagraph.isChecked,
+                indentLevel: lastParagraph.indentLevel,
+                isCollapsed: lastParagraph.isCollapsed,
+                codeLanguage: lastParagraph.codeLanguage,
+                alignment: lastParagraph.alignment
+            )
+        } else {
+            trailingEmptyParagraphAttributes = nil
+        }
+    }
+
+    /// Synchronizes `trailingEmptyParagraphAttributes` after native AppKit direct edits (typing, backspace, delete).
+    private func syncTrailingEmptyParagraphAttributesAfterDirectEdit() {
+        guard let storage = textStorage else {
+            trailingEmptyParagraphAttributes = nil
+            return
+        }
+        if storage.length == 0 {
+            if !typingAttributes.isEmpty {
+                let style = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+                let isChecked = (typingAttributes[.aexusIsChecked] as? Bool) ?? false
+                let indent = (typingAttributes[.aexusIndentLevel] as? Int) ?? 0
+                let isCollapsed = (typingAttributes[.aexusIsCollapsed] as? Bool) ?? false
+                let lang = typingAttributes[.aexusCodeLanguage] as? String
+                let align = (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
+                let pid = (typingAttributes[.aexusParagraphId] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+                trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
+                    for: style,
+                    settings: settings,
+                    paragraphId: pid,
+                    isChecked: isChecked,
+                    indentLevel: indent,
+                    isCollapsed: isCollapsed,
+                    codeLanguage: lang,
+                    alignment: align
+                )
+            } else {
+                trailingEmptyParagraphAttributes = nil
+            }
+            return
+        }
+
+        if !storage.string.hasSuffix("\n") {
+            trailingEmptyParagraphAttributes = nil
+            return
+        }
+
+        // Storage ends with `\n` (there is a trailing empty paragraph).
+        // If caret is currently at the trailing empty line, ensure trailingEmptyParagraphAttributes captures it
+        // cleanly with a unique paragraph ID so navigating away never mutates this empty line's style.
+        let sel = selectedRange()
+        if sel.length == 0 && sel.location == storage.length && !typingAttributes.isEmpty {
+            let prevAttrs = storage.attributes(at: storage.length - 1, effectiveRange: nil)
+            let prevId = prevAttrs[.aexusParagraphId] as? String
+            var pid = (typingAttributes[.aexusParagraphId] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
+            if prevId == pid.uuidString {
+                pid = UUID()
+            }
+            let style = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+            let isChecked = (typingAttributes[.aexusIsChecked] as? Bool) ?? false
+            let indent = (typingAttributes[.aexusIndentLevel] as? Int) ?? 0
+            let isCollapsed = (typingAttributes[.aexusIsCollapsed] as? Bool) ?? false
+            let lang = typingAttributes[.aexusCodeLanguage] as? String
+            let align = (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
+            trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
+                for: style,
+                settings: settings,
+                paragraphId: pid,
+                isChecked: isChecked,
+                indentLevel: indent,
+                isCollapsed: isCollapsed,
+                codeLanguage: lang,
+                alignment: align
+            )
+        }
+    }
+
     public func currentParagraphs() -> [RichParagraph] {
         guard let storage = textStorage else {
             return [RichParagraph(style: .body, runs: [TextRun(text: "")])]
         }
         return RichNoteConverter.toParagraphs(
             from: storage,
-            trailingParagraphAttributes: trailingEmptyParagraphAttributes ?? typingAttributes
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
         )
     }
 
@@ -678,7 +794,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard let storage = textStorage else { return 0 }
         let infos = RichNoteConverter.paragraphInfos(
             in: storage,
-            trailingParagraphAttributes: trailingEmptyParagraphAttributes ?? typingAttributes
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
         )
         let loc = selectedRange().location
         for info in infos {
@@ -873,7 +989,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             paragraphs = RichNoteConverter.sortCheckedItemsToBottom(in: paragraphs, around: paragraphIndex)
         }
 
-        replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
+        replaceStorageWithParagraphs(paragraphs, preservingSelection: true, registerUndo: true, actionName: "Toggle Checklist")
         emitDocumentChange()
         onChecklistToggled?(itemId, newChecked)
         return newChecked
@@ -892,7 +1008,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 changedItems.append((paragraphs[i].id, allChecked))
             }
         }
-        replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
+        replaceStorageWithParagraphs(paragraphs, preservingSelection: true, registerUndo: true, actionName: allChecked ? "Check All" : "Uncheck All")
         emitDocumentChange()
         for (itemId, checked) in changedItems {
             onChecklistToggled?(itemId, checked)
@@ -944,7 +1060,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return p
         }
         let finalParagraphs = filtered.isEmpty ? [RichParagraph(style: .body, runs: [TextRun(text: "")])] : filtered
-        replaceStorageWithParagraphs(finalParagraphs, preservingSelection: false)
+        replaceStorageWithParagraphs(finalParagraphs, preservingSelection: false, registerUndo: true, actionName: "Delete Checked Items")
         emitDocumentChange()
     }
 
@@ -964,7 +1080,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         guard let storage = textStorage, let layoutManager, let textContainer else { return }
-        let infos = RichNoteConverter.paragraphInfos(in: storage)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
         guard !infos.isEmpty else { return }
 
         let origin = textContainerOrigin
@@ -1099,11 +1218,15 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         if let storage = textStorage, storage.length > 0 {
             let sampleIdx = min(sel.location, storage.length - 1)
             if sel.location == storage.length && storage.string.hasSuffix("\n") {
-                activeFont = (typingAttributes[.font] as? NSFont)
+                let trailingAttrs = effectiveTrailingParagraphAttributes
+                activeFont = (trailingAttrs?[.font] as? NSFont)
+                    ?? (typingAttributes[.font] as? NSFont)
                     ?? (storage.attribute(.font, at: sampleIdx, effectiveRange: nil) as? NSFont)
                     ?? RichNoteConverter.baseFont(for: .body, settings: settings)
-                pStyle = (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
-                    ?? (storage.attribute(.paragraphStyle, at: sampleIdx, effectiveRange: nil) as? NSParagraphStyle)
+                // TextKit 1 sizes extraLineFragmentRect using the trailing `\n`'s paragraphStyle
+                pStyle = (storage.attribute(.paragraphStyle, at: sampleIdx, effectiveRange: nil) as? NSParagraphStyle)
+                    ?? (trailingAttrs?[.paragraphStyle] as? NSParagraphStyle)
+                    ?? (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
             } else {
                 activeFont = (storage.attribute(.font, at: sampleIdx, effectiveRange: nil) as? NSFont)
                     ?? (typingAttributes[.font] as? NSFont)
@@ -1112,9 +1235,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     ?? (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
             }
         } else {
-            activeFont = (typingAttributes[.font] as? NSFont)
+            let trailingAttrs = effectiveTrailingParagraphAttributes
+            activeFont = (trailingAttrs?[.font] as? NSFont)
+                ?? (typingAttributes[.font] as? NSFont)
                 ?? RichNoteConverter.baseFont(for: settings.newNoteStartsWith, settings: settings)
-            pStyle = typingAttributes[.paragraphStyle] as? NSParagraphStyle
+            pStyle = (trailingAttrs?[.paragraphStyle] as? NSParagraphStyle)
+                ?? (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
         }
 
         let ascender = abs(activeFont.ascender)
@@ -1180,7 +1306,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard let storage = textStorage else { return }
         let infos = RichNoteConverter.paragraphInfos(
             in: storage,
-            trailingParagraphAttributes: trailingEmptyParagraphAttributes ?? typingAttributes
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
         )
         guard !infos.isEmpty else { return }
 
@@ -1192,7 +1318,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         for info in infos {
             if info.style != .numberedList {
-                numberedCounters.removeAll()
+                if info.style.isListStyle {
+                    // Preserve outer numbered counters when a deeper sub-list (e.g. indented bullet) sits inside a numbered list
+                    numberedCounters = numberedCounters.filter { $0.key < info.indentLevel }
+                } else {
+                    numberedCounters.removeAll()
+                }
             }
             guard !isParagraphHidden(info), let line = firstLineMetrics(for: info) else { continue }
             guard line.lineRect.insetBy(dx: -gutterPad, dy: -10).intersects(dirtyRect) else {
@@ -1259,7 +1390,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 let size = label.size(withAttributes: attrs)
                 let indentStart = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
                 let rightX = indentStart + metrics.numberedIndent - metrics.markerGap
-                let drawX = max(origin.x - 2, rightX - size.width)
+                let drawX = max(origin.x - 16, rightX - size.width)
                 let drawY = line.baselineY - numFont.ascender
                 label.draw(at: NSPoint(x: drawX, y: drawY), withAttributes: attrs)
 
@@ -1376,7 +1507,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 let h = font.pointSize * 1.35
                 rect = NSRect(x: origin.x, y: origin.y, width: max(100, textContainer.containerSize.width), height: h)
             }
-            let pStyle = (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
+            let pStyle = (effectiveTrailingParagraphAttributes?[.paragraphStyle] as? NSParagraphStyle)
+                ?? (typingAttributes[.paragraphStyle] as? NSParagraphStyle)
             let spacingBefore = pStyle?.paragraphSpacingBefore ?? 0
             let baselineY = rect.minY + spacingBefore + font.ascender
             return FirstLineMetrics(
@@ -1450,7 +1582,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let metrics = RichNoteConverter.gutterMetrics(for: settings)
         let maxGutterX = max(220, textContainerOrigin.x + 6 * metrics.indentStep + metrics.checklistIndent + 24)
         if point.x <= maxGutterX {
-            let infos = RichNoteConverter.paragraphInfos(in: storage)
+            let infos = RichNoteConverter.paragraphInfos(
+                in: storage,
+                trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+            )
             for info in infos where !isParagraphHidden(info) {
                 guard let line = firstLineMetrics(for: info) else { continue }
                 if line.lineRect.minY > point.y + 16 { break }
@@ -1480,16 +1615,29 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return
         }
 
-        // Show pointing hand on Command-hover over #tags (or regular hover when read-only)
+        // Show pointing hand on Command-hover over `#tags` (or regular hover when read-only),
+        // verifying the pointer actually sits over the tag glyph bounds (never empty whitespace to the right).
         if event.modifierFlags.contains(.command) || !isEditable {
-            let charIdx = characterIndexForInsertion(at: point)
-            if charIdx < storage.length,
-               (storage.attribute(.aexusTagName, at: charIdx, effectiveRange: nil) != nil
-                || storage.attribute(.aexusDetectedTagName, at: charIdx, effectiveRange: nil) != nil) {
+            if exactTagAtPoint(point, in: storage) != nil {
                 NSCursor.pointingHand.set()
                 return
             }
         }
+    }
+
+    private func exactTagAtPoint(_ point: NSPoint, in storage: NSTextStorage) -> String? {
+        guard storage.length > 0, let layoutManager, let textContainer else { return nil }
+        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(for: containerPoint, in: textContainer, fractionOfDistanceThroughGlyph: &fraction)
+        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+        let glyphRect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
+            .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        guard glyphRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
+        let charIdx = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard charIdx < storage.length else { return nil }
+        return (storage.attribute(.aexusTagName, at: charIdx, effectiveRange: nil) as? String)
+            ?? (storage.attribute(.aexusDetectedTagName, at: charIdx, effectiveRange: nil) as? String)
     }
 
     public override func mouseExited(with event: NSEvent) {
@@ -1503,7 +1651,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if let storage = textStorage {
-            let infos = RichNoteConverter.paragraphInfos(in: storage)
+            let infos = RichNoteConverter.paragraphInfos(
+                in: storage,
+                trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+            )
             let metrics = RichNoteConverter.gutterMetrics(for: settings)
             for info in infos where !isParagraphHidden(info) {
                 guard let line = firstLineMetrics(for: info) else { continue }
@@ -1574,15 +1725,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 }
             }
 
-            // 4. Command-click (or single-click when read-only) on `#tag` pill
+            // 4. Command-click (or single-click when read-only) on `#tag` pill (strictly within tag glyph bounds)
             if event.modifierFlags.contains(.command) || !isEditable {
-                let charIdx = characterIndexForInsertion(at: point)
-                if charIdx < storage.length {
-                    if let tag = (storage.attribute(.aexusTagName, at: charIdx, effectiveRange: nil) as? String)
-                        ?? (storage.attribute(.aexusDetectedTagName, at: charIdx, effectiveRange: nil) as? String) {
-                        onSelectTag?(tag)
-                        return
-                    }
+                if let tag = exactTagAtPoint(point, in: storage) {
+                    onSelectTag?(tag)
+                    return
                 }
             }
         }
@@ -1680,6 +1827,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     public override func keyDown(with event: NSEvent) {
+        // Never intercept Return/Tab/Arrows/Escape while an IME (Chinese/Japanese/Korean) is composing marked text!
+        if hasMarkedText() {
+            super.keyDown(with: event)
+            return
+        }
+
         if isSmartTriggerActive {
             switch event.keyCode {
             case 126: // Up
@@ -1716,15 +1869,40 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard isEditable else { return }
         let inserted = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
 
-        // Strip transient math overlay / tag / link attributes from typingAttributes if typing normal text
-        if typingAttributes[.aexusMathResultOverlay] != nil {
+        // Strip transient math overlay, tag, and link attributes from typingAttributes so newly typed text
+        // after a #tag, [[link]], or math answer never inherits link/tag/golden styling.
+        let hadTransientTagOrLink = typingAttributes[.aexusTagName] != nil
+            || typingAttributes[.aexusDetectedTagName] != nil
+            || typingAttributes[.aexusNoteLink] != nil
+            || typingAttributes[.aexusWikiLinkTitle] != nil
+            || typingAttributes[.link] != nil
+        if typingAttributes[.aexusMathResultOverlay] != nil || hadTransientTagOrLink {
             typingAttributes.removeValue(forKey: .aexusMathResultOverlay)
             typingAttributes.removeValue(forKey: .aexusMathResult)
-            typingAttributes[.foregroundColor] = NSColor.labelColor
+            typingAttributes.removeValue(forKey: .aexusTagName)
+            typingAttributes.removeValue(forKey: .aexusDetectedTagName)
+            typingAttributes.removeValue(forKey: .aexusNoteLink)
+            typingAttributes.removeValue(forKey: .aexusWikiLinkTitle)
+            typingAttributes.removeValue(forKey: .link)
+            typingAttributes.removeValue(forKey: .cursor)
+            if (typingAttributes[.aexusRunIsUnderline] as? Bool) != true {
+                typingAttributes.removeValue(forKey: .underlineStyle)
+                typingAttributes.removeValue(forKey: .underlineColor)
+            }
+            if typingAttributes[.aexusTextColorHex] == nil && typingAttributes[.aexusHighlightColor] == nil {
+                let style = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+                let isChecked = (typingAttributes[.aexusIsChecked] as? Bool) ?? false
+                typingAttributes[.foregroundColor] = (style == .checklist && isChecked) || style == .blockQuote
+                    ? NSColor.secondaryLabelColor
+                    : NSColor.labelColor
+            }
         }
 
-        // 1. Markdown paragraph-prefix conversion on Space
-        if settings.enableMarkdownShortcuts && inserted == " " {
+        // 1. Markdown paragraph-prefix conversion on Space (only for direct non-IME typing)
+        let isDirectSpace = inserted == " "
+            && !hasMarkedText()
+            && (replacementRange.location == NSNotFound || replacementRange.length == 0)
+        if settings.enableMarkdownShortcuts && isDirectSpace {
             if tryApplyMarkdownParagraphPrefix(triggerOnSpace: true) {
                 onSmartTriggerChange?(nil)
                 return
@@ -1733,12 +1911,16 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         super.insertText(string, replacementRange: replacementRange)
 
+        // Never run Markdown/LaTeX/Math mutations while IME still has active marked text
+        guard !hasMarkedText() else { return }
+
         // 2. Inline Markdown conversion on closing delimiter (`*`, `` ` ``, `~`, `=`, `_`)
         if settings.enableMarkdownShortcuts && (inserted == "*" || inserted == "`" || inserted == "~" || inserted == "=" || inserted == "_") {
             if let storage = textStorage {
                 let caret = selectedRange().location
-                let infos = RichNoteConverter.paragraphInfos(in: storage)
+                let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
                 if let info = infos.first(where: { caret >= $0.contentRange.location && caret <= NSMaxRange($0.contentRange) }) {
+                    let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
                     isUpdatingInternally = true
                     let newCaret = MarkdownSmartInput.applyInlineMarkdown(
                         in: storage,
@@ -1748,6 +1930,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     )
                     isUpdatingInternally = false
                     if let newCaret {
+                        registerUndoSnapshot(beforeSnapshot, actionName: "Format Text")
                         setSelectedRange(NSRange(location: newCaret, length: 0))
                         resetInlineTypingAttributes(matching: info)
                         redecorateParagraph(at: newCaret)
@@ -1761,8 +1944,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         if settings.enableMarkdownShortcuts && (inserted == "$" || inserted == ")") {
             if let storage = textStorage {
                 let caret = selectedRange().location
-                let infos = RichNoteConverter.paragraphInfos(in: storage)
+                let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
                 if let info = infos.first(where: { caret >= $0.contentRange.location && caret <= NSMaxRange($0.contentRange) }) {
+                    let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
                     isUpdatingInternally = true
                     let newCaret = MarkdownSmartInput.applyInlineLaTeX(
                         in: storage,
@@ -1772,6 +1956,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     )
                     isUpdatingInternally = false
                     if let newCaret {
+                        registerUndoSnapshot(beforeSnapshot, actionName: "Insert Equation")
                         setSelectedRange(NSRange(location: newCaret, length: 0))
                         resetInlineTypingAttributes(matching: info)
                         recalculateIntrinsicHeight()
@@ -1788,28 +1973,44 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     public override func insertNewline(_ sender: Any?) {
+        if hasMarkedText() {
+            super.insertNewline(sender)
+            return
+        }
         guard isEditable, let storage = textStorage else {
             super.insertNewline(sender)
             return
         }
 
         // Check Markdown code fence (```lang + Return), display LaTeX ($$ / $$expr$$ / \[expr\] + Return), or horizontal rule (--- / *** / ___ + Return)
+        // Never trigger block Markdown rules inside an existing `.monostyled` code block.
         if settings.enableMarkdownShortcuts {
-            if let currentInfo = activeParagraphInfo() {
+            if let currentInfo = activeParagraphInfo(), currentInfo.style != .monostyled {
                 let lineText = (storage.string as NSString).substring(with: currentInfo.contentRange)
                 let trimmed = lineText.trimmingCharacters(in: .whitespaces)
                 if trimmed.hasPrefix("```") {
                     let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    convertParagraph(currentInfo, to: .monostyled, isChecked: false, codeLanguage: lang.isEmpty ? nil : lang, clearContent: true)
+                    convertParagraph(
+                        currentInfo,
+                        to: .monostyled,
+                        isChecked: false,
+                        codeLanguage: lang.isEmpty ? nil : lang,
+                        clearContent: true,
+                        caretPlacement: .start,
+                        actionName: "Code Block"
+                    )
                     onSmartTriggerChange?(nil)
                     return
                 }
                 if trimmed == "$$" {
+                    let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
                     isUpdatingInternally = true
                     storage.beginEditing()
                     storage.deleteCharacters(in: currentInfo.contentRange)
                     storage.endEditing()
                     isUpdatingInternally = false
+                    registerUndoSnapshot(before, actionName: "Insert Equation")
+                    syncTrailingEmptyParagraphAttributesAfterDirectEdit()
                     onSmartTriggerChange?(nil)
                     emitDocumentChange()
                     onInsertLaTeXBlockRequested?("")
@@ -1818,11 +2019,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 if trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$") && trimmed.count > 4 {
                     let expr = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !expr.isEmpty {
+                        let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
                         isUpdatingInternally = true
                         storage.beginEditing()
                         storage.deleteCharacters(in: currentInfo.contentRange)
                         storage.endEditing()
                         isUpdatingInternally = false
+                        registerUndoSnapshot(before, actionName: "Insert Equation")
+                        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
                         onSmartTriggerChange?(nil)
                         emitDocumentChange()
                         onInsertLaTeXBlockRequested?(expr)
@@ -1832,11 +2036,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 if trimmed.hasPrefix(#"\["#) && trimmed.hasSuffix(#"\]"#) && trimmed.count > 4 {
                     let expr = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !expr.isEmpty {
+                        let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
                         isUpdatingInternally = true
                         storage.beginEditing()
                         storage.deleteCharacters(in: currentInfo.contentRange)
                         storage.endEditing()
                         isUpdatingInternally = false
+                        registerUndoSnapshot(before, actionName: "Insert Equation")
+                        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
                         onSmartTriggerChange?(nil)
                         emitDocumentChange()
                         onInsertLaTeXBlockRequested?(expr)
@@ -1844,11 +2051,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     }
                 }
                 if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                    let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
                     isUpdatingInternally = true
                     storage.beginEditing()
                     storage.deleteCharacters(in: currentInfo.contentRange)
                     storage.endEditing()
                     isUpdatingInternally = false
+                    registerUndoSnapshot(before, actionName: "Insert Divider")
+                    syncTrailingEmptyParagraphAttributesAfterDirectEdit()
                     emitDocumentChange()
                     onInsertDividerRequested?()
                     return
@@ -1864,18 +2074,33 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let lineText = (storage.string as NSString).substring(with: info.contentRange)
         let isEmptyLine = lineText.trimmingCharacters(in: .whitespaces).isEmpty
 
-        // Empty list / blockquote item -> exit list cleanly to `.body`
-        if (info.style.isListStyle || info.style == .blockQuote) && isEmptyLine {
-            convertParagraph(info, to: .body, isChecked: false, indentLevel: 0, codeLanguage: nil, clearContent: false)
+        // Empty list / blockquote item -> outdent if nested, otherwise exit list cleanly to `.body`
+        if (info.style.isListStyle || info.style == .blockQuote) && isEmptyLine && selectedRange().length == 0 {
+            if info.indentLevel > 0 {
+                adjustIndent(delta: -1)
+            } else {
+                convertParagraph(
+                    info,
+                    to: .body,
+                    isChecked: false,
+                    indentLevel: 0,
+                    codeLanguage: nil,
+                    clearContent: false,
+                    caretPlacement: .start,
+                    actionName: "Exit List"
+                )
+            }
             return
         }
+
+        let originalSel = selectedRange()
 
         // Determine the style of the newly created paragraph
         let nextStyle: ParagraphStyle
         let nextIndent: Int
         let nextCodeLang: String?
         if info.style == .title || info.style == .heading || info.style == .subheading {
-            let atEnd = selectedRange().location >= NSMaxRange(info.contentRange)
+            let atEnd = NSMaxRange(originalSel) >= NSMaxRange(info.contentRange)
             nextStyle = atEnd ? .body : info.style
             nextIndent = 0
             nextCodeLang = nil
@@ -1908,8 +2133,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             alignment: info.alignment
         )
 
-        // Ensure current paragraph's newline keeps current paragraph's attributes, while text after newline gets nextBase
-        let insertionLoc = selectedRange().location
+        // Ensure current paragraph's newline keeps current paragraph's attributes, while split tail gets nextBase
+        // without clobbering intentional inline traits (bold, italic, color, highlight, links, fontSizeDelta).
+        let hadTrailingTail = NSMaxRange(originalSel) < NSMaxRange(info.contentRange)
         isUpdatingInternally = true
         super.insertNewline(sender)
 
@@ -1928,10 +2154,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             )
             storage.beginEditing()
             storage.setAttributes(currentBase, range: NSRange(location: newlineIdx, length: 1))
-            // Apply nextBase to any split tail on the new line
+            // Apply nextBase to any split tail on the new line while preserving inline traits & clearing checked strikethrough
             let updatedInfos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: nextBase)
             if let newInfo = updatedInfos.first(where: { postLoc >= $0.fullRange.location && postLoc <= NSMaxRange($0.contentRange) }),
-               newInfo.contentRange.length > 0 && insertionLoc < NSMaxRange(info.contentRange) {
+               newInfo.contentRange.length > 0 && hadTrailingTail {
                 applyParagraphStyleAttributes(nextBase, to: newInfo.contentRange, in: storage, style: nextStyle)
             }
             storage.endEditing()
@@ -1941,30 +2167,92 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         typingAttributes = nextBase
         if selectedRange().location == storage.length && storage.string.hasSuffix("\n") {
             trailingEmptyParagraphAttributes = nextBase
-        } else {
+        } else if !storage.string.hasSuffix("\n") {
             trailingEmptyParagraphAttributes = nil
         }
+        refreshFoldingState(notifyLayout: false)
         recalculateIntrinsicHeight()
         publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true)
         needsDisplay = true
         emitDocumentChange()
     }
 
     public override func insertTab(_ sender: Any?) {
+        if hasMarkedText() {
+            super.insertTab(sender)
+            return
+        }
         guard isEditable else { return }
         if let info = activeParagraphInfo(), info.style == .monostyled {
-            insertText("    ", replacementRange: selectedRange())
+            let sel = selectedRange()
+            if sel.length == 0 {
+                insertText("    ", replacementRange: sel)
+            } else {
+                adjustMonostyledLineSpaces(delta: 4)
+            }
             return
         }
         applyCommand(.indent)
     }
 
     public override func insertBacktab(_ sender: Any?) {
+        if hasMarkedText() {
+            super.insertBacktab(sender)
+            return
+        }
         guard isEditable else { return }
+        if let info = activeParagraphInfo(), info.style == .monostyled {
+            adjustMonostyledLineSpaces(delta: -4)
+            return
+        }
         applyCommand(.outdent)
     }
 
+    private func adjustMonostyledLineSpaces(delta: Int) {
+        guard textStorage != nil else { return }
+        let selectedIndices = selectedParagraphIndices()
+        guard !selectedIndices.isEmpty else { return }
+        var paragraphs = currentParagraphs()
+        var changed = false
+        for idx in selectedIndices where paragraphs.indices.contains(idx) && paragraphs[idx].style == .monostyled {
+            let raw = paragraphs[idx].plainText
+            let updated: String
+            if delta > 0 {
+                updated = String(repeating: " ", count: delta) + raw
+            } else {
+                let toDrop = abs(delta)
+                if raw.hasPrefix("\t") {
+                    updated = String(raw.dropFirst())
+                } else {
+                    var spaces = 0
+                    for ch in raw.prefix(toDrop) {
+                        if ch == " " { spaces += 1 } else { break }
+                    }
+                    updated = String(raw.dropFirst(spaces))
+                }
+            }
+            if updated != raw {
+                paragraphs[idx].runs = [TextRun(text: updated)]
+                changed = true
+            }
+        }
+        if changed {
+            replaceStorageWithParagraphs(
+                paragraphs,
+                preservingSelection: true,
+                registerUndo: true,
+                actionName: delta > 0 ? "Indent Code" : "Outdent Code"
+            )
+            emitDocumentChange()
+        }
+    }
+
     public override func deleteBackward(_ sender: Any?) {
+        if hasMarkedText() {
+            super.deleteBackward(sender)
+            return
+        }
         guard isEditable, let storage = textStorage else {
             super.deleteBackward(sender)
             return
@@ -1972,44 +2260,163 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         let sel = selectedRange()
         if sel.length == 0 {
-            // If deleting right after a Math Notes overlay, clear the whole overlay cleanly
+            // 1. If deleting right after a Math Notes overlay, clear the whole overlay cleanly
             if sel.location > 0 && sel.location <= storage.length {
                 if (storage.attribute(.aexusMathResultOverlay, at: sel.location - 1, effectiveRange: nil) as? Bool) == true {
                     var eff = NSRange(location: 0, length: 0)
                     _ = storage.attribute(.aexusMathResultOverlay, at: sel.location - 1, effectiveRange: &eff)
+                    let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: sel)
                     isUpdatingInternally = true
                     storage.beginEditing()
                     storage.deleteCharacters(in: eff)
                     storage.endEditing()
                     isUpdatingInternally = false
+                    registerUndoSnapshot(before, actionName: "Delete Math Result")
                     setSelectedRange(NSRange(location: eff.location, length: 0))
+                    syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+                    recalculateIntrinsicHeight()
+                    needsDisplay = true
                     emitDocumentChange()
                     return
                 }
             }
 
-            // Backspace at start of list or block quote outdents or reverts to body
+            // 2. Backspace at start of list, block quote, or code block outdents or reverts to body
+            // keeping the caret cleanly at the START of the line (never jumping to the end or leaving ghost `7.`!).
             if let info = activeParagraphInfo(), sel.location == info.contentRange.location {
                 if info.indentLevel > 0 {
-                    applyCommand(.outdent)
+                    adjustIndent(delta: -1)
                     return
-                } else if info.style.isListStyle || info.style == .blockQuote {
-                    convertParagraph(info, to: .body, isChecked: false, indentLevel: 0, codeLanguage: nil, clearContent: false)
+                } else if info.style.isListStyle || info.style == .blockQuote || info.style == .monostyled {
+                    convertParagraph(
+                        info,
+                        to: .body,
+                        isChecked: false,
+                        indentLevel: 0,
+                        codeLanguage: nil,
+                        clearContent: false,
+                        caretPlacement: .start,
+                        actionName: "Remove List Style"
+                    )
                     return
                 }
             }
         }
 
+        let hadSelection = sel.length > 0
+        let deletingNewline = sel.length == 0
+            && sel.location > 0
+            && sel.location <= storage.length
+            && (storage.string as NSString).character(at: sel.location - 1) == 10
+
         super.deleteBackward(sender)
+
+        if hadSelection || deletingNewline {
+            normalizeActiveParagraphAfterMergeIfNeeded()
+        }
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        needsDisplay = true
+    }
+
+    public override func deleteForward(_ sender: Any?) {
+        if hasMarkedText() {
+            super.deleteForward(sender)
+            return
+        }
+        guard isEditable, let storage = textStorage else {
+            super.deleteForward(sender)
+            return
+        }
+
+        let sel = selectedRange()
+        if sel.length == 0 && sel.location < storage.length {
+            // 1. Delete whole Math Notes overlay atomically on forward delete
+            if (storage.attribute(.aexusMathResultOverlay, at: sel.location, effectiveRange: nil) as? Bool) == true {
+                var eff = NSRange(location: 0, length: 0)
+                _ = storage.attribute(.aexusMathResultOverlay, at: sel.location, effectiveRange: &eff)
+                let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: sel)
+                isUpdatingInternally = true
+                storage.beginEditing()
+                storage.deleteCharacters(in: eff)
+                storage.endEditing()
+                isUpdatingInternally = false
+                registerUndoSnapshot(before, actionName: "Delete Math Result")
+                setSelectedRange(NSRange(location: eff.location, length: 0))
+                syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+                recalculateIntrinsicHeight()
+                needsDisplay = true
+                emitDocumentChange()
+                return
+            }
+
+            // 2. Guard against forward-deleting the newline right before a collapsed hidden heading section
+            let ch = (storage.string as NSString).character(at: sel.location)
+            if ch == 10 && sel.location + 1 < storage.length && isCharacterIndexHidden(sel.location + 1) {
+                return
+            }
+        }
+
+        let hadSelection = sel.length > 0
+        let deletingNewline = sel.length == 0
+            && sel.location < storage.length
+            && (storage.string as NSString).character(at: sel.location) == 10
+
+        super.deleteForward(sender)
+
+        if hadSelection || deletingNewline {
+            normalizeActiveParagraphAfterMergeIfNeeded()
+        }
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        needsDisplay = true
+    }
+
+    public override func deleteToBeginningOfLine(_ sender: Any?) {
+        if hasMarkedText() {
+            super.deleteToBeginningOfLine(sender)
+            return
+        }
+        guard isEditable, let storage = textStorage else {
+            super.deleteToBeginningOfLine(sender)
+            return
+        }
+        let sel = selectedRange()
+        guard sel.length == 0, let info = activeParagraphInfo() else {
+            super.deleteToBeginningOfLine(sender)
+            return
+        }
+        if sel.location == info.contentRange.location {
+            if info.indentLevel > 0 || info.style.isListStyle || info.style == .blockQuote || info.style == .monostyled {
+                deleteBackward(sender)
+            }
+            return
+        }
+        if sel.location > info.contentRange.location {
+            let deleteRange = NSRange(location: info.contentRange.location, length: sel.location - info.contentRange.location)
+            if shouldChangeText(in: deleteRange, replacementString: "") {
+                storage.beginEditing()
+                storage.deleteCharacters(in: deleteRange)
+                storage.endEditing()
+                setSelectedRange(NSRange(location: deleteRange.location, length: 0))
+                didChangeText()
+                syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+                needsDisplay = true
+            }
+            return
+        }
+        super.deleteToBeginningOfLine(sender)
     }
 
     // MARK: - Post-Edit Hook (Decorations, Math Notes, Smart Triggers, Sync)
 
     public func handleTextDidChange() {
         guard !isUpdatingInternally else { return }
-        if let storage = textStorage, !storage.string.hasSuffix("\n") {
-            trailingEmptyParagraphAttributes = nil
+        // Never mutate storage, open smart triggers, or emit SwiftUI document updates mid-IME composition!
+        if hasMarkedText() {
+            recalculateIntrinsicHeight()
+            return
         }
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        normalizeActiveParagraphAfterMergeIfNeeded()
         redecorateActiveParagraph()
         if settings.enableMathNotes {
             evaluateAndApplyMathNotes()
@@ -2018,6 +2425,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         recalculateIntrinsicHeight()
         updateSmartTrigger()
         publishActiveFormattingState()
+        needsDisplay = true
         emitDocumentChange()
     }
 
@@ -2059,6 +2467,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return false
         }
 
+        // Capture complete pre-conversion snapshot so ⌘Z cleanly restores the typed Markdown prefix (`1.`, `-`, `##`)
+        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
+
         // Remove the prefix characters and convert paragraph style
         isUpdatingInternally = true
         storage.beginEditing()
@@ -2066,7 +2477,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         storage.endEditing()
         isUpdatingInternally = false
 
-        let updatedInfos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: typingAttributes)
+        let updatedInfos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
         if updatedInfos.indices.contains(info.index) {
             convertParagraph(
                 updatedInfos[info.index],
@@ -2074,8 +2488,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 isChecked: match.isChecked,
                 indentLevel: info.indentLevel,
                 codeLanguage: match.codeLanguage,
-                clearContent: false
+                clearContent: false,
+                caretPlacement: .start,
+                registerUndo: false
             )
+            registerUndoSnapshot(beforeSnapshot, actionName: "Format Paragraph")
         }
         return true
     }
@@ -2084,7 +2501,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public func evaluateAndApplyMathNotes() {
         guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(in: storage)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
         guard !infos.isEmpty else { return }
 
         let segmentCleanLines = infos.map { cleanTextExcludingMathOverlay(for: $0, in: storage) }
@@ -2355,6 +2775,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let composite = NSMutableAttributedString(string: displayTitle, attributes: linkAttrs)
         composite.append(NSAttributedString(string: " ", attributes: base))
 
+        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
         isUpdatingInternally = true
         storage.beginEditing()
         storage.replaceCharacters(in: replaceRange, with: composite)
@@ -2364,6 +2785,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let newCaret = replaceRange.location + composite.length
         setSelectedRange(NSRange(location: newCaret, length: 0))
         typingAttributes = base
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        registerUndoSnapshot(beforeSnapshot, actionName: "Insert Link")
         onSmartTriggerChange?(nil)
         recalculateIntrinsicHeight()
         emitDocumentChange()
@@ -2400,6 +2823,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let composite = NSMutableAttributedString(string: "#\(cleaned)", attributes: tagAttrs)
         composite.append(NSAttributedString(string: " ", attributes: base))
 
+        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
         isUpdatingInternally = true
         storage.beginEditing()
         storage.replaceCharacters(in: replaceRange, with: composite)
@@ -2409,6 +2833,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let newCaret = replaceRange.location + composite.length
         setSelectedRange(NSRange(location: newCaret, length: 0))
         typingAttributes = base
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        registerUndoSnapshot(beforeSnapshot, actionName: "Insert Tag")
         onSmartTriggerChange?(nil)
         recalculateIntrinsicHeight()
         emitDocumentChange()
@@ -2419,12 +2845,15 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
               let storage = textStorage,
               triggerRange.location >= 0,
               NSMaxRange(triggerRange) <= storage.length else { return }
+        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
         isUpdatingInternally = true
         storage.beginEditing()
         storage.deleteCharacters(in: triggerRange)
         storage.endEditing()
         isUpdatingInternally = false
         setSelectedRange(NSRange(location: triggerRange.location, length: 0))
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        registerUndoSnapshot(beforeSnapshot, actionName: "Remove Trigger")
         onSmartTriggerChange?(nil)
         recalculateIntrinsicHeight()
         emitDocumentChange()
@@ -2531,8 +2960,17 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     private func toggleInlineTrait(_ trait: InlineTrait) {
         guard let storage = textStorage else { return }
         let sel = selectedRange()
+        let actionName: String
+        switch trait {
+        case .bold: actionName = "Bold"
+        case .italic: actionName = "Italic"
+        case .underline: actionName = "Underline"
+        case .strikethrough: actionName = "Strikethrough"
+        case .inlineCode: actionName = "Inline Code"
+        }
 
         if sel.length == 0 {
+            let previousTypingAttrs = typingAttributes
             let attrs = typingAttributes
             let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
             let isChecked = (attrs[.aexusIsChecked] as? Bool) ?? false
@@ -2551,6 +2989,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 isChecked: isChecked,
                 settings: settings
             )
+            if let undoManager = self.undoManager {
+                undoManager.registerUndo(withTarget: self) { target in
+                    target.restoreTypingAttributesForUndo(previousTypingAttrs, actionName: actionName)
+                }
+                if !undoManager.isUndoing && !undoManager.isRedoing {
+                    undoManager.setActionName(actionName)
+                }
+            }
             publishActiveFormattingState()
             return
         }
@@ -2573,8 +3019,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
         let targetValue = !allHaveTrait
 
-        isUpdatingInternally = true
-        storage.beginEditing()
+        var newSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
         storage.enumerateAttributes(in: sel, options: []) { attrs, spanRange, _ in
             let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
             let isChecked = (attrs[.aexusIsChecked] as? Bool) ?? false
@@ -2593,20 +3038,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 isChecked: isChecked,
                 settings: settings
             )
-            storage.setAttributes(updated, range: spanRange)
+            newSlices.append((spanRange, updated))
         }
-        storage.endEditing()
-        isUpdatingInternally = false
-
-        publishActiveFormattingState()
-        emitDocumentChange()
+        applyAttributeSlices(newSlices, actionName: actionName, registerUndo: true)
     }
 
     private func applyHighlightToSelection(_ color: HighlightColor?) {
         guard let storage = textStorage else { return }
         let sel = selectedRange()
+        let actionName = color == nil ? "Remove Highlight" : "Highlight"
 
         if sel.length == 0 {
+            let previousTypingAttrs = typingAttributes
             var attrs = typingAttributes
             let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
             let isChecked = (attrs[.aexusIsChecked] as? Bool) ?? false
@@ -2621,12 +3064,19 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 isChecked: isChecked,
                 settings: settings
             )
+            if let undoManager = self.undoManager {
+                undoManager.registerUndo(withTarget: self) { target in
+                    target.restoreTypingAttributesForUndo(previousTypingAttrs, actionName: actionName)
+                }
+                if !undoManager.isUndoing && !undoManager.isRedoing {
+                    undoManager.setActionName(actionName)
+                }
+            }
             publishActiveFormattingState()
             return
         }
 
-        isUpdatingInternally = true
-        storage.beginEditing()
+        var newSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
         storage.enumerateAttributes(in: sel, options: []) { attrs, spanRange, _ in
             var base = attrs
             let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
@@ -2642,13 +3092,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 isChecked: isChecked,
                 settings: settings
             )
-            storage.setAttributes(updated, range: spanRange)
+            newSlices.append((spanRange, updated))
         }
-        storage.endEditing()
-        isUpdatingInternally = false
-
-        publishActiveFormattingState()
-        emitDocumentChange()
+        applyAttributeSlices(newSlices, actionName: actionName, registerUndo: true)
     }
 
     // MARK: - Text Color & NSColorPanel Support
@@ -2970,7 +3416,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     cleanRun.fontSizeDelta = 0
                     return cleanRun
                 }
-                replaceStorageWithParagraphs(paragraphs, preservingSelection: true, targetParagraphIndex: info.index)
+                replaceStorageWithParagraphs(
+                    paragraphs,
+                    preservingSelection: true,
+                    targetParagraphIndex: info.index,
+                    registerUndo: true,
+                    actionName: "Clear Formatting"
+                )
                 emitDocumentChange()
             } else {
                 typingAttributes = RichNoteConverter.baseAttributes(for: .body, settings: settings)
@@ -2979,8 +3431,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return
         }
 
-        isUpdatingInternally = true
-        storage.beginEditing()
+        var newSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
         storage.enumerateAttributes(in: sel, options: []) { attrs, spanRange, _ in
             let style = (attrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
             let isChecked = (attrs[.aexusIsChecked] as? Bool) ?? false
@@ -2999,13 +3450,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 codeLanguage: lang,
                 alignment: align
             )
-            storage.setAttributes(clean, range: spanRange)
+            newSlices.append((spanRange, clean))
         }
-        storage.endEditing()
-        isUpdatingInternally = false
-
-        publishActiveFormattingState()
-        emitDocumentChange()
+        applyAttributeSlices(newSlices, actionName: "Clear Formatting", registerUndo: true)
     }
 
     private func applyParagraphStyleToSelection(_ style: ParagraphStyle) {
@@ -3025,7 +3472,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 paragraphs[i].codeLanguage = nil
             }
         }
-        replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
+        replaceStorageWithParagraphs(
+            paragraphs,
+            preservingSelection: true,
+            registerUndo: true,
+            actionName: "Paragraph Style"
+        )
         emitDocumentChange()
     }
 
@@ -3037,7 +3489,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         for i in selectedIndices where paragraphs.indices.contains(i) {
             paragraphs[i].alignment = alignment
         }
-        replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
+        replaceStorageWithParagraphs(
+            paragraphs,
+            preservingSelection: true,
+            registerUndo: true,
+            actionName: "Text Alignment"
+        )
         emitDocumentChange()
     }
 
@@ -3064,7 +3521,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 paragraphs[i].isChecked = false
             }
         }
-        replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
+        replaceStorageWithParagraphs(
+            paragraphs,
+            preservingSelection: true,
+            registerUndo: true,
+            actionName: "Toggle Checklist"
+        )
         emitDocumentChange()
         for (itemId, checked) in toggledItems {
             onChecklistToggled?(itemId, checked)
@@ -3085,7 +3547,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             }
         }
         if changed {
-            replaceStorageWithParagraphs(paragraphs, preservingSelection: true)
+            replaceStorageWithParagraphs(
+                paragraphs,
+                preservingSelection: true,
+                registerUndo: true,
+                actionName: delta > 0 ? "Indent" : "Outdent"
+            )
             emitDocumentChange()
         }
     }
@@ -3099,27 +3566,99 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             guard first > 0 else { return }
             let moved = paragraphs.remove(at: first - 1)
             paragraphs.insert(moved, at: last)
-            replaceStorageWithParagraphs(paragraphs, preservingSelection: false)
+            replaceStorageWithParagraphs(paragraphs, preservingSelection: false, registerUndo: true, actionName: "Move Line Up")
             selectParagraph(at: first - 1)
         } else if direction > 0 {
             guard last + 1 < paragraphs.count else { return }
             let moved = paragraphs.remove(at: last + 1)
             paragraphs.insert(moved, at: first)
-            replaceStorageWithParagraphs(paragraphs, preservingSelection: false)
+            replaceStorageWithParagraphs(paragraphs, preservingSelection: false, registerUndo: true, actionName: "Move Line Down")
             selectParagraph(at: first + 1)
         }
         emitDocumentChange()
     }
 
-    private func selectParagraph(at index: Int, preservingTypingAttributes: [NSAttributedString.Key: Any]? = nil) {
+    private enum ParagraphCaretPlacement {
+        case start
+        case end
+    }
+
+    private struct EditorDocumentSnapshot {
+        let paragraphs: [RichParagraph]
+        let selectedRange: NSRange
+    }
+
+    private func registerUndoSnapshot(_ snapshot: EditorDocumentSnapshot, actionName: String?) {
+        guard let undoManager = self.undoManager else { return }
+        let needsManualGroup = !undoManager.groupsByEvent && undoManager.groupingLevel == 0
+        if needsManualGroup {
+            undoManager.beginUndoGrouping()
+        }
+        undoManager.registerUndo(withTarget: self) { target in
+            target.restoreSnapshotForUndo(snapshot, actionName: actionName)
+        }
+        if let actionName, !undoManager.isUndoing && !undoManager.isRedoing {
+            undoManager.setActionName(actionName)
+        }
+        if needsManualGroup {
+            undoManager.endUndoGrouping()
+        }
+    }
+
+    private func restoreSnapshotForUndo(_ snapshot: EditorDocumentSnapshot, actionName: String?) {
+        let current = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
+        replaceStorageWithParagraphs(snapshot.paragraphs, preservingSelection: false, registerUndo: false)
+        if let storage = textStorage {
+            let maxLen = storage.length
+            let loc = max(0, min(snapshot.selectedRange.location, maxLen))
+            let len = max(0, min(snapshot.selectedRange.length, maxLen - loc))
+            setSelectedRange(NSRange(location: loc, length: len))
+            if !snapshot.paragraphs.isEmpty {
+                let idx = min(max(0, currentParagraphIndex()), snapshot.paragraphs.count - 1)
+                let target = snapshot.paragraphs[idx]
+                typingAttributes = RichNoteConverter.baseAttributes(
+                    for: target.style,
+                    settings: settings,
+                    paragraphId: target.id,
+                    isChecked: target.isChecked,
+                    indentLevel: target.indentLevel,
+                    isCollapsed: target.isCollapsed,
+                    codeLanguage: target.codeLanguage,
+                    alignment: target.alignment
+                )
+            }
+        }
+        registerUndoSnapshot(current, actionName: actionName)
+        publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true)
+        needsDisplay = true
+        emitDocumentChange()
+    }
+
+    private func selectParagraph(
+        at index: Int,
+        placement: ParagraphCaretPlacement = .end,
+        preservingTypingAttributes: [NSAttributedString.Key: Any]? = nil
+    ) {
         guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: preservingTypingAttributes ?? typingAttributes)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: preservingTypingAttributes ?? effectiveTrailingParagraphAttributes
+        )
         guard infos.indices.contains(index) else { return }
-        setSelectedRange(NSRange(location: NSMaxRange(infos[index].contentRange), length: 0))
+        let targetLoc: Int
+        switch placement {
+        case .start:
+            targetLoc = infos[index].contentRange.location
+        case .end:
+            targetLoc = NSMaxRange(infos[index].contentRange)
+        }
+        setSelectedRange(NSRange(location: targetLoc, length: 0))
         if let preservingTypingAttributes {
             typingAttributes = preservingTypingAttributes
         }
         publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true)
     }
 
     private func convertParagraph(
@@ -3128,7 +3667,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         isChecked: Bool,
         indentLevel: Int? = nil,
         codeLanguage: String?,
-        clearContent: Bool
+        clearContent: Bool,
+        caretPlacement: ParagraphCaretPlacement = .end,
+        registerUndo: Bool = true,
+        actionName: String? = "Format Paragraph"
     ) {
         var paragraphs = currentParagraphs()
         guard paragraphs.indices.contains(info.index) else { return }
@@ -3155,17 +3697,28 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             codeLanguage: targetParagraph.codeLanguage,
             alignment: targetParagraph.alignment
         )
-        replaceStorageWithParagraphs(paragraphs, preservingSelection: false, targetParagraphIndex: info.index)
-        selectParagraph(at: info.index, preservingTypingAttributes: targetBase)
+        replaceStorageWithParagraphs(
+            paragraphs,
+            preservingSelection: false,
+            targetParagraphIndex: info.index,
+            registerUndo: registerUndo,
+            actionName: actionName
+        )
+        selectParagraph(at: info.index, placement: caretPlacement, preservingTypingAttributes: targetBase)
         emitDocumentChange()
     }
 
     private func replaceStorageWithParagraphs(
         _ paragraphs: [RichParagraph],
         preservingSelection: Bool,
-        targetParagraphIndex: Int? = nil
+        targetParagraphIndex: Int? = nil,
+        registerUndo: Bool = false,
+        actionName: String? = nil
     ) {
         guard let storage = textStorage else { return }
+        let beforeSnapshot = registerUndo
+            ? EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
+            : nil
         let savedSel = selectedRange()
         let attributed = RichNoteConverter.toAttributedString(from: paragraphs, settings: settings)
 
@@ -3174,6 +3727,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         storage.setAttributedString(attributed)
         storage.endEditing()
         isUpdatingInternally = false
+
+        // CRITICAL: Always synchronize trailingEmptyParagraphAttributes with the new paragraphs!
+        // Without this, converting/deleting a trailing empty list item (e.g. `7.`) left stale `.numberedList`
+        // attributes drawn in the gutter while typingAttributes moved the caret left (`| 7.`).
+        syncTrailingEmptyParagraphAttributes(from: paragraphs)
 
         if preservingSelection {
             let maxLen = storage.length
@@ -3196,11 +3754,20 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 alignment: target.alignment
             )
         }
+
+        if let beforeSnapshot {
+            registerUndoSnapshot(beforeSnapshot, actionName: actionName)
+        }
+
         refreshFoldingState(notifyLayout: true)
         publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true)
         needsDisplay = true
     }
 
+    /// Re-applies paragraph-level metadata (`style`, `indent`, `isChecked`, `paragraphStyle`, etc.) to `range`
+    /// while preserving intentional inline run traits (`isBold`, `isItalic`, `textColorHex`, `highlight`, `link`,
+    /// `tagName`, `fontSizeDelta`, `latexExpression`) and cleanly removing stale checked-checklist strikethrough.
     private func applyParagraphStyleAttributes(
         _ base: [NSAttributedString.Key: Any],
         to range: NSRange,
@@ -3208,19 +3775,102 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         style: ParagraphStyle
     ) {
         guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
-        storage.addAttribute(.aexusParagraphStyle, value: style.rawValue, range: range)
-        if let pid = base[.aexusParagraphId] { storage.addAttribute(.aexusParagraphId, value: pid, range: range) }
-        if style == .checklist, let cid = base[.aexusChecklistItemId] ?? base[.aexusParagraphId] {
-            storage.addAttribute(.aexusChecklistItemId, value: cid, range: range)
-        } else {
-            storage.removeAttribute(.aexusChecklistItemId, range: range)
+        let isChecked = (base[.aexusIsChecked] as? Bool) ?? false
+        var updatedSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
+
+        storage.enumerateAttributes(in: range, options: []) { spanAttrs, spanRange, _ in
+            if (spanAttrs[.aexusMathResultOverlay] as? Bool) == true {
+                var overlay = spanAttrs
+                for key: NSAttributedString.Key in [
+                    .aexusParagraphStyle, .aexusParagraphId, .aexusIsChecked,
+                    .aexusIndentLevel, .aexusIsCollapsed, .aexusParagraphAlignment, .paragraphStyle
+                ] {
+                    if let val = base[key] { overlay[key] = val }
+                }
+                updatedSlices.append((spanRange, overlay))
+                return
+            }
+            if let expr = spanAttrs[.aexusLatexExpression] as? String, !expr.isEmpty {
+                let rebuilt = RichNoteConverter.makeInlineLaTeXAttributedString(
+                    expression: expr,
+                    paragraphStyle: style,
+                    paragraphBase: base,
+                    settings: settings
+                )
+                updatedSlices.append((spanRange, rebuilt.attributes(at: 0, effectiveRange: nil)))
+                return
+            }
+            let run = extractRunForFormatting(from: spanAttrs)
+            let updated = RichNoteConverter.runAttributes(
+                for: run,
+                paragraphStyle: style,
+                paragraphBase: base,
+                isChecked: isChecked,
+                settings: settings
+            )
+            updatedSlices.append((spanRange, updated))
         }
-        if let pStyle = base[.paragraphStyle] { storage.addAttribute(.paragraphStyle, value: pStyle, range: range) }
-        if let checked = base[.aexusIsChecked] { storage.addAttribute(.aexusIsChecked, value: checked, range: range) }
-        if let indent = base[.aexusIndentLevel] { storage.addAttribute(.aexusIndentLevel, value: indent, range: range) }
-        if let collapsed = base[.aexusIsCollapsed] { storage.addAttribute(.aexusIsCollapsed, value: collapsed, range: range) }
-        if let font = base[.font] { storage.addAttribute(.font, value: font, range: range) }
-        if let color = base[.foregroundColor] { storage.addAttribute(.foregroundColor, value: color, range: range) }
+
+        for (spanRange, attrs) in updatedSlices {
+            storage.setAttributes(attrs, range: spanRange)
+        }
+    }
+
+    /// When Backspace / Forward Delete / Cut merges two paragraphs of different styles (e.g. `.body` + `.title`,
+    /// or `.body` + checked `.checklist`), harmonizes paragraph-level attributes across the merged line while
+    /// preserving each span's inline formatting.
+    private func normalizeActiveParagraphAfterMergeIfNeeded() {
+        guard let storage = textStorage, storage.length > 0, let info = activeParagraphInfo() else { return }
+        guard info.fullRange.length > 0, NSMaxRange(info.fullRange) <= storage.length else { return }
+
+        var needsNormalization = false
+        let expectedStyle = info.style.rawValue
+        let expectedId = info.id.uuidString
+        let expectedIndent = info.indentLevel
+        let expectedChecked = info.isChecked
+
+        storage.enumerateAttributes(in: info.fullRange, options: []) { attrs, _, stop in
+            let s = (attrs[.aexusParagraphStyle] as? String) ?? ParagraphStyle.body.rawValue
+            let pid = attrs[.aexusParagraphId] as? String
+            let ind = (attrs[.aexusIndentLevel] as? Int) ?? 0
+            let chk = (attrs[.aexusIsChecked] as? Bool) ?? false
+            if s != expectedStyle || pid != expectedId || ind != expectedIndent || chk != expectedChecked {
+                needsNormalization = true
+                stop.pointee = true
+            }
+        }
+        guard needsNormalization else { return }
+
+        let base = RichNoteConverter.baseAttributes(
+            for: info.style,
+            settings: settings,
+            paragraphId: info.id,
+            isChecked: info.isChecked,
+            indentLevel: info.indentLevel,
+            isCollapsed: info.isCollapsed,
+            codeLanguage: info.codeLanguage,
+            alignment: info.alignment
+        )
+        var previousSlices: [(NSRange, [NSAttributedString.Key: Any])] = []
+        storage.enumerateAttributes(in: info.fullRange, options: []) { attrs, spanRange, _ in
+            previousSlices.append((spanRange, attrs))
+        }
+        isUpdatingInternally = true
+        storage.beginEditing()
+        if info.contentRange.length > 0 {
+            applyParagraphStyleAttributes(base, to: info.contentRange, in: storage, style: info.style)
+        }
+        if NSMaxRange(info.fullRange) > NSMaxRange(info.contentRange) {
+            let nlRange = NSRange(location: NSMaxRange(info.contentRange), length: NSMaxRange(info.fullRange) - NSMaxRange(info.contentRange))
+            storage.setAttributes(base, range: nlRange)
+        }
+        storage.endEditing()
+        isUpdatingInternally = false
+        if let undoManager = self.undoManager, !undoManager.isUndoing && !undoManager.isRedoing && !previousSlices.isEmpty {
+            undoManager.registerUndo(withTarget: self) { target in
+                target.applyAttributeSlices(previousSlices, actionName: "Delete", registerUndo: true)
+            }
+        }
     }
 
     // MARK: - Active Formatting State Publishing
@@ -3323,6 +3973,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     private static let webpPasteboardType = NSPasteboard.PasteboardType("org.webmproject.webp")
     private static let gifPasteboardType = NSPasteboard.PasteboardType("com.compuserve.gif")
 
+    private struct AexusClipboardPayload: Codable {
+        let paragraphs: [RichParagraph]
+        let isInlineFragment: Bool
+        let endsWithNewline: Bool
+    }
+
     public struct ExtractedPasteboardImage: Sendable {
         public let data: Data
         public let fileExtension: String
@@ -3335,7 +3991,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return isEditable && Self.pasteboardHasImportableContent(.general)
         }
         if item.action == #selector(pasteAsPlainText(_:)) {
-            return isEditable && (NSPasteboard.general.string(forType: .string) != nil)
+            return isEditable && Self.extractPlainText(from: .general) != nil
         }
         return super.validateUserInterfaceItem(item)
     }
@@ -3345,22 +4001,28 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) { return true }
         if extractImageData(from: pb) != nil { return true }
         if pb.string(forType: .string) != nil { return true }
-        if pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil { return true }
+        if pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil || pb.data(forType: .html) != nil { return true }
         return false
     }
 
     private static func looksLikeSingleImageReference(_ text: String) -> Bool {
         guard !text.isEmpty, !text.contains("\n") else { return false }
         let lower = text.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("data:image/") || lower.hasPrefix("file://") {
+        if lower.hasPrefix("data:image/") {
             return true
         }
+        let pathPortion: String
+        if let url = URL(string: text), !url.path.isEmpty {
+            pathPortion = url.path.lowercased()
+        } else {
+            pathPortion = lower.split(separator: "?").first.map(String.init) ?? lower
+        }
         let imageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".bmp", ".svg"]
-        return imageExtensions.contains(where: { lower.hasSuffix($0) })
+        return imageExtensions.contains(where: { pathPortion.hasSuffix($0) })
     }
 
     /// Extracts raw image bytes from a pasteboard (screenshots, copied browser/WeChat/Preview/Figma images),
-    /// while safely avoiding hijacking rich multi-line text copies that carry incidental preview TIFFs.
+    /// while safely avoiding hijacking rich multi-line text copies or normal webpage URLs that carry incidental preview TIFFs.
     public static func extractImageData(from pb: NSPasteboard, ignoreTextGuard: Bool = false) -> ExtractedPasteboardImage? {
         if !ignoreTextGuard {
             if pb.data(forType: aexusParagraphsPasteboardType) != nil {
@@ -3377,14 +4039,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             guard hasTiffOrNSImage else { return nil }
 
             let plainText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let hasRTF = pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil
+            let hasRTFOrHTML = pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil || pb.data(forType: .html) != nil
 
             let treatAsImage: Bool
-            if plainText.isEmpty && !hasRTF {
+            if plainText.isEmpty && !hasRTFOrHTML {
                 treatAsImage = true
-            } else if !hasRTF && looksLikeSingleImageReference(plainText) {
-                treatAsImage = true
-            } else if hasExplicitBitmap && !hasRTF && !plainText.contains("\n") && plainText.count <= 200 {
+            } else if !hasRTFOrHTML && looksLikeSingleImageReference(plainText) {
                 treatAsImage = true
             } else {
                 treatAsImage = false
@@ -3423,33 +4083,90 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         return nil
     }
 
-    public override func copy(_ sender: Any?) {
-        let sel = selectedRange()
-        guard sel.length > 0, let storage = textStorage, NSMaxRange(sel) <= storage.length else {
-            super.copy(sender)
-            return
+    /// Extracts clean normalized plain text from `.string`, or falls back to sanitized `.rtfd` / `.rtf` / `.html`
+    /// so external rich formats NEVER inject foreign fonts, hardcoded black/white colors, or broken indents.
+    private static func extractPlainText(from pb: NSPasteboard) -> String? {
+        let raw: String?
+        if let str = pb.string(forType: .string) {
+            raw = str
+        } else if let rtfd = pb.data(forType: .rtfd),
+                  let attr = NSAttributedString(rtfd: rtfd, documentAttributes: nil) {
+            raw = attr.string
+        } else if let rtf = pb.data(forType: .rtf),
+                  let attr = NSAttributedString(rtf: rtf, documentAttributes: nil) {
+            raw = attr.string
+        } else if let html = pb.data(forType: .html),
+                  let attr = try? NSAttributedString(
+                    data: html,
+                    options: [
+                        .documentType: NSAttributedString.DocumentType.html,
+                        .characterEncoding: String.Encoding.utf8.rawValue
+                    ],
+                    documentAttributes: nil
+                  ) {
+            raw = attr.string
+        } else {
+            raw = nil
         }
-        let sub = storage.attributedSubstring(from: sel)
-        let paragraphs = RichNoteConverter.toParagraphs(from: sub)
+        guard let raw else { return nil }
+        return raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+    }
 
-        // Build clean plain text with inline LaTeX rendered back as `$...$` so pasting into external apps preserves math
-        let plainText = paragraphs.map { p in
+    private func writeSelectionToPasteboard(_ pb: NSPasteboard, range sel: NSRange) {
+        guard sel.length > 0, let storage = textStorage, NSMaxRange(sel) <= storage.length else { return }
+        let sub = storage.attributedSubstring(from: sel)
+        let rawStr = sub.string
+        let containsNewline = rawStr.contains("\n")
+        let endsWithNewline = rawStr.hasSuffix("\n")
+
+        // Avoid inventing a phantom styled trailing paragraph when a selection ends with `\n` (e.g. triple-click)
+        let paragraphs: [RichParagraph]
+        if rawStr == "\n" {
+            paragraphs = [RichParagraph(style: .body, runs: [TextRun(text: "")])]
+        } else if endsWithNewline {
+            let trimmedSub = sub.attributedSubstring(from: NSRange(location: 0, length: sub.length - 1))
+            paragraphs = RichNoteConverter.toParagraphs(from: trimmedSub)
+        } else {
+            paragraphs = RichNoteConverter.toParagraphs(from: sub)
+        }
+
+        // Single-line selection (no newline) is ALWAYS an inline fragment:
+        // pasting it MUST insert inline at the caret and adopt the destination paragraph's style,
+        // NEVER cloning `.numberedList` / `.title` / `.heading` block styles or splicing a new paragraph!
+        let isInlineFragment = !containsNewline && paragraphs.count == 1
+        let payload = AexusClipboardPayload(
+            paragraphs: paragraphs,
+            isInlineFragment: isInlineFragment,
+            endsWithNewline: endsWithNewline
+        )
+
+        // Build clean plain text preserving inline LaTeX (`$...$`) and Math Notes answers (`= 4`)
+        var plainText = paragraphs.map { p in
             p.runs.map { run in
                 if let latex = run.latexExpression, !latex.isEmpty {
                     return "$\(latex)$"
                 }
+                if let mathResult = run.mathResult, !mathResult.isEmpty,
+                   run.text.trimmingCharacters(in: .whitespaces).hasSuffix("=") {
+                    return "\(run.text) \(mathResult)"
+                }
                 return run.text
             }.joined()
         }.joined(separator: "\n")
+        if endsWithNewline {
+            plainText += "\n"
+        }
 
         let hasInlineLaTeX = paragraphs.contains { p in
             p.runs.contains { ($0.latexExpression?.isEmpty == false) }
         }
 
-        let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(plainText, forType: .string)
-        if let encoded = try? JSONEncoder().encode(paragraphs) {
+        if let encoded = try? JSONEncoder().encode(payload) {
             pb.setData(encoded, forType: Self.aexusParagraphsPasteboardType)
         }
         if !hasInlineLaTeX,
@@ -3458,50 +4175,84 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
     }
 
+    public override func copy(_ sender: Any?) {
+        let sel = selectedRange()
+        guard sel.length > 0, let storage = textStorage, NSMaxRange(sel) <= storage.length else {
+            super.copy(sender)
+            return
+        }
+        writeSelectionToPasteboard(.general, range: sel)
+    }
+
+    /// Public helper so tests can copy the active selection into an isolated `NSPasteboard`.
+    public func copySelection(to pb: NSPasteboard) {
+        let sel = selectedRange()
+        guard sel.length > 0 else { return }
+        writeSelectionToPasteboard(pb, range: sel)
+    }
+
     public override func cut(_ sender: Any?) {
         guard isEditable else { return }
         let sel = selectedRange()
         guard sel.length > 0 else { return }
         copy(sender)
-        delete(sender)
+        deleteBackward(sender)
     }
 
     public override func paste(_ sender: Any?) {
         guard isEditable else { return }
-        if !pasteFromPasteboard(.general) {
-            super.paste(sender)
-        }
+        _ = pasteFromPasteboard(.general)
     }
 
     public override func pasteAsPlainText(_ sender: Any?) {
         guard isEditable else { return }
-        if let raw = NSPasteboard.general.string(forType: .string) {
-            let normalized = raw
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
+        if let normalized = Self.extractPlainText(from: .general) {
             insertPlainTextMatchingParagraphStyle(normalized)
-            return
         }
-        super.pasteAsPlainText(sender)
     }
 
-    /// Processes a pasteboard through the full native media/rich-text/Markdown/LaTeX pipeline.
-    /// Exposed publicly so tests can exercise clipboard paste using an isolated `NSPasteboard`.
+    /// Processes a pasteboard through the native media / lossless-rich / Markdown / LaTeX / clean plain-text pipeline.
+    /// Guarantees inline fragments ALWAYS paste at the exact caret adopting the destination block style, multi-line
+    /// rich text splits cleanly at the caret with Undo support, and external RTF/HTML never injects foreign styles.
     @discardableResult
     public func pasteFromPasteboard(_ pb: NSPasteboard) -> Bool {
         guard isEditable else { return false }
 
-        // 1. Lossless internal Aexus rich paragraphs (preserves bold, colors, highlights, links, inline LaTeX)
-        if let data = pb.data(forType: Self.aexusParagraphsPasteboardType),
-           let paragraphs = try? JSONDecoder().decode([RichParagraph].self, from: data),
-           !paragraphs.isEmpty {
-            if paragraphs.count == 1 && paragraphs[0].style == .body {
-                insertStyledRuns(paragraphs[0].runs)
+        let activeInfo = activeParagraphInfo()
+        let isInCodeBlock = (activeInfo?.style == .monostyled)
+
+        // 1. Internal Aexus clipboard payload (lossless inline runs + clean multi-paragraph insertion at caret)
+        if let data = pb.data(forType: Self.aexusParagraphsPasteboardType) {
+            let payload: AexusClipboardPayload?
+            if let decoded = try? JSONDecoder().decode(AexusClipboardPayload.self, from: data) {
+                payload = decoded
+            } else if let legacyParagraphs = try? JSONDecoder().decode([RichParagraph].self, from: data),
+                      !legacyParagraphs.isEmpty {
+                payload = AexusClipboardPayload(
+                    paragraphs: legacyParagraphs,
+                    isInlineFragment: legacyParagraphs.count == 1,
+                    endsWithNewline: false
+                )
             } else {
-                emitDocumentChange()
-                onPasteParsedDocument?(NoteDocument(segments: [.richText(id: UUID(), paragraphs: paragraphs)]))
+                payload = nil
             }
-            return true
+
+            if let payload, !payload.paragraphs.isEmpty {
+                if isInCodeBlock {
+                    var plain = payload.paragraphs.map(\.plainText).joined(separator: "\n")
+                    if payload.endsWithNewline { plain += "\n" }
+                    insertPlainTextMatchingParagraphStyle(plain)
+                    return true
+                }
+                insertRichParagraphsAtSelection(
+                    payload.paragraphs,
+                    isInlineFragment: payload.isInlineFragment,
+                    endsWithNewline: payload.endsWithNewline,
+                    forcePlainStyle: false,
+                    actionName: "Paste"
+                )
+                return true
+            }
         }
 
         // 2. Finder files (images, PDFs, documents) & raw clipboard images (screenshots, browser/WeChat/Figma images)
@@ -3509,28 +4260,92 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             return true
         }
 
-        // 3. Markdown & LaTeX intelligent paste rendering
-        if let rawText = pb.string(forType: .string) {
-            let normalized = rawText
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
+        // 3. External Text (`.string` or sanitized `.rtfd`/`.rtf`/`.html`) + Intelligent Markdown/LaTeX paste
+        if let normalized = Self.extractPlainText(from: pb) {
+            if isInCodeBlock {
+                insertPlainTextMatchingParagraphStyle(normalized)
+                return true
+            }
 
             if ImportExportService.looksLikeMarkdownOrLaTeX(normalized) {
+                let isSingleLine = !normalized.contains("\n")
+                let currentLineText: String = {
+                    guard let storage = textStorage, let info = activeInfo else { return "" }
+                    return (storage.string as NSString).substring(with: info.contentRange)
+                }()
+                let sel = selectedRange()
+                let replacingEntireLine = (activeInfo != nil && sel.location == activeInfo!.contentRange.location && NSMaxRange(sel) == NSMaxRange(activeInfo!.contentRange))
+                let targetLineEmpty = currentLineText.trimmingCharacters(in: .whitespaces).isEmpty || replacingEntireLine
+
                 let parsed = ImportExportService().parseMarkdown(normalized)
-                if parsed.segments.count == 1,
-                   case .richText(_, let paras) = parsed.segments[0],
-                   paras.count == 1,
-                   paras[0].style == .body {
-                    insertStyledRuns(paras[0].runs)
+                let hasNonRichBlockSegments = parsed.segments.contains { seg in
+                    if case .richText = seg { return false }
                     return true
-                } else if !parsed.segments.isEmpty {
+                }
+
+                // Single-line block-only prefix pasted mid-sentence (e.g. `# comment`, `> foo`, `---`) MUST stay plain text!
+                if isSingleLine && !targetLineEmpty {
+                    let hasOnlyRichBodyWithInline = !hasNonRichBlockSegments && {
+                        if case .richText(_, let paras) = parsed.segments.first,
+                           paras.count == 1,
+                           paras[0].style == .body {
+                            return true
+                        }
+                        return false
+                    }()
+                    if hasOnlyRichBodyWithInline,
+                       case .richText(_, let paras) = parsed.segments.first {
+                        insertRichParagraphsAtSelection(
+                            paras,
+                            isInlineFragment: true,
+                            endsWithNewline: false,
+                            forcePlainStyle: false,
+                            actionName: "Paste"
+                        )
+                        return true
+                    } else {
+                        insertPlainTextMatchingParagraphStyle(normalized)
+                        return true
+                    }
+                }
+
+                if hasNonRichBlockSegments {
+                    // Genuine multi-block document (contains GFM Table, Display LaTeX `$$...$$`, or Divider):
+                    // delete any active selection first so it never stays orphaned, then splice cleanly!
+                    if sel.length > 0, let storage = textStorage, NSMaxRange(sel) <= storage.length {
+                        isUpdatingInternally = true
+                        storage.beginEditing()
+                        storage.deleteCharacters(in: sel)
+                        storage.endEditing()
+                        isUpdatingInternally = false
+                        setSelectedRange(NSRange(location: sel.location, length: 0))
+                        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+                    }
                     emitDocumentChange()
                     onPasteParsedDocument?(parsed)
                     return true
                 }
+
+                // Pure rich-text Markdown (headings, lists, bold, links, inline LaTeX):
+                // ALWAYS insert directly at the exact caret with full Undo — never scramble via spliceDocument!
+                let allParas: [RichParagraph] = parsed.segments.flatMap { seg -> [RichParagraph] in
+                    if case .richText(_, let paras) = seg { return paras }
+                    return []
+                }
+                if !allParas.isEmpty {
+                    let treatInline = isSingleLine && allParas.count == 1 && allParas[0].style == .body
+                    insertRichParagraphsAtSelection(
+                        allParas,
+                        isInlineFragment: treatInline,
+                        endsWithNewline: normalized.hasSuffix("\n"),
+                        forcePlainStyle: false,
+                        actionName: "Paste"
+                    )
+                    return true
+                }
             }
 
-            // 4. Clean plain text matching active paragraph typography
+            // 4. Clean plain text matching active paragraph typography (with unique IDs & smart multi-line styles)
             insertPlainTextMatchingParagraphStyle(normalized)
             return true
         }
@@ -3578,94 +4393,344 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         return false
     }
 
-    private func insertStyledRuns(_ runs: [TextRun]) {
-        guard let storage = textStorage else { return }
-        let replaceRange = validReplaceRange(nil)
-        let info = activeParagraphInfo()
-        let style = info?.style ?? .body
-        let isChecked = info?.isChecked ?? false
-        let base = RichNoteConverter.baseAttributes(
-            for: style,
-            settings: settings,
-            paragraphId: info?.id ?? UUID(),
-            isChecked: isChecked,
-            indentLevel: info?.indentLevel ?? 0,
-            isCollapsed: info?.isCollapsed ?? false,
-            codeLanguage: info?.codeLanguage,
-            alignment: info?.alignment ?? .leading
-        )
-
-        let built = NSMutableAttributedString()
+    /// Sanitizes copied inline runs when pasting into a destination paragraph:
+    /// strips transient math results and (for plain/code paste) all inline traits.
+    private func sanitizedRunsForPaste(_ runs: [TextRun], stripInlineFormatting: Bool, targetStyle: ParagraphStyle) -> [TextRun] {
+        var result: [TextRun] = []
         for run in runs {
-            if let latex = run.latexExpression, !latex.isEmpty, style != .monostyled {
-                built.append(RichNoteConverter.makeInlineLaTeXAttributedString(
-                    expression: latex,
-                    paragraphStyle: style,
-                    paragraphBase: base,
-                    settings: settings
+            if stripInlineFormatting || targetStyle == .monostyled {
+                let text: String
+                if let latex = run.latexExpression, !latex.isEmpty {
+                    text = "$\(latex)$"
+                } else {
+                    text = run.text
+                }
+                if !text.isEmpty {
+                    result.append(TextRun(text: text))
+                }
+            } else {
+                var clean = run
+                // Never carry transient fontSizeDelta from a resized snippet unless explicitly desired;
+                // preserve semantic inline emphasis, highlight, color, link, tag, and inline LaTeX.
+                clean.mathResult = nil
+                if clean.latexExpression != nil || !clean.text.isEmpty {
+                    result.append(clean)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Unified, caret-exact, Undo-safe insertion of single- or multi-paragraph content directly into `textStorage`.
+    /// - Replaces any active selection `selectedRange()` cleanly.
+    /// - Splits the current paragraph at the exact caret position (`prefixRuns` + pasted + `suffixRuns`).
+    /// - Inline fragments ALWAYS adopt the destination paragraph's block style (never spawning orphan `.numberedList`/`.title` lines).
+    /// - Multi-line pastes assign unique `UUID()`s, place the caret at the exact end of pasted text, synchronize
+    ///   `trailingEmptyParagraphAttributes`, redecorate all affected paragraphs, and support full `⌘Z` / `⇧⌘Z`.
+    private func insertRichParagraphsAtSelection(
+        _ pastedParagraphs: [RichParagraph],
+        isInlineFragment: Bool,
+        endsWithNewline: Bool,
+        forcePlainStyle: Bool,
+        actionName: String = "Paste"
+    ) {
+        guard let storage = textStorage, !pastedParagraphs.isEmpty else { return }
+
+        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
+        let replaceRange = validReplaceRange(nil)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
+        guard !infos.isEmpty else { return }
+
+        let startParaIdx = infos.first(where: {
+            replaceRange.location >= $0.fullRange.location && replaceRange.location <= NSMaxRange($0.contentRange)
+        })?.index ?? max(0, infos.count - 1)
+
+        let selEnd = NSMaxRange(replaceRange)
+        let endParaIdx = infos.first(where: {
+            selEnd >= $0.fullRange.location && selEnd <= NSMaxRange($0.contentRange)
+        })?.index ?? max(startParaIdx, infos.count - 1)
+
+        let startInfo = infos[startParaIdx]
+        let endInfo = infos[endParaIdx]
+
+        // Extract exact prefix runs before `replaceRange.location` and suffix runs after `NSMaxRange(replaceRange)`
+        let prefixLen = max(0, replaceRange.location - startInfo.contentRange.location)
+        let prefixRuns: [TextRun]
+        if prefixLen > 0 && startInfo.contentRange.location + prefixLen <= storage.length {
+            let prefixSub = storage.attributedSubstring(from: NSRange(location: startInfo.contentRange.location, length: prefixLen))
+            prefixRuns = RichNoteConverter.toParagraphs(from: prefixSub).first?.runs.filter { !$0.text.isEmpty || $0.latexExpression != nil } ?? []
+        } else {
+            prefixRuns = []
+        }
+
+        let suffixLen = max(0, NSMaxRange(endInfo.contentRange) - selEnd)
+        let suffixRuns: [TextRun]
+        if suffixLen > 0 && selEnd + suffixLen <= storage.length {
+            let suffixSub = storage.attributedSubstring(from: NSRange(location: selEnd, length: suffixLen))
+            suffixRuns = RichNoteConverter.toParagraphs(from: suffixSub).first?.runs.filter { !$0.text.isEmpty || $0.latexExpression != nil } ?? []
+        } else {
+            suffixRuns = []
+        }
+
+        let hasPrefix = !prefixRuns.isEmpty
+        let hasSuffix = !suffixRuns.isEmpty
+        let destStyle = startInfo.style
+        let destIndent = startInfo.indentLevel
+        let destAlign = startInfo.alignment
+        let destCodeLang = startInfo.codeLanguage
+        let destChecked = startInfo.isChecked
+        let targetLineCompletelyEmpty = !hasPrefix && !hasSuffix && startParaIdx == endParaIdx
+
+        var items = pastedParagraphs
+        if endsWithNewline {
+            if hasSuffix {
+                // Preserve the surviving tail paragraph's original style/id when pasting newline-terminated text
+                // (e.g. triple-click copy `"LineX\n"` pasted over `"Line0\n"` keeps Line 1's style intact!)
+                items.append(RichParagraph(
+                    id: endInfo.id,
+                    style: endInfo.style,
+                    runs: [TextRun(text: "")],
+                    isChecked: endInfo.isChecked,
+                    indentLevel: endInfo.indentLevel,
+                    isCollapsed: endInfo.isCollapsed,
+                    codeLanguage: endInfo.codeLanguage,
+                    alignment: endInfo.alignment
                 ))
-            } else if !run.text.isEmpty {
-                let attrs = RichNoteConverter.runAttributes(
-                    for: run,
-                    paragraphStyle: style,
-                    paragraphBase: base,
-                    isChecked: isChecked,
-                    settings: settings
-                )
-                built.append(NSAttributedString(string: run.text, attributes: attrs))
+            } else {
+                let trailingStyle: ParagraphStyle = (destStyle == .monostyled) ? .monostyled : .body
+                items.append(RichParagraph(style: trailingStyle, runs: [TextRun(text: "")], codeLanguage: destStyle == .monostyled ? destCodeLang : nil))
             }
         }
 
-        guard built.length > 0 else { return }
-        if shouldChangeText(in: replaceRange, replacementString: built.string) {
-            isUpdatingInternally = true
-            storage.beginEditing()
-            storage.replaceCharacters(in: replaceRange, with: built)
-            storage.endEditing()
-            isUpdatingInternally = false
-            didChangeText()
+        var spliced: [RichParagraph] = []
+        var caretOffsetInLastPastedPara = 0
 
-            let newCaret = replaceRange.location + built.length
-            setSelectedRange(NSRange(location: newCaret, length: 0))
-            typingAttributes = base
-            redecorateParagraph(at: newCaret)
-            recalculateIntrinsicHeight()
-            publishActiveFormattingState()
-            emitDocumentChange()
+        if isInlineFragment && items.count == 1 {
+            // Single-line inline paste: ALWAYS stays inside destination paragraph adopting its block style!
+            let pastedRuns = sanitizedRunsForPaste(items[0].runs, stripInlineFormatting: forcePlainStyle, targetStyle: destStyle)
+            let beforeCaretRuns = prefixRuns + pastedRuns
+            let combinedRuns = beforeCaretRuns + suffixRuns
+            let finalRuns = combinedRuns.isEmpty ? [TextRun(text: "")] : combinedRuns
+
+            let para = RichParagraph(
+                id: startInfo.id,
+                style: destStyle,
+                runs: finalRuns,
+                isChecked: destStyle == .checklist ? destChecked : false,
+                indentLevel: destIndent,
+                isCollapsed: (destStyle == .heading || destStyle == .subheading) ? startInfo.isCollapsed : false,
+                codeLanguage: destStyle == .monostyled ? destCodeLang : nil,
+                alignment: destAlign
+            )
+            spliced = [para]
+
+            let prefixAndPastePara = RichParagraph(
+                id: startInfo.id,
+                style: destStyle,
+                runs: beforeCaretRuns.isEmpty ? [TextRun(text: "")] : beforeCaretRuns,
+                isChecked: para.isChecked,
+                indentLevel: para.indentLevel,
+                isCollapsed: para.isCollapsed,
+                codeLanguage: para.codeLanguage,
+                alignment: para.alignment
+            )
+            caretOffsetInLastPastedPara = RichNoteConverter.toAttributedString(from: [prefixAndPastePara], settings: settings).length
+        } else {
+            for (idx, item) in items.enumerated() {
+                let isFirst = (idx == 0)
+                let isLast = (idx == items.count - 1)
+
+                let paraStyle: ParagraphStyle
+                let paraIndent: Int
+                let paraChecked: Bool
+                let paraCollapsed: Bool
+                let paraCodeLang: String?
+                let paraAlign: ParagraphAlignment
+                let paraId: UUID
+
+                if destStyle == .monostyled {
+                    paraStyle = .monostyled
+                    paraIndent = destIndent
+                    paraChecked = false
+                    paraCollapsed = false
+                    paraCodeLang = destCodeLang
+                    paraAlign = destAlign
+                    paraId = isFirst ? startInfo.id : UUID()
+                } else if forcePlainStyle {
+                    if isFirst {
+                        paraStyle = destStyle
+                        paraIndent = destIndent
+                        paraChecked = destStyle == .checklist ? destChecked : false
+                        paraCollapsed = (destStyle == .heading || destStyle == .subheading) ? startInfo.isCollapsed : false
+                        paraCodeLang = destStyle == .monostyled ? destCodeLang : nil
+                        paraAlign = destAlign
+                        paraId = startInfo.id
+                    } else {
+                        // Headings/Titles continue as `.body` on subsequent plain lines; lists continue as unchecked same-list!
+                        if destStyle == .title || destStyle == .heading || destStyle == .subheading {
+                            paraStyle = .body
+                            paraIndent = 0
+                        } else {
+                            paraStyle = destStyle
+                            paraIndent = destIndent
+                        }
+                        paraChecked = false
+                        paraCollapsed = false
+                        paraCodeLang = nil
+                        paraAlign = destAlign
+                        paraId = UUID()
+                    }
+                } else {
+                    if isFirst && (hasPrefix || (targetLineCompletelyEmpty && destStyle.isListStyle && item.style == .body)) {
+                        paraStyle = destStyle
+                        paraIndent = destIndent
+                        paraChecked = destStyle == .checklist ? destChecked : false
+                        paraCollapsed = (destStyle == .heading || destStyle == .subheading) ? startInfo.isCollapsed : false
+                        paraCodeLang = destStyle == .monostyled ? destCodeLang : nil
+                        paraAlign = destAlign
+                        paraId = startInfo.id
+                    } else if !isFirst && targetLineCompletelyEmpty && destStyle.isListStyle && item.style == .body {
+                        paraStyle = destStyle
+                        paraIndent = destIndent
+                        paraChecked = false
+                        paraCollapsed = false
+                        paraCodeLang = nil
+                        paraAlign = destAlign
+                        paraId = UUID()
+                    } else {
+                        paraStyle = item.style
+                        paraIndent = item.indentLevel
+                        paraChecked = item.style == .checklist ? item.isChecked : false
+                        paraCollapsed = (item.style == .heading || item.style == .subheading) ? item.isCollapsed : false
+                        paraCodeLang = item.style == .monostyled ? item.codeLanguage : nil
+                        paraAlign = item.alignment
+                        paraId = isFirst ? startInfo.id : UUID()
+                    }
+                }
+
+                let sanitized = sanitizedRunsForPaste(item.runs, stripInlineFormatting: forcePlainStyle, targetStyle: paraStyle)
+                let beforeCaretRuns: [TextRun] = isFirst ? (prefixRuns + sanitized) : sanitized
+                if isLast {
+                    let measurePara = RichParagraph(
+                        id: paraId,
+                        style: paraStyle,
+                        runs: beforeCaretRuns.isEmpty ? [TextRun(text: "")] : beforeCaretRuns,
+                        isChecked: paraChecked,
+                        indentLevel: paraIndent,
+                        isCollapsed: paraCollapsed,
+                        codeLanguage: paraCodeLang,
+                        alignment: paraAlign
+                    )
+                    caretOffsetInLastPastedPara = RichNoteConverter.toAttributedString(from: [measurePara], settings: settings).length
+                }
+
+                let finalRuns = isLast ? (beforeCaretRuns + suffixRuns) : beforeCaretRuns
+                spliced.append(RichParagraph(
+                    id: paraId,
+                    style: paraStyle,
+                    runs: finalRuns.isEmpty ? [TextRun(text: "")] : finalRuns,
+                    isChecked: paraChecked,
+                    indentLevel: paraIndent,
+                    isCollapsed: paraCollapsed,
+                    codeLanguage: paraCodeLang,
+                    alignment: paraAlign
+                ))
+            }
         }
+
+        var allParagraphs = beforeSnapshot.paragraphs
+        let clampedStart = min(max(0, startParaIdx), max(0, allParagraphs.count - 1))
+        let clampedEnd = min(max(clampedStart, endParaIdx), max(0, allParagraphs.count - 1))
+        if allParagraphs.isEmpty {
+            allParagraphs = spliced
+        } else {
+            allParagraphs.replaceSubrange(clampedStart...clampedEnd, with: spliced)
+        }
+
+        let targetLastParaIdx = clampedStart + spliced.count - 1
+        replaceStorageWithParagraphs(
+            allParagraphs,
+            preservingSelection: false,
+            targetParagraphIndex: targetLastParaIdx,
+            registerUndo: false
+        )
+
+        let updatedInfos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
+        let newCaret: Int
+        if updatedInfos.indices.contains(targetLastParaIdx) {
+            let paraStart = updatedInfos[targetLastParaIdx].contentRange.location
+            let paraEnd = NSMaxRange(updatedInfos[targetLastParaIdx].contentRange)
+            newCaret = min(paraEnd, paraStart + caretOffsetInLastPastedPara)
+        } else {
+            newCaret = storage.length
+        }
+
+        setSelectedRange(NSRange(location: newCaret, length: 0))
+        clampSelectionOutOfHiddenRanges()
+        if allParagraphs.indices.contains(targetLastParaIdx) {
+            let p = allParagraphs[targetLastParaIdx]
+            typingAttributes = RichNoteConverter.baseAttributes(
+                for: p.style,
+                settings: settings,
+                paragraphId: p.id,
+                isChecked: p.isChecked,
+                indentLevel: p.indentLevel,
+                isCollapsed: p.isCollapsed,
+                codeLanguage: p.codeLanguage,
+                alignment: p.alignment
+            )
+        }
+
+        registerUndoSnapshot(beforeSnapshot, actionName: actionName)
+        publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true)
+        needsDisplay = true
+        emitDocumentChange()
     }
 
     private func insertPlainTextMatchingParagraphStyle(_ text: String) {
-        guard let storage = textStorage else { return }
-        let replaceRange = validReplaceRange(nil)
-        let info = activeParagraphInfo()
-        let style = info?.style ?? .body
-        let base = RichNoteConverter.baseAttributes(
-            for: style,
-            settings: settings,
-            paragraphId: info?.id ?? UUID(),
-            isChecked: info?.isChecked ?? false,
-            indentLevel: info?.indentLevel ?? 0,
-            isCollapsed: info?.isCollapsed ?? false,
-            codeLanguage: info?.codeLanguage,
-            alignment: info?.alignment ?? .leading
-        )
-        let attr = NSAttributedString(string: text, attributes: base)
-        if shouldChangeText(in: replaceRange, replacementString: text) {
-            isUpdatingInternally = true
-            storage.beginEditing()
-            storage.replaceCharacters(in: replaceRange, with: attr)
-            storage.endEditing()
-            isUpdatingInternally = false
-            didChangeText()
-
-            let newCaret = replaceRange.location + attr.length
-            setSelectedRange(NSRange(location: newCaret, length: 0))
-            typingAttributes = base
-            recalculateIntrinsicHeight()
-            publishActiveFormattingState()
-            emitDocumentChange()
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let endsWithNewline = normalized.hasSuffix("\n")
+        let body = endsWithNewline ? String(normalized.dropLast()) : normalized
+        let lines = body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let paragraphs = (lines.isEmpty ? [""] : lines).map { line in
+            RichParagraph(style: .body, runs: [TextRun(text: line)])
         }
+        insertRichParagraphsAtSelection(
+            paragraphs,
+            isInlineFragment: !normalized.contains("\n"),
+            endsWithNewline: endsWithNewline,
+            forcePlainStyle: true,
+            actionName: "Paste"
+        )
+    }
+
+    public override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        [Self.aexusParagraphsPasteboardType, .string, .rtf]
+    }
+
+    public override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let sel = selectedRange()
+        guard sel.length > 0 else { return false }
+        writeSelectionToPasteboard(pboard, range: sel)
+        return pboard.data(forType: type) != nil || pboard.string(forType: type) != nil
+    }
+
+    public override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        [Self.aexusParagraphsPasteboardType, .string, .rtf, .rtfd, .html]
+    }
+
+    public override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard isEditable else { return false }
+        return pasteFromPasteboard(pboard)
     }
 
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -3779,6 +4844,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         customItems.append(NSMenuItem.separator())
 
+        // Ensure "Paste and Match Style" is always easily reachable right beside standard Paste
+        let hasPastePlain = baseMenu.items.contains { $0.action == #selector(pasteAsPlainText(_:)) }
+        if !hasPastePlain, Self.extractPlainText(from: .general) != nil {
+            let pastePlainItem = NSMenuItem(title: "Paste and Match Style", action: #selector(pasteAsPlainText(_:)), keyEquivalent: "")
+            pastePlainItem.target = self
+            if let pasteIdx = baseMenu.items.firstIndex(where: { $0.action == #selector(paste(_:)) }) {
+                baseMenu.insertItem(pastePlainItem, at: pasteIdx + 1)
+            } else {
+                customItems.insert(pastePlainItem, at: max(0, customItems.count - 1))
+            }
+        }
+
         for (offset, item) in customItems.enumerated() {
             baseMenu.insertItem(item, at: offset)
         }
@@ -3816,7 +4893,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             let point = convert(event.locationInWindow, from: nil)
             if bounds.contains(point), let storage = textStorage, storage.length > 0 {
                 let charIdx = characterIndexForInsertion(at: point)
-                let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: typingAttributes)
+                let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
                 if let hit = infos.first(where: { charIdx >= $0.fullRange.location && charIdx <= NSMaxRange($0.contentRange) }),
                    paragraphs.indices.contains(hit.index),
                    paragraphs[hit.index].style == .checklist {
@@ -3877,14 +4954,20 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     private func activeParagraphInfo() -> ParagraphLayoutInfo? {
         guard let storage = textStorage else { return nil }
-        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: typingAttributes)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
         let loc = selectedRange().location
         return infos.first(where: { loc >= $0.fullRange.location && loc <= NSMaxRange($0.contentRange) }) ?? infos.last
     }
 
     private func selectedParagraphIndices() -> [Int] {
         guard let storage = textStorage else { return [0] }
-        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: typingAttributes)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
         let sel = selectedRange()
         if sel.length == 0 {
             if let info = infos.first(where: { sel.location >= $0.fullRange.location && sel.location <= NSMaxRange($0.contentRange) }) {
@@ -3896,8 +4979,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         var result: [Int] = []
         for info in infos {
             let pStart = info.fullRange.location
-            let pEnd = max(NSMaxRange(info.contentRange), pStart)
-            if sel.location <= pEnd && selEnd >= pStart {
+            let pFullEnd = NSMaxRange(info.fullRange)
+            if info.fullRange.length == 0 {
+                if sel.location == pStart && selEnd == pStart {
+                    result.append(info.index)
+                }
+            } else if sel.location < pFullEnd && selEnd > pStart {
+                // Strictly intersects this paragraph (fixes triple-click / `⇧↓` off-by-one where selEnd == nextLine.pStart)
                 result.append(info.index)
             }
         }
@@ -3915,7 +5003,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     private func redecorateParagraph(at location: Int) {
         guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(in: storage)
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
         guard let info = infos.first(where: { location >= $0.contentRange.location && location <= NSMaxRange($0.contentRange) }),
               info.contentRange.length > 0 else { return }
         isUpdatingInternally = true
@@ -4070,7 +5161,7 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
             textView.resetForReusedNote()
         }
 
-        if noteChanged || settingsChanged || contentChanged {
+        if noteChanged || ((settingsChanged || contentChanged) && !textView.hasMarkedText()) {
             context.coordinator.lastSyncedNoteId = noteId
             context.coordinator.lastSyncedSettings = settings
             context.coordinator.lastSyncedParagraphs = paragraphs

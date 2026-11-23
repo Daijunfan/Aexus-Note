@@ -1,0 +1,478 @@
+import XCTest
+import AppKit
+import AexusCore
+@testable import AexusEditor
+
+@MainActor
+final class EditorEditingAndPasteRegressionTests: XCTestCase {
+
+    @MainActor
+    private final class UndoForwardingDelegate: NSObject, NSTextViewDelegate {
+        let customUndoManager = UndoManager()
+
+        override init() {
+            super.init()
+        }
+
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            customUndoManager
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? AppleNotesTextView else { return }
+            tv.handleTextDidChange()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? AppleNotesTextView else { return }
+            tv.handleSelectionDidChange()
+        }
+    }
+
+    private func makeEditor(
+        paragraphs: [RichParagraph],
+        settings: AppSettings = AppSettings(),
+        delegate: UndoForwardingDelegate? = nil
+    ) -> AppleNotesTextView {
+        let tv = AppleNotesTextView.makeTextKit1TextView(frame: NSRect(x: 0, y: 0, width: 720, height: 320))
+        tv.isEditable = true
+        if let delegate {
+            delegate.customUndoManager.groupsByEvent = false
+            tv.delegate = delegate
+        }
+        tv.loadParagraphs(paragraphs, settings: settings, resetSelection: true)
+        return tv
+    }
+
+    // MARK: - 1. Exact `| 7.` Trailing Empty List Backspace Bug + Undo + Second Backspace
+
+    func testBackspaceOnTrailingEmptyNumberedListDeletesMarkerSyncsCaretAndUndoes() throws {
+        let delegate = UndoForwardingDelegate()
+        let initial: [RichParagraph] = [
+            RichParagraph(style: .title, runs: [TextRun(text: "ADE 设计哲学")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "基础工作节点上下文干净")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "工作是下级，上级是验收")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "提供全套CLI接口，和API说明文档")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "API说明文档统一放在一个地方")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "API还有更新接口")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "初始化时只告诉角色背景")])
+        ]
+        let tv = makeEditor(paragraphs: initial, delegate: delegate)
+
+        // Move caret to end of item 6 and press Return -> creates empty trailing line `7.`
+        let endOfDoc = tv.textStorage!.length
+        tv.setSelectedRange(NSRange(location: endOfDoc, length: 0))
+        delegate.customUndoManager.beginUndoGrouping()
+        tv.insertNewline(nil)
+        delegate.customUndoManager.endUndoGrouping()
+
+        let afterEnter = tv.currentParagraphs()
+        XCTAssertEqual(afterEnter.count, 8)
+        XCTAssertEqual(afterEnter[7].style, .numberedList)
+        XCTAssertEqual(afterEnter[7].plainText, "")
+        XCTAssertEqual(tv.selectedRange().location, tv.textStorage!.length)
+
+        // Press Backspace ONCE on empty trailing `7.`:
+        // MUST convert trailing line from `.numberedList` -> `.body`, clear stale `7.` in model & draw,
+        // move caret cleanly to body indent (0), and NEVER leave `| 7.`!
+        delegate.customUndoManager.beginUndoGrouping()
+        tv.deleteBackward(nil)
+        delegate.customUndoManager.endUndoGrouping()
+
+        let afterFirstBackspace = tv.currentParagraphs()
+        XCTAssertEqual(afterFirstBackspace.count, 8)
+        XCTAssertEqual(afterFirstBackspace[7].style, .body, "Empty trailing `7.` must become `.body` immediately after Backspace")
+        XCTAssertEqual(afterFirstBackspace[7].plainText, "")
+        XCTAssertEqual(tv.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+        let bodyPStyle = tv.typingAttributes[.paragraphStyle] as? NSParagraphStyle
+        XCTAssertEqual(bodyPStyle?.firstLineHeadIndent ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: tv.textStorage!.length, length: 0))
+
+        // Navigating up to Title and back down to the empty trailing line MUST preserve `.body` (never resurrect `7.`)
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.handleSelectionDidChange()
+        XCTAssertEqual(tv.currentParagraphs()[7].style, .body)
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+        tv.handleSelectionDidChange()
+        XCTAssertEqual(tv.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+        XCTAssertEqual(tv.currentParagraphs()[7].style, .body)
+
+        // Undo (`⌘Z`) cleanly restores `7.` (`.numberedList`), Redo (`⇧⌘Z`) returns to `.body`
+        XCTAssertTrue(delegate.customUndoManager.canUndo)
+        delegate.customUndoManager.undo()
+        XCTAssertEqual(tv.currentParagraphs()[7].style, .numberedList)
+        delegate.customUndoManager.redo()
+        XCTAssertEqual(tv.currentParagraphs()[7].style, .body)
+
+        // Second Backspace on the now-`.body` empty line deletes the newline cleanly back onto item 6
+        delegate.customUndoManager.beginUndoGrouping()
+        tv.deleteBackward(nil)
+        delegate.customUndoManager.endUndoGrouping()
+        let afterSecondBackspace = tv.currentParagraphs()
+        XCTAssertEqual(afterSecondBackspace.count, 7)
+        XCTAssertEqual(afterSecondBackspace[6].style, .numberedList)
+        XCTAssertEqual(afterSecondBackspace[6].plainText, "初始化时只告诉角色背景")
+    }
+
+    func testBackspaceAtStartOfNonEmptyListAndCodeBlockKeepsCaretAtStart() {
+        let styles: [ParagraphStyle] = [.numberedList, .bulletList, .dashedList, .checklist, .blockQuote, .monostyled]
+        for style in styles {
+            let tv = makeEditor(paragraphs: [
+                RichParagraph(style: .body, runs: [TextRun(text: "Above")]),
+                RichParagraph(style: style, runs: [TextRun(text: "Keep caret at start")], indentLevel: 1)
+            ])
+            let infos = RichNoteConverter.paragraphInfos(in: tv.textStorage!)
+            let lineStart = infos[1].contentRange.location
+            tv.setSelectedRange(NSRange(location: lineStart, length: 0))
+
+            // 1st Backspace outdents from indent 1 -> 0 while keeping caret at start
+            tv.deleteBackward(nil)
+            XCTAssertEqual(tv.currentParagraphs()[1].indentLevel, 0, "Failed outdent for \(style)")
+            XCTAssertEqual(tv.currentParagraphs()[1].style, style, "Style should remain \(style) after outdent")
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: lineStart, length: 0), "Caret must stay at start on outdent for \(style)")
+
+            // 2nd Backspace converts style -> .body while keeping caret at START (NOT jumping to end of line!)
+            tv.deleteBackward(nil)
+            XCTAssertEqual(tv.currentParagraphs()[1].style, .body, "Failed revert to body for \(style)")
+            XCTAssertEqual(tv.currentParagraphs()[1].plainText, "Keep caret at start")
+            XCTAssertEqual(tv.selectedRange(), NSRange(location: lineStart, length: 0), "Caret must stay at column 0 for \(style), NOT jump to end")
+        }
+    }
+
+    func testEnterAndTabOnTrailingEmptyListItemSyncProperly() {
+        let tv = makeEditor(paragraphs: [
+            RichParagraph(style: .bulletList, runs: [TextRun(text: "First")], indentLevel: 0)
+        ])
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+
+        // Return -> empty trailing bullet
+        tv.insertNewline(nil)
+        XCTAssertEqual(tv.currentParagraphs().count, 2)
+        XCTAssertEqual(tv.currentParagraphs()[1].style, .bulletList)
+        XCTAssertEqual(tv.currentParagraphs()[1].indentLevel, 0)
+
+        // Tab on empty trailing bullet -> persists indentLevel == 1
+        tv.insertTab(nil)
+        XCTAssertEqual(tv.currentParagraphs()[1].indentLevel, 1)
+        XCTAssertEqual(tv.currentParagraphs()[1].style, .bulletList)
+
+        // Return on indented empty trailing bullet -> outdents 1 -> 0 first
+        tv.insertNewline(nil)
+        XCTAssertEqual(tv.currentParagraphs().count, 2)
+        XCTAssertEqual(tv.currentParagraphs()[1].style, .bulletList)
+        XCTAssertEqual(tv.currentParagraphs()[1].indentLevel, 0)
+
+        // Return again at indent 0 -> exits cleanly to `.body`
+        tv.insertNewline(nil)
+        XCTAssertEqual(tv.currentParagraphs().count, 2)
+        XCTAssertEqual(tv.currentParagraphs()[1].style, .body)
+        XCTAssertEqual(tv.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+    }
+
+    func testTripleClickSelectionDoesNotBleedIntoNextParagraph() {
+        let tv = makeEditor(paragraphs: [
+            RichParagraph(style: .body, runs: [TextRun(text: "Alpha")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "Beta")])
+        ])
+        // Select entire Line 0 including its trailing `\n` (UTF-16 range 0..<6, where Line 1 starts at 6)
+        tv.setSelectedRange(NSRange(location: 0, length: 6))
+        tv.applyCommand(.indent)
+
+        let paras = tv.currentParagraphs()
+        XCTAssertEqual(paras[0].indentLevel, 1, "Selected Line 0 must indent")
+        XCTAssertEqual(paras[1].indentLevel, 0, "Unselected Line 1 must NOT be affected by triple-click selection on Line 0")
+    }
+
+    // MARK: - 2. Copy / Cut / Paste Inline & Multi-Line Hygiene (Zero Scrambling, Zero Leaked Block Style)
+
+    func testCopyPartialSubstringFromNumberedListAndTitlePastesInlineAtExactCaret() {
+        let delegate = UndoForwardingDelegate()
+        let initial: [RichParagraph] = [
+            RichParagraph(style: .title, runs: [TextRun(text: "ADE 设计哲学")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "基础工作节点上下文干净")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "工作是下级，上级是验收")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "提供全套CLI接口，和API说明文档")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "")])
+        ]
+        let tv = makeEditor(paragraphs: initial, delegate: delegate)
+
+        var splicedDocumentCount = 0
+        tv.onPasteParsedDocument = { _ in splicedDocumentCount += 1 }
+
+        let pb = NSPasteboard(name: NSPasteboard.Name("AexusTest-InlineCopy-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+
+        // 1. Copy "基础工作节点" from numbered list item 1
+        let fullStr = tv.textStorage!.string as NSString
+        let copyRange = fullStr.range(of: "基础工作节点")
+        XCTAssertNotEqual(copyRange.location, NSNotFound)
+        tv.setSelectedRange(copyRange)
+        tv.copySelection(to: pb)
+
+        // Paste into MIDDLE of numbered list item 3 right after "提供全套CLI接口，"
+        let anchorRange = fullStr.range(of: "提供全套CLI接口，")
+        let pasteCaret = NSMaxRange(anchorRange)
+        tv.setSelectedRange(NSRange(location: pasteCaret, length: 0))
+
+        delegate.customUndoManager.beginUndoGrouping()
+        XCTAssertTrue(tv.pasteFromPasteboard(pb))
+        delegate.customUndoManager.endUndoGrouping()
+
+        XCTAssertEqual(splicedDocumentCount, 0, "Inline copy/paste must NEVER call onPasteParsedDocument/spliceDocument")
+        let afterPaste = tv.currentParagraphs()
+        XCTAssertEqual(afterPaste.count, 5, "Must NOT spawn an extra numbered list item")
+        XCTAssertEqual(afterPaste[3].style, .numberedList)
+        XCTAssertEqual(afterPaste[3].plainText, "提供全套CLI接口，基础工作节点和API说明文档")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: pasteCaret + ("基础工作节点" as NSString).length, length: 0))
+
+        // Undo (`⌘Z`) cleanly restores item 3!
+        delegate.customUndoManager.undo()
+        XCTAssertEqual(tv.currentParagraphs()[3].plainText, "提供全套CLI接口，和API说明文档")
+
+        // 2. Copy "ADE 设计哲学" from `.title` and paste onto empty `.body` line -> MUST stay `.body`!
+        let titleRange = (tv.textStorage!.string as NSString).range(of: "ADE 设计哲学")
+        tv.setSelectedRange(titleRange)
+        tv.copySelection(to: pb)
+
+        let emptyBodyEnd = tv.textStorage!.length
+        tv.setSelectedRange(NSRange(location: emptyBodyEnd, length: 0))
+        delegate.customUndoManager.beginUndoGrouping()
+        XCTAssertTrue(tv.pasteFromPasteboard(pb))
+        delegate.customUndoManager.endUndoGrouping()
+
+        let afterTitlePaste = tv.currentParagraphs()
+        XCTAssertEqual(afterTitlePaste.count, 5)
+        XCTAssertEqual(afterTitlePaste[4].style, .body, "Pasting single-line snippet copied from Title must NOT turn destination body line into Title")
+        XCTAssertEqual(afterTitlePaste[4].plainText, "ADE 设计哲学")
+        XCTAssertFalse(afterTitlePaste[4].runs[0].isBold)
+    }
+
+    func testMultiLineCopyPasteSplitsAtExactCaretReplacesSelectionAndUndoes() {
+        let delegate = UndoForwardingDelegate()
+        let initial: [RichParagraph] = [
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "第一行内容")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "第二行内容")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "前面OLD后面")])
+        ]
+        let tv = makeEditor(paragraphs: initial, delegate: delegate)
+
+        var splicedDocumentCount = 0
+        tv.onPasteParsedDocument = { _ in splicedDocumentCount += 1 }
+
+        let pb = NSPasteboard(name: NSPasteboard.Name("AexusTest-MultiCopy-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+
+        // Select "内容\n第二行" spanning two numbered lines
+        let ns = tv.textStorage!.string as NSString
+        let start = ns.range(of: "内容").location
+        let end = NSMaxRange(ns.range(of: "第二行"))
+        tv.setSelectedRange(NSRange(location: start, length: end - start))
+        tv.copySelection(to: pb)
+
+        // Select "OLD" in item 3 and paste!
+        let oldRange = ns.range(of: "OLD")
+        tv.setSelectedRange(oldRange)
+        delegate.customUndoManager.beginUndoGrouping()
+        XCTAssertTrue(tv.pasteFromPasteboard(pb))
+        delegate.customUndoManager.endUndoGrouping()
+
+        XCTAssertEqual(splicedDocumentCount, 0)
+        let after = tv.currentParagraphs()
+        XCTAssertEqual(after.count, 4)
+        XCTAssertEqual(after[2].plainText, "前面内容")
+        XCTAssertEqual(after[3].plainText, "第二行后面")
+        XCTAssertNotEqual(after[2].id, after[3].id, "Split lines must have distinct UUIDs")
+
+        // Caret must sit right between "第二行" and "后面"
+        let updatedStr = tv.textStorage!.string as NSString
+        let expectedCaret = updatedStr.range(of: "后面").location
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: expectedCaret, length: 0))
+
+        // Undo restores "前面OLD后面" cleanly
+        delegate.customUndoManager.undo()
+        let undone = tv.currentParagraphs()
+        XCTAssertEqual(undone.count, 3)
+        XCTAssertEqual(undone[2].plainText, "前面OLD后面")
+        XCTAssertEqual(tv.selectedRange(), oldRange)
+    }
+
+    func testExternalRTFHTMLFalsePositiveMarkdownAndCodeBlockPasteSanitization() throws {
+        // 1. RTF-only pasteboard (no .string) with huge font & hardcoded red color -> pasted cleanly matching destination style
+        let tv = makeEditor(paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "Start ")])])
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+
+        let rtfPB = NSPasteboard(name: NSPasteboard.Name("AexusTest-RTFOnly-\(UUID().uuidString)"))
+        defer { rtfPB.releaseGlobally() }
+        rtfPB.clearContents()
+        let foreignAttr = NSAttributedString(string: "Clean Text", attributes: [
+            .font: NSFont.boldSystemFont(ofSize: 42),
+            .foregroundColor: NSColor.systemRed,
+            .backgroundColor: NSColor.systemYellow
+        ])
+        let rtfData = try foreignAttr.data(
+            from: NSRange(location: 0, length: foreignAttr.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
+        )
+        rtfPB.setData(rtfData, forType: .rtf)
+        XCTAssertTrue(tv.pasteFromPasteboard(rtfPB))
+        let afterRTF = tv.currentParagraphs()
+        XCTAssertEqual(afterRTF.count, 1)
+        XCTAssertEqual(afterRTF[0].plainText, "Start Clean Text")
+        XCTAssertNil(afterRTF[0].runs.first?.textColorHex)
+        XCTAssertEqual(afterRTF[0].runs.first?.fontSizeDelta ?? 0, 0)
+
+        // 2. HTML-only pasteboard reports importable
+        let htmlPB = NSPasteboard(name: NSPasteboard.Name("AexusTest-HTMLOnly-\(UUID().uuidString)"))
+        defer { htmlPB.releaseGlobally() }
+        htmlPB.clearContents()
+        htmlPB.setData(Data("<p><b>Hello</b> HTML</p>".utf8), forType: .html)
+        XCTAssertTrue(AppleNotesTextView.pasteboardHasImportableContent(htmlPB))
+
+        // 3. Math expression `2*x + 3*y` and shell `$PATH:$HOME` MUST NOT trigger false-positive Markdown/LaTeX
+        XCTAssertFalse(ImportExportService.looksLikeMarkdownOrLaTeX("2*x + 3*y"))
+        XCTAssertFalse(ImportExportService.looksLikeMarkdownOrLaTeX("$PATH:$HOME"))
+        XCTAssertTrue(ImportExportService.looksLikeMarkdownOrLaTeX("**bold** and $a^2 + b^2 = c^2$"))
+
+        // 4. Single-line `# comment` pasted mid-sentence MUST stay inline plain text (NOT turn into `.title`)
+        let midTV = makeEditor(paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "Run now")])])
+        midTV.setSelectedRange(NSRange(location: 4, length: 0))
+        let hashPB = NSPasteboard(name: NSPasteboard.Name("AexusTest-Hash-\(UUID().uuidString)"))
+        defer { hashPB.releaseGlobally() }
+        hashPB.clearContents()
+        hashPB.setString("# comment ", forType: .string)
+        XCTAssertTrue(midTV.pasteFromPasteboard(hashPB))
+        XCTAssertEqual(midTV.currentParagraphs().count, 1)
+        XCTAssertEqual(midTV.currentParagraphs()[0].style, .body)
+        XCTAssertEqual(midTV.currentParagraphs()[0].plainText, "Run # comment now")
+
+        // 5. Pasting Markdown inside a `.monostyled` code block MUST stay verbatim `.monostyled` code
+        let codeTV = makeEditor(paragraphs: [RichParagraph(style: .monostyled, runs: [TextRun(text: "")], codeLanguage: "python")])
+        let codePB = NSPasteboard(name: NSPasteboard.Name("AexusTest-Code-\(UUID().uuidString)"))
+        defer { codePB.releaseGlobally() }
+        codePB.clearContents()
+        codePB.setString("# python comment\nx = 2*a + 3*b\n---", forType: .string)
+        XCTAssertTrue(codeTV.pasteFromPasteboard(codePB))
+        let codeParas = codeTV.currentParagraphs()
+        XCTAssertEqual(codeParas.count, 3)
+        XCTAssertTrue(codeParas.allSatisfy { $0.style == .monostyled })
+        XCTAssertEqual(codeParas.map(\.plainText), ["# python comment", "x = 2*a + 3*b", "---"])
+
+        // 6. Normal webpage URL + incidental TIFF preview MUST NOT be hijacked as an image attachment
+        let urlPB = NSPasteboard(name: NSPasteboard.Name("AexusTest-URL-\(UUID().uuidString)"))
+        defer { urlPB.releaseGlobally() }
+        urlPB.clearContents()
+        urlPB.setString("https://apple.com", forType: .string)
+        let img = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.systemBlue.setFill()
+            rect.fill()
+            return true
+        }
+        if let tiff = img.tiffRepresentation {
+            urlPB.setData(tiff, forType: .tiff)
+        }
+        XCTAssertNil(AppleNotesTextView.extractImageData(from: urlPB))
+    }
+
+    // MARK: - 3. Split-Line Formatting, Cross-Style Merges, Forward Delete, Tags, IME & Undo
+
+    func testSplitCheckedChecklistPreservesInlineBoldAndClearsStrikethrough() {
+        let tv = makeEditor(paragraphs: [
+            RichParagraph(style: .checklist, runs: [
+                TextRun(text: "Buy milk and "),
+                TextRun(text: "eggs", isBold: true)
+            ], isChecked: true)
+        ])
+        let splitLoc = ("Buy milk " as NSString).length
+        tv.setSelectedRange(NSRange(location: splitLoc, length: 0))
+        tv.insertNewline(nil)
+
+        let paras = tv.currentParagraphs()
+        XCTAssertEqual(paras.count, 2)
+        XCTAssertTrue(paras[0].isChecked)
+        XCTAssertFalse(paras[1].isChecked, "Split child checklist item must start unchecked")
+        XCTAssertTrue(paras[1].runs.contains(where: { $0.text == "eggs" && $0.isBold }), "Inline bold must survive Enter split")
+        XCTAssertTrue(paras[1].runs.allSatisfy { !$0.isStrikethrough }, "Unchecked split checklist item must NOT retain strikethrough")
+    }
+
+    func testCrossStyleBackspaceAndForwardDeleteHarmonizeParagraphAndProtectCollapsedHeadings() {
+        // 1. Backspace merging `.title` onto `.body` harmonizes font/style cleanly
+        let tv = makeEditor(paragraphs: [
+            RichParagraph(style: .body, runs: [TextRun(text: "Hello")]),
+            RichParagraph(style: .title, runs: [TextRun(text: "World")])
+        ])
+        let infos = RichNoteConverter.paragraphInfos(in: tv.textStorage!)
+        tv.setSelectedRange(NSRange(location: infos[1].contentRange.location, length: 0))
+        tv.deleteBackward(nil)
+
+        let merged = tv.currentParagraphs()
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].style, .body)
+        XCTAssertEqual(merged[0].plainText, "HelloWorld")
+        let lastStyle = tv.textStorage!.attribute(.aexusParagraphStyle, at: tv.textStorage!.length - 1, effectiveRange: nil) as? String
+        XCTAssertEqual(lastStyle, ParagraphStyle.body.rawValue, "Merged tail must harmonize to Paragraph 0's `.body` style")
+
+        // 2. Forward Delete at end of collapsed heading MUST NOT splice hidden body onto heading
+        let foldTV = makeEditor(paragraphs: [
+            RichParagraph(style: .heading, runs: [TextRun(text: "Section")], isCollapsed: true),
+            RichParagraph(style: .body, runs: [TextRun(text: "Hidden secret")])
+        ])
+        let foldInfos = RichNoteConverter.paragraphInfos(in: foldTV.textStorage!)
+        foldTV.setSelectedRange(NSRange(location: NSMaxRange(foldInfos[0].contentRange), length: 0))
+        foldTV.deleteForward(nil)
+        XCTAssertEqual(foldTV.currentParagraphs().count, 2, "Forward Delete at end of collapsed heading must protect hidden section")
+        XCTAssertEqual(foldTV.currentParagraphs()[0].plainText, "Section")
+        XCTAssertEqual(foldTV.currentParagraphs()[1].plainText, "Hidden secret")
+    }
+
+    func testInsertTextStripsTransientTagAndLinkAttributesAndGuardsChineseIME() {
+        let tv = makeEditor(paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])])
+
+        // Insert a tag then type normal text directly adjacent -> normal text must NOT inherit `.aexusTagName` or golden color
+        tv.insertTag("swift")
+        tv.insertText("normal", replacementRange: tv.selectedRange())
+        let runs = tv.currentParagraphs()[0].runs
+        XCTAssertTrue(runs.contains(where: { $0.tagName == "swift" }))
+        XCTAssertTrue(runs.contains(where: { $0.text.contains("normal") && $0.tagName == nil }))
+
+        // Simulate active Chinese Pinyin IME marked text (`hasMarkedText() == true`)
+        let imeTV = makeEditor(paragraphs: [RichParagraph(style: .numberedList, runs: [TextRun(text: "")])])
+        imeTV.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(imeTV.hasMarkedText())
+
+        // Calling handleTextDidChange during marked text must NOT clear marked text or mutate style
+        imeTV.handleTextDidChange()
+        XCTAssertTrue(imeTV.hasMarkedText())
+        XCTAssertEqual(imeTV.string, "nihao")
+    }
+
+    func testUndoRedoForInlineFormattingAndParagraphStyleOperations() {
+        let delegate = UndoForwardingDelegate()
+        let tv = makeEditor(paragraphs: [
+            RichParagraph(style: .body, runs: [TextRun(text: "Undo me")])
+        ], delegate: delegate)
+
+        tv.setSelectedRange(NSRange(location: 0, length: 4)) // "Undo"
+        delegate.customUndoManager.beginUndoGrouping()
+        tv.applyCommand(.bold)
+        delegate.customUndoManager.endUndoGrouping()
+        XCTAssertTrue(tv.currentParagraphs()[0].runs[0].isBold)
+
+        delegate.customUndoManager.undo()
+        XCTAssertFalse(tv.currentParagraphs()[0].runs[0].isBold)
+
+        delegate.customUndoManager.redo()
+        XCTAssertTrue(tv.currentParagraphs()[0].runs[0].isBold)
+
+        // Paragraph style change + Undo + Redo
+        delegate.customUndoManager.beginUndoGrouping()
+        tv.applyCommand(.numberedList)
+        delegate.customUndoManager.endUndoGrouping()
+        XCTAssertEqual(tv.currentParagraphs()[0].style, .numberedList)
+
+        delegate.customUndoManager.undo()
+        XCTAssertEqual(tv.currentParagraphs()[0].style, .body)
+
+        delegate.customUndoManager.redo()
+        XCTAssertEqual(tv.currentParagraphs()[0].style, .numberedList)
+    }
+}

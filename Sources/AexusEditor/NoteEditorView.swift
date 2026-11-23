@@ -155,7 +155,7 @@ public struct NoteEditorView: View {
                 ScrollViewReader { scrollProxy in
                     ZStack(alignment: .topLeading) {
                         ScrollView(.vertical) {
-                            LazyVStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 10) {
                                 ForEach(indexedSegments) { item in
                                     VStack(spacing: 0) {
                                         Color.clear

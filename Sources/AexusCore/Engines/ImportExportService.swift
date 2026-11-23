@@ -430,7 +430,8 @@ public final class ImportExportService: Sendable {
         if text.range(of: #"\[[^\]\n]+\]\(https?://[^\s)\n]+\)"#, options: .regularExpression) != nil { return true }
         if text.range(of: #"\\\([^\n]+\\\)"#, options: .regularExpression) != nil { return true }
         if Self.containsInlineLaTeX(text) { return true }
-        if text.range(of: #"(?<!\*)\*[^\s*\n](?:[^*\n]*[^\s*\n])?\*(?!\*)"#, options: .regularExpression) != nil { return true }
+        // Require non-alphanumeric boundary around `*...*` so math like `2*x + 3*y` or `a*b*c` is never mangled into italic
+        if text.range(of: #"(?<![A-Za-z0-9_*])\*[^\s*\n](?:[^*\n]*[^\s*\n])?\*(?![A-Za-z0-9_*])"#, options: .regularExpression) != nil { return true }
 
         return false
     }
@@ -865,14 +866,19 @@ public final class ImportExportService: Sendable {
                 }
             }
 
-            // 9. Italic `*...*` or word-boundary `_..._`
-            if ch == "*" || (ch == "_" && (i == start || !chars[i - 1].isLetter && !chars[i - 1].isNumber)) {
+            // 9. Italic `*...*` or word-boundary `_..._` (ASCII word boundary so `2*x + 3*y` stays plain while `中文*斜体*文字` works)
+            let isASCIIWord: (Character) -> Bool = { c in c.isASCII && (c.isLetter || c.isNumber || c == "_") }
+            let hasLeadingWordChar = i > start && isASCIIWord(chars[i - 1])
+            if (ch == "*" && !hasLeadingWordChar) || (ch == "_" && !hasLeadingWordChar) {
                 if i + 1 < end && !chars[i + 1].isWhitespace && chars[i + 1] != ch {
                     if let closeIdx = findSingleItalicClose(delim: ch, in: chars, from: i + 1, end: end) {
-                        flushBuffer()
-                        runs.append(contentsOf: parseInlineSegment(chars, start: i + 1, end: closeIdx, bold: bold, italic: true, strike: strike, highlight: highlight))
-                        i = closeIdx + 1
-                        continue
+                        let hasTrailingWordChar = (closeIdx + 1 < end) && isASCIIWord(chars[closeIdx + 1])
+                        if !hasTrailingWordChar {
+                            flushBuffer()
+                            runs.append(contentsOf: parseInlineSegment(chars, start: i + 1, end: closeIdx, bold: bold, italic: true, strike: strike, highlight: highlight))
+                            i = closeIdx + 1
+                            continue
+                        }
                     }
                 }
             }
@@ -899,10 +905,18 @@ public final class ImportExportService: Sendable {
                 continue
             }
             if c == "$" {
-                // Closing `$` cannot be preceded by whitespace and cannot be followed immediately by a digit (currency guard)
+                // Closing `$` cannot be preceded by whitespace and cannot be followed immediately by an ASCII
+                // identifier/digit char (guards both currency `$100` and shell variables like `$PATH:$HOME`),
+                // while still allowing CJK prose immediately after `$E=mc^2$是公式`.
                 if j > startAfterOpen && !chars[j - 1].isWhitespace {
-                    let followedByDigit = (j + 1 < limit) && chars[j + 1].isNumber
-                    if !followedByDigit {
+                    let followedByASCIIIdent: Bool
+                    if j + 1 < limit {
+                        let next = chars[j + 1]
+                        followedByASCIIIdent = next.isASCII && (next.isLetter || next.isNumber || next == "_")
+                    } else {
+                        followedByASCIIIdent = false
+                    }
+                    if !followedByASCIIIdent {
                         return j
                     }
                 }

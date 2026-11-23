@@ -233,7 +233,7 @@ public enum RichNoteConverter {
         let markerGap = max(6, (9.0 * s).rounded())
         let checklistIndent = checklistLeading + checkboxSize + markerGap
         let bulletIndent = max(16, (24.0 * s).rounded())
-        let numberedIndent = max(22, (32.0 * s).rounded())
+        let numberedIndent = max(24, (36.0 * s).rounded())
         let blockQuoteIndent = max(12, (18.0 * s).rounded())
         let monostyledIndent = max(10, (14.0 * s).rounded())
         return ParagraphGutterMetrics(
@@ -811,7 +811,8 @@ public enum RichNoteConverter {
                             if !runs.isEmpty {
                                 runs[runs.count - 1].mathResult = mathResult
                             } else {
-                                runs.append(TextRun(text: text, mathResult: mathResult))
+                                // Standalone copied overlay snippet should remain clean plain text rather than permanent golden math text
+                                runs.append(TextRun(text: text))
                             }
                         }
                         return
@@ -1440,7 +1441,16 @@ public enum RichNoteConverter {
             isItalic = traits.contains(.italicFontMask) && !defaultIsItalic(for: paragraphStyle)
         }
 
-        let link = (attrs[.aexusNoteLink] as? String).flatMap(decodeInlineLink)
+        let link: InlineLink? = (attrs[.aexusNoteLink] as? String).flatMap(decodeInlineLink) ?? {
+            if let url = attrs[.link] as? URL, url.scheme != "aexus-wiki", url.scheme != "aexus-note" {
+                return .url(url.absoluteString)
+            }
+            if let str = attrs[.link] as? String, !str.isEmpty,
+               !str.hasPrefix("aexus-wiki:"), !str.hasPrefix("aexus-note:") {
+                return .url(str)
+            }
+            return nil
+        }()
 
         let isUnderline: Bool
         if let explicit = attrs[.aexusRunIsUnderline] as? Bool {

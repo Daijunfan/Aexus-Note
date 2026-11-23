@@ -3,6 +3,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import AexusCore
+import AexusEditor
 import AexusGraph
 import AexusWorkspace
 
@@ -148,7 +149,76 @@ enum OffscreenVisualAudit {
             to: outURL.appendingPathComponent("audit_05_tasks_1440x900.png")
         )
 
+        // 7. Live AppKit AppleNotesTextView QA: exact `7.` Backspace + Inline Copy/Paste pixel verification
+        captureEditorBackspaceAndPasteQA(to: outURL.appendingPathComponent("audit_07_editor_backspace_paste.png"))
+
         print("OFFSCREEN_VISUAL_AUDIT_DONE: \(outURL.path)")
+    }
+
+    private static func captureEditorBackspaceAndPasteQA(to url: URL) {
+        let size = NSSize(width: 820, height: 480)
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.white.cgColor
+        container.appearance = NSAppearance(named: .aqua)
+
+        let tv = AppleNotesTextView.makeTextKit1TextView(frame: NSRect(x: 24, y: 24, width: size.width - 48, height: size.height - 48))
+        tv.isEditable = true
+        tv.appearance = NSAppearance(named: .aqua)
+        tv.loadParagraphs([
+            RichParagraph(style: .title, runs: [TextRun(text: "ADE 设计哲学")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "基础工作节点上下文干净，只有少量污染")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "工作是下级，上级是验收")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "提供全套CLI接口，和API说明文档")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "API说明文档统一放在一个地方，只保存一份")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "API还有更新接口，能查看上一次和这次修改了哪些内容")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "初始化时只告诉角色背景、职级等必要信息")])
+        ], settings: AppSettings(), resetSelection: true)
+
+        // 1. Copy "基础工作节点" from item 1 and paste inline into middle of item 3
+        let pb = NSPasteboard(name: NSPasteboard.Name("AexusAudit-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        let fullStr = tv.textStorage!.string as NSString
+        let copyRange = fullStr.range(of: "基础工作节点")
+        if copyRange.location != NSNotFound {
+            tv.setSelectedRange(copyRange)
+            tv.copySelection(to: pb)
+            let anchor = fullStr.range(of: "提供全套CLI接口，")
+            if anchor.location != NSNotFound {
+                tv.setSelectedRange(NSRange(location: NSMaxRange(anchor), length: 0))
+                _ = tv.pasteFromPasteboard(pb)
+            }
+        }
+
+        // 2. Press Return after item 6 -> creates empty trailing `7.` -> press Backspace ONCE -> `7.` disappears cleanly!
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+        tv.insertNewline(nil)
+        tv.deleteBackward(nil)
+        tv.insertText("按退格后列点 7. 已彻底清除，光标在最左端正常输入正文", replacementRange: tv.selectedRange())
+
+        let h = tv.computeContentHeight()
+        tv.frame = NSRect(x: 24, y: max(20, size.height - h - 24), width: size.width - 48, height: h)
+        container.addSubview(tv)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = container
+        window.isReleasedWhenClosed = false
+        container.layoutSubtreeIfNeeded()
+        pumpRunLoop(seconds: 0.15)
+
+        if let rep = container.bitmapImageRepForCachingDisplay(in: container.bounds) {
+            container.cacheDisplay(in: container.bounds, to: rep)
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: url, options: .atomic)
+            }
+        }
+        window.close()
     }
 
     private static func capture<V: View>(view: V, size: CGSize, to url: URL) {

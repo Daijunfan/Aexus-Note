@@ -69,6 +69,9 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                 }
                 // 2. Active editable text input / editor -> preserve standard macOS ⌘⌫ delete-to-line-start
                 if let textView = keyWindow.firstResponder as? NSTextView, textView.isEditable {
+                    if textView.hasMarkedText() {
+                        return event
+                    }
                     if event.keyCode == 51 {
                         textView.deleteToBeginningOfLine(nil)
                     } else {
