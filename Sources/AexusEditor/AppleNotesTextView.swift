@@ -1828,17 +1828,17 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)
         }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
         if !hasMarkedText() {
-            // Undo (`⌘Z`) and Redo (`⇧⌘Z` or `⌘Y`), matching physical keyCode too so Chinese IME layouts work seamlessly
-            if flags == [.command] && (chars == "z" || event.keyCode == 6) {
+            // Undo (`⌘Z`) and Redo (`⇧⌘Z` or `⌘Y`), respecting non-QWERTY layouts while still falling back if chars is empty
+            if flags == [.command] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)) {
                 undo(nil)
                 return true
             }
-            if (flags == [.command, .shift] && (chars == "z" || event.keyCode == 6))
-                || (flags == [.command] && (chars == "y" || event.keyCode == 16)) {
+            if (flags == [.command, .shift] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)))
+                || (flags == [.command] && (chars == "y" || (chars.isEmpty && event.keyCode == 16))) {
                 redo(nil)
                 return true
             }
@@ -1977,6 +1977,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     )
                     isUpdatingInternally = false
                     if let newCaret {
+                        breakUndoCoalescing()
+                        if let um = undoManager, um.groupsByEvent && um.groupingLevel > 0 {
+                            um.endUndoGrouping()
+                            um.beginUndoGrouping()
+                        }
                         registerUndoSnapshot(beforeSnapshot, actionName: "Format Text")
                         setSelectedRange(NSRange(location: newCaret, length: 0))
                         resetInlineTypingAttributes(matching: info)
@@ -2003,6 +2008,11 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     )
                     isUpdatingInternally = false
                     if let newCaret {
+                        breakUndoCoalescing()
+                        if let um = undoManager, um.groupsByEvent && um.groupingLevel > 0 {
+                            um.endUndoGrouping()
+                            um.beginUndoGrouping()
+                        }
                         registerUndoSnapshot(beforeSnapshot, actionName: "Insert Equation")
                         setSelectedRange(NSRange(location: newCaret, length: 0))
                         resetInlineTypingAttributes(matching: info)
@@ -3637,6 +3647,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     private func registerUndoSnapshot(_ snapshot: EditorDocumentSnapshot, actionName: String?) {
         guard let undoManager = self.undoManager else { return }
+        breakUndoCoalescing()
         let needsManualGroup = !undoManager.groupsByEvent && undoManager.groupingLevel == 0
         if needsManualGroup {
             undoManager.beginUndoGrouping()
@@ -4318,11 +4329,19 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
 
         // 3. External Text (`.string` or sanitized `.rtfd`/`.rtf`/`.html`) + Intelligent Markdown/LaTeX paste
-        if let normalized = Self.extractPlainText(from: pb) {
+        if let rawNormalized = Self.extractPlainText(from: pb) {
             if isInCodeBlock {
-                insertPlainTextMatchingParagraphStyle(normalized)
+                insertPlainTextMatchingParagraphStyle(rawNormalized)
                 return true
             }
+
+            // If user copied a single external line with an incidental trailing `\n` (e.g. `"hello\n"` or `"**bold**\n"`),
+            // trim that trailing newline so pasting never spawns an unwanted empty 3rd paragraph.
+            let isSingleLineWithTrailingNewline = rawNormalized.hasSuffix("\n")
+                && rawNormalized != "\n"
+                && !String(rawNormalized.dropLast()).contains("\n")
+                && !String(rawNormalized.dropLast()).isEmpty
+            let normalized = isSingleLineWithTrailingNewline ? String(rawNormalized.dropLast()) : rawNormalized
 
             if ImportExportService.looksLikeMarkdownOrLaTeX(normalized) {
                 let isSingleLine = !normalized.contains("\n")
@@ -4761,17 +4780,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let paragraphs = (lines.isEmpty ? [""] : lines).map { line in
             RichParagraph(style: .body, runs: [TextRun(text: line)])
         }
-        // If user copied a single line with an incidental trailing `\n` (e.g. dragged past line end in another app)
-        // and pastes it into a non-empty paragraph, keep it inline instead of spawning an unwanted extra list item/line.
-        let activeHasContent: Bool = {
-            guard let info = activeParagraphInfo() else { return false }
-            return info.contentRange.length > 0
-        }()
+        // If user copied a single line with an incidental trailing `\n` (e.g. dragged past line end in another app),
+        // keep it inline instead of spawning an unwanted extra empty paragraph/list item.
         let suppressSingleTrailingNewline = rawEndsWithNewline
             && normalized != "\n"
             && lines.count == 1
             && !lines[0].isEmpty
-            && activeHasContent
         let effectiveEndsWithNewline = suppressSingleTrailingNewline ? false : rawEndsWithNewline
         let isInline = !effectiveEndsWithNewline && paragraphs.count == 1
         insertRichParagraphsAtSelection(

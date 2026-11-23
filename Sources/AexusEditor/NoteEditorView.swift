@@ -249,7 +249,6 @@ public struct NoteEditorView: View {
                 for segment in document.segments {
                     if case .richText(let segId, _) = segment,
                        let tv = registry.textView(for: segId) {
-                        tv.undoManager?.removeAllActions()
                         let measured = tv.computeContentHeight()
                         if abs((segmentHeights[segId] ?? 0) - measured) > 0.5 {
                             segmentHeights[segId] = measured
