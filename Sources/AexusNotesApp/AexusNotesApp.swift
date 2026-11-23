@@ -41,6 +41,42 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
             // Intercept ⌘+/⌘=/⌘-/⌘0 (selected-text font resize when text is selected, otherwise global/diagram zoom)
             // and ⌘⌫ / ⌘⌦ (native Finder/Notes file & folder Move to Trash when not typing in a text field/editor).
             switch event.keyCode {
+            case 6: // ⌘Z (Undo) / ⇧⌘Z (Redo) — works identically on English and Chinese IME keyboards
+                guard let keyWindow = NSApp.keyWindow,
+                      keyWindow.attachedSheet == nil,
+                      let textView = keyWindow.firstResponder as? NSTextView,
+                      textView.isEditable,
+                      !textView.hasMarkedText() else {
+                    return event
+                }
+                if flags.contains(.shift) {
+                    if let appleTV = textView as? AppleNotesTextView {
+                        appleTV.redo(nil)
+                    } else {
+                        textView.undoManager?.redo()
+                    }
+                } else {
+                    if let appleTV = textView as? AppleNotesTextView {
+                        appleTV.undo(nil)
+                    } else {
+                        textView.undoManager?.undo()
+                    }
+                }
+                return nil
+            case 16 where !flags.contains(.shift): // ⌘Y (Redo — universal Redo shortcut alongside ⇧⌘Z)
+                guard let keyWindow = NSApp.keyWindow,
+                      keyWindow.attachedSheet == nil,
+                      let textView = keyWindow.firstResponder as? NSTextView,
+                      textView.isEditable,
+                      !textView.hasMarkedText() else {
+                    return event
+                }
+                if let appleTV = textView as? AppleNotesTextView {
+                    appleTV.redo(nil)
+                } else {
+                    textView.undoManager?.redo()
+                }
+                return nil
             case 24, 69: // ⌘= / ⇧⌘= (⌘+) / Numpad +
                 DispatchQueue.main.async { [weak self] in
                     self?.appState?.zoomIn()
@@ -499,6 +535,27 @@ private struct AexusMenuCommands: Commands {
             }
             .keyboardShortcut("p", modifiers: .command)
             .disabled(!canEdit)
+        }
+
+        // Edit -> Undo / Redo (⌘Z, ⇧⌘Z, ⌘Y) wired directly to active AppleNotesTextView / NSTextView
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") {
+                if let tv = NSApp.keyWindow?.firstResponder as? AppleNotesTextView {
+                    tv.undo(nil)
+                } else if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+                    tv.undoManager?.undo()
+                }
+            }
+            .keyboardShortcut("z", modifiers: .command)
+
+            Button("Redo") {
+                if let tv = NSApp.keyWindow?.firstResponder as? AppleNotesTextView {
+                    tv.redo(nil)
+                } else if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+                    tv.undoManager?.redo()
+                }
+            }
+            .keyboardShortcut("z", modifiers: [.shift, .command])
         }
 
         // Edit -> Find Commands (⌘F, ⌥⌘F, ⇧⌘F)

@@ -475,4 +475,129 @@ final class EditorEditingAndPasteRegressionTests: XCTestCase {
         delegate.customUndoManager.redo()
         XCTAssertEqual(tv.currentParagraphs()[0].style, .numberedList)
     }
+
+    func testDedicatedUndoManagerCmdZCmdYShiftCmdZAndExactLine1ToLine2CopyPasteWithoutSpawningLine3() throws {
+        // Real-app setup: NO custom test delegate (relies on AppleNotesTextView's built-in dedicatedUndoManager!)
+        let tv = AppleNotesTextView.makeTextKit1TextView(frame: NSRect(x: 0, y: 0, width: 720, height: 320))
+        tv.isEditable = true
+        tv.loadParagraphs([
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "你好，这是一个测试")]),
+            RichParagraph(style: .numberedList, runs: [TextRun(text: "测试第二天")])
+        ], settings: AppSettings(), resetSelection: true)
+
+        XCTAssertNotNil(tv.undoManager, "AppleNotesTextView must always provide a non-nil dedicated UndoManager even without a custom delegate")
+        tv.undoManager?.groupsByEvent = false
+
+        let pb = NSPasteboard(name: NSPasteboard.Name("AexusTest-ExactUserRepro-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+
+        // Case A: Copy Line 1 INCLUDING trailing `\n` (drag past end of line / triple-click!)
+        let ns1 = tv.textStorage!.string as NSString
+        let line1WithNewline = NSRange(location: 0, length: ("你好，这是一个测试\n" as NSString).length)
+        XCTAssertEqual(ns1.substring(with: line1WithNewline), "你好，这是一个测试\n")
+        tv.setSelectedRange(line1WithNewline)
+        tv.copySelection(to: pb)
+
+        // Place caret at the END of Line 2 (`2. 测试第二天|`) and paste!
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+        tv.undoManager?.beginUndoGrouping()
+        XCTAssertTrue(tv.pasteFromPasteboard(pb))
+        tv.undoManager?.endUndoGrouping()
+
+        // MUST still be ONLY 2 items (NO phantom item `3.`!) and Line 2 must have the pasted text inline at the end!
+        let afterPaste = tv.currentParagraphs()
+        XCTAssertEqual(afterPaste.count, 2, "Pasting single copied Line 1 after Line 2 must NEVER create a 3rd numbered item")
+        XCTAssertEqual(afterPaste[0].plainText, "你好，这是一个测试")
+        XCTAssertEqual(afterPaste[1].plainText, "测试第二天你好，这是一个测试")
+        XCTAssertEqual(afterPaste[1].style, .numberedList)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: tv.textStorage!.length, length: 0))
+
+        // Verify `⌘Z` (Undo) via `undo(nil)` cleanly reverts Line 2 back to `"测试第二天"`
+        XCTAssertTrue(tv.undoManager?.canUndo == true)
+        tv.undo(nil)
+        XCTAssertEqual(tv.currentParagraphs().count, 2)
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天")
+
+        // Verify `⌘Y` / `⇧⌘Z` (Redo) via `redo(nil)` cleanly restores `"测试第二天你好，这是一个测试"`
+        XCTAssertTrue(tv.undoManager?.canRedo == true)
+        tv.redo(nil)
+        XCTAssertEqual(tv.currentParagraphs().count, 2)
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天你好，这是一个测试")
+
+        // Verify `performKeyEquivalent` with physical `⌘Z` and `⌘Y` inside a real offscreen NSWindow!
+        let window = NSWindow(
+            contentRect: NSRect(x: -20000, y: -20000, width: 720, height: 320),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(tv)
+        window.makeFirstResponder(tv)
+        defer {
+            tv.removeFromSuperview()
+            window.close()
+        }
+
+        let cmdZ = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "z",
+            charactersIgnoringModifiers: "z",
+            isARepeat: false,
+            keyCode: 6
+        ))
+        XCTAssertTrue(tv.performKeyEquivalent(with: cmdZ), "⌘Z must be handled directly by AppleNotesTextView")
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天")
+
+        let cmdY = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "y",
+            charactersIgnoringModifiers: "y",
+            isARepeat: false,
+            keyCode: 16
+        ))
+        XCTAssertTrue(tv.performKeyEquivalent(with: cmdY), "⌘Y must redo directly in AppleNotesTextView")
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天你好，这是一个测试")
+
+        // Also test `⇧⌘Z` Redo after another `⌘Z`
+        XCTAssertTrue(tv.performKeyEquivalent(with: cmdZ))
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天")
+        let shiftCmdZ = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .shift],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "Z",
+            charactersIgnoringModifiers: "z",
+            isARepeat: false,
+            keyCode: 6
+        ))
+        XCTAssertTrue(tv.performKeyEquivalent(with: shiftCmdZ), "⇧⌘Z must redo directly in AppleNotesTextView")
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天你好，这是一个测试")
+
+        // Also test native typing Undo + Redo with dedicatedUndoManager!
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+        tv.undoManager?.beginUndoGrouping()
+        tv.insertText("！", replacementRange: tv.selectedRange())
+        tv.undoManager?.endUndoGrouping()
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天你好，这是一个测试！")
+
+        XCTAssertTrue(tv.performKeyEquivalent(with: cmdZ))
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天你好，这是一个测试")
+
+        XCTAssertTrue(tv.performKeyEquivalent(with: cmdY))
+        XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天你好，这是一个测试！")
+    }
 }

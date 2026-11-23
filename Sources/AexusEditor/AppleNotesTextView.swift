@@ -384,6 +384,40 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     /// Remembers the intended attributes of a trailing empty paragraph (when text ends with `\n`)
     /// so navigating up and back down with arrow keys never mutates a trailing `.body` line into `.title`.
     private var trailingEmptyParagraphAttributes: [NSAttributedString.Key: Any]?
+    /// Dedicated per-editor `UndoManager` so Undo/Redo (`⌘Z`, `⇧⌘Z`, `⌘Y`) ALWAYS works inside SwiftUI
+    /// `WindowGroup` windows even when no `NSDocument` or SwiftUI `@Environment(\.undoManager)` is wired.
+    private let dedicatedUndoManager = UndoManager()
+
+    public override var undoManager: UndoManager? {
+        if let custom = delegate?.undoManager?(for: self) {
+            return custom
+        }
+        return dedicatedUndoManager
+    }
+
+    @objc public func undo(_ sender: Any?) {
+        guard isEditable, !hasMarkedText(), let um = undoManager, um.canUndo else { return }
+        um.undo()
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        refreshFoldingState(notifyLayout: false)
+        recalculateIntrinsicHeight()
+        publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true)
+        needsDisplay = true
+        emitDocumentChange()
+    }
+
+    @objc public func redo(_ sender: Any?) {
+        guard isEditable, !hasMarkedText(), let um = undoManager, um.canRedo else { return }
+        um.redo()
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        refreshFoldingState(notifyLayout: false)
+        recalculateIntrinsicHeight()
+        publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true)
+        needsDisplay = true
+        emitDocumentChange()
+    }
 
     // MARK: Factory & Init
 
@@ -1796,6 +1830,19 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        if !hasMarkedText() {
+            // Undo (`⌘Z`) and Redo (`⇧⌘Z` or `⌘Y`), matching physical keyCode too so Chinese IME layouts work seamlessly
+            if flags == [.command] && (chars == "z" || event.keyCode == 6) {
+                undo(nil)
+                return true
+            }
+            if (flags == [.command, .shift] && (chars == "z" || event.keyCode == 6))
+                || (flags == [.command] && (chars == "y" || event.keyCode == 16)) {
+                redo(nil)
+                return true
+            }
+        }
 
         if flags == [.command] {
             switch chars {
@@ -3987,6 +4034,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     public override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(undo(_:)) {
+            return isEditable && (undoManager?.canUndo == true)
+        }
+        if item.action == #selector(redo(_:)) {
+            return isEditable && (undoManager?.canRedo == true)
+        }
         if item.action == #selector(paste(_:)) {
             return isEditable && Self.pasteboardHasImportableContent(.general)
         }
@@ -4133,14 +4186,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             paragraphs = RichNoteConverter.toParagraphs(from: sub)
         }
 
-        // Single-line selection (no newline) is ALWAYS an inline fragment:
-        // pasting it MUST insert inline at the caret and adopt the destination paragraph's style,
-        // NEVER cloning `.numberedList` / `.title` / `.heading` block styles or splicing a new paragraph!
-        let isInlineFragment = !containsNewline && paragraphs.count == 1
+        // Single-line selection (even if user dragged past line end or triple-clicked including the single trailing `\n`)
+        // is an inline fragment: pasting it MUST insert inline at the caret adopting the destination paragraph's style,
+        // NEVER cloning `.numberedList` / `.title` / `.heading` block styles or spawning an unwanted new list item!
+        let isSingleLineWithOptionalTrailingNewline = paragraphs.count == 1
+            && !(rawStr == "\n")
+            && (!containsNewline || (endsWithNewline && !paragraphs[0].plainText.isEmpty))
+        let isInlineFragment = isSingleLineWithOptionalTrailingNewline
+        let effectiveEndsWithNewline = isInlineFragment ? false : endsWithNewline
         let payload = AexusClipboardPayload(
             paragraphs: paragraphs,
             isInlineFragment: isInlineFragment,
-            endsWithNewline: endsWithNewline
+            endsWithNewline: effectiveEndsWithNewline
         )
 
         // Build clean plain text preserving inline LaTeX (`$...$`) and Math Notes answers (`= 4`)
@@ -4698,16 +4755,29 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        let endsWithNewline = normalized.hasSuffix("\n")
-        let body = endsWithNewline ? String(normalized.dropLast()) : normalized
+        let rawEndsWithNewline = normalized.hasSuffix("\n")
+        let body = rawEndsWithNewline ? String(normalized.dropLast()) : normalized
         let lines = body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let paragraphs = (lines.isEmpty ? [""] : lines).map { line in
             RichParagraph(style: .body, runs: [TextRun(text: line)])
         }
+        // If user copied a single line with an incidental trailing `\n` (e.g. dragged past line end in another app)
+        // and pastes it into a non-empty paragraph, keep it inline instead of spawning an unwanted extra list item/line.
+        let activeHasContent: Bool = {
+            guard let info = activeParagraphInfo() else { return false }
+            return info.contentRange.length > 0
+        }()
+        let suppressSingleTrailingNewline = rawEndsWithNewline
+            && normalized != "\n"
+            && lines.count == 1
+            && !lines[0].isEmpty
+            && activeHasContent
+        let effectiveEndsWithNewline = suppressSingleTrailingNewline ? false : rawEndsWithNewline
+        let isInline = !effectiveEndsWithNewline && paragraphs.count == 1
         insertRichParagraphsAtSelection(
             paragraphs,
-            isInlineFragment: !normalized.contains("\n"),
-            endsWithNewline: endsWithNewline,
+            isInlineFragment: isInline,
+            endsWithNewline: effectiveEndsWithNewline,
             forcePlainStyle: true,
             actionName: "Paste"
         )
