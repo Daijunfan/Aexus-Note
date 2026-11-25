@@ -656,5 +656,48 @@ final class EditorEditingAndPasteRegressionTests: XCTestCase {
         tv3.insertNewline(nil)
         XCTAssertEqual(tv3.currentParagraphs()[1].style, .body)
         XCTAssertEqual(tv3.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+
+        // 4. Undo (`⌘Z`) back to empty trailing line below Title and Option+Return (`insertNewlineIgnoringFieldEditor`)
+        // MUST NEVER revert the empty line below Title back to `.title`!
+        let tv4 = makeEditor(paragraphs: [
+            RichParagraph(style: .title, runs: [TextRun(text: "AGENTS.md")])
+        ])
+        tv4.undoManager?.groupsByEvent = false
+        tv4.setSelectedRange(NSRange(location: tv4.textStorage!.length, length: 0))
+        tv4.undoManager?.beginUndoGrouping()
+        tv4.insertNewlineIgnoringFieldEditor(nil)
+        tv4.undoManager?.endUndoGrouping()
+        XCTAssertEqual(tv4.currentParagraphs()[1].style, .body)
+
+        tv4.undoManager?.beginUndoGrouping()
+        tv4.insertText("abc", replacementRange: tv4.selectedRange())
+        tv4.undoManager?.endUndoGrouping()
+        XCTAssertEqual(tv4.currentParagraphs()[1].style, .body)
+
+        // Undo deleting "abc" back to `"AGENTS.md\n"` -> MUST remain `.body`, NOT snap to `.title`!
+        tv4.undo(nil)
+        XCTAssertEqual(tv4.currentParagraphs()[1].style, .body)
+        XCTAssertEqual(tv4.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+
+        // 5. `insertParagraphSeparator`, IME cancel (`setMarkedText` -> clear), and Forward Delete
+        // on the empty line below Title MUST keep `.body`!
+        let tv5 = makeEditor(paragraphs: [
+            RichParagraph(style: .title, runs: [TextRun(text: "AGENTS.md")])
+        ])
+        tv5.setSelectedRange(NSRange(location: tv5.textStorage!.length, length: 0))
+        tv5.insertParagraphSeparator(nil)
+        XCTAssertEqual(tv5.currentParagraphs()[1].style, .body)
+
+        tv5.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        tv5.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        tv5.handleTextDidChange()
+        XCTAssertEqual(tv5.currentParagraphs()[1].style, .body)
+        XCTAssertEqual(tv5.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+
+        tv5.insertText("x", replacementRange: tv5.selectedRange())
+        tv5.setSelectedRange(NSRange(location: tv5.textStorage!.length - 1, length: 0))
+        tv5.deleteForward(nil)
+        XCTAssertEqual(tv5.currentParagraphs()[1].style, .body)
+        XCTAssertEqual(tv5.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
     }
 }
