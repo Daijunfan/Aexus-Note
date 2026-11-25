@@ -2,14 +2,18 @@
 set -euo pipefail
 
 KEEP_CACHE=0
+NO_RELAUNCH=0
 for arg in "$@"; do
     case "${arg}" in
         --keep-cache)
             KEEP_CACHE=1
             ;;
+        --no-relaunch)
+            NO_RELAUNCH=1
+            ;;
         *)
             echo "error: unknown argument: ${arg}" >&2
-            echo "usage: $0 [--keep-cache]" >&2
+            echo "usage: $0 [--keep-cache] [--no-relaunch]" >&2
             exit 1
             ;;
     esac
@@ -60,6 +64,38 @@ cp "${INFO_PLIST}" "${STAGED_APP}/Contents/Info.plist"
 cp "${ICON_PATH}" "${STAGED_APP}/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "${STAGED_APP}/Contents/PkgInfo"
 
+quit_running_app_safely() {
+    if ! pgrep -x AexusNotesApp >/dev/null 2>&1; then
+        return 0
+    fi
+    echo "==> Gracefully quitting running Aexus Notes so pending edits flush safely..."
+    swift -e 'import AppKit; for app in NSRunningApplication.runningApplications(withBundleIdentifier: "com.aexus.notes") { _ = app.terminate() }' >/dev/null 2>&1 || true
+
+    local waited=0
+    while pgrep -x AexusNotesApp >/dev/null 2>&1 && [[ "${waited}" -lt 20 ]]; do
+        sleep 0.2
+        waited=$((waited + 1))
+    done
+
+    if pgrep -x AexusNotesApp >/dev/null 2>&1; then
+        echo "==> Sending SIGTERM for autosave flush..."
+        pkill -TERM -x AexusNotesApp >/dev/null 2>&1 || true
+        waited=0
+        while pgrep -x AexusNotesApp >/dev/null 2>&1 && [[ "${waited}" -lt 15 ]]; do
+            sleep 0.2
+            waited=$((waited + 1))
+        done
+    fi
+
+    if pgrep -x AexusNotesApp >/dev/null 2>&1; then
+        echo "==> Force-quitting unresponsive AexusNotesApp..."
+        pkill -KILL -x AexusNotesApp >/dev/null 2>&1 || true
+        sleep 0.3
+    fi
+}
+
+quit_running_app_safely
+
 echo "==> Cleaning old app bundles and duplicate build directory..."
 rm -rf "${REPO_ROOT}/build"
 find "${REPO_ROOT}" -maxdepth 3 -name "*.app" -prune -exec rm -rf {} +
@@ -76,6 +112,11 @@ codesign --verify --deep --strict "${ROOT_APP}"
 if [[ "${KEEP_CACHE}" -eq 0 ]]; then
     echo "==> Cleaning SwiftPM .build intermediate cache to reclaim disk space..."
     rm -rf "${REPO_ROOT}/.build"
+fi
+
+if [[ "${NO_RELAUNCH}" -eq 0 ]]; then
+    echo "==> Launching updated ${ROOT_APP}..."
+    open "${ROOT_APP}"
 fi
 
 echo "==> Build succeeded (single clean app bundle):"

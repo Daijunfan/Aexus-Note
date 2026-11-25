@@ -10,11 +10,13 @@ import AexusWorkspace
 public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
     private var zoomKeyMonitor: Any?
+    private var termSignalSource: DispatchSourceSignal?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         installZoomKeyMonitor()
+        installTermSignalHandler()
     }
 
     public func applicationWillResignActive(_ notification: Notification) {
@@ -26,7 +28,22 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
             NSEvent.removeMonitor(monitor)
             zoomKeyMonitor = nil
         }
+        termSignalSource?.cancel()
+        termSignalSource = nil
         appState?.flushPendingSaves()
+    }
+
+    /// Ensures external `SIGTERM` (e.g. from update/install scripts) flushes all pending edits to SQLite before exiting.
+    private func installTermSignalHandler() {
+        guard termSignalSource == nil else { return }
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.appState?.flushPendingSaves()
+            NSApp.terminate(nil)
+        }
+        source.resume()
+        termSignalSource = source
     }
 
     private func installZoomKeyMonitor() {
