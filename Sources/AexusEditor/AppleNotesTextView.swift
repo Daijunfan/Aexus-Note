@@ -1912,9 +1912,52 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         super.keyDown(with: event)
     }
 
+    public override func setSelectedRanges(
+        _ ranges: [NSValue],
+        affinity: NSSelectionAffinity,
+        stillSelecting stillSelectingFlag: Bool
+    ) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
+        guard !isUpdatingInternally, !stillSelectingFlag, let storage = textStorage else { return }
+        let sel = selectedRange()
+        if sel.length == 0,
+           sel.location == storage.length,
+           storage.string.hasSuffix("\n"),
+           let trailingAttrs = trailingEmptyParagraphAttributes {
+            typingAttributes = trailingAttrs
+        }
+    }
+
+    public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if let storage = textStorage,
+           !hasMarkedText(),
+           self.selectedRange().length == 0,
+           self.selectedRange().location == storage.length,
+           storage.string.hasSuffix("\n"),
+           let trailingAttrs = trailingEmptyParagraphAttributes {
+            typingAttributes = trailingAttrs
+        }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
     public override func insertText(_ string: Any, replacementRange: NSRange) {
         guard isEditable else { return }
         let inserted = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+
+        // When typing the first character on an empty trailing line (e.g. `.body` right below `.title`),
+        // guarantee AppKit never inherits `.title`/`.heading` attributes from the preceding `\n`.
+        if let storage = textStorage,
+           !hasMarkedText(),
+           selectedRange().length == 0,
+           selectedRange().location == storage.length,
+           storage.string.hasSuffix("\n"),
+           let trailingAttrs = trailingEmptyParagraphAttributes {
+            let currentStyle = typingAttributes[.aexusParagraphStyle] as? String
+            let expectedStyle = trailingAttrs[.aexusParagraphStyle] as? String
+            if currentStyle != expectedStyle || typingAttributes.isEmpty {
+                typingAttributes = trailingAttrs
+            }
+        }
 
         // Strip transient math overlay, tag, and link attributes from typingAttributes so newly typed text
         // after a #tag, [[link]], or math answer never inherits link/tag/golden styling.
@@ -2157,8 +2200,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let nextIndent: Int
         let nextCodeLang: String?
         if info.style == .title || info.style == .heading || info.style == .subheading {
-            let atEnd = NSMaxRange(originalSel) >= NSMaxRange(info.contentRange)
-            nextStyle = atEnd ? .body : info.style
+            let selEnd = NSMaxRange(originalSel)
+            let contentEnd = NSMaxRange(info.contentRange)
+            let tailAfterSel: String
+            if selEnd < contentEnd && contentEnd <= storage.length {
+                tailAfterSel = (storage.string as NSString).substring(with: NSRange(location: selEnd, length: contentEnd - selEnd))
+            } else {
+                tailAfterSel = ""
+            }
+            // Pressing Return at the end of a Title/Heading/Subheading (including before trailing spaces)
+            // ALWAYS transitions cleanly to `.body`.
+            let atEffectiveEnd = selEnd >= contentEnd || tailAfterSel.trimmingCharacters(in: .whitespaces).isEmpty
+            nextStyle = atEffectiveEnd ? .body : info.style
             nextIndent = 0
             nextCodeLang = nil
         } else if info.style.isListStyle {
@@ -2190,8 +2243,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             alignment: info.alignment
         )
 
-        // Ensure current paragraph's newline keeps current paragraph's attributes, while split tail gets nextBase
-        // without clobbering intentional inline traits (bold, italic, color, highlight, links, fontSizeDelta).
+        // Ensure current paragraph's newline keeps current paragraph's attributes, while BOTH any split tail
+        // AND the new paragraph's own trailing `\n` (shifted down when another paragraph already existed below!)
+        // receive `nextBase` so pressing Return after a Title NEVER turns the new line into `.title`!
         let hadTrailingTail = NSMaxRange(originalSel) < NSMaxRange(info.contentRange)
         isUpdatingInternally = true
         super.insertNewline(sender)
@@ -2211,11 +2265,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             )
             storage.beginEditing()
             storage.setAttributes(currentBase, range: NSRange(location: newlineIdx, length: 1))
-            // Apply nextBase to any split tail on the new line while preserving inline traits & clearing checked strikethrough
             let updatedInfos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: nextBase)
-            if let newInfo = updatedInfos.first(where: { postLoc >= $0.fullRange.location && postLoc <= NSMaxRange($0.contentRange) }),
-               newInfo.contentRange.length > 0 && hadTrailingTail {
-                applyParagraphStyleAttributes(nextBase, to: newInfo.contentRange, in: storage, style: nextStyle)
+            if let newInfo = updatedInfos.first(where: { postLoc >= $0.fullRange.location && postLoc <= NSMaxRange($0.contentRange) }) {
+                if newInfo.contentRange.length > 0 && hadTrailingTail {
+                    applyParagraphStyleAttributes(nextBase, to: newInfo.contentRange, in: storage, style: nextStyle)
+                }
+                if NSMaxRange(newInfo.fullRange) > NSMaxRange(newInfo.contentRange) {
+                    let trailingNLRange = NSRange(
+                        location: NSMaxRange(newInfo.contentRange),
+                        length: NSMaxRange(newInfo.fullRange) - NSMaxRange(newInfo.contentRange)
+                    )
+                    storage.setAttributes(nextBase, range: trailingNLRange)
+                }
             }
             storage.endEditing()
         }
@@ -2360,6 +2421,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             }
         }
 
+        let preDeleteInfo = activeParagraphInfo()
         let hadSelection = sel.length > 0
         let deletingNewline = sel.length == 0
             && sel.location > 0
@@ -2368,10 +2430,36 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         super.deleteBackward(sender)
 
-        if hadSelection || deletingNewline {
-            normalizeActiveParagraphAfterMergeIfNeeded()
+        // If Backspace just emptied the last paragraph (e.g. deleted the last typed char on a `.body` line below `.title`),
+        // AppKit snaps `typingAttributes` to the preceding `\n`'s `.title` attributes! Restore the emptied line's own style!
+        if !deletingNewline,
+           let preDeleteInfo,
+           preDeleteInfo.contentRange.length > 0,
+           storage.length > 0,
+           storage.string.hasSuffix("\n"),
+           selectedRange().length == 0,
+           selectedRange().location == storage.length,
+           selectedRange().location == preDeleteInfo.contentRange.location {
+            let preservedBase = RichNoteConverter.baseAttributes(
+                for: preDeleteInfo.style,
+                settings: settings,
+                paragraphId: preDeleteInfo.id,
+                isChecked: preDeleteInfo.isChecked,
+                indentLevel: preDeleteInfo.indentLevel,
+                isCollapsed: preDeleteInfo.isCollapsed,
+                codeLanguage: preDeleteInfo.codeLanguage,
+                alignment: preDeleteInfo.alignment
+            )
+            trailingEmptyParagraphAttributes = preservedBase
+            typingAttributes = preservedBase
+            publishActiveFormattingState()
+            emitDocumentChange()
+        } else {
+            if hadSelection || deletingNewline {
+                normalizeActiveParagraphAfterMergeIfNeeded()
+            }
+            syncTrailingEmptyParagraphAttributesAfterDirectEdit()
         }
-        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
         needsDisplay = true
     }
 
@@ -2453,7 +2541,21 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 storage.beginEditing()
                 storage.deleteCharacters(in: deleteRange)
                 storage.endEditing()
+                let preservedBase = RichNoteConverter.baseAttributes(
+                    for: info.style,
+                    settings: settings,
+                    paragraphId: info.id,
+                    isChecked: info.isChecked,
+                    indentLevel: info.indentLevel,
+                    isCollapsed: info.isCollapsed,
+                    codeLanguage: info.codeLanguage,
+                    alignment: info.alignment
+                )
                 setSelectedRange(NSRange(location: deleteRange.location, length: 0))
+                if storage.string.hasSuffix("\n") && deleteRange.location == storage.length {
+                    trailingEmptyParagraphAttributes = preservedBase
+                    typingAttributes = preservedBase
+                }
                 didChangeText()
                 syncTrailingEmptyParagraphAttributesAfterDirectEdit()
                 needsDisplay = true

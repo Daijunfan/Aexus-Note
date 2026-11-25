@@ -600,4 +600,61 @@ final class EditorEditingAndPasteRegressionTests: XCTestCase {
         XCTAssertTrue(tv.performKeyEquivalent(with: cmdY))
         XCTAssertEqual(tv.currentParagraphs()[1].plainText, "测试第二天你好，这是一个测试！")
     }
+
+    func testReturnAfterTitleAlwaysTransitionsToBodyEvenWithExistingBlankLineTrailingSpaceClickOrBackspace() {
+        // 1. Note created with initialTitle (`[Title("AGENTS.md"), Body("")]`, so storage is `"AGENTS.md\n"` where `\n` has `.title`!)
+        // Pressing Return at end of `"AGENTS.md"` MUST create a `.body` line — NEVER a `.title` line!
+        let tv1 = makeEditor(paragraphs: [
+            RichParagraph(style: .title, runs: [TextRun(text: "AGENTS.md")]),
+            RichParagraph(style: .body, runs: [TextRun(text: "")])
+        ])
+        let titleEnd = ("AGENTS.md" as NSString).length
+        tv1.setSelectedRange(NSRange(location: titleEnd, length: 0))
+        tv1.insertNewline(nil)
+
+        let parasAfterEnter = tv1.currentParagraphs()
+        XCTAssertEqual(parasAfterEnter.count, 3)
+        XCTAssertEqual(parasAfterEnter[0].style, .title)
+        XCTAssertEqual(parasAfterEnter[1].style, .body, "Inserted line right below Title must be `.body`, NOT `.title`!")
+        XCTAssertEqual(parasAfterEnter[2].style, .body)
+        XCTAssertEqual(tv1.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+
+        // Typing on that inserted line MUST be normal body font, not 26pt bold Title!
+        tv1.insertText("正文内容", replacementRange: tv1.selectedRange())
+        let afterType = tv1.currentParagraphs()
+        XCTAssertEqual(afterType[1].style, .body)
+        XCTAssertEqual(afterType[1].plainText, "正文内容")
+
+        // 2. Single-line Title `"AGENTS.md"` -> Return -> click blank space below (`setSelectedRange(end)`)
+        // -> type Chinese IME / text -> MUST remain `.body`!
+        let tv2 = makeEditor(paragraphs: [
+            RichParagraph(style: .title, runs: [TextRun(text: "AGENTS.md")])
+        ])
+        tv2.setSelectedRange(NSRange(location: tv2.textStorage!.length, length: 0))
+        tv2.insertNewline(nil)
+        // Simulate clicking empty space below note (focusOrAppendTrailingRichText calls setSelectedRange(end, 0))
+        tv2.setSelectedRange(NSRange(location: tv2.textStorage!.length, length: 0))
+        XCTAssertEqual(tv2.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+
+        // Type 'x', then Backspace to empty line 1, then start Chinese IME & commit -> MUST stay `.body` (never snap to `.title`!)
+        tv2.insertText("x", replacementRange: tv2.selectedRange())
+        XCTAssertEqual(tv2.currentParagraphs()[1].style, .body)
+        tv2.deleteBackward(nil)
+        XCTAssertEqual(tv2.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+        XCTAssertEqual(tv2.currentParagraphs()[1].style, .body)
+        tv2.setMarkedText("ceshi", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(tv2.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+        tv2.insertText("测试", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(tv2.currentParagraphs()[1].style, .body)
+        XCTAssertEqual(tv2.currentParagraphs()[1].plainText, "测试")
+
+        // 3. Title with trailing space `"AGENTS.md "` -> Return before space -> MUST still transition to `.body`!
+        let tv3 = makeEditor(paragraphs: [
+            RichParagraph(style: .title, runs: [TextRun(text: "AGENTS.md ")])
+        ])
+        tv3.setSelectedRange(NSRange(location: ("AGENTS.md" as NSString).length, length: 0))
+        tv3.insertNewline(nil)
+        XCTAssertEqual(tv3.currentParagraphs()[1].style, .body)
+        XCTAssertEqual(tv3.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+    }
 }
