@@ -292,6 +292,13 @@ public final class NoteRepository: @unchecked Sendable {
             initialDoc = .empty()
         }
 
+        let nextSortOrder: Int = try database.perform { conn in
+            try conn.scalarInt(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notes WHERE folder_id = ? AND is_deleted = 0;",
+                params: [.uuid(resolvedFolderId)]
+            )
+        }
+
         let now = Date()
         let note = Note(
             id: UUID(),
@@ -306,7 +313,8 @@ public final class NoteRepository: @unchecked Sendable {
             isDeleted: false,
             deletedAt: nil,
             createdAt: now,
-            updatedAt: now
+            updatedAt: now,
+            sortOrder: nextSortOrder
         )
         return try saveNote(note, preserveUpdatedAt: true)
     }
@@ -379,8 +387,9 @@ public final class NoteRepository: @unchecked Sendable {
                     encrypted_payload, salt, is_pinned, is_locked, is_quick_note,
                     is_deleted, deleted_at, created_at, updated_at, tags_json,
                     has_checklist, has_attachments, has_tables, has_sketches,
-                    has_links, has_math, word_count, character_count, thumbnail_attachment_id
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+                    sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     folder_id = excluded.folder_id,
                     title = excluded.title,
@@ -404,7 +413,8 @@ public final class NoteRepository: @unchecked Sendable {
                     has_math = excluded.has_math,
                     word_count = excluded.word_count,
                     character_count = excluded.character_count,
-                    thumbnail_attachment_id = excluded.thumbnail_attachment_id;
+                    thumbnail_attachment_id = excluded.thumbnail_attachment_id,
+                    sort_order = excluded.sort_order;
                 """,
                 params: [
                     .uuid(updated.id),
@@ -428,7 +438,8 @@ public final class NoteRepository: @unchecked Sendable {
                     .bool(updated.hasMath),
                     .int(Int64(updated.wordCount)),
                     .int(Int64(updated.characterCount)),
-                    .optionalUUID(updated.thumbnailAttachmentId)
+                    .optionalUUID(updated.thumbnailAttachmentId),
+                    .int(Int64(updated.sortOrder))
                 ]
             )
 
@@ -696,6 +707,7 @@ public final class NoteRepository: @unchecked Sendable {
                     is_deleted = ?,
                     deleted_at = ?,
                     updated_at = ?,
+                    sort_order = ?,
                     document_json = NULL,
                     plain_text = '',
                     snippet = ''
@@ -708,6 +720,7 @@ public final class NoteRepository: @unchecked Sendable {
                     .bool(updated.isDeleted),
                     .optionalDate(updated.deletedAt),
                     .date(updated.updatedAt),
+                    .int(Int64(updated.sortOrder)),
                     .uuid(updated.id)
                 ]
             )
@@ -810,17 +823,99 @@ public final class NoteRepository: @unchecked Sendable {
         )
     }
 
-    public func moveNote(id: UUID, toFolder folderId: UUID) throws {
+    @discardableResult
+    public func moveNote(id: UUID, toFolder folderId: UUID) throws -> Int {
         guard try fetchFolder(id: folderId) != nil else {
             throw RepositoryError.folderNotFound(folderId)
         }
         let now = Date()
-        try database.perform { conn in
+        return try database.inTransaction { conn in
+            let nextSortOrder = try conn.scalarInt(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notes WHERE folder_id = ? AND is_deleted = 0 AND id != ?;",
+                params: [.uuid(folderId), .uuid(id)]
+            )
             let changed = try conn.run(
-                "UPDATE notes SET folder_id = ?, updated_at = ? WHERE id = ?;",
-                params: [.uuid(folderId), .date(now), .uuid(id)]
+                "UPDATE notes SET folder_id = ?, sort_order = ?, updated_at = ? WHERE id = ?;",
+                params: [.uuid(folderId), .int(Int64(nextSortOrder)), .date(now), .uuid(id)]
             )
             guard changed > 0 else { throw RepositoryError.noteNotFound(id) }
+            return nextSortOrder
+        }
+    }
+
+    /// Atomically persists the manual sort order for active notes in `folderId` (optionally moving
+    /// `movingNoteIds` into `folderId` at their exact positions in `orderedNoteIds` and switching
+    /// the folder's `sort_preference` to `.manual`). Returns the new `sortOrder` per note ID.
+    @discardableResult
+    public func reorderNotes(
+        inFolder folderId: UUID,
+        orderedNoteIds: [UUID],
+        movingNoteIds: Set<UUID> = [],
+        setManualSortPreference: Bool = true
+    ) throws -> [UUID: Int] {
+        guard try fetchFolder(id: folderId) != nil else {
+            throw RepositoryError.folderNotFound(folderId)
+        }
+        let now = Date()
+        return try database.inTransaction { conn in
+            let existingInFolder: [UUID] = try conn.query(
+                "SELECT id FROM notes WHERE folder_id = ? AND is_deleted = 0 ORDER BY sort_order ASC, updated_at DESC;",
+                params: [.uuid(folderId)]
+            ) { try $0.uuid(0) }
+            let existingSet = Set(existingInFolder)
+
+            var validMovingIds: Set<UUID> = []
+            for id in movingNoteIds where !existingSet.contains(id) {
+                let exists = try conn.scalarInt(
+                    "SELECT COUNT(*) FROM notes WHERE id = ? AND is_deleted = 0;",
+                    params: [.uuid(id)]
+                ) > 0
+                if exists {
+                    validMovingIds.insert(id)
+                }
+            }
+
+            let allowedIds = existingSet.union(validMovingIds)
+            var seen = Set<UUID>()
+            var finalOrder: [UUID] = []
+            finalOrder.reserveCapacity(allowedIds.count)
+
+            for id in orderedNoteIds where allowedIds.contains(id) && seen.insert(id).inserted {
+                finalOrder.append(id)
+            }
+            for id in existingInFolder where seen.insert(id).inserted {
+                finalOrder.append(id)
+            }
+            for id in validMovingIds where seen.insert(id).inserted {
+                finalOrder.append(id)
+            }
+
+            var assignedOrders: [UUID: Int] = [:]
+            assignedOrders.reserveCapacity(finalOrder.count)
+
+            for (index, noteId) in finalOrder.enumerated() {
+                if validMovingIds.contains(noteId) {
+                    try conn.run(
+                        "UPDATE notes SET folder_id = ?, sort_order = ?, updated_at = ? WHERE id = ?;",
+                        params: [.uuid(folderId), .int(Int64(index)), .date(now), .uuid(noteId)]
+                    )
+                } else {
+                    try conn.run(
+                        "UPDATE notes SET sort_order = ? WHERE id = ?;",
+                        params: [.int(Int64(index)), .uuid(noteId)]
+                    )
+                }
+                assignedOrders[noteId] = index
+            }
+
+            if setManualSortPreference {
+                try conn.run(
+                    "UPDATE folders SET sort_preference = ?, updated_at = ? WHERE id = ?;",
+                    params: [.text(NoteSortOption.manual.rawValue), .date(now), .uuid(folderId)]
+                )
+            }
+
+            return assignedOrders
         }
     }
 
@@ -1576,7 +1671,8 @@ public final class NoteRepository: @unchecked Sendable {
            is_pinned, is_locked, is_quick_note, is_deleted, deleted_at,
            created_at, updated_at, tags_json,
            has_checklist, has_attachments, has_tables, has_sketches,
-           has_links, has_math, word_count, character_count, thumbnail_attachment_id
+           has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+           sort_order
     FROM notes
     """
 
@@ -1632,7 +1728,8 @@ public final class NoteRepository: @unchecked Sendable {
             hasMath: row.bool(19),
             wordCount: row.int(20),
             characterCount: row.int(21),
-            thumbnailAttachmentId: row.optionalUUID(22)
+            thumbnailAttachmentId: row.optionalUUID(22),
+            sortOrder: row.int(23)
         )
     }
 

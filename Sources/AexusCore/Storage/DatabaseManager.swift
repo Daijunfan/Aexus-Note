@@ -227,7 +227,7 @@ public struct DatabaseConnection {
 
 /// Thread-safe SQLite3 manager with WAL mode, foreign keys, and FTS5 indexing.
 public final class DatabaseManager: @unchecked Sendable {
-    public static let currentSchemaVersion: Int = 2
+    public static let currentSchemaVersion: Int = 3
 
     public let databaseURL: URL
     private let queue = DispatchQueue(label: "com.aexus.notes.database")
@@ -346,12 +346,24 @@ public final class DatabaseManager: @unchecked Sendable {
             if existingVersion < 2 {
                 try migrateToV2(on: conn)
             }
+            if existingVersion < 3 {
+                try migrateToV3(on: conn)
+            }
             try conn.execute("PRAGMA user_version = \(currentSchemaVersion);")
             try conn.execute("COMMIT;")
         } catch {
             try? conn.execute("ROLLBACK;")
             throw error
         }
+    }
+
+    /// Idempotent, non-destructive v2 -> v3 migration adding per-folder manual `sort_order` on `notes`.
+    private static func migrateToV3(on conn: DatabaseConnection) throws {
+        let existingColumns: [String] = try conn.query("PRAGMA table_info(notes);") { $0.string(1) }
+        if !existingColumns.contains("sort_order") {
+            try conn.execute("ALTER TABLE notes ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;")
+        }
+        try conn.execute("CREATE INDEX IF NOT EXISTS idx_notes_folder_sort ON notes(folder_id, sort_order);")
     }
 
     /// Idempotent, non-destructive v1 -> v2 migration introducing unified Workspace Databases & Items.
@@ -445,7 +457,8 @@ public final class DatabaseManager: @unchecked Sendable {
             has_math INTEGER NOT NULL DEFAULT 0,
             word_count INTEGER NOT NULL DEFAULT 0,
             character_count INTEGER NOT NULL DEFAULT 0,
-            thumbnail_attachment_id TEXT
+            thumbnail_attachment_id TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS smart_folders (

@@ -1779,12 +1779,21 @@ public final class AppState: ObservableObject {
             return
         }
         do {
-            try requireRepository().moveNote(id: noteId, toFolder: folderId)
+            let assignedSortOrder = try requireRepository().moveNote(id: noteId, toFolder: folderId)
             let now = Date()
             if let idx = notes.firstIndex(where: { $0.id == noteId }) {
                 notes[idx].folderId = folderId
+                notes[idx].sortOrder = assignedSortOrder
                 notes[idx].updatedAt = now
-                cachedNotesById[noteId] = notes[idx]
+                if var unlocked = unlockedNoteCache[noteId] {
+                    unlocked.folderId = folderId
+                    unlocked.sortOrder = assignedSortOrder
+                    unlocked.updatedAt = now
+                    unlockedNoteCache[noteId] = unlocked
+                    cachedNotesById[noteId] = unlocked
+                } else {
+                    cachedNotesById[noteId] = notes[idx]
+                }
                 rebuildSidebarSnapshot()
             } else {
                 reloadAll()
@@ -1794,6 +1803,74 @@ public final class AppState: ObservableObject {
             showToast("Moved note to \(folderName)", icon: isRoot ? "arrow.up.to.line" : "folder")
         } catch {
             showToast("Move failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    /// Reorders notes within `folderId` (and optionally moves `movingNoteIds` into `folderId` at exact positions)
+    /// atomically in SQLite, persisting `.manual` sort preference on `folderId`.
+    public func reorderNotes(
+        inFolder folderId: UUID,
+        orderedNoteIds: [UUID],
+        movingNoteIds: Set<UUID> = []
+    ) {
+        guard !orderedNoteIds.isEmpty else { return }
+        do {
+            let assignedOrders = try requireRepository().reorderNotes(
+                inFolder: folderId,
+                orderedNoteIds: orderedNoteIds,
+                movingNoteIds: movingNoteIds,
+                setManualSortPreference: true
+            )
+            let now = Date()
+            var movedCount = 0
+            var missingInMemory = false
+
+            for (noteId, newOrder) in assignedOrders {
+                if let idx = notes.firstIndex(where: { $0.id == noteId }) {
+                    let didMove = notes[idx].folderId != folderId
+                    if didMove {
+                        notes[idx].folderId = folderId
+                        notes[idx].updatedAt = now
+                        movedCount += 1
+                    }
+                    notes[idx].sortOrder = newOrder
+                    if var unlocked = unlockedNoteCache[noteId] {
+                        if didMove {
+                            unlocked.folderId = folderId
+                            unlocked.updatedAt = now
+                        }
+                        unlocked.sortOrder = newOrder
+                        unlockedNoteCache[noteId] = unlocked
+                        cachedNotesById[noteId] = unlocked
+                    } else {
+                        cachedNotesById[noteId] = notes[idx]
+                    }
+                } else {
+                    missingInMemory = true
+                }
+            }
+
+            if let fIdx = folders.firstIndex(where: { $0.id == folderId }) {
+                folders[fIdx].sortPreference = .manual
+                folders[fIdx].updatedAt = now
+            }
+
+            if missingInMemory {
+                reloadAll()
+            } else {
+                rebuildSidebarSnapshot()
+            }
+
+            if movedCount > 0 {
+                let isRoot = (folderId == defaultFolderId)
+                let folderName = isRoot ? "Top Level" : (foldersById[folderId]?.name ?? "Folder")
+                showToast(
+                    movedCount == 1 ? "Moved note to \(folderName)" : "Moved \(movedCount) notes to \(folderName)",
+                    icon: isRoot ? "arrow.up.to.line" : "folder"
+                )
+            }
+        } catch {
+            showToast("Reorder failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }
     }
 
@@ -1808,13 +1885,22 @@ public final class AppState: ObservableObject {
             for id in targets {
                 if let idx = notes.firstIndex(where: { $0.id == id }) {
                     guard notes[idx].folderId != folderId else { continue }
-                    try repo.moveNote(id: id, toFolder: folderId)
+                    let assignedSortOrder = try repo.moveNote(id: id, toFolder: folderId)
                     notes[idx].folderId = folderId
+                    notes[idx].sortOrder = assignedSortOrder
                     notes[idx].updatedAt = now
-                    cachedNotesById[id] = notes[idx]
+                    if var unlocked = unlockedNoteCache[id] {
+                        unlocked.folderId = folderId
+                        unlocked.sortOrder = assignedSortOrder
+                        unlocked.updatedAt = now
+                        unlockedNoteCache[id] = unlocked
+                        cachedNotesById[id] = unlocked
+                    } else {
+                        cachedNotesById[id] = notes[idx]
+                    }
                     movedCount += 1
                 } else {
-                    try repo.moveNote(id: id, toFolder: folderId)
+                    _ = try repo.moveNote(id: id, toFolder: folderId)
                     hadMissingInMemory = true
                     movedCount += 1
                 }

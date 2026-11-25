@@ -2,12 +2,14 @@ import Foundation
 
 /// Options for sorting notes in a folder or smart folder.
 public enum NoteSortOption: String, Codable, CaseIterable, Hashable, Sendable {
+    case manual
     case dateEdited
     case dateCreated
     case title
 
     public var displayName: String {
         switch self {
+        case .manual: return "Manual Order"
         case .dateEdited: return "Date Edited"
         case .dateCreated: return "Date Created"
         case .title: return "Title"

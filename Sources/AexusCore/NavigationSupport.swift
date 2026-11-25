@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // MARK: - Note Navigation History (Back / Forward Stack)
 
@@ -294,5 +295,187 @@ public enum QuickSwitcherMatcher {
             }
         }
         return nil
+    }
+}
+
+// MARK: - Explorer Tree Direct Drag-and-Drop & Per-Folder Reorder Engine
+
+public enum ExplorerDropEdge: String, Equatable, Hashable, Sendable {
+    case top
+    case bottom
+}
+
+public enum ExplorerTreeDragPayload: Equatable, Sendable {
+    case note(id: UUID, title: String, sourceFolderId: UUID)
+    case folder(id: UUID, name: String, sourceParentId: UUID?)
+}
+
+public enum ExplorerTreeDropTarget: Equatable, Sendable {
+    case noteInsertion(targetNoteId: UUID, folderId: UUID, edge: ExplorerDropEdge)
+    case folder(UUID)
+    case workspaceRoot
+}
+
+public struct ExplorerNoteRowGeometry: Equatable, Sendable {
+    public let noteId: UUID
+    public let folderId: UUID
+    public let frame: CGRect
+
+    public init(noteId: UUID, folderId: UUID, frame: CGRect) {
+        self.noteId = noteId
+        self.folderId = folderId
+        self.frame = frame
+    }
+}
+
+/// Pure, deterministic geometry resolver for VS Code / Finder-style Explorer drag-and-drop:
+/// - Dragging a note over sibling notes inside the same folder produces a crisp top/bottom `.noteInsertion` reorder target.
+/// - Dragging a note over itself or micro-gaps inside a folder returns `nil` (NEVER accidentally ejects to Top Level).
+/// - Moving out to Top Level (`.workspaceRoot`) ONLY activates when explicitly hovering the `FILES` header or the empty
+///   trailing root zone below the tree (with a deliberate vertical entry margin).
+public enum ExplorerTreeDragEngine {
+    /// Computes the resulting ordered note IDs when placing `movingIds` before or after `targetNoteId`.
+    public static func reorderedNoteIds(
+        currentOrder: [UUID],
+        movingIds: [UUID],
+        targetNoteId: UUID,
+        edge: ExplorerDropEdge
+    ) -> [UUID] {
+        guard !movingIds.isEmpty else { return currentOrder }
+        let movingSet = Set(movingIds)
+        // Preserve existing visual order for any moving IDs already in `currentOrder`, then append incoming IDs.
+        var orderedMoving: [UUID] = currentOrder.filter { movingSet.contains($0) }
+        var seenMoving = Set(orderedMoving)
+        for id in movingIds where seenMoving.insert(id).inserted {
+            orderedMoving.append(id)
+        }
+
+        var remaining = currentOrder.filter { !movingSet.contains($0) }
+        if let targetIndex = remaining.firstIndex(of: targetNoteId) {
+            let insertionIndex = (edge == .top) ? targetIndex : (targetIndex + 1)
+            remaining.insert(contentsOf: orderedMoving, at: insertionIndex)
+        } else {
+            remaining.append(contentsOf: orderedMoving)
+        }
+        return remaining
+    }
+
+    public static func resolveDropTarget(
+        at location: CGPoint,
+        payload: ExplorerTreeDragPayload,
+        treeBoundsSize: CGSize,
+        rootFolderId: UUID?,
+        folderRowFrames: [UUID: CGRect],
+        noteRows: [ExplorerNoteRowGeometry],
+        filesHeaderFrame: CGRect,
+        emptyRootZoneFrame: CGRect,
+        orderedNoteIdsByFolder: [UUID: [UUID]],
+        movingNoteIds: [UUID]? = nil,
+        isDescendantFolder: (_ candidateId: UUID, _ ancestorId: UUID) -> Bool
+    ) -> ExplorerTreeDropTarget? {
+        guard location.x >= -12,
+              location.x <= max(treeBoundsSize.width + 12, 420),
+              location.y >= -12,
+              location.y <= max(treeBoundsSize.height + 24, 1200) else {
+            return nil
+        }
+
+        let isOverFilesHeader = !filesHeaderFrame.isEmpty && filesHeaderFrame.contains(location)
+        let isOverEmptyRootZone = !emptyRootZoneFrame.isEmpty
+            && location.x >= emptyRootZoneFrame.minX - 12
+            && location.x <= emptyRootZoneFrame.maxX + 12
+            && location.y >= emptyRootZoneFrame.minY + 14
+            && location.y <= emptyRootZoneFrame.maxY + 24
+
+        switch payload {
+        case .note(let draggedId, _, let sourceFolderId):
+            let effectiveMovingIds = (movingNoteIds?.isEmpty == false) ? movingNoteIds! : [draggedId]
+            let movingSet = Set(effectiveMovingIds)
+
+            // 1. Direct hit (or ±3pt inter-row gap snap) on any visible non-pinned note row
+            let hitNote: ExplorerNoteRowGeometry? = noteRows.first(where: { $0.frame.contains(location) })
+                ?? noteRows
+                    .filter {
+                        location.x >= $0.frame.minX - 16
+                            && location.x <= $0.frame.maxX + 16
+                            && abs(location.y - $0.frame.midY) <= ($0.frame.height * 0.5 + 3.0)
+                    }
+                    .min(by: { abs(location.y - $0.frame.midY) < abs(location.y - $1.frame.midY) })
+
+            if let hit = hitNote {
+                if movingSet.contains(hit.noteId) {
+                    return nil
+                }
+                let edge: ExplorerDropEdge = (location.y < hit.frame.midY) ? .top : .bottom
+                if hit.folderId == sourceFolderId {
+                    let currentOrder = orderedNoteIdsByFolder[hit.folderId] ?? []
+                    let proposedOrder = reorderedNoteIds(
+                        currentOrder: currentOrder,
+                        movingIds: effectiveMovingIds,
+                        targetNoteId: hit.noteId,
+                        edge: edge
+                    )
+                    if proposedOrder == currentOrder {
+                        return nil
+                    }
+                }
+                return .noteInsertion(targetNoteId: hit.noteId, folderId: hit.folderId, edge: edge)
+            }
+
+            // 2. Direct hit on any visible folder row
+            if let (folderId, rect) = folderRowFrames.first(where: { $0.value.contains(location) }) {
+                if folderId == sourceFolderId {
+                    // Hovering the bottom 35% of the note's own parent folder header inserts cleanly at position 0
+                    if location.y >= rect.maxY - rect.height * 0.35,
+                       let currentOrder = orderedNoteIdsByFolder[sourceFolderId],
+                       let firstNoteId = currentOrder.first,
+                       !movingSet.contains(firstNoteId) {
+                        let proposed = reorderedNoteIds(
+                            currentOrder: currentOrder,
+                            movingIds: effectiveMovingIds,
+                            targetNoteId: firstNoteId,
+                            edge: .top
+                        )
+                        if proposed != currentOrder {
+                            return .noteInsertion(targetNoteId: firstNoteId, folderId: sourceFolderId, edge: .top)
+                        }
+                    }
+                    return nil
+                }
+                return .folder(folderId)
+            }
+
+            // 3. Explicit drop onto FILES header or empty space below the tree -> move out to Top Level
+            if (isOverFilesHeader || isOverEmptyRootZone),
+               let rootFolderId,
+               sourceFolderId != rootFolderId {
+                return .workspaceRoot
+            }
+
+            // 4. Anywhere else (margins, pinned section, gaps) = safe no-op
+            return nil
+
+        case .folder(let draggedId, _, let sourceParentId):
+            // 1. Direct hit on any visible folder row
+            if let (folderId, _) = folderRowFrames.first(where: { $0.value.contains(location) }) {
+                if folderId == draggedId || folderId == sourceParentId || isDescendantFolder(folderId, draggedId) {
+                    return nil
+                }
+                return .folder(folderId)
+            }
+
+            // 2. Never eject a folder to root when dragging over note rows
+            if noteRows.contains(where: { $0.frame.contains(location) }) {
+                return nil
+            }
+
+            // 3. Explicit drop onto FILES header or empty trailing root zone -> move to Top Level
+            if (isOverFilesHeader || isOverEmptyRootZone),
+               sourceParentId != nil && sourceParentId != rootFolderId {
+                return .workspaceRoot
+            }
+
+            return nil
+        }
     }
 }

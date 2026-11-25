@@ -86,10 +86,10 @@ final class WorkspaceRepositoryTests: XCTestCase {
         XCTAssertEqual(sqlite3_exec(rawDB, v1SQL, nil, nil, nil), SQLITE_OK)
         sqlite3_close(rawDB)
 
-        // Open via DatabaseManager — should migrate v1 -> v2 cleanly without losing legacy rows.
+        // Open via DatabaseManager — should migrate v1 -> current schema cleanly without losing legacy rows.
         let migratedDB = try DatabaseManager(databaseURL: v1URL)
-        XCTAssertEqual(try migratedDB.currentSchemaVersion(), 2)
-        XCTAssertEqual(DatabaseManager.currentSchemaVersion, 2)
+        XCTAssertEqual(try migratedDB.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
+        XCTAssertGreaterThanOrEqual(DatabaseManager.currentSchemaVersion, 3)
 
         let noteRepo = NoteRepository(database: migratedDB, attachmentStore: AttachmentStore(baseURL: tempDir))
         let preservedFolder = try noteRepo.fetchFolder(id: folderId)
@@ -119,7 +119,7 @@ final class WorkspaceRepositoryTests: XCTestCase {
         let wsRepo = WorkspaceRepository(database: migratedDB)
         let createdDB = try wsRepo.saveDatabase(WorkspaceDatabase(title: "Post-Migration Board"))
         let reopenedDB = try DatabaseManager(databaseURL: v1URL)
-        XCTAssertEqual(try reopenedDB.currentSchemaVersion(), 2)
+        XCTAssertEqual(try reopenedDB.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
         let reopenedWsRepo = WorkspaceRepository(database: reopenedDB)
         XCTAssertEqual(try reopenedWsRepo.fetchDatabase(id: createdDB.id)?.title, "Post-Migration Board")
     }

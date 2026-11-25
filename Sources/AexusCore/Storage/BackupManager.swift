@@ -327,8 +327,9 @@ public final class BackupManager: Sendable {
                             encrypted_payload, salt, is_pinned, is_locked, is_quick_note,
                             is_deleted, deleted_at, created_at, updated_at, tags_json,
                             has_checklist, has_attachments, has_tables, has_sketches,
-                            has_links, has_math, word_count, character_count, thumbnail_attachment_id
-                        ) VALUES (?, ?, ?, '', NULL, '', ?, ?, ?, 1, ?, ?, ?, ?, ?, '[]', 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+                            has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+                            sort_order
+                        ) VALUES (?, ?, ?, '', NULL, '', ?, ?, ?, 1, ?, ?, ?, ?, ?, '[]', 0, 0, 0, 0, 0, 0, 0, 0, NULL, ?);
                         """,
                         params: [
                             .uuid(note.id),
@@ -341,7 +342,8 @@ public final class BackupManager: Sendable {
                             .bool(note.isDeleted),
                             .optionalDate(note.deletedAt),
                             .date(note.createdAt),
-                            .date(note.updatedAt)
+                            .date(note.updatedAt),
+                            .int(Int64(note.sortOrder))
                         ]
                     )
                 } else {
@@ -352,8 +354,9 @@ public final class BackupManager: Sendable {
                             encrypted_payload, salt, is_pinned, is_locked, is_quick_note,
                             is_deleted, deleted_at, created_at, updated_at, tags_json,
                             has_checklist, has_attachments, has_tables, has_sketches,
-                            has_links, has_math, word_count, character_count, thumbnail_attachment_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                            has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+                            sort_order
+                        ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         params: [
                             .uuid(note.id),
@@ -377,7 +380,8 @@ public final class BackupManager: Sendable {
                             .bool(note.hasMath),
                             .int(Int64(note.wordCount)),
                             .int(Int64(note.characterCount)),
-                            .optionalUUID(note.thumbnailAttachmentId)
+                            .optionalUUID(note.thumbnailAttachmentId),
+                            .int(Int64(note.sortOrder))
                         ]
                     )
                     if !note.isDeleted {

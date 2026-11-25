@@ -29,10 +29,13 @@ public struct ExplorerSidebarPanel: View {
     // Drag-and-drop state on root header & trailing root zone (plus 0ms 120Hz in-panel direct drag)
     @State private var isDropTargetedOnFoldersRoot: Bool = false
     @State private var isDropTargetedOnEmptyRootSpace: Bool = false
-    @State private var activeDirectDrag: ExplorerDragPayload? = nil
+    @State private var activeDirectDrag: ExplorerTreeDragPayload? = nil
     @State private var directDragLocation: CGPoint = .zero
-    @State private var activeDirectDropTarget: ExplorerDropTarget? = nil
+    @State private var activeDirectDropTarget: ExplorerTreeDropTarget? = nil
     @State private var folderRowFrames: [UUID: CGRect] = [:]
+    @State private var noteRowFrames: [UUID: ExplorerNoteRowGeometry] = [:]
+    @State private var filesHeaderFrame: CGRect = .zero
+    @State private var emptyRootZoneFrame: CGRect = .zero
     @State private var treeBoundsSize: CGSize = .zero
 
     public init(appState: AppState) {
@@ -362,6 +365,14 @@ public struct ExplorerSidebarPanel: View {
                         }
 
                         foldersSectionHeader(accentColor: accentColor, isDirectRootTargeted: isRootDirectTargeted)
+                            .background(
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: ExplorerFilesHeaderFrameKey.self,
+                                        value: geo.frame(in: .named("explorerTreeSpace"))
+                                    )
+                                }
+                            )
 
                         if isFoldersSectionExpanded {
                             if workspaceTreeItems.isEmpty {
@@ -429,6 +440,14 @@ public struct ExplorerSidebarPanel: View {
                             }
                         }
                         .contentShape(Rectangle())
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: ExplorerEmptyRootZoneFrameKey.self,
+                                    value: geo.frame(in: .named("explorerTreeSpace"))
+                                )
+                            }
+                        )
                         .onTapGesture {
                             clearTreeSelection()
                         }
@@ -488,9 +507,18 @@ public struct ExplorerSidebarPanel: View {
         .onPreferenceChange(ExplorerFolderFrameKey.self) { frames in
             folderRowFrames = frames
         }
+        .onPreferenceChange(ExplorerNoteFrameKey.self) { frames in
+            noteRowFrames = frames
+        }
+        .onPreferenceChange(ExplorerFilesHeaderFrameKey.self) { frame in
+            filesHeaderFrame = frame
+        }
+        .onPreferenceChange(ExplorerEmptyRootZoneFrameKey.self) { frame in
+            emptyRootZoneFrame = frame
+        }
     }
 
-    private func directDragGhostView(for payload: ExplorerDragPayload, accentColor: Color) -> some View {
+    private func directDragGhostView(for payload: ExplorerTreeDragPayload, accentColor: Color) -> some View {
         let z = sidebarStore.uiZoomScale
         let icon: String
         let title: String
@@ -649,6 +677,14 @@ public struct ExplorerSidebarPanel: View {
                 if case .note(let dragId, _, _) = activeDirectDrag { return dragId == note.id }
                 return false
             }()
+            let dropInsertionEdge: ExplorerDropEdge? = {
+                guard !isInPinned,
+                      case .noteInsertion(let targetNoteId, _, let edge) = activeDirectDropTarget,
+                      targetNoteId == note.id else {
+                    return nil
+                }
+                return edge
+            }()
 
             ExplorerInlineNoteRow(
                 note: note,
@@ -657,6 +693,7 @@ public struct ExplorerSidebarPanel: View {
                 isInPinnedSection: isInPinned,
                 isTopLevel: isTopLevelNote,
                 isBeingDragged: isBeingDirectDragged,
+                dropInsertionEdge: dropInsertionEdge,
                 accentColor: accentColor,
                 accentHex: accentHex,
                 uiZoomScale: sidebarStore.uiZoomScale,
@@ -714,6 +751,24 @@ public struct ExplorerSidebarPanel: View {
                 }
             )
             .equatable()
+            .background(
+                Group {
+                    if !isInPinned {
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: ExplorerNoteFrameKey.self,
+                                value: [
+                                    note.id: ExplorerNoteRowGeometry(
+                                        noteId: note.id,
+                                        folderId: note.folderId,
+                                        frame: geo.frame(in: .named("explorerTreeSpace"))
+                                    )
+                                ]
+                            )
+                        }
+                    }
+                }
+            )
             .id(item.id)
         }
     }
@@ -1130,7 +1185,7 @@ public struct ExplorerSidebarPanel: View {
         return handled
     }
 
-    private func handleDirectDragChanged(payload: ExplorerDragPayload, location: CGPoint) {
+    private func handleDirectDragChanged(payload: ExplorerTreeDragPayload, location: CGPoint) {
         if activeDirectDrag == nil {
             NSCursor.closedHand.set()
         }
@@ -1142,7 +1197,7 @@ public struct ExplorerSidebarPanel: View {
         }
     }
 
-    private func handleDirectDragEnded(payload: ExplorerDragPayload, location: CGPoint) {
+    private func handleDirectDragEnded(payload: ExplorerTreeDragPayload, location: CGPoint) {
         let target = resolveDirectDropTarget(at: location, for: payload)
         activeDirectDrag = nil
         activeDirectDropTarget = nil
@@ -1152,6 +1207,26 @@ public struct ExplorerSidebarPanel: View {
         let rootFolderId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId
 
         switch (payload, target) {
+        case (.note(let noteId, _, _), .noteInsertion(let targetNoteId, let targetFolderId, let edge)):
+            let movingIds = resolvedMovingNoteIds(for: noteId)
+            let currentOrder = (sidebarStore.snapshot.directNotesByFolder[targetFolderId] ?? []).map(\.id)
+            let newOrder = ExplorerTreeDragEngine.reorderedNoteIds(
+                currentOrder: currentOrder,
+                movingIds: movingIds,
+                targetNoteId: targetNoteId,
+                edge: edge
+            )
+            let crossFolderMoving = Set(movingIds.filter { appState.notesById[$0]?.folderId != targetFolderId })
+            guard !crossFolderMoving.isEmpty || newOrder != currentOrder else { return }
+            appState.reorderNotes(
+                inFolder: targetFolderId,
+                orderedNoteIds: newOrder,
+                movingNoteIds: crossFolderMoving
+            )
+            if targetFolderId != rootFolderId {
+                expandedFolderIds.insert(targetFolderId)
+            }
+
         case (.note(let noteId, _, let sourceFolderId), .folder(let targetFolderId)):
             guard sourceFolderId != targetFolderId else { return }
             let selectedIds = sidebarStore.selectedNoteIds
@@ -1187,40 +1262,68 @@ public struct ExplorerSidebarPanel: View {
         case (.folder(let draggedId, _, let sourceParentId), .workspaceRoot):
             guard sourceParentId != nil && sourceParentId != rootFolderId else { return }
             appState.moveFolder(id: draggedId, newParentId: nil)
+
+        case (.folder, .noteInsertion):
+            break
         }
     }
 
-    private func resolveDirectDropTarget(at location: CGPoint, for payload: ExplorerDragPayload) -> ExplorerDropTarget? {
-        // Must stay inside Explorer sidebar horizontal bounds (with slight margin)
-        guard location.x >= -12,
-              location.x <= max(treeBoundsSize.width + 12, 420),
-              location.y >= -12,
-              location.y <= max(treeBoundsSize.height + 24, 1200) else {
-            return nil
+    private func resolvedMovingNoteIds(for primaryNoteId: UUID) -> [UUID] {
+        let selectedIds = sidebarStore.selectedNoteIds
+        guard selectedIds.contains(primaryNoteId) && selectedIds.count > 1 else {
+            return [primaryNoteId]
         }
-
-        let rootFolderId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId
-
-        // 1. Check direct hit on any visible folder row
-        for (folderId, rect) in folderRowFrames where rect.contains(location) {
-            switch payload {
-            case .note(_, _, let sourceFolderId):
-                return folderId == sourceFolderId ? nil : .folder(folderId)
-            case .folder(let draggedId, _, let sourceParentId):
-                if folderId == draggedId || folderId == sourceParentId || isFolder(folderId, descendantOf: draggedId) {
-                    return nil
-                }
-                return .folder(folderId)
+        // Preserve visual order of selected notes inside the tree
+        var ordered: [UUID] = []
+        let treeItems = buildFolderTreeFlatItems(snapshot: sidebarStore.snapshot)
+        for item in treeItems {
+            if case .note(let row, _, let isInPinned) = item, !isInPinned, selectedIds.contains(row.id) {
+                ordered.append(row.id)
             }
         }
-
-        // 2. Anywhere else in the Explorer tree (empty space, FILES header, or loose top-level files) = move to Top Level!
-        switch payload {
-        case .note(_, _, let sourceFolderId):
-            return (rootFolderId != nil && sourceFolderId != rootFolderId) ? .workspaceRoot : nil
-        case .folder(_, _, let sourceParentId):
-            return (sourceParentId != nil && sourceParentId != rootFolderId) ? .workspaceRoot : nil
+        for id in selectedIds where !ordered.contains(id) {
+            ordered.append(id)
         }
+        return ordered.isEmpty ? [primaryNoteId] : ordered
+    }
+
+    private func resolveDirectDropTarget(at location: CGPoint, for payload: ExplorerTreeDragPayload) -> ExplorerTreeDropTarget? {
+        let snapshot = sidebarStore.snapshot
+        let rootFolderId = snapshot.defaultFolderId ?? appState.defaultFolderId
+        let orderedNoteIdsByFolder = snapshot.directNotesByFolder.mapValues { $0.map(\.id) }
+        let validFolderIds = Set(snapshot.folderRowsById.keys)
+        let activeFolderFrames = folderRowFrames.filter { validFolderIds.contains($0.key) }
+
+        var validNoteIds = Set<UUID>()
+        for ids in orderedNoteIdsByFolder.values {
+            validNoteIds.formUnion(ids)
+        }
+        let activeNoteRows = noteRowFrames.values
+            .filter { validNoteIds.contains($0.noteId) }
+            .sorted { $0.frame.minY < $1.frame.minY }
+
+        let movingIds: [UUID]?
+        if case .note(let draggedId, _, _) = payload {
+            movingIds = resolvedMovingNoteIds(for: draggedId)
+        } else {
+            movingIds = nil
+        }
+
+        return ExplorerTreeDragEngine.resolveDropTarget(
+            at: location,
+            payload: payload,
+            treeBoundsSize: treeBoundsSize,
+            rootFolderId: rootFolderId,
+            folderRowFrames: activeFolderFrames,
+            noteRows: activeNoteRows,
+            filesHeaderFrame: filesHeaderFrame,
+            emptyRootZoneFrame: emptyRootZoneFrame,
+            orderedNoteIdsByFolder: orderedNoteIdsByFolder,
+            movingNoteIds: movingIds,
+            isDescendantFolder: { candidateId, ancestorId in
+                isFolder(candidateId, descendantOf: ancestorId)
+            }
+        )
     }
 
     private func isFolder(_ candidateId: UUID, descendantOf ancestorId: UUID) -> Bool {
@@ -1268,22 +1371,35 @@ public struct ExplorerSidebarPanel: View {
     }
 }
 
-// MARK: - 120Hz Direct In-Panel Drag Types & Frame PreferenceKey
-
-private enum ExplorerDragPayload: Equatable {
-    case note(id: UUID, title: String, sourceFolderId: UUID)
-    case folder(id: UUID, name: String, sourceParentId: UUID?)
-}
-
-private enum ExplorerDropTarget: Equatable {
-    case folder(UUID)
-    case workspaceRoot
-}
+// MARK: - 120Hz Direct In-Panel Frame PreferenceKeys
 
 private struct ExplorerFolderFrameKey: PreferenceKey {
     static let defaultValue: [UUID: CGRect] = [:]
     static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct ExplorerNoteFrameKey: PreferenceKey {
+    static let defaultValue: [UUID: ExplorerNoteRowGeometry] = [:]
+    static func reduce(value: inout [UUID: ExplorerNoteRowGeometry], nextValue: () -> [UUID: ExplorerNoteRowGeometry]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct ExplorerFilesHeaderFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if !next.isEmpty { value = next }
+    }
+}
+
+private struct ExplorerEmptyRootZoneFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if !next.isEmpty { value = next }
     }
 }
 
@@ -1538,7 +1654,7 @@ private struct ExplorerFolderRowView: View, Equatable {
             onSelect()
         }
         .gesture(
-            DragGesture(minimumDistance: 6, coordinateSpace: .named("explorerTreeSpace"))
+            DragGesture(minimumDistance: 8, coordinateSpace: .named("explorerTreeSpace"))
                 .onChanged { value in
                     guard !isRenaming else { return }
                     onDirectDragChanged(value.location)
@@ -1604,6 +1720,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let isInPinnedSection: Bool
     let isTopLevel: Bool
     let isBeingDragged: Bool
+    let dropInsertionEdge: ExplorerDropEdge?
     let accentColor: Color
     let accentHex: String
     let uiZoomScale: CGFloat
@@ -1633,6 +1750,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
             && lhs.isInPinnedSection == rhs.isInPinnedSection
             && lhs.isTopLevel == rhs.isTopLevel
             && lhs.isBeingDragged == rhs.isBeingDragged
+            && lhs.dropInsertionEdge == rhs.dropInsertionEdge
             && lhs.accentHex == rhs.accentHex
             && lhs.uiZoomScale == rhs.uiZoomScale
     }
@@ -1722,13 +1840,29 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         .overlay(alignment: .leading) {
             TreeIndentGuidesOverlay(depth: depth)
         }
+        .overlay(alignment: dropInsertionEdge == .top ? .top : .bottom) {
+            if dropInsertionEdge != nil {
+                HStack(spacing: 0) {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 7, height: 7)
+                    Rectangle()
+                        .fill(accentColor)
+                        .frame(height: 2.2)
+                }
+                .padding(.leading, max(8, noteLeadingPadding - 4))
+                .padding(.trailing, 8)
+                .offset(y: dropInsertionEdge == .top ? -1.5 : 1.5)
+                .allowsHitTesting(false)
+            }
+        }
         .opacity(isBeingDragged ? 0.45 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture {
             onSelect()
         }
         .gesture(
-            DragGesture(minimumDistance: 6, coordinateSpace: .named("explorerTreeSpace"))
+            DragGesture(minimumDistance: 8, coordinateSpace: .named("explorerTreeSpace"))
                 .onChanged { value in
                     onDirectDragChanged?(value.location)
                 }

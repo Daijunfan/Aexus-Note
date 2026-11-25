@@ -1060,20 +1060,22 @@ private struct SortOptionsPopover: View {
                 }
             }
 
-            Divider()
+            if appState.activeSortOption != .manual {
+                Divider()
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Order")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Picker("Order", selection: $appState.settings.sortDirection) {
-                    Text(appState.activeSortOption == .title ? "A → Z" : "Oldest First")
-                        .tag(SortDirection.ascending)
-                    Text(appState.activeSortOption == .title ? "Z → A" : "Newest First")
-                        .tag(SortDirection.descending)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Order")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Picker("Order", selection: $appState.settings.sortDirection) {
+                        Text(appState.activeSortOption == .title ? "A → Z" : "Oldest First")
+                            .tag(SortDirection.ascending)
+                        Text(appState.activeSortOption == .title ? "Z → A" : "Newest First")
+                            .tag(SortDirection.descending)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
             }
 
             Divider()

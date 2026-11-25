@@ -43,6 +43,7 @@ public struct NoteRowModel: Identifiable, Equatable, Hashable, Sendable {
     public let tags: [String]
     public let hasLinks: Bool
     public let hasMath: Bool
+    public let sortOrder: Int
 
     public init(
         id: UUID,
@@ -68,7 +69,8 @@ public struct NoteRowModel: Identifiable, Equatable, Hashable, Sendable {
         folderColorHex: String?,
         tags: [String],
         hasLinks: Bool = false,
-        hasMath: Bool = false
+        hasMath: Bool = false,
+        sortOrder: Int = 0
     ) {
         self.id = id
         self.folderId = folderId
@@ -94,6 +96,7 @@ public struct NoteRowModel: Identifiable, Equatable, Hashable, Sendable {
         self.tags = tags
         self.hasLinks = hasLinks
         self.hasMath = hasMath
+        self.sortOrder = sortOrder
     }
 }
 
@@ -631,7 +634,8 @@ public final class SidebarStore: ObservableObject {
                 folderColorHex: folder?.colorHex,
                 tags: note.isLocked ? [] : note.tags,
                 hasLinks: note.isLocked ? false : note.hasLinks,
-                hasMath: note.isLocked ? false : note.hasMath
+                hasMath: note.isLocked ? false : note.hasMath,
+                sortOrder: note.sortOrder
             )
         }
 
@@ -640,7 +644,12 @@ public final class SidebarStore: ObservableObject {
         directNotesByFolder.reserveCapacity(rawNotesByFolder.count)
         for (folderId, folderNotes) in rawNotesByFolder {
             let sortOpt = foldersById[folderId]?.sortPreference ?? defaultSort
-            let sorted = Self.sortNotes(folderNotes, by: sortOpt, ascending: ascending, pinnedFirst: true)
+            let sorted = Self.sortNotes(
+                folderNotes,
+                by: sortOpt,
+                ascending: ascending,
+                pinnedFirst: sortOpt != .manual
+            )
             directNotesByFolder[folderId] = sorted.map { note in
                 let refDate = sortOpt == .dateCreated ? note.createdAt : note.updatedAt
                 return makeNoteRow(note, referenceDate: refDate)
@@ -731,7 +740,7 @@ public final class SidebarStore: ObservableObject {
                 baseDisplayed,
                 by: activeSortOpt,
                 ascending: ascending,
-                pinnedFirst: !isDeletedView
+                pinnedFirst: !isDeletedView && activeSortOpt != .manual
             )
         }
 
@@ -787,6 +796,14 @@ public final class SidebarStore: ObservableObject {
                 return lhs.isPinned && !rhs.isPinned
             }
             switch sortOpt {
+            case .manual:
+                if lhs.sortOrder != rhs.sortOrder {
+                    return lhs.sortOrder < rhs.sortOrder
+                }
+                if lhs.updatedAt != rhs.updatedAt {
+                    return lhs.updatedAt > rhs.updatedAt
+                }
+                return lhs.id.uuidString < rhs.id.uuidString
             case .dateEdited:
                 return ascending ? lhs.updatedAt < rhs.updatedAt : lhs.updatedAt > rhs.updatedAt
             case .dateCreated:
