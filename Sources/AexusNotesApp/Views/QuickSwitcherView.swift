@@ -2,11 +2,13 @@ import SwiftUI
 import AppKit
 import AexusCore
 import AexusWorkspace
+import AexusStudy
+import AexusGraph
 
 // MARK: - Quick Switcher Overlay (`⌘O`)
 
 /// Instant, Raycast/Obsidian-grade Light Paper command & note switcher (`⌘O`).
-/// Fuzzy-searches notes, folders, Reminders smart lists, Kanban boards/databases, and core workspace commands
+/// Fuzzy-searches notes, folders, task categories, in-page tasks, Kanban boards/databases, and core workspace commands
 /// with zero-latency `↑`/`↓`/`↵`/`Esc` keyboard navigation.
 public struct QuickSwitcherOverlay: View {
     public let appState: AppState
@@ -28,14 +30,24 @@ public struct QuickSwitcherOverlay: View {
     private enum EntryKind: Equatable {
         case note(UUID, folderColorHex: String?, isPinned: Bool, isLocked: Bool)
         case folder(UUID, icon: String, colorHex: String?)
-        case smartList(ReminderSmartList)
+        case taskCategory(TaskCategory)
+        case inPageTask(IndexedNoteTask)
+        case studyDocument(UUID, format: String)
+        case blockPage(UUID, icon: String)
+        case mindMap(UUID, icon: String)
         case database(UUID, icon: String, colorHex: String)
+        case drawioDiagram(UUID, icon: String, colorHex: String)
+        case drawioNode(diagramId: UUID, pageId: String, cellId: String, noteId: UUID, colorHex: String)
         case command(QuickCommandAction)
     }
 
     private enum QuickCommandAction: String, Equatable {
         case newNote
         case newFolder
+        case openStudyStudio
+        case openBlockWorkspace
+        case openMindMapStudio
+        case openDrawioStudio
         case openFlowDiagram
         case openGallery
         case openAttachments
@@ -102,7 +114,7 @@ public struct QuickSwitcherOverlay: View {
                 query: trimmed,
                 title: db.title,
                 subtitle: "Tasks & Databases · \(db.defaultViewType.displayName)",
-                keywords: ["database", "board", "kanban", "trello", "notion", "tasks", "reminders", db.defaultViewType.displayName.lowercased()]
+                keywords: ["database", "board", "kanban", "trello", "notion", "tasks", db.defaultViewType.displayName.lowercased()]
             ) {
                 results.append(
                     SwitcherItem(
@@ -118,25 +130,183 @@ public struct QuickSwitcherOverlay: View {
             }
         }
 
-        // 3. Reminder Smart Lists (shown when searching or quick access)
+        // 2.1 Study Studio Documents
+        for doc in appState.studyStore.documents {
+            if let score = QuickSwitcherMatcher.score(
+                query: trimmed,
+                title: doc.title,
+                subtitle: "Study Studio · \(doc.format.rawValue.uppercased()) · \(doc.pageCount)p",
+                keywords: ["study", "marginnote", "pdf", "epub", "精读", "文献", doc.format.rawValue]
+            ) {
+                results.append(
+                    SwitcherItem(
+                        id: "study-doc-\(doc.id.uuidString)",
+                        title: doc.title,
+                        subtitle: "Study Studio · P.\(doc.currentPage + 1)/\(max(1, doc.pageCount))",
+                        badge: doc.format.rawValue.uppercased(),
+                        kind: .studyDocument(doc.id, format: doc.format.rawValue),
+                        score: score + (trimmed.isEmpty ? 32 : 88),
+                        sortDate: doc.updatedAt
+                    )
+                )
+            }
+        }
+
+        // 2.2 Notion Block Pages
+        for page in appState.blockWorkspaceStore.pages where !page.isDeleted && !page.isTemplate {
+            if let score = QuickSwitcherMatcher.score(
+                query: trimmed,
+                title: page.displayTitle,
+                subtitle: "Block Page",
+                keywords: ["page", "block", "notion", "workspace", "块页面"],
+                isPinned: page.isFavorite
+            ) {
+                results.append(
+                    SwitcherItem(
+                        id: "block-page-\(page.id.uuidString)",
+                        title: page.displayTitle,
+                        subtitle: "Pages & Databases · \(page.blocks.count) blocks",
+                        badge: "Page",
+                        kind: .blockPage(page.id, icon: page.icon),
+                        score: score + (trimmed.isEmpty ? 34 : 90),
+                        sortDate: page.updatedAt
+                    )
+                )
+            }
+        }
+
+        // 2.3 XMind Standalone Mind Maps
+        for mm in appState.mindMapStore.documents {
+            if let score = QuickSwitcherMatcher.score(
+                query: trimmed,
+                title: mm.title,
+                subtitle: "Mind Maps · \(mm.nodeCount) topics",
+                keywords: ["mindmap", "xmind", "map", "脑图", "思维导图", mm.structureRaw],
+                isPinned: mm.isFavorite
+            ) {
+                results.append(
+                    SwitcherItem(
+                        id: "mindmap-\(mm.id.uuidString)",
+                        title: mm.title,
+                        subtitle: "Mind Map · \(mm.nodeCount) topics",
+                        badge: "MindMap",
+                        kind: .mindMap(mm.id, icon: mm.icon),
+                        score: score + (trimmed.isEmpty ? 34 : 92),
+                        sortDate: mm.updatedAt
+                    )
+                )
+            }
+        }
+
+        // 2.5 Draw.io Diagrams & Bound Canvas Nodes
+        let diagramsById = Dictionary(uniqueKeysWithValues: appState.drawioStore.diagrams.map { ($0.id, $0) })
+        for diagram in appState.drawioStore.diagrams {
+            if let score = QuickSwitcherMatcher.score(
+                query: trimmed,
+                title: diagram.title,
+                subtitle: "Draw.io Studio · \(diagram.nodeCount) nodes",
+                keywords: ["drawio", "draw.io", "diagram", "flowchart", "architecture", "流程图", "架构图"]
+            ) {
+                results.append(
+                    SwitcherItem(
+                        id: "drawio-\(diagram.id.uuidString)",
+                        title: diagram.title,
+                        subtitle: "Draw.io · \(diagram.nodeCount) nodes · \(diagram.pageCount)p",
+                        badge: "Draw.io",
+                        kind: .drawioDiagram(diagram.id, icon: diagram.icon, colorHex: diagram.accentHex),
+                        score: score + (trimmed.isEmpty ? 35 : 95),
+                        sortDate: diagram.updatedAt
+                    )
+                )
+            }
+        }
+
         if !trimmed.isEmpty {
-            for smartList in ReminderSmartList.allCases {
+            for binding in appState.drawioStore.allBindings {
+                guard let diagram = diagramsById[binding.diagramId] else { continue }
+                let linkedNote = appState.note(for: binding.noteId)
+                if linkedNote?.isDeleted == true { continue }
+                let isRedacted = linkedNote.map { $0.isLocked && !appState.isNoteUnlocked($0.id) } ?? false
+                let nodeTitle: String
+                if let linkedNote, !linkedNote.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    nodeTitle = linkedNote.title
+                } else if isRedacted {
+                    nodeTitle = "Locked Note"
+                } else {
+                    nodeTitle = binding.cellLabel.isEmpty ? "Diagram Node" : binding.cellLabel
+                }
                 if let score = QuickSwitcherMatcher.score(
                     query: trimmed,
-                    title: smartList.displayName,
-                    subtitle: "Reminders Smart List",
-                    keywords: ["reminder", "reminders", "tasks", "todo", "list"]
+                    title: nodeTitle,
+                    subtitle: "\(diagram.title) · \(binding.pageName)",
+                    keywords: ["node", "drawio", "diagram", "节点"]
                 ) {
-                    let count = workspaceStore.smartListCounts[smartList] ?? 0
                     results.append(
                         SwitcherItem(
-                            id: "smart-\(smartList.rawValue)",
-                            title: smartList.displayName,
-                            subtitle: "Reminders Smart List",
+                            id: "drawio-node-\(binding.id)",
+                            title: nodeTitle,
+                            subtitle: "Draw.io Node · \(diagram.title) (\(binding.pageName))",
+                            badge: "Locate",
+                            kind: .drawioNode(
+                                diagramId: binding.diagramId,
+                                pageId: binding.pageId,
+                                cellId: binding.cellId,
+                                noteId: binding.noteId,
+                                colorHex: diagram.accentHex
+                            ),
+                            score: score + 75,
+                            sortDate: binding.updatedAt
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Task Categories & In-Page Tasks
+        if !trimmed.isEmpty {
+            let categoriesById = Dictionary(uniqueKeysWithValues: snapshot.taskCategories.map { ($0.id, $0) })
+            for category in snapshot.taskCategories {
+                if let score = QuickSwitcherMatcher.score(
+                    query: trimmed,
+                    title: category.name,
+                    subtitle: "Task Category",
+                    keywords: ["category", "tasks", "todo", "checklist"]
+                ) {
+                    let count = snapshot.incompleteTaskCountByCategoryId[category.id, default: 0]
+                    results.append(
+                        SwitcherItem(
+                            id: "cat-\(category.id.uuidString)",
+                            title: category.name,
+                            subtitle: "Task Category",
                             badge: count > 0 ? "\(count)" : nil,
-                            kind: .smartList(smartList),
-                            score: score + 65,
-                            sortDate: .distantPast
+                            kind: .taskCategory(category),
+                            score: score + 70,
+                            sortDate: category.updatedAt
+                        )
+                    )
+                }
+            }
+
+            for task in appState.indexedTasks {
+                let categoryName = task.categoryId.flatMap { categoriesById[$0]?.name }
+                let subtitle = [task.noteTitle.isEmpty ? "New Note" : task.noteTitle, categoryName]
+                    .compactMap { $0 }
+                    .joined(separator: " · ")
+                if let score = QuickSwitcherMatcher.score(
+                    query: trimmed,
+                    title: task.title,
+                    subtitle: subtitle,
+                    keywords: ["task", "todo", "checklist"]
+                ) {
+                    results.append(
+                        SwitcherItem(
+                            id: "task-\(task.id)",
+                            title: task.title.isEmpty ? "Untitled Task" : task.title,
+                            subtitle: subtitle,
+                            badge: task.isChecked ? "Done" : (task.priority.badgeSymbol ?? "Task"),
+                            kind: .inPageTask(task),
+                            score: score + (task.isChecked ? 40 : 85),
+                            sortDate: task.dueDate ?? .distantPast
                         )
                     )
                 }
@@ -171,7 +341,11 @@ public struct QuickSwitcherOverlay: View {
         // 5. Workspace Commands
         let commandDefs: [(QuickCommandAction, String, String, String?, [String])] = [
             (.newNote, "New Note", "Create a new note in the active folder", "⌘N", ["create", "new", "note", "write"]),
-            (.openFlowDiagram, "Notes Flow Diagram", "Open Draw.io-style LR / TB note flow canvas", "⌘4", ["graph", "diagram", "draw.io", "flow", "map", "visualize"]),
+            (.openStudyStudio, "Study Studio (MarginNote)", "PDF/EPUB/MD reader, excerpt outline, ink & FSRS flashcards", "⌘6", ["study", "marginnote", "pdf", "epub", "flashcard", "fsrs", "excerpt", "精读", "文献", "闪卡"]),
+            (.openBlockWorkspace, "Pages & Databases (Notion)", "Multi-column block pages, subpages & multi-view databases", "⌘7", ["notion", "workspace", "block", "pages", "database", "timeline", "formula", "块页面", "多视图", "数据库"]),
+            (.openMindMapStudio, "Mind Maps (XMind)", "Standalone mind maps, 7 structures, Outliner, Gantt & Pitch", "⌘8", ["xmind", "mindmap", "mind", "map", "outliner", "gantt", "pitch", "思维导图", "脑图"]),
+            (.openDrawioStudio, "Draw.io Studio", "Open full offline Draw.io with 1:1 Note binding", "⌘5", ["drawio", "draw.io", "diagram", "flowchart", "architecture", "流程图", "架构图"]),
+            (.openFlowDiagram, "Notes Flow Diagram", "Open Draw.io-style LR / TB note flow canvas", "⌘4", ["graph", "diagram", "flow", "map", "visualize"]),
             (.newFolder, "New Folder", "Create a new folder in Explorer", "⇧⌘N", ["folder", "create", "new"]),
             (.openGallery, "Notes Gallery View", "Browse notes as visual cards", "⌘2", ["gallery", "cards", "grid"]),
             (.openAttachments, "Attachments Browser", "Inspect images, PDFs, audio, and files", "⌘3", ["attachments", "files", "media", "pdf", "images"]),
@@ -373,6 +547,7 @@ public struct QuickSwitcherOverlay: View {
             }
         }
         .onAppear {
+            appState.drawioStore.bootstrapIfNeeded()
             selectedIndex = 0
             DispatchQueue.main.async {
                 isQueryFocused = true
@@ -462,17 +637,66 @@ public struct QuickSwitcherOverlay: View {
                     .foregroundStyle(tint)
             }
 
-        case .smartList(let list):
-            let tint = Color.fromHex(list.colorHex) ?? accentColor
+        case .taskCategory(let category):
+            let tint = Color.fromHex(category.colorHex) ?? accentColor
             ZStack {
                 RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                     .fill(tint.opacity(0.14))
-                Image(systemName: list.iconName)
+                Image(systemName: category.icon.isEmpty ? "folder.badge.gearshape" : category.icon)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(tint)
             }
 
-        case .database(_, let icon, let colorHex):
+        case .inPageTask(let task):
+            let tint = task.priority != .none ? Color(hex: task.priority.colorHex) : accentColor
+            ZStack {
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(tint.opacity(0.14))
+                Image(systemName: task.isChecked ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+
+        case .drawioNode(_, _, _, _, let colorHex):
+            let tint = Color.fromHex(colorHex) ?? accentColor
+            ZStack {
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(tint.opacity(0.14))
+                Image(systemName: "scope")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+
+        case .studyDocument:
+            ZStack {
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(accentColor.opacity(0.14))
+                Image(systemName: "book.pages")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accentColor)
+            }
+
+        case .blockPage(_, let icon):
+            let resolvedIcon = icon.count <= 2 ? "doc.richtext" : icon
+            ZStack {
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(Color.blue.opacity(0.14))
+                Image(systemName: resolvedIcon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.blue)
+            }
+
+        case .mindMap(_, let icon):
+            ZStack {
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .fill(Color.purple.opacity(0.14))
+                Image(systemName: icon.isEmpty ? "arrow.triangle.branch" : icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.purple)
+            }
+
+        case .database(_, let icon, let colorHex),
+             .drawioDiagram(_, let icon, let colorHex):
             let tint = Color.fromHex(colorHex) ?? accentColor
             ZStack {
                 RoundedRectangle(cornerRadius: 6.5, style: .continuous)
@@ -487,6 +711,10 @@ public struct QuickSwitcherOverlay: View {
                 switch action {
                 case .newNote: return "square.and.pencil"
                 case .newFolder: return "folder.badge.plus"
+                case .openStudyStudio: return "book.pages"
+                case .openBlockWorkspace: return "square.grid.2x2"
+                case .openMindMapStudio: return "arrow.triangle.branch"
+                case .openDrawioStudio: return "flowchart"
                 case .openFlowDiagram: return "rectangle.3.group"
                 case .openGallery: return "square.grid.2x2"
                 case .openAttachments: return "paperclip"
@@ -550,11 +778,34 @@ public struct QuickSwitcherOverlay: View {
                 sidebarStore.viewMode = .list
             }
 
-        case .smartList(let list):
-            appState.openWorkspaceStudio(smartList: list)
+        case .taskCategory(let category):
+            appState.selectTaskCategory(category.id)
+
+        case .inPageTask(let task):
+            appState.openTaskInNote(task)
+
+        case .studyDocument(let docId, _):
+            appState.openStudyStudio(documentId: docId)
+
+        case .blockPage(let pageId, _):
+            appState.openBlockWorkspace(pageId: pageId)
+
+        case .mindMap(let mapId, _):
+            appState.openMindMapStudio(documentId: mapId)
 
         case .database(let dbId, _, _):
-            appState.openWorkspaceStudio(databaseId: dbId)
+            appState.openBlockWorkspace(databaseId: dbId)
+
+        case .drawioDiagram(let diagId, _, _):
+            appState.openDrawioStudio(diagramId: diagId)
+
+        case .drawioNode(let diagId, let pageId, let cellId, let noteId, _):
+            appState.openDrawioStudio(
+                diagramId: diagId,
+                pageId: pageId,
+                cellId: cellId,
+                spotlightNoteId: noteId
+            )
 
         case .command(let action):
             switch action {
@@ -562,6 +813,14 @@ public struct QuickSwitcherOverlay: View {
                 _ = appState.createNewNote()
             case .newFolder:
                 _ = appState.createFolder(name: "New Folder")
+            case .openStudyStudio:
+                appState.openStudyStudio()
+            case .openBlockWorkspace:
+                appState.openBlockWorkspace()
+            case .openMindMapStudio:
+                appState.openMindMapStudio()
+            case .openDrawioStudio:
+                appState.openDrawioStudio()
             case .openFlowDiagram:
                 appState.isFocusMode = false
                 sidebarStore.centerMode = .noteEditor

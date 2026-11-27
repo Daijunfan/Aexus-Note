@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import AexusCore
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Notion-style relational spreadsheet table over a `WorkspaceDatabase`.
 public struct DatabaseTableView: View {
@@ -145,6 +148,7 @@ public struct DatabaseTableView: View {
                 .frame(height: 32)
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
             .popover(isPresented: $showAddPropertyPopover, arrowEdge: .bottom) {
                 TableAddPropertyPopover(
                     store: store,
@@ -183,6 +187,7 @@ public struct DatabaseTableView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .workspacePointingHand()
     }
 
     private func staticHeaderCell(title: String, icon: String, width: CGFloat) -> some View {
@@ -249,6 +254,7 @@ public struct DatabaseTableView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
             cellDivider
 
             // Title Cell (Click -> Open Item Detail)
@@ -289,6 +295,7 @@ public struct DatabaseTableView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
 
                 if isHovered {
                     Button {
@@ -302,64 +309,50 @@ public struct DatabaseTableView: View {
                             .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                 }
             }
             .padding(.horizontal, 10)
             .frame(width: titleColWidth, height: compact ? 34 : 38, alignment: .leading)
             cellDivider
 
-            // Status / Column Menu Picker
-            Menu {
-                ForEach(liveDatabase.sortedColumns) { col in
-                    Button {
-                        store.moveItemToColumn(itemId: item.id, columnId: col.id)
-                    } label: {
-                        HStack {
-                            Text(col.name)
-                            if col.id == item.columnId {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    let stageColor = Color(wsHex: column?.colorHex ?? "#8E8E93")
-                    Circle()
-                        .fill(stageColor)
-                        .frame(width: 7, height: 7)
-                    Text(column?.name ?? "Unassigned")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(stageColor)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color(wsHex: column?.colorHex ?? "#8E8E93").opacity(0.12), in: Capsule())
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // Status / Column Custom Popover Dropdown
+            let stageTint = NotionSurfaceStyle.adaptiveColor(
+                forHex: column?.colorHex ?? "#8E8E93",
+                scheme: colorScheme
+            )
+            let stageOptions: [WorkspaceSelectOption<UUID?>] = liveDatabase.sortedColumns.map { col in
+                WorkspaceSelectOption(
+                    value: Optional(col.id),
+                    title: col.name,
+                    dotColor: NotionSurfaceStyle.adaptiveColor(forHex: col.colorHex, scheme: colorScheme)
+                )
             }
-            .menuStyle(.borderlessButton)
+            WorkspaceSelectDropdown(
+                selection: Binding<UUID?>(
+                    get: { item.columnId },
+                    set: { nextColId in
+                        guard let nextColId else { return }
+                        store.moveItemToColumn(itemId: item.id, columnId: nextColId)
+                    }
+                ),
+                options: stageOptions,
+                style: .pill(height: 24),
+                placeholder: "Unassigned",
+                tintColor: stageTint,
+                accentColor: accentColor,
+                minMenuWidth: 176,
+                maxMenuWidth: 240
+            )
             .padding(.horizontal, 8)
             .frame(width: statusColWidth, height: compact ? 34 : 38, alignment: .leading)
             cellDivider
 
-            // Priority Menu Picker
-            Menu {
-                ForEach(TaskPriority.allCases, id: \.self) { level in
-                    Button {
-                        var updated = item
-                        updated.priority = level
-                        store.saveItem(updated)
-                    } label: {
-                        HStack {
-                            Text(level.displayName)
-                            if item.priority == level {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
+            // Priority Custom Popover Dropdown
+            WorkspacePopoverDropdown(
+                minMenuWidth: 168,
+                maxMenuWidth: 210
+            ) { isOpen in
                 HStack(spacing: 4) {
                     if item.priority == .none {
                         Text("—")
@@ -373,11 +366,35 @@ public struct DatabaseTableView: View {
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(item.priority.swiftUIColor)
                     }
+                    Spacer(minLength: 2)
+                    if isHovered || isOpen {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(isOpen ? accentColor : .secondary)
+                            .rotationEffect(.degrees(isOpen ? 180 : 0))
+                            .animation(WorkspaceDesignTokens.microSpring, value: isOpen)
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .frame(width: priorityColWidth, height: compact ? 34 : 38, alignment: .leading)
+                .contentShape(Rectangle())
+            } content: { dismiss in
+                ForEach(TaskPriority.allCases, id: \.self) { level in
+                    WorkspaceDropdownRow(
+                        title: level.displayName,
+                        dotColor: level == .none ? Color.secondary.opacity(0.45) : level.swiftUIColor,
+                        trailingBadge: level == .none ? nil : level.badgeText,
+                        trailingBadgeColor: level == .none ? nil : level.swiftUIColor,
+                        isSelected: item.priority == level,
+                        accentColor: accentColor
+                    ) {
+                        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+                        updated.priority = level
+                        store.saveItem(updated)
+                        dismiss()
+                    }
+                }
             }
-            .menuStyle(.borderlessButton)
-            .padding(.horizontal, 10)
             .frame(width: priorityColWidth, height: compact ? 34 : 38, alignment: .leading)
             cellDivider
 
@@ -404,7 +421,9 @@ public struct DatabaseTableView: View {
         }
         .background(isHovered ? NotionSurfaceStyle.hoverFill(colorScheme) : Color.clear)
         .onHover { hovering in
-            hoveredItemId = hovering ? item.id : (hoveredItemId == item.id ? nil : hoveredItemId)
+            withAnimation(.easeOut(duration: 0.14)) {
+                hoveredItemId = hovering ? item.id : (hoveredItemId == item.id ? nil : hoveredItemId)
+            }
         }
         .contextMenu {
             Button("Open Details") { store.openItemDetail(item) }
@@ -449,10 +468,21 @@ public struct DatabaseTableView: View {
                 .foregroundStyle(accentColor)
                 .frame(width: 22)
 
+            #if canImport(AppKit)
+            WorkspaceCommitTextField(
+                text: $newRowTitle,
+                placeholder: "New row title… (press Return to add)",
+                font: .systemFont(ofSize: 12.5, weight: .regular),
+                onCancel: { newRowTitle = "" },
+                onSubmit: { addNewRow() }
+            )
+            .frame(height: 19)
+            #else
             TextField("New row title… (press Return to add)", text: $newRowTitle)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .onSubmit { addNewRow() }
+            #endif
 
             if !newRowTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button("Add") {
@@ -464,6 +494,7 @@ public struct DatabaseTableView: View {
                 .padding(.vertical, 3)
                 .background(accentColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .buttonStyle(.plain)
+                .workspacePointingHand()
             }
         }
         .padding(.horizontal, 10)
@@ -576,22 +607,27 @@ private struct TableDueDateCell: View {
     let accentColor: Color
 
     @State private var showPicker = false
-    @State private var draftDate: Date = Date()
-    @State private var draftHasTime: Bool = false
+
+    private var liveItem: WorkspaceItem {
+        store.allItems.first(where: { $0.id == item.id }) ?? item
+    }
 
     var body: some View {
-        Button {
-            draftDate = item.dueDate ?? Date()
-            draftHasTime = item.hasTime
-            showPicker = true
-        } label: {
+        let current = liveItem
+        WorkspacePopoverDropdown(
+            isPresented: $showPicker,
+            arrowEdge: .bottom,
+            minMenuWidth: 268,
+            maxMenuWidth: 268,
+            maxMenuHeight: 540
+        ) { _ in
             HStack(spacing: 4) {
-                if let dueDate = item.dueDate {
-                    let overdue = item.isOverdue()
+                if let dueDate = current.dueDate {
+                    let overdue = current.isOverdue()
                     Image(systemName: overdue ? "exclamationmark.circle.fill" : "calendar")
                         .font(.system(size: 10))
                         .foregroundStyle(overdue ? NotionSurfaceStyle.overdueColor : .secondary)
-                    Text(NotionSurfaceStyle.shortDateText(dueDate, includeTime: item.hasTime))
+                    Text(NotionSurfaceStyle.shortDateText(dueDate, includeTime: current.hasTime))
                         .font(.system(size: 11.5, weight: overdue ? .semibold : .regular))
                         .foregroundStyle(overdue ? NotionSurfaceStyle.overdueColor : .primary)
                         .lineLimit(1)
@@ -605,72 +641,42 @@ private struct TableDueDateCell: View {
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+        } content: { dismiss in
+            WorkspaceCustomDatePopover(
+                dueDate: Binding<Date?>(
+                    get: { liveItem.dueDate },
+                    set: { nextDate in
+                        var updated = liveItem
+                        let nextHasTime = nextDate != nil ? updated.hasTime : false
+                        guard updated.dueDate != nextDate || updated.hasTime != nextHasTime else { return }
+                        updated.dueDate = nextDate
+                        updated.hasTime = nextHasTime
+                        store.saveItem(updated)
+                    }
+                ),
+                hasTime: Binding<Bool>(
+                    get: { liveItem.hasTime },
+                    set: { nextHasTime in
+                        var updated = liveItem
+                        let resolvedHasTime = updated.dueDate != nil ? nextHasTime : false
+                        guard updated.hasTime != resolvedHasTime else { return }
+                        updated.hasTime = resolvedHasTime
+                        store.saveItem(updated)
+                    }
+                ),
+                allowsTimeSelection: true,
+                accentColor: accentColor,
+                onDateAndTimeChange: { nextDate, nextHasTime in
+                    var updated = liveItem
+                    let resolvedHasTime = (nextDate != nil) ? nextHasTime : false
+                    guard updated.dueDate != nextDate || updated.hasTime != resolvedHasTime else { return }
+                    updated.dueDate = nextDate
+                    updated.hasTime = resolvedHasTime
+                    store.saveItem(updated)
+                },
+                onDismiss: dismiss
+            )
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showPicker, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    quickDateButton("Today") {
-                        applyDate(Calendar.current.startOfDay(for: Date()), hasTime: false)
-                    }
-                    quickDateButton("Tomorrow") {
-                        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-                        applyDate(tomorrow, hasTime: false)
-                    }
-                    quickDateButton("+7d") {
-                        let nextWeek = Calendar.current.date(byAdding: .day, value: 7, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-                        applyDate(nextWeek, hasTime: false)
-                    }
-                }
-
-                DatePicker(
-                    "Due Date",
-                    selection: $draftDate,
-                    displayedComponents: draftHasTime ? [.date, .hourAndMinute] : [.date]
-                )
-                .datePickerStyle(.graphical)
-                .labelsHidden()
-
-                Toggle("Include Time", isOn: $draftHasTime)
-                    .font(.caption)
-
-                HStack {
-                    if item.dueDate != nil {
-                        Button("Clear", role: .destructive) {
-                            var updated = item
-                            updated.dueDate = nil
-                            updated.hasTime = false
-                            store.saveItem(updated)
-                            showPicker = false
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                    Spacer()
-                    Button("Apply") {
-                        applyDate(draftDate, hasTime: draftHasTime)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(accentColor)
-                }
-            }
-            .padding(12)
-            .frame(width: 260)
-        }
-    }
-
-    private func quickDateButton(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(label, action: action)
-            .font(.caption.weight(.medium))
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-    }
-
-    private func applyDate(_ date: Date, hasTime: Bool) {
-        var updated = item
-        updated.dueDate = date
-        updated.hasTime = hasTime
-        store.saveItem(updated)
-        showPicker = false
     }
 }
 
@@ -684,15 +690,16 @@ private struct TableCustomPropertyCell: View {
     let accentColor: Color
     let openURL: OpenURLAction
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var textDraft: String = ""
     @State private var didSyncDraft = false
     @State private var showDatePopover = false
-    @State private var dateDraft: Date = Date()
     @State private var showMultiSelectPopover = false
     @State private var showURLPopover = false
     @State private var urlDraft: String = ""
-    @FocusState private var isInputFocused: Bool
-    @FocusState private var isURLFieldFocused: Bool
+    @State private var isCellFieldFocused: Bool = false
+    @State private var isURLInputFocused: Bool = false
+    @State private var urlFocusToken: Int = 0
 
     private var currentValue: PropertyValue? {
         item.propertyValues[schema.id]
@@ -722,13 +729,8 @@ private struct TableCustomPropertyCell: View {
             didSyncDraft = true
         }
         .onChange(of: currentValue) { _, _ in
-            if !isInputFocused && !isURLFieldFocused {
+            if !isCellFieldFocused && !isURLInputFocused {
                 syncDrafts()
-            }
-        }
-        .onChange(of: isInputFocused) { wasFocused, isFocused in
-            if wasFocused && !isFocused {
-                commitInlineInput()
             }
         }
         .onDisappear {
@@ -737,21 +739,71 @@ private struct TableCustomPropertyCell: View {
     }
 
     private var textCell: some View {
-        TextField("—", text: $textDraft)
-            .textFieldStyle(.plain)
-            .font(.system(size: 12))
-            .padding(.horizontal, 10)
-            .focused($isInputFocused)
-            .onSubmit { commitText() }
+        HStack(spacing: 0) {
+            #if canImport(AppKit)
+            WorkspaceCommitTextField(
+                text: $textDraft,
+                placeholder: "—",
+                font: .systemFont(ofSize: 12, weight: .regular),
+                onFocusChange: { focused in
+                    let wasFocused = isCellFieldFocused
+                    isCellFieldFocused = focused
+                    if wasFocused && !focused {
+                        commitInlineInput()
+                    }
+                },
+                onCancel: {
+                    syncDrafts()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                },
+                onSubmit: {
+                    commitText()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                }
+            )
+            .frame(height: 18)
+            #else
+            TextField("—", text: $textDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .onSubmit { commitText() }
+            #endif
+        }
+        .padding(.horizontal, 10)
     }
 
     private var numberCell: some View {
-        TextField("—", text: $textDraft)
-            .textFieldStyle(.plain)
-            .font(.system(size: 12, design: .monospaced))
-            .padding(.horizontal, 10)
-            .focused($isInputFocused)
-            .onSubmit { commitNumber() }
+        HStack(spacing: 0) {
+            #if canImport(AppKit)
+            WorkspaceCommitTextField(
+                text: $textDraft,
+                placeholder: "—",
+                font: .monospacedDigitSystemFont(ofSize: 12, weight: .regular),
+                onFocusChange: { focused in
+                    let wasFocused = isCellFieldFocused
+                    isCellFieldFocused = focused
+                    if wasFocused && !focused {
+                        commitInlineInput()
+                    }
+                },
+                onCancel: {
+                    syncDrafts()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                },
+                onSubmit: {
+                    commitNumber()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                }
+            )
+            .frame(height: 18)
+            #else
+            TextField("—", text: $textDraft)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, design: .monospaced))
+                .onSubmit { commitNumber() }
+            #endif
+        }
+        .padding(.horizontal, 10)
     }
 
     private var selectCell: some View {
@@ -761,47 +813,72 @@ private struct TableCustomPropertyCell: View {
         }()
         let selectedOption = schema.options.first(where: { $0.id == selectedOptionId })
 
-        return Menu {
-            Button("Clear") {
-                var updated = item
-                updated.propertyValues[schema.id] = .select(nil)
-                store.saveItem(updated)
-            }
-            Divider()
-            ForEach(schema.options) { opt in
-                Button {
-                    var updated = item
-                    updated.propertyValues[schema.id] = .select(opt.id)
-                    store.saveItem(updated)
-                } label: {
-                    HStack {
-                        Text(opt.label)
-                        if opt.id == selectedOptionId {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            HStack {
+        return WorkspacePopoverDropdown(
+            minMenuWidth: 184,
+            maxMenuWidth: 250
+        ) { isOpen in
+            HStack(spacing: 4) {
                 if let opt = selectedOption {
-                    Text(opt.label)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color(wsHex: opt.colorHex))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color(wsHex: opt.colorHex).opacity(0.14), in: Capsule())
-                        .lineLimit(1)
+                    let optColor = NotionSurfaceStyle.adaptiveColor(forHex: opt.colorHex, scheme: colorScheme)
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(optColor)
+                            .frame(width: 6, height: 6)
+                        Text(opt.label)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(optColor)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(optColor.opacity(colorScheme == .dark ? 0.20 : 0.13), in: Capsule())
                 } else {
                     Text("Select…")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 2)
+                if isOpen {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                        .rotationEffect(.degrees(180))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        } content: { dismiss in
+            WorkspaceDropdownRow(
+                title: "None",
+                systemImage: "minus.circle",
+                iconColor: .secondary,
+                isSelected: selectedOptionId == nil,
+                accentColor: accentColor
+            ) {
+                var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+                updated.propertyValues[schema.id] = .select(nil)
+                store.saveItem(updated)
+                dismiss()
+            }
+
+            if !schema.options.isEmpty {
+                WorkspaceDropdownDivider()
+                ForEach(schema.options) { opt in
+                    WorkspaceDropdownRow(
+                        title: opt.label,
+                        dotColor: NotionSurfaceStyle.adaptiveColor(forHex: opt.colorHex, scheme: colorScheme),
+                        isSelected: opt.id == selectedOptionId,
+                        accentColor: accentColor
+                    ) {
+                        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+                        updated.propertyValues[schema.id] = .select(opt.id)
+                        store.saveItem(updated)
+                        dismiss()
+                    }
+                }
             }
         }
-        .menuStyle(.borderlessButton)
-        .padding(.horizontal, 8)
     }
 
     private var multiSelectCell: some View {
@@ -811,9 +888,12 @@ private struct TableCustomPropertyCell: View {
         }()
         let selectedOptions = schema.options.filter { selectedIds.contains($0.id) }
 
-        return Button {
-            showMultiSelectPopover = true
-        } label: {
+        return WorkspacePopoverDropdown(
+            isPresented: $showMultiSelectPopover,
+            arrowEdge: .bottom,
+            minMenuWidth: 204,
+            maxMenuWidth: 260
+        ) { _ in
             HStack(spacing: 4) {
                 if selectedOptions.isEmpty {
                     Text("Add tags…")
@@ -821,12 +901,13 @@ private struct TableCustomPropertyCell: View {
                         .foregroundStyle(.tertiary)
                 } else {
                     ForEach(selectedOptions.prefix(2)) { opt in
+                        let optColor = NotionSurfaceStyle.adaptiveColor(forHex: opt.colorHex, scheme: colorScheme)
                         Text(opt.label)
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(Color(wsHex: opt.colorHex))
+                            .foregroundStyle(optColor)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color(wsHex: opt.colorHex).opacity(0.14), in: Capsule())
+                            .background(optColor.opacity(colorScheme == .dark ? 0.20 : 0.14), in: Capsule())
                             .lineLimit(1)
                     }
                     if selectedOptions.count > 2 {
@@ -840,50 +921,35 @@ private struct TableCustomPropertyCell: View {
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showMultiSelectPopover, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(schema.name)
-                    .font(.caption.weight(.semibold))
+        } content: { _ in
+            WorkspaceDropdownSectionHeader(schema.name)
+            if schema.options.isEmpty {
+                Text("No options defined in schema.")
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                if schema.options.isEmpty {
-                    Text("No options defined in schema.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(schema.options) { opt in
-                        let isOn = selectedIds.contains(opt.id)
-                        Button {
-                            var next = selectedIds
-                            if let idx = next.firstIndex(of: opt.id) {
-                                next.remove(at: idx)
-                            } else {
-                                next.append(opt.id)
-                            }
-                            var updated = item
-                            updated.propertyValues[schema.id] = .multiSelect(next)
-                            store.saveItem(updated)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: isOn ? "checkmark.square.fill" : "square")
-                                    .foregroundStyle(isOn ? Color(wsHex: opt.colorHex) : .secondary)
-                                Text(opt.label)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(Color(wsHex: opt.colorHex))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Color(wsHex: opt.colorHex).opacity(0.14), in: Capsule())
-                                Spacer()
-                            }
-                            .contentShape(Rectangle())
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(schema.options) { opt in
+                    let isOn = selectedIds.contains(opt.id)
+                    WorkspaceDropdownRow(
+                        title: opt.label,
+                        dotColor: NotionSurfaceStyle.adaptiveColor(forHex: opt.colorHex, scheme: colorScheme),
+                        isSelected: isOn,
+                        accentColor: accentColor
+                    ) {
+                        var next = selectedIds
+                        if let idx = next.firstIndex(of: opt.id) {
+                            next.remove(at: idx)
+                        } else {
+                            next.append(opt.id)
                         }
-                        .buttonStyle(.plain)
+                        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+                        updated.propertyValues[schema.id] = .multiSelect(next)
+                        store.saveItem(updated)
                     }
                 }
             }
-            .padding(10)
-            .frame(width: 210)
         }
     }
 
@@ -893,10 +959,13 @@ private struct TableCustomPropertyCell: View {
             return nil
         }()
 
-        return Button {
-            dateDraft = existingDate ?? Date()
-            showDatePopover = true
-        } label: {
+        return WorkspacePopoverDropdown(
+            isPresented: $showDatePopover,
+            arrowEdge: .bottom,
+            minMenuWidth: 268,
+            maxMenuWidth: 268,
+            maxMenuHeight: 420
+        ) { _ in
             HStack {
                 if let d = existingDate {
                     Text(NotionSurfaceStyle.shortDateText(d))
@@ -913,36 +982,32 @@ private struct TableCustomPropertyCell: View {
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showDatePopover, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                DatePicker("Date", selection: $dateDraft, displayedComponents: .date)
-                    .datePickerStyle(.graphical)
-                    .labelsHidden()
-                HStack {
-                    if existingDate != nil {
-                        Button("Clear", role: .destructive) {
-                            var updated = item
-                            updated.propertyValues[schema.id] = .date(nil)
-                            store.saveItem(updated)
-                            showDatePopover = false
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                    Spacer()
-                    Button("Set") {
-                        var updated = item
-                        updated.propertyValues[schema.id] = .date(dateDraft)
+        } content: { dismiss in
+            WorkspaceCustomDatePopover(
+                dueDate: Binding<Date?>(
+                    get: {
+                        let live = store.allItems.first(where: { $0.id == item.id }) ?? item
+                        if case .date(let d) = live.propertyValues[schema.id] { return d }
+                        return nil
+                    },
+                    set: { nextDate in
+                        var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+                        if case .date(let old) = updated.propertyValues[schema.id], old == nextDate { return }
+                        updated.propertyValues[schema.id] = .date(nextDate)
                         store.saveItem(updated)
-                        showDatePopover = false
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(accentColor)
-                }
-            }
-            .padding(12)
-            .frame(width: 250)
+                ),
+                hasTime: .constant(false),
+                allowsTimeSelection: false,
+                accentColor: accentColor,
+                onDateAndTimeChange: { nextDate, _ in
+                    var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
+                    if case .date(let old) = updated.propertyValues[schema.id], old == nextDate { return }
+                    updated.propertyValues[schema.id] = .date(nextDate)
+                    store.saveItem(updated)
+                },
+                onDismiss: dismiss
+            )
         }
     }
 
@@ -968,6 +1033,7 @@ private struct TableCustomPropertyCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .workspacePointingHand()
     }
 
     private var urlCell: some View {
@@ -991,22 +1057,26 @@ private struct TableCustomPropertyCell: View {
                     .foregroundStyle(accentColor)
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
 
                 Spacer(minLength: 2)
 
                 Button {
                     urlDraft = rawURL
                     showURLPopover = true
+                    urlFocusToken &+= 1
                 } label: {
                     Image(systemName: "pencil")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
             } else {
                 Button {
                     urlDraft = rawURL
                     showURLPopover = true
+                    urlFocusToken &+= 1
                 } label: {
                     HStack {
                         Text("Add URL…")
@@ -1017,6 +1087,7 @@ private struct TableCustomPropertyCell: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
             }
         }
         .padding(.horizontal, 10)
@@ -1025,15 +1096,44 @@ private struct TableCustomPropertyCell: View {
                 Text(schema.name)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                TextField("https://example.com", text: $urlDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($isURLFieldFocused)
-                    .onSubmit { saveURL(closePopover: true) }
-                    .onChange(of: isURLFieldFocused) { wasFocused, isFocused in
-                        if wasFocused && !isFocused && showURLPopover {
-                            saveURL(closePopover: false)
+
+                HStack(spacing: 0) {
+                    #if canImport(AppKit)
+                    WorkspaceCommitTextField(
+                        text: $urlDraft,
+                        placeholder: "https://example.com",
+                        font: .systemFont(ofSize: 12.5, weight: .regular),
+                        focusToken: urlFocusToken,
+                        onFocusChange: { focused in
+                            let wasFocused = isURLInputFocused
+                            isURLInputFocused = focused
+                            if wasFocused && !focused && showURLPopover {
+                                saveURL(closePopover: false)
+                            }
+                        },
+                        onCancel: {
+                            showURLPopover = false
+                        },
+                        onSubmit: {
+                            saveURL(closePopover: true)
                         }
-                    }
+                    )
+                    .frame(height: 19)
+                    #else
+                    TextField("https://example.com", text: $urlDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .onSubmit { saveURL(closePopover: true) }
+                    #endif
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(isURLInputFocused ? accentColor : NotionSurfaceStyle.border(colorScheme), lineWidth: 0.8)
+                )
+
                 HStack {
                     if !rawURL.isEmpty {
                         Button("Clear", role: .destructive) {
@@ -1044,11 +1144,21 @@ private struct TableCustomPropertyCell: View {
                             showURLPopover = false
                         }
                         .buttonStyle(.borderless)
+                        .workspacePointingHand()
                     }
                     Spacer()
-                    Button("Save") { saveURL(closePopover: true) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(accentColor)
+                    Button {
+                        saveURL(closePopover: true)
+                    } label: {
+                        Text("Save")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .workspacePointingHand()
                 }
             }
             .padding(12)
@@ -1157,19 +1267,51 @@ private struct TableAddPropertyPopover: View {
     let accentColor: Color
     let onDismiss: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var name: String = ""
     @State private var type: PropertyType = .text
     @State private var options: [PropertyOption] = []
     @State private var newOptionLabel: String = ""
     @State private var newOptionColorHex: String = "#007AFF"
+    @State private var isNameFocused: Bool = false
+    @State private var isOptionLabelFocused: Bool = false
 
     var body: some View {
+        let canCreate = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canAddOption = !newOptionLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
         VStack(alignment: .leading, spacing: 12) {
             Text("Add Custom Property")
                 .font(.headline)
 
-            TextField("Property name (e.g. Owner, Effort, Status)", text: $name)
-                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 0) {
+                #if canImport(AppKit)
+                WorkspaceCommitTextField(
+                    text: $name,
+                    placeholder: "Property name (e.g. Owner, Effort, Status)",
+                    font: .systemFont(ofSize: 12.5, weight: .regular),
+                    focusToken: 1,
+                    onFocusChange: { isNameFocused = $0 },
+                    onCancel: { onDismiss() },
+                    onSubmit: {
+                        createPropertyIfValid()
+                    }
+                )
+                .frame(height: 19)
+                #else
+                TextField("Property name (e.g. Owner, Effort, Status)", text: $name)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .onSubmit { createPropertyIfValid() }
+                #endif
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(isNameFocused ? accentColor : NotionSurfaceStyle.border(colorScheme), lineWidth: 0.8)
+            )
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Type")
@@ -1196,6 +1338,7 @@ private struct TableAddPropertyPopover: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .workspacePointingHand()
                     }
                 }
             }
@@ -1222,6 +1365,7 @@ private struct TableAddPropertyPopover: View {
                                                 .foregroundStyle(Color(wsHex: opt.colorHex))
                                         }
                                         .buttonStyle(.plain)
+                                        .workspacePointingHand()
                                     }
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
@@ -1232,12 +1376,48 @@ private struct TableAddPropertyPopover: View {
                     }
 
                     HStack(spacing: 6) {
-                        TextField("Add option label…", text: $newOptionLabel)
-                            .textFieldStyle(.roundedBorder)
-                            .onSubmit { appendOption() }
-                        Button("Add") { appendOption() }
-                            .buttonStyle(.bordered)
-                            .disabled(newOptionLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        HStack(spacing: 0) {
+                            #if canImport(AppKit)
+                            WorkspaceCommitTextField(
+                                text: $newOptionLabel,
+                                placeholder: "Add option label…",
+                                font: .systemFont(ofSize: 12.5, weight: .regular),
+                                onFocusChange: { isOptionLabelFocused = $0 },
+                                onCancel: { newOptionLabel = "" },
+                                onSubmit: { appendOption() }
+                            )
+                            .frame(height: 18)
+                            #else
+                            TextField("Add option label…", text: $newOptionLabel)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5))
+                                .onSubmit { appendOption() }
+                            #endif
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(isOptionLabelFocused ? accentColor : NotionSurfaceStyle.border(colorScheme), lineWidth: 0.8)
+                        )
+
+                        Button {
+                            appendOption()
+                        } label: {
+                            Text("Add")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(canAddOption ? Color.white : .secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    canAddOption ? accentColor : NotionSurfaceStyle.subtleFill(colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAddOption)
+                        .workspacePointingHand(canAddOption)
                     }
 
                     HStack(spacing: 5) {
@@ -1255,6 +1435,7 @@ private struct TableAddPropertyPopover: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .workspacePointingHand()
                         }
                     }
                 }
@@ -1262,25 +1443,39 @@ private struct TableAddPropertyPopover: View {
 
             HStack {
                 Spacer()
-                Button("Create Property") {
-                    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    let finalOptions = (type == .select || type == .multiSelect) ? options : []
-                    store.addProperty(
-                        databaseId: databaseId,
-                        name: trimmed,
-                        type: type,
-                        options: finalOptions
-                    )
-                    onDismiss()
+                Button {
+                    createPropertyIfValid()
+                } label: {
+                    Text("Create Property")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(canCreate ? Color.white : .secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            canCreate ? accentColor : NotionSurfaceStyle.subtleFill(colorScheme),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(accentColor)
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain)
+                .disabled(!canCreate)
+                .workspacePointingHand(canCreate)
             }
         }
         .padding(14)
         .frame(width: 300)
+    }
+
+    private func createPropertyIfValid() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let finalOptions = (type == .select || type == .multiSelect) ? options : []
+        store.addProperty(
+            databaseId: databaseId,
+            name: trimmed,
+            type: type,
+            options: finalOptions
+        )
+        onDismiss()
     }
 
     private func appendOption() {

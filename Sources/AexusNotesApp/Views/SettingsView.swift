@@ -1,5 +1,6 @@
 import SwiftUI
 import AexusCore
+import AexusWorkspace
 
 /// Tabbed macOS Preferences / Settings window covering General, Editor, Security, and Backup & Import.
 public struct SettingsView: View {
@@ -13,6 +14,7 @@ public struct SettingsView: View {
     public let onCreateBackup: () -> Void
     public let onRestoreBackup: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab: SettingsTab = .general
 
     private static let accentSwatches: [(name: String, hex: String)] = [
@@ -26,7 +28,7 @@ public struct SettingsView: View {
     ]
 
     private static let newNoteStartStyles: [ParagraphStyle] = [
-        .title, .heading, .subheading, .body
+        .body, .title, .heading, .subheading
     ]
 
     private static let autoLockChoices: [(minutes: Int, label: String)] = [
@@ -92,14 +94,50 @@ public struct SettingsView: View {
     // MARK: - General Tab
 
     private var generalTab: some View {
-        Form {
+        let dropdownAccent = WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
+
+        return Form {
             Section("Appearance") {
-                Picker("Theme", selection: $settings.appearance) {
-                    ForEach(AppAppearance.allCases, id: \.self) { appearance in
-                        Text(appearance.displayName).tag(appearance)
+                HStack {
+                    Text("Theme")
+                    Spacer()
+                    HStack(spacing: 3) {
+                        ForEach(AppAppearance.allCases, id: \.self) { appearance in
+                            let isChosen = settings.appearance == appearance
+                            Button {
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    settings.appearance = appearance
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: appearanceIcon(appearance))
+                                        .font(.system(size: 11, weight: isChosen ? .semibold : .medium))
+                                    Text(appearance.displayName)
+                                        .font(.system(size: 12.5, weight: isChosen ? .semibold : .medium))
+                                }
+                                .foregroundStyle(isChosen ? Color.white : .primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(isChosen ? dropdownAccent : Color.clear)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .workspacePointingHand()
+                        }
                     }
+                    .padding(3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(WorkspaceDesignTokens.subtleFill(colorScheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.75)
+                    )
                 }
-                .pickerStyle(.segmented)
 
                 HStack {
                     Text("Accent Color")
@@ -123,6 +161,7 @@ public struct SettingsView: View {
                                 .frame(width: 26, height: 26)
                             }
                             .buttonStyle(.plain)
+                            .workspacePointingHand()
                             .help(swatch.name)
                         }
                     }
@@ -130,15 +169,45 @@ public struct SettingsView: View {
             }
 
             Section("Note List & Sorting") {
-                Picker("Sort Notes By", selection: $settings.defaultSort) {
-                    ForEach(NoteSortOption.allCases, id: \.self) { option in
-                        Text(option.displayName).tag(option)
-                    }
+                HStack {
+                    Text("Sort Notes By")
+                    Spacer()
+                    WorkspaceSelectDropdown(
+                        selection: $settings.defaultSort,
+                        options: NoteSortOption.allCases.map { option in
+                            WorkspaceSelectOption(
+                                value: option,
+                                title: option.displayName,
+                                systemImage: sortOptionIcon(option)
+                            )
+                        },
+                        style: .field(height: 28),
+                        accentColor: dropdownAccent,
+                        minMenuWidth: 195
+                    )
                 }
 
-                Picker("Sort Order", selection: $settings.sortDirection) {
-                    Text("Newest First (Descending)").tag(SortDirection.descending)
-                    Text("Oldest First (Ascending)").tag(SortDirection.ascending)
+                HStack {
+                    Text("Sort Order")
+                    Spacer()
+                    WorkspaceSelectDropdown(
+                        selection: $settings.sortDirection,
+                        options: [
+                            WorkspaceSelectOption(
+                                value: SortDirection.descending,
+                                title: "Newest First (Descending)",
+                                systemImage: "arrow.down"
+                            ),
+                            WorkspaceSelectOption(
+                                value: SortDirection.ascending,
+                                title: "Oldest First (Ascending)",
+                                systemImage: "arrow.up"
+                            )
+                        ],
+                        style: .field(height: 28),
+                        accentColor: dropdownAccent,
+                        minMenuWidth: 220
+                    )
                 }
 
                 Toggle("Group Notes by Date", isOn: $settings.groupByDate)
@@ -152,15 +221,29 @@ public struct SettingsView: View {
     // MARK: - Editor Tab
 
     private var editorTab: some View {
-        Form {
+        let dropdownAccent = WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
+        let startOptions: [ParagraphStyle] = Self.newNoteStartStyles.contains(settings.newNoteStartsWith)
+            ? Self.newNoteStartStyles
+            : (Self.newNoteStartStyles + [settings.newNoteStartsWith])
+
+        return Form {
             Section("Typography & New Notes") {
-                Picker("New Notes Start With", selection: $settings.newNoteStartsWith) {
-                    ForEach(Self.newNoteStartStyles, id: \.self) { style in
-                        Text(style.displayName).tag(style)
-                    }
-                    if !Self.newNoteStartStyles.contains(settings.newNoteStartsWith) {
-                        Text(settings.newNoteStartsWith.displayName).tag(settings.newNoteStartsWith)
-                    }
+                HStack {
+                    Text("New Notes Start With")
+                    Spacer()
+                    WorkspaceSelectDropdown(
+                        selection: $settings.newNoteStartsWith,
+                        options: startOptions.map { style in
+                            WorkspaceSelectOption(
+                                value: style,
+                                title: style.displayName,
+                                systemImage: paragraphStyleIcon(style)
+                            )
+                        },
+                        style: .field(height: 28),
+                        accentColor: dropdownAccent,
+                        minMenuWidth: 185
+                    )
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -315,15 +398,20 @@ public struct SettingsView: View {
                 }
                 .disabled(!hasMasterPassword)
 
-                Picker("Auto-Lock Unlocked Notes After", selection: $settings.autoLockMinutes) {
-                    ForEach(Self.autoLockChoices, id: \.minutes) { choice in
-                        Text(choice.label).tag(choice.minutes)
-                    }
-                    if !Self.autoLockChoices.contains(where: { $0.minutes == settings.autoLockMinutes }) {
-                        Text("\(settings.autoLockMinutes) minutes").tag(settings.autoLockMinutes)
-                    }
+                HStack {
+                    Text("Auto-Lock Unlocked Notes After")
+                        .foregroundStyle(hasMasterPassword ? .primary : .secondary)
+                    Spacer()
+                    WorkspaceSelectDropdown(
+                        selection: $settings.autoLockMinutes,
+                        options: autoLockOptions,
+                        style: .field(height: 28),
+                        accentColor: WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme),
+                        minMenuWidth: 225
+                    )
+                    .disabled(!hasMasterPassword)
+                    .opacity(hasMasterPassword ? 1.0 : 0.5)
                 }
-                .disabled(!hasMasterPassword)
             }
 
             Section {
@@ -432,11 +520,59 @@ public struct SettingsView: View {
                 Button(buttonTitle, action: action)
                     .buttonStyle(.borderedProminent)
                     .tint(accent)
+                    .workspacePointingHand()
             } else {
                 Button(buttonTitle, action: action)
+                    .workspacePointingHand()
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private var autoLockOptions: [WorkspaceSelectOption<Int>] {
+        var options = Self.autoLockChoices.map { choice in
+            WorkspaceSelectOption(
+                value: choice.minutes,
+                title: choice.label,
+                systemImage: choice.minutes == 0 ? "lock.open" : "timer"
+            )
+        }
+        if !Self.autoLockChoices.contains(where: { $0.minutes == settings.autoLockMinutes }) {
+            options.append(
+                WorkspaceSelectOption(
+                    value: settings.autoLockMinutes,
+                    title: "\(settings.autoLockMinutes) minutes",
+                    systemImage: "timer"
+                )
+            )
+        }
+        return options
+    }
+
+    private func appearanceIcon(_ appearance: AppAppearance) -> String {
+        switch appearance {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon.fill"
+        }
+    }
+
+    private func sortOptionIcon(_ option: NoteSortOption) -> String {
+        switch option {
+        case .manual: return "hand.draw"
+        case .dateEdited: return "clock"
+        case .dateCreated: return "calendar.badge.plus"
+        case .title: return "textformat.abc"
+        }
+    }
+
+    private func paragraphStyleIcon(_ style: ParagraphStyle) -> String {
+        switch style {
+        case .title: return "textformat.size.larger"
+        case .heading: return "textformat.size"
+        case .subheading: return "textformat"
+        default: return "text.alignleft"
+        }
     }
 }
 

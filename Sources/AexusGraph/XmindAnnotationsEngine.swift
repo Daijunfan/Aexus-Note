@@ -631,6 +631,8 @@ public struct ResolvedXmindCallout: Identifiable, Equatable, Sendable {
 // MARK: - Xmind Pro Smart Hierarchical Numbering Engine (1.1.2 / I.A.1 / 1.a.i)
 
 /// Computes deterministic hierarchical topic numbers across the entire mind map respecting custom sibling order.
+public typealias XmindTopicNumbering = XmindNumberingEngine
+
 public enum XmindNumberingEngine {
     public static func computeNumbers(
         in graph: KnowledgeGraph,

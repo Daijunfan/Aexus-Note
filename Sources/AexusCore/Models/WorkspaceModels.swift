@@ -1,117 +1,8 @@
 import Foundation
-#if canImport(SwiftUI)
-import SwiftUI
-#endif
-
-/// Priority level for a task or reminder item.
-public enum TaskPriority: Int, Codable, CaseIterable, Hashable, Sendable, Comparable {
-    case none = 0
-    case low = 1
-    case medium = 2
-    case high = 3
-
-    public static func < (lhs: TaskPriority, rhs: TaskPriority) -> Bool {
-        lhs.rawValue < rhs.rawValue
-    }
-
-    public var displayName: String {
-        switch self {
-        case .none: return "None"
-        case .low: return "Low"
-        case .medium: return "Medium"
-        case .high: return "High"
-        }
-    }
-
-    /// Compact exclamation-mark badge matching Apple Reminders styling.
-    public var badgeText: String {
-        switch self {
-        case .none: return ""
-        case .low: return "!"
-        case .medium: return "!!"
-        case .high: return "!!!"
-        }
-    }
-
-    public var symbolName: String {
-        switch self {
-        case .none: return "minus"
-        case .low: return "exclamationmark"
-        case .medium: return "exclamationmark.2"
-        case .high: return "exclamationmark.3"
-        }
-    }
-
-    public var colorHex: String {
-        switch self {
-        case .none: return "#8E8E93"
-        case .low: return "#007AFF"
-        case .medium: return "#FF9500"
-        case .high: return "#FF3B30"
-        }
-    }
-
-    public var rgbComponents: (red: Double, green: Double, blue: Double) {
-        switch self {
-        case .none: return (0.557, 0.557, 0.576)
-        case .low: return (0.0, 0.478, 1.0)
-        case .medium: return (1.0, 0.584, 0.0)
-        case .high: return (1.0, 0.231, 0.188)
-        }
-    }
-
-    #if canImport(SwiftUI)
-    public var swiftUIColor: Color {
-        let c = rgbComponents
-        return Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: 1.0)
-    }
-    #endif
-}
-
-/// Built-in Apple Reminders-style smart list filters across all workspace databases.
-public enum ReminderSmartList: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
-    case today
-    case scheduled
-    case flagged
-    case all
-    case completed
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .today: return "Today"
-        case .scheduled: return "Scheduled"
-        case .flagged: return "Flagged"
-        case .all: return "All"
-        case .completed: return "Completed"
-        }
-    }
-
-    public var iconName: String {
-        switch self {
-        case .today: return "calendar"
-        case .scheduled: return "calendar.badge.clock"
-        case .flagged: return "flag.fill"
-        case .all: return "tray.fill"
-        case .completed: return "checkmark.circle.fill"
-        }
-    }
-
-    public var colorHex: String {
-        switch self {
-        case .today: return "#007AFF"
-        case .scheduled: return "#FF3B30"
-        case .flagged: return "#FF9500"
-        case .all: return "#5856D6"
-        case .completed: return "#34C759"
-        }
-    }
-}
 
 /// Supported visual presentations for a `WorkspaceDatabase`.
 public enum DatabaseViewType: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
-    case reminders
+    case list
     case board
     case table
     case calendar
@@ -121,7 +12,7 @@ public enum DatabaseViewType: String, Codable, CaseIterable, Hashable, Sendable,
 
     public var displayName: String {
         switch self {
-        case .reminders: return "Reminders"
+        case .list: return "List"
         case .board: return "Board"
         case .table: return "Table"
         case .calendar: return "Calendar"
@@ -129,14 +20,40 @@ public enum DatabaseViewType: String, Codable, CaseIterable, Hashable, Sendable,
         }
     }
 
-    public var iconName: String {
+    public var systemImage: String {
         switch self {
-        case .reminders: return "checklist"
+        case .list: return "list.bullet"
         case .board: return "rectangle.split.3x1"
         case .table: return "tablecells"
         case .calendar: return "calendar"
         case .gallery: return "square.grid.2x2"
         }
+    }
+
+    public var iconName: String {
+        systemImage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        if raw == "reminders" {
+            self = .list
+        } else if let parsed = DatabaseViewType(rawValue: raw) {
+            self = parsed
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unknown DatabaseViewType raw value: \(raw)"
+            )
+        }
+    }
+
+    public static func fromStorageString(_ raw: String) -> DatabaseViewType {
+        if raw == "reminders" {
+            return .list
+        }
+        return DatabaseViewType(rawValue: raw) ?? .board
     }
 }
 
@@ -148,6 +65,17 @@ public struct KanbanColumn: Identifiable, Codable, Hashable, Sendable {
     public var sortOrder: Int
     public var wipLimit: Int?
     public var isCompletedStage: Bool
+    public var isDefaultNewItemStage: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case colorHex
+        case sortOrder
+        case wipLimit
+        case isCompletedStage
+        case isDefaultNewItemStage
+    }
 
     public init(
         id: UUID = UUID(),
@@ -155,7 +83,8 @@ public struct KanbanColumn: Identifiable, Codable, Hashable, Sendable {
         colorHex: String = "#8E8E93",
         sortOrder: Int = 0,
         wipLimit: Int? = nil,
-        isCompletedStage: Bool = false
+        isCompletedStage: Bool = false,
+        isDefaultNewItemStage: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -163,6 +92,29 @@ public struct KanbanColumn: Identifiable, Codable, Hashable, Sendable {
         self.sortOrder = sortOrder
         self.wipLimit = wipLimit
         self.isCompletedStage = isCompletedStage
+        self.isDefaultNewItemStage = isDefaultNewItemStage
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex) ?? "#8E8E93"
+        self.sortOrder = try container.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
+        self.wipLimit = try container.decodeIfPresent(Int.self, forKey: .wipLimit)
+        self.isCompletedStage = try container.decodeIfPresent(Bool.self, forKey: .isCompletedStage) ?? false
+        self.isDefaultNewItemStage = try container.decodeIfPresent(Bool.self, forKey: .isDefaultNewItemStage) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(colorHex, forKey: .colorHex)
+        try container.encode(sortOrder, forKey: .sortOrder)
+        try container.encodeIfPresent(wipLimit, forKey: .wipLimit)
+        try container.encode(isCompletedStage, forKey: .isCompletedStage)
+        try container.encode(isDefaultNewItemStage, forKey: .isDefaultNewItemStage)
     }
 }
 
@@ -349,30 +301,44 @@ public struct TaskSubtask: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-/// Multi-view workspace database backing Reminders, Kanban Boards, Tables, Calendars, and Galleries.
+/// Multi-view workspace database backing Lists, Kanban Boards, Tables, Calendars, and Galleries.
 public struct WorkspaceDatabase: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var title: String
     public var icon: String
     public var colorHex: String
+    public var folderId: UUID?
     public var columns: [KanbanColumn]
     public var properties: [DatabasePropertySchema]
     public var views: [DatabaseViewConfig]
     public var defaultViewType: DatabaseViewType
-    public var isSystemRemindersList: Bool
     public var createdAt: Date
     public var updatedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case icon
+        case colorHex
+        case folderId
+        case columns
+        case properties
+        case views
+        case defaultViewType
+        case createdAt
+        case updatedAt
+    }
 
     public init(
         id: UUID = UUID(),
         title: String,
-        icon: String = "checklist",
+        icon: String = "rectangle.split.3x1",
         colorHex: String = "#007AFF",
+        folderId: UUID? = nil,
         columns: [KanbanColumn] = WorkspaceDatabase.defaultColumns(),
         properties: [DatabasePropertySchema] = [],
         views: [DatabaseViewConfig] = WorkspaceDatabase.defaultViews(),
         defaultViewType: DatabaseViewType = .board,
-        isSystemRemindersList: Bool = false,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -380,13 +346,28 @@ public struct WorkspaceDatabase: Identifiable, Codable, Hashable, Sendable {
         self.title = title
         self.icon = icon
         self.colorHex = colorHex
+        self.folderId = folderId
         self.columns = columns
         self.properties = properties
         self.views = views
         self.defaultViewType = defaultViewType
-        self.isSystemRemindersList = isSystemRemindersList
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.icon = try container.decodeIfPresent(String.self, forKey: .icon) ?? "rectangle.split.3x1"
+        self.colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex) ?? "#007AFF"
+        self.folderId = try container.decodeIfPresent(UUID.self, forKey: .folderId)
+        self.columns = try container.decodeIfPresent([KanbanColumn].self, forKey: .columns) ?? Self.defaultColumns()
+        self.properties = try container.decodeIfPresent([DatabasePropertySchema].self, forKey: .properties) ?? []
+        self.views = try container.decodeIfPresent([DatabaseViewConfig].self, forKey: .views) ?? Self.defaultViews()
+        self.defaultViewType = try container.decodeIfPresent(DatabaseViewType.self, forKey: .defaultViewType) ?? .board
+        self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
     public var sortedColumns: [KanbanColumn] {
@@ -404,6 +385,18 @@ public struct WorkspaceDatabase: Identifiable, Codable, Hashable, Sendable {
         return ordered.first(where: { !$0.isCompletedStage }) ?? ordered.first
     }
 
+    /// Explicit column marked `isDefaultNewItemStage == true`, preferring non-completed stages.
+    public var explicitDefaultNewItemColumn: KanbanColumn? {
+        let ordered = sortedColumns
+        return ordered.first(where: { $0.isDefaultNewItemStage && !$0.isCompletedStage })
+            ?? ordered.first(where: \.isDefaultNewItemStage)
+    }
+
+    /// Default column for newly created uncompleted items (`isDefaultNewItemStage` -> `firstOpenColumn` -> first column).
+    public var defaultNewItemColumn: KanbanColumn? {
+        explicitDefaultNewItemColumn ?? firstOpenColumn ?? sortedColumns.first
+    }
+
     public static func defaultColumns() -> [KanbanColumn] {
         [
             KanbanColumn(name: "To Do", colorHex: "#007AFF", sortOrder: 0, isCompletedStage: false),
@@ -414,16 +407,16 @@ public struct WorkspaceDatabase: Identifiable, Codable, Hashable, Sendable {
 
     public static func defaultViews() -> [DatabaseViewConfig] {
         [
-            DatabaseViewConfig(name: "Reminders", type: .reminders),
             DatabaseViewConfig(name: "Board", type: .board),
             DatabaseViewConfig(name: "Table", type: .table),
+            DatabaseViewConfig(name: "List", type: .list),
             DatabaseViewConfig(name: "Calendar", type: .calendar),
             DatabaseViewConfig(name: "Gallery", type: .gallery)
         ]
     }
 }
 
-/// Unified task, reminder, card, or database row inside a `WorkspaceDatabase`.
+/// Unified task, card, or database row inside a `WorkspaceDatabase`.
 public struct WorkspaceItem: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var databaseId: UUID

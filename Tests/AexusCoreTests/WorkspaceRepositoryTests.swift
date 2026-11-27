@@ -134,8 +134,7 @@ final class WorkspaceRepositoryTests: XCTestCase {
             icon: "tray.full",
             colorHex: "#5856D6",
             columns: [todoCol, doneCol],
-            defaultViewType: .board,
-            isSystemRemindersList: false
+            defaultViewType: .board
         )
         try repo.saveDatabase(workspaceDB)
 
@@ -319,96 +318,14 @@ final class WorkspaceRepositoryTests: XCTestCase {
         }
     }
 
-    // MARK: - Smart Lists Filtering & Counts
-
-    func testSmartListsFilteringAndCounts() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let referenceDate = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12, minute: 0))!
-        let yesterday = calendar.date(byAdding: .day, value: -1, to: referenceDate)!
-        let laterToday = calendar.date(byAdding: .hour, value: 5, to: referenceDate)!
-        let tomorrow = calendar.date(byAdding: .day, value: 1, to: referenceDate)!
-
-        let todoCol = KanbanColumn(name: "To Do", sortOrder: 0, isCompletedStage: false)
-        let doneCol = KanbanColumn(name: "Done", sortOrder: 1, isCompletedStage: true)
-        let workspaceDB = try repo.saveDatabase(WorkspaceDatabase(title: "Reminders", columns: [todoCol, doneCol]))
-
-        let overdue = try repo.saveItem(WorkspaceItem(
-            databaseId: workspaceDB.id,
-            title: "Overdue Task",
-            columnId: todoCol.id,
-            isCompleted: false,
-            dueDate: yesterday,
-            priority: .high
-        ))
-        let dueToday = try repo.saveItem(WorkspaceItem(
-            databaseId: workspaceDB.id,
-            title: "Due Today Task",
-            columnId: todoCol.id,
-            isCompleted: false,
-            dueDate: laterToday,
-            hasTime: true,
-            priority: .medium,
-            isFlagged: true
-        ))
-        let dueTomorrow = try repo.saveItem(WorkspaceItem(
-            databaseId: workspaceDB.id,
-            title: "Future Task",
-            columnId: todoCol.id,
-            isCompleted: false,
-            dueDate: tomorrow,
-            priority: .low
-        ))
-        let flaggedUnscheduled = try repo.saveItem(WorkspaceItem(
-            databaseId: workspaceDB.id,
-            title: "Flagged Unscheduled",
-            columnId: todoCol.id,
-            isCompleted: false,
-            dueDate: nil,
-            isFlagged: true
-        ))
-        let completedTodayFlagged = try repo.saveItem(WorkspaceItem(
-            databaseId: workspaceDB.id,
-            title: "Already Done",
-            columnId: doneCol.id,
-            isCompleted: true,
-            completedAt: referenceDate,
-            dueDate: referenceDate,
-            isFlagged: true
-        ))
-
-        let todayItems = try repo.fetchSmartListItems(.today, referenceDate: referenceDate, calendar: calendar)
-        XCTAssertEqual(Set(todayItems.map(\.id)), [overdue.id, dueToday.id])
-
-        let scheduledItems = try repo.fetchSmartListItems(.scheduled, referenceDate: referenceDate, calendar: calendar)
-        XCTAssertEqual(scheduledItems.map(\.id), [overdue.id, dueToday.id, dueTomorrow.id])
-
-        let flaggedItems = try repo.fetchSmartListItems(.flagged, referenceDate: referenceDate, calendar: calendar)
-        XCTAssertEqual(Set(flaggedItems.map(\.id)), [dueToday.id, flaggedUnscheduled.id])
-
-        let allItems = try repo.fetchSmartListItems(.all, referenceDate: referenceDate, calendar: calendar)
-        XCTAssertEqual(Set(allItems.map(\.id)), [overdue.id, dueToday.id, dueTomorrow.id, flaggedUnscheduled.id])
-
-        let completedItems = try repo.fetchSmartListItems(.completed, referenceDate: referenceDate, calendar: calendar)
-        XCTAssertEqual(completedItems.map(\.id), [completedTodayFlagged.id])
-
-        let counts = try repo.smartListCounts(referenceDate: referenceDate, calendar: calendar)
-        XCTAssertEqual(counts[.today], 2)
-        XCTAssertEqual(counts[.scheduled], 3)
-        XCTAssertEqual(counts[.flagged], 2)
-        XCTAssertEqual(counts[.all], 4)
-        XCTAssertEqual(counts[.completed], 1)
-    }
-
     // MARK: - Note Checklist Linkage
 
     func testChecklistLinkageIsIdempotentAndSyncsCompletionToKanbanColumn() throws {
         let todoCol = KanbanColumn(name: "To Do", sortOrder: 0, isCompletedStage: false)
         let doneCol = KanbanColumn(name: "Done", sortOrder: 1, isCompletedStage: true)
         let workspaceDB = try repo.saveDatabase(WorkspaceDatabase(
-            title: "Tasks & Reminders",
-            columns: [todoCol, doneCol],
-            isSystemRemindersList: true
+            title: "Project Board",
+            columns: [todoCol, doneCol]
         ))
 
         let noteId = UUID()
@@ -525,27 +442,21 @@ final class WorkspaceRepositoryTests: XCTestCase {
         XCTAssertTrue(firstSeed)
 
         let databases = try repo.fetchDatabases()
-        XCTAssertEqual(databases.count, 2)
+        XCTAssertEqual(databases.count, 1)
 
-        let remindersDB = try XCTUnwrap(databases.first(where: \.isSystemRemindersList))
-        XCTAssertEqual(remindersDB.title, "Tasks & Reminders")
-        XCTAssertEqual(remindersDB.defaultViewType, .reminders)
-        XCTAssertEqual(remindersDB.columns.map(\.name), ["Inbox", "To Do", "In Progress", "Done"])
-        XCTAssertEqual(remindersDB.completedColumn?.name, "Done")
-        XCTAssertGreaterThanOrEqual(remindersDB.properties.count, 4)
-
-        let roadmapDB = try XCTUnwrap(databases.first(where: { !$0.isSystemRemindersList }))
+        let roadmapDB = try XCTUnwrap(databases.first)
         XCTAssertEqual(roadmapDB.title, "Product Roadmap Board")
         XCTAssertEqual(roadmapDB.defaultViewType, .board)
         XCTAssertEqual(roadmapDB.columns.first(where: { $0.name == "In Progress" })?.wipLimit, 3)
+        XCTAssertTrue(roadmapDB.views.contains(where: { $0.type == .list }))
 
         let initialItemCount = try repo.fetchAllItems().count
-        XCTAssertGreaterThanOrEqual(initialItemCount, 8)
+        XCTAssertGreaterThanOrEqual(initialItemCount, 4)
 
         // Second seed call must be a complete no-op
         let secondSeed = try WorkspaceSeeder.seedDefaultsIfNeeded(using: repo)
         XCTAssertFalse(secondSeed)
-        XCTAssertEqual(try repo.fetchDatabases().count, 2)
+        XCTAssertEqual(try repo.fetchDatabases().count, 1)
         XCTAssertEqual(try repo.fetchAllItems().count, initialItemCount)
     }
 
@@ -655,29 +566,28 @@ final class WorkspaceRepositoryTests: XCTestCase {
         let checkProp = DatabasePropertySchema(name: "Approved", type: .checkbox)
         let urlProp = DatabasePropertySchema(name: "Spec", type: .url)
 
-        let remindersDB = try repo.saveDatabase(WorkspaceDatabase(
-            title: "Tasks & Reminders",
-            icon: "checklist",
+        let listDB = try repo.saveDatabase(WorkspaceDatabase(
+            title: "Project List",
+            icon: "list.bullet",
             colorHex: "#007AFF",
+            folderId: folder.id,
             columns: [todoCol, doneCol],
             properties: [selectProp, multiProp, textProp, numProp, dateProp, checkProp, urlProp],
             views: WorkspaceDatabase.defaultViews(),
-            defaultViewType: .reminders,
-            isSystemRemindersList: true
+            defaultViewType: .list
         ))
         let kanbanDB = try repo.saveDatabase(WorkspaceDatabase(
             title: "Engineering Board",
             icon: "rectangle.split.3x1",
             colorHex: "#AF52DE",
             columns: [todoCol, doneCol],
-            defaultViewType: .board,
-            isSystemRemindersList: false
+            defaultViewType: .board
         ))
 
         let sampleDate = Date(timeIntervalSince1970: 1_735_689_600)
         let linkedChecklistId = UUID()
         let richItem = try repo.saveItem(WorkspaceItem(
-            databaseId: remindersDB.id,
+            databaseId: listDB.id,
             title: "Backup Workspace Tables",
             notes: "Include custom properties and subtasks",
             columnId: todoCol.id,
@@ -742,10 +652,11 @@ final class WorkspaceRepositoryTests: XCTestCase {
         // Stale rows must be gone; v2 workspace databases & items must round-trip faithfully
         XCTAssertNil(try restoreWSRepo.fetchDatabase(id: staleDB.id))
         let restoredDBs = try restoreWSRepo.fetchDatabases()
-        XCTAssertEqual(Set(restoredDBs.map(\.id)), [remindersDB.id, kanbanDB.id])
-        let restoredRemindersDB = try XCTUnwrap(try restoreWSRepo.fetchDatabase(id: remindersDB.id))
-        XCTAssertEqual(restoredRemindersDB.properties, remindersDB.properties)
-        XCTAssertEqual(restoredRemindersDB.columns, remindersDB.columns)
+        XCTAssertEqual(Set(restoredDBs.map(\.id)), [listDB.id, kanbanDB.id])
+        let restoredListDB = try XCTUnwrap(try restoreWSRepo.fetchDatabase(id: listDB.id))
+        XCTAssertEqual(restoredListDB.properties, listDB.properties)
+        XCTAssertEqual(restoredListDB.columns, listDB.columns)
+        XCTAssertEqual(restoredListDB.folderId, folder.id)
 
         let restoredRichItem = try XCTUnwrap(try restoreWSRepo.fetchItem(id: richItem.id))
         XCTAssertEqual(restoredRichItem.title, richItem.title)
@@ -775,5 +686,337 @@ final class WorkspaceRepositoryTests: XCTestCase {
         XCTAssertEqual(try restoreNoteRepo.fetchNote(id: note.id)?.title, "Sprint Plan")
         XCTAssertTrue(try restoreWSRepo.fetchDatabases().isEmpty)
         XCTAssertTrue(try restoreWSRepo.fetchAllItems().isEmpty)
+    }
+
+    // MARK: - Schema v4 -> v5 Migration & Native In-Page Task Index
+
+    func testDatabaseViewTypeDecodesLegacyRemindersAsList() throws {
+        let decoded = try JSONDecoder().decode(DatabaseViewType.self, from: Data("\"reminders\"".utf8))
+        XCTAssertEqual(decoded, .list)
+        XCTAssertEqual(decoded.displayName, "List")
+        XCTAssertEqual(decoded.systemImage, "list.bullet")
+        XCTAssertEqual(decoded.iconName, "list.bullet")
+    }
+
+    func testTaskCategoryCRUDReorderAndDeleteClearsNoteDocuments() throws {
+        let store = AttachmentStore(baseURL: tempDir)
+        let noteRepo = NoteRepository(database: db, attachmentStore: store)
+        let folder = try noteRepo.createFolder(name: "Engineering")
+
+        let catA = try noteRepo.createTaskCategory(name: "网页端-Research", icon: "sparkles", colorHex: "#5856D6")
+        var catB = try noteRepo.createTaskCategory(name: "网页端-Eng", icon: "hammer.fill", colorHex: "#007AFF")
+        let catC = try noteRepo.createTaskCategory(name: "Anti-Eng", icon: "bolt.shield.fill", colorHex: "#FF9500")
+
+        catB.name = "网页端-Core"
+        try noteRepo.updateTaskCategory(catB)
+
+        try noteRepo.reorderTaskCategories([catC.id, catA.id, catB.id])
+        let reordered = try noteRepo.fetchTaskCategories()
+        XCTAssertEqual(reordered.map(\.id), [catC.id, catA.id, catB.id])
+        XCTAssertEqual(reordered[2].name, "网页端-Core")
+
+        let p1 = RichParagraph(
+            style: .checklist,
+            runs: [TextRun(text: "Ship v5 migration")],
+            isChecked: false,
+            taskMeta: TaskMetadata(categoryId: catA.id, priority: .high, isFlagged: true)
+        )
+        let p2 = RichParagraph(
+            style: .checklist,
+            runs: [TextRun(text: "Verify index")],
+            isChecked: true,
+            taskMeta: TaskMetadata(categoryId: catC.id, priority: .low, completedAt: Date())
+        )
+        let doc = NoteDocument(segments: [
+            .richText(id: UUID(), paragraphs: [
+                RichParagraph(style: .body, runs: [TextRun(text: "Sprint Tasks")]),
+                p1,
+                p2
+            ])
+        ])
+        let note = try noteRepo.createNote(inFolder: folder.id, document: doc)
+
+        let catATasks = try noteRepo.fetchIndexedTasks(categoryId: catA.id, folderId: folder.id, includeCompleted: false)
+        XCTAssertEqual(catATasks.count, 1)
+        XCTAssertEqual(catATasks[0].paragraphId, p1.id)
+        XCTAssertEqual(catATasks[0].priority, .high)
+        XCTAssertTrue(catATasks[0].isFlagged)
+
+        // Delete catA -> clears both note_tasks_index.category_id and RichParagraph.taskMeta.categoryId
+        try noteRepo.deleteTaskCategory(id: catA.id)
+        XCTAssertTrue(try noteRepo.fetchIndexedTasks(categoryId: catA.id).isEmpty)
+
+        let allTasks = try noteRepo.fetchIndexedTasks(includeCompleted: true)
+        let updatedTask = try XCTUnwrap(allTasks.first(where: { $0.paragraphId == p1.id }))
+        XCTAssertNil(updatedTask.categoryId)
+
+        let reloadedNote = try XCTUnwrap(try noteRepo.fetchNote(id: note.id))
+        if case .richText(_, let paragraphs) = reloadedNote.document.segments.first {
+            let reloadedP1 = try XCTUnwrap(paragraphs.first(where: { $0.id == p1.id }))
+            XCTAssertNil(reloadedP1.taskMeta?.categoryId)
+        } else {
+            XCTFail("Expected richText segment")
+        }
+    }
+
+    func testV4ToV5MigrationLosslesslyMigratesSystemRemindersAndEnforcesZeroLeakIndex() throws {
+        let v4URL = tempDir.appendingPathComponent("legacy_v4.sqlite")
+        let workFolderId = UUID()
+        let notesFolderId = UUID()
+        let existingNoteId = UUID()
+        let linkedParagraphId = UUID()
+        let sysRemindersDBId = UUID()
+        let normalBoardDBId = UUID()
+        let todoColId = UUID()
+        let doneColId = UUID()
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let dueTs = now.addingTimeInterval(86_400).timeIntervalSince1970
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+
+        let existingDoc = NoteDocument(segments: [
+            .richText(id: UUID(), paragraphs: [
+                RichParagraph(style: .body, runs: [TextRun(text: "Architecture Spec")]),
+                RichParagraph(id: linkedParagraphId, style: .checklist, runs: [TextRun(text: "网页端-Eng-联动检查项")], isChecked: false)
+            ])
+        ])
+        let existingDocData = try encoder.encode(existingDoc)
+        let existingDocHex = existingDocData.map { String(format: "%02x", $0) }.joined()
+
+        let subtasksJSON = try String(data: encoder.encode([
+            TaskSubtask(title: "子任务A", isCompleted: true, sortOrder: 0),
+            TaskSubtask(title: "子任务B", isCompleted: false, sortOrder: 1)
+        ]), encoding: .utf8)!
+        let linkedSubtaskJSON = try String(data: encoder.encode([
+            TaskSubtask(title: "联动子任务", isCompleted: false, sortOrder: 0)
+        ]), encoding: .utf8)!
+        let colsJSON = try String(data: encoder.encode([
+            KanbanColumn(id: todoColId, name: "To Do", sortOrder: 0, isCompletedStage: false),
+            KanbanColumn(id: doneColId, name: "Done", sortOrder: 1, isCompletedStage: true)
+        ]), encoding: .utf8)!
+
+        // Build a genuine v4 SQLite database with 7 standalone items + 1 linked item in system reminders DB.
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(v4URL.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+        let rawDB = try XCTUnwrap(handle)
+
+        let v4SQL = """
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            parent_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+            icon TEXT NOT NULL DEFAULT 'folder',
+            color_hex TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            sort_preference TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE TABLE notes (
+            id TEXT PRIMARY KEY,
+            folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE RESTRICT,
+            title TEXT NOT NULL,
+            snippet TEXT NOT NULL,
+            document_json BLOB,
+            plain_text TEXT NOT NULL DEFAULT '',
+            encrypted_payload BLOB,
+            salt BLOB,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            is_locked INTEGER NOT NULL DEFAULT 0,
+            is_quick_note INTEGER NOT NULL DEFAULT 0,
+            is_deleted INTEGER NOT NULL DEFAULT 0,
+            deleted_at REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            has_checklist INTEGER NOT NULL DEFAULT 0,
+            has_attachments INTEGER NOT NULL DEFAULT 0,
+            has_tables INTEGER NOT NULL DEFAULT 0,
+            has_sketches INTEGER NOT NULL DEFAULT 0,
+            has_links INTEGER NOT NULL DEFAULT 0,
+            has_math INTEGER NOT NULL DEFAULT 0,
+            word_count INTEGER NOT NULL DEFAULT 0,
+            character_count INTEGER NOT NULL DEFAULT 0,
+            thumbnail_attachment_id TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE attachments (
+            id TEXT PRIMARY KEY,
+            note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            ut_type_identifier TEXT,
+            byte_size INTEGER NOT NULL,
+            relative_path TEXT NOT NULL,
+            ocr_text TEXT,
+            created_at REAL NOT NULL
+        );
+        CREATE TABLE metadata (
+            key TEXT PRIMARY KEY,
+            value BLOB NOT NULL
+        );
+        CREATE VIRTUAL TABLE notes_fts USING fts5(
+            note_id UNINDEXED, title, plain_text, tags, ocr_text, tokenize='unicode61'
+        );
+        CREATE TABLE workspace_databases (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            icon TEXT NOT NULL,
+            color_hex TEXT NOT NULL,
+            columns_json TEXT NOT NULL,
+            properties_json TEXT NOT NULL,
+            views_json TEXT NOT NULL,
+            default_view TEXT NOT NULL,
+            is_system_reminders INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE TABLE workspace_items (
+            id TEXT PRIMARY KEY,
+            database_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            column_id TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_completed INTEGER NOT NULL DEFAULT 0,
+            completed_at REAL,
+            due_date REAL,
+            has_time INTEGER NOT NULL DEFAULT 0,
+            priority INTEGER NOT NULL DEFAULT 0,
+            is_flagged INTEGER NOT NULL DEFAULT 0,
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            cover_color_hex TEXT,
+            subtasks_json TEXT NOT NULL DEFAULT '[]',
+            property_values_json TEXT NOT NULL DEFAULT '{}',
+            linked_note_id TEXT,
+            linked_checklist_item_id TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            FOREIGN KEY(database_id) REFERENCES workspace_databases(id) ON DELETE CASCADE
+        );
+        INSERT INTO folders (id, name, icon, sort_order, created_at, updated_at)
+        VALUES ('\(notesFolderId.uuidString)', 'Notes', 'folder', 0, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO folders (id, name, icon, sort_order, created_at, updated_at)
+        VALUES ('\(workFolderId.uuidString)', 'Work', 'briefcase.fill', 1, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO notes (id, folder_id, title, snippet, document_json, plain_text, has_checklist, created_at, updated_at)
+        VALUES ('\(existingNoteId.uuidString)', '\(workFolderId.uuidString)', 'Architecture Spec', 'Spec', X'\(existingDocHex)', 'Architecture Spec', 1, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO metadata (key, value) VALUES ('workspace.reminder_preferences.v1', X'7B7D');
+        INSERT INTO workspace_databases (id, title, icon, color_hex, columns_json, properties_json, views_json, default_view, is_system_reminders, created_at, updated_at)
+        VALUES ('\(sysRemindersDBId.uuidString)', 'Tasks & Reminders', 'checklist', '#007AFF', '\(colsJSON)', '[]', '[]', 'reminders', 1, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO workspace_databases (id, title, icon, color_hex, columns_json, properties_json, views_json, default_view, is_system_reminders, created_at, updated_at)
+        VALUES ('\(normalBoardDBId.uuidString)', 'Team Tracker', 'rectangle.split.3x1', '#AF52DE', '\(colsJSON)', '[]', '[]', 'reminders', 0, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, due_date, has_time, priority, is_flagged, subtasks_json, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', '网页端-Research-路线2', '补充调研备注', '\(todoColId.uuidString)', 0, 0, \(dueTs), 1, 3, 1, '\(subtasksJSON)', \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, priority, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', '网页端-Research-竞品对比', '', '\(todoColId.uuidString)', 1, 0, 2, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, priority, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', '网页端-Eng-编辑器性能', '', '\(todoColId.uuidString)', 2, 0, 3, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, completed_at, priority, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', '网页端-Eng-索引重构', '', '\(doneColId.uuidString)', 3, 1, \(now.timeIntervalSince1970), 1, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, priority, is_flagged, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', 'Anti-Eng-安全审计', '', '\(todoColId.uuidString)', 4, 0, 3, 1, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, priority, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', 'Anti-Eng-沙盒回归', '', '\(todoColId.uuidString)', 5, 0, 1, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, priority, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', 'Anti-Eng-签名验收', '', '\(todoColId.uuidString)', 6, 0, 0, \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+
+        INSERT INTO workspace_items (id, database_id, title, notes, column_id, sort_order, is_completed, due_date, priority, is_flagged, subtasks_json, linked_note_id, linked_checklist_item_id, created_at, updated_at)
+        VALUES ('\(UUID().uuidString)', '\(sysRemindersDBId.uuidString)', '网页端-Eng-联动检查项', '', '\(todoColId.uuidString)', 7, 0, \(dueTs), 3, 1, '\(linkedSubtaskJSON)', '\(existingNoteId.uuidString)', '\(linkedParagraphId.uuidString)', \(now.timeIntervalSince1970), \(now.timeIntervalSince1970));
+
+        PRAGMA user_version = 4;
+        """
+        XCTAssertEqual(sqlite3_exec(rawDB, v4SQL, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(rawDB)
+
+        // Open with DatabaseManager -> runs v4 -> v5 migration.
+        let migratedDB = try DatabaseManager(databaseURL: v4URL)
+        XCTAssertEqual(try migratedDB.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
+
+        let noteRepo = NoteRepository(database: migratedDB, attachmentStore: AttachmentStore(baseURL: tempDir))
+        let wsRepo = WorkspaceRepository(database: migratedDB)
+
+        // 1. Old system reminders DB deleted, normal DB default_view updated to .list, legacy preferences deleted.
+        let remainingDBs = try wsRepo.fetchDatabases()
+        XCTAssertEqual(remainingDBs.map(\.id), [normalBoardDBId])
+        XCTAssertEqual(remainingDBs.first?.defaultViewType, .list)
+        XCTAssertNil(try migratedDB.metadataValue(forKey: "workspace.reminder_preferences.v1"))
+
+        // 2. 3 deduplicated categories auto-extracted with expected names, icons, and colors.
+        let categories = try noteRepo.fetchTaskCategories()
+        XCTAssertEqual(Set(categories.map(\.name)), ["网页端-Research", "网页端-Eng", "Anti-Eng"])
+        let researchCat = try XCTUnwrap(categories.first(where: { $0.name == "网页端-Research" }))
+        XCTAssertEqual(researchCat.colorHex, "#5856D6")
+        XCTAssertEqual(researchCat.icon, "sparkles")
+        let engCat = try XCTUnwrap(categories.first(where: { $0.name == "网页端-Eng" }))
+        XCTAssertEqual(engCat.colorHex, "#007AFF")
+        XCTAssertEqual(engCat.icon, "hammer.fill")
+        let antiCat = try XCTUnwrap(categories.first(where: { $0.name == "Anti-Eng" }))
+        XCTAssertEqual(antiCat.colorHex, "#FF9500")
+        XCTAssertEqual(antiCat.icon, "bolt.shield.fill")
+
+        // 3. Pinned "待办事项" note created in Work folder with first paragraph .body and all 7 items verbatim.
+        let workNotes = try noteRepo.fetchNotes(inFolder: workFolderId)
+        let todoNote = try XCTUnwrap(workNotes.first(where: { $0.title == "待办事项" }))
+        XCTAssertTrue(todoNote.isPinned)
+        if case .richText(_, let paragraphs) = todoNote.document.segments.first {
+            XCTAssertEqual(paragraphs.first?.style, .body)
+            XCTAssertEqual(paragraphs.first?.plainText, "待办事项")
+            let topLevelTasks = paragraphs.filter { $0.style == .checklist && $0.indentLevel == 0 }
+            XCTAssertEqual(topLevelTasks.count, 7)
+            let route2 = try XCTUnwrap(topLevelTasks.first(where: { $0.plainText == "网页端-Research-路线2" }))
+            XCTAssertEqual(route2.taskMeta?.categoryId, researchCat.id)
+            XCTAssertEqual(route2.taskMeta?.priority, .high)
+            XCTAssertEqual(route2.taskMeta?.isFlagged, true)
+            XCTAssertEqual(route2.taskMeta?.hasTime, true)
+            XCTAssertTrue(paragraphs.contains(where: { $0.style == .body && $0.indentLevel == 1 && $0.plainText == "补充调研备注" }))
+            let subTasks = paragraphs.filter { $0.style == .checklist && $0.indentLevel == 1 }
+            XCTAssertEqual(subTasks.map(\.plainText), ["子任务A", "子任务B"])
+        } else {
+            XCTFail("Expected richText segment in migrated 待办事项 note")
+        }
+
+        // 4. Case A linked note paragraph received merged TaskMetadata + expanded subtask.
+        let migratedLinkedNote = try XCTUnwrap(try noteRepo.fetchNote(id: existingNoteId))
+        if case .richText(_, let paragraphs) = migratedLinkedNote.document.segments.first {
+            let linkedPara = try XCTUnwrap(paragraphs.first(where: { $0.id == linkedParagraphId }))
+            XCTAssertEqual(linkedPara.taskMeta?.categoryId, engCat.id)
+            XCTAssertEqual(linkedPara.taskMeta?.priority, .high)
+            XCTAssertEqual(linkedPara.taskMeta?.isFlagged, true)
+            XCTAssertTrue(paragraphs.contains(where: { $0.style == .checklist && $0.indentLevel == 1 && $0.plainText == "联动子任务" }))
+        } else {
+            XCTFail("Expected richText segment in linked note")
+        }
+
+        // 5. note_tasks_index populated and zero-leak on soft-delete & lock.
+        let indexedBefore = try noteRepo.fetchIndexedTasks(includeCompleted: true)
+        XCTAssertEqual(indexedBefore.filter { $0.noteId == todoNote.id }.count, 9) // 7 standalone + 2 subtasks
+        XCTAssertEqual(indexedBefore.filter { $0.noteId == existingNoteId }.count, 2) // 1 linked + 1 subtask
+
+        // Soft-delete todoNote -> 0 rows for todoNote in note_tasks_index
+        try noteRepo.softDeleteNote(id: todoNote.id)
+        let afterSoftDelete = try noteRepo.fetchIndexedTasks(includeCompleted: true)
+        XCTAssertTrue(afterSoftDelete.filter { $0.noteId == todoNote.id }.isEmpty)
+
+        // Restore todoNote -> rows restored
+        try noteRepo.restoreNote(id: todoNote.id)
+        let afterRestore = try noteRepo.fetchIndexedTasks(includeCompleted: true)
+        XCTAssertEqual(afterRestore.filter { $0.noteId == todoNote.id }.count, 9)
+
+        // Lock todoNote -> 0 rows for todoNote in note_tasks_index (zero plaintext leak)
+        try noteRepo.cryptoService.setMasterPassword("TestPass123!")
+        _ = try noteRepo.lockNote(id: todoNote.id, password: "TestPass123!")
+        let rawLockedCount = try migratedDB.perform { conn in
+            try conn.scalarInt("SELECT COUNT(*) FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(todoNote.id)])
+        }
+        XCTAssertEqual(rawLockedCount, 0)
+
+        // Remove lock -> rows rebuilt
+        _ = try noteRepo.removeLock(id: todoNote.id, password: "TestPass123!")
+        let afterUnlock = try noteRepo.fetchIndexedTasks(includeCompleted: true)
+        XCTAssertEqual(afterUnlock.filter { $0.noteId == todoNote.id }.count, 9)
     }
 }

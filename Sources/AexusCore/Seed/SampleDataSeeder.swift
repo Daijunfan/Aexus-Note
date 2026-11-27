@@ -33,7 +33,7 @@ public enum SampleDataSeeder {
         // 1. Welcome to Aexus Notes
         let welcomeDoc = NoteDocument(segments: [
             .richText(id: UUID(), paragraphs: [
-                RichParagraph(style: .title, runs: [TextRun(text: "Welcome to Aexus Notes")]),
+                RichParagraph(style: .body, runs: [TextRun(text: "Welcome to Aexus Notes")]),
                 RichParagraph(style: .body, runs: [
                     TextRun(text: "Aexus Notes brings native macOS speed, rich formatting, Math Notes, and a linked knowledge graph together. "),
                     TextRun(text: "#welcome", tagName: "welcome"),
@@ -65,7 +65,7 @@ public enum SampleDataSeeder {
         // 2. Product Roadmap & Sprint Table
         let roadmapDoc = NoteDocument(segments: [
             .richText(id: UUID(), paragraphs: [
-                RichParagraph(style: .title, runs: [TextRun(text: "Product Roadmap & Sprint Table")]),
+                RichParagraph(style: .body, runs: [TextRun(text: "Product Roadmap & Sprint Table")]),
                 RichParagraph(style: .body, runs: [
                     TextRun(text: "Q4 delivery milestones across Core, Rich Editor, and Knowledge Graph. #roadmap #work")
                 ])
@@ -86,7 +86,7 @@ public enum SampleDataSeeder {
         // 3. Monthly Budget (Math Notes)
         let budgetDoc = NoteDocument(segments: [
             .richText(id: UUID(), paragraphs: [
-                RichParagraph(style: .title, runs: [TextRun(text: "Monthly Budget (Math Notes)")]),
+                RichParagraph(style: .body, runs: [TextRun(text: "Monthly Budget (Math Notes)")]),
                 RichParagraph(style: .body, runs: [TextRun(text: "Type an expression ending with = to evaluate inline. #finance")]),
                 RichParagraph(style: .heading, runs: [TextRun(text: "Recurring Expenses")]),
                 RichParagraph(style: .body, runs: [TextRun(text: "rent = 2400")]),
@@ -100,7 +100,7 @@ public enum SampleDataSeeder {
         // 4. Architecture & Knowledge Graph
         let architectureDoc = NoteDocument(segments: [
             .richText(id: UUID(), paragraphs: [
-                RichParagraph(style: .title, runs: [TextRun(text: "Architecture & Knowledge Graph")]),
+                RichParagraph(style: .body, runs: [TextRun(text: "Architecture & Knowledge Graph")]),
                 RichParagraph(style: .body, runs: [
                     TextRun(text: "Bi-directional links connect [[Welcome to Aexus Notes]] and [[Product Roadmap & Sprint Table]]. #architecture #swift")
                 ]),
@@ -117,7 +117,7 @@ public enum SampleDataSeeder {
         // 5. Quick Idea Scratchpad
         let quickIdeaDoc = NoteDocument(segments: [
             .richText(id: UUID(), paragraphs: [
-                RichParagraph(style: .title, runs: [TextRun(text: "Quick Idea Scratchpad")]),
+                RichParagraph(style: .body, runs: [TextRun(text: "Quick Idea Scratchpad")]),
                 RichParagraph(style: .body, runs: [TextRun(text: "Capture fleeting thoughts with Quick Note before organizing them. #ideas")]),
                 RichParagraph(style: .bulletList, runs: [TextRun(text: "Global keyboard shortcut for instant capture")]),
                 RichParagraph(style: .bulletList, runs: [TextRun(text: "Drag-and-drop PDF & image OCR indexing")])

@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import AexusCore
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Monthly calendar grid + collapsible Unscheduled drawer for a `WorkspaceDatabase`.
 public struct DatabaseCalendarView: View {
@@ -104,6 +107,7 @@ public struct DatabaseCalendarView: View {
                         .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .help("Previous Month")
 
                 Button("Today") {
@@ -115,6 +119,7 @@ public struct DatabaseCalendarView: View {
                 .frame(height: 24)
                 .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6))
                 .buttonStyle(.plain)
+                .workspacePointingHand()
 
                 Button {
                     shiftMonth(by: 1)
@@ -125,6 +130,7 @@ public struct DatabaseCalendarView: View {
                         .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6))
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .help("Next Month")
             }
         }
@@ -247,6 +253,7 @@ public struct DatabaseCalendarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
             .background(NotionSurfaceStyle.panelBackground(colorScheme))
 
             if isUnscheduledExpanded {
@@ -282,6 +289,7 @@ public struct DatabaseCalendarView: View {
                     .foregroundStyle(item.isCompleted ? Color(wsHex: "#34C759") : .secondary)
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
 
             Button {
                 store.openItemDetail(item)
@@ -305,6 +313,7 @@ public struct DatabaseCalendarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
 
             Button {
                 var updated = item
@@ -324,6 +333,7 @@ public struct DatabaseCalendarView: View {
                 .background(accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
         }
         .padding(.horizontal, compact ? 12 : 18)
         .padding(.vertical, 8)
@@ -390,6 +400,7 @@ private struct CalendarDayCell: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
+    @State private var quickAddFocusToken: Int = 1
 
     private var dayNumber: Int {
         Calendar.current.component(.day, from: day)
@@ -413,6 +424,7 @@ private struct CalendarDayCell: View {
 
                 if isHovering || isAddingHere {
                     Button {
+                        quickAddFocusToken &+= 1
                         onRequestAdd()
                     } label: {
                         Image(systemName: "plus")
@@ -422,6 +434,7 @@ private struct CalendarDayCell: View {
                             .background(accentColor.opacity(0.12), in: Circle())
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                     .help("Add task due on this day")
                 }
             }
@@ -429,25 +442,63 @@ private struct CalendarDayCell: View {
                 get: { isAddingHere },
                 set: { if !$0 { onCancelAdd() } }
             ), arrowEdge: .bottom) {
+                let canAdd = !quickAddTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Add Task for \(NotionSurfaceStyle.shortDateText(day))")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    TextField("Task title…", text: $quickAddTitle)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { onCommitAdd() }
+
+                    HStack(spacing: 0) {
+                        #if canImport(AppKit)
+                        WorkspaceCommitTextField(
+                            text: $quickAddTitle,
+                            placeholder: "Task title…",
+                            font: .systemFont(ofSize: 12.5, weight: .regular),
+                            focusToken: quickAddFocusToken,
+                            onCancel: { onCancelAdd() },
+                            onSubmit: { onCommitAdd() }
+                        )
+                        .frame(height: 19)
+                        #else
+                        TextField("Task title…", text: $quickAddTitle)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .onSubmit { onCommitAdd() }
+                        #endif
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(accentColor.opacity(0.6), lineWidth: 0.8)
+                    )
+
                     HStack {
                         Button("Cancel") { onCancelAdd() }
                             .buttonStyle(.borderless)
+                            .workspacePointingHand()
                         Spacer()
-                        Button("Add") { onCommitAdd() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(accentColor)
-                            .disabled(quickAddTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button {
+                            onCommitAdd()
+                        } label: {
+                            Text("Add")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(canAdd ? Color.white : .secondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    canAdd ? accentColor : NotionSurfaceStyle.subtleFill(colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAdd)
+                        .workspacePointingHand(canAdd)
                     }
                 }
                 .padding(10)
-                .frame(width: 230)
+                .frame(width: 236)
             }
 
             // Task Chips
@@ -465,6 +516,7 @@ private struct CalendarDayCell: View {
                         .padding(.horizontal, 4)
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .popover(isPresented: Binding(
                     get: { isShowingOverflow },
                     set: { if !$0 { onToggleOverflow() } }
@@ -488,7 +540,9 @@ private struct CalendarDayCell: View {
         .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
         .background(cellBackground)
         .onHover { hovering in
-            isHovering = hovering
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovering = hovering
+            }
         }
     }
 
@@ -509,6 +563,7 @@ private struct CalendarTaskChip: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
 
     private var barColor: Color {
         if item.isOverdue() {
@@ -534,6 +589,7 @@ private struct CalendarTaskChip: View {
                     .foregroundStyle(item.isCompleted ? Color(wsHex: "#34C759") : barColor)
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
 
             Button {
                 store.openItemDetail(item)
@@ -554,13 +610,19 @@ private struct CalendarTaskChip: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 4)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(barColor.opacity(colorScheme == .dark ? 0.16 : 0.09))
+                .fill(barColor.opacity(colorScheme == .dark ? (isHovering ? 0.24 : 0.16) : (isHovering ? 0.15 : 0.09)))
         )
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovering = hovering
+            }
+        }
         .contextMenu {
             Button("Open Details") { store.openItemDetail(item) }
             Button(item.isCompleted ? "Mark Incomplete" : "Mark Completed") {

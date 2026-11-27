@@ -10,6 +10,7 @@ public enum SmartTriggerKind: Equatable, Sendable {
     case noteLink(prefix: String, query: String)
     case tag(query: String)
     case slashCommand(query: String)
+    case taskCategory(query: String)
 }
 
 public struct SmartTriggerState: Equatable {
@@ -75,9 +76,9 @@ public enum MarkdownSmartInput {
             return MarkdownParagraphMatch(style: .bulletList, isChecked: false, codeLanguage: nil)
         case "--":
             return MarkdownParagraphMatch(style: .dashedList, isChecked: false, codeLanguage: nil)
-        case "[]", "[ ]":
+        case "[]", "[ ]", "- []", "- [ ]":
             return MarkdownParagraphMatch(style: .checklist, isChecked: false, codeLanguage: nil)
-        case "[x]", "[X]":
+        case "[x]", "[X]", "- [x]", "- [X]":
             return MarkdownParagraphMatch(style: .checklist, isChecked: true, codeLanguage: nil)
         case ">":
             return MarkdownParagraphMatch(style: .blockQuote, isChecked: false, codeLanguage: nil)
@@ -344,6 +345,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
     public var attachmentStore: AttachmentStore?
     public var availableNotes: [NoteSummary] = []
+    public var taskCategories: [TaskCategory] = [] {
+        didSet {
+            taskCategoryById = Dictionary(uniqueKeysWithValues: taskCategories.map { ($0.id, $0) })
+            needsDisplay = true
+        }
+    }
+    private var taskCategoryById: [UUID: TaskCategory] = [:]
     public var isSmartTriggerActive: Bool = false
 
     /// Lines from sibling segments before & after this text view so Math Notes variables span the entire note.
@@ -366,12 +374,31 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public var onOpenFindRequested: (() -> Void)?
     public var onOpenAddLinkRequested: (() -> Void)?
     public var onChecklistToggled: ((UUID, Bool) -> Void)?
-    public var onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
+    public var onRequestTaskInspector: ((UUID, NSRect) -> Void)?
     public var onPasteParsedDocument: ((NoteDocument) -> Void)?
     public var onInsertLaTeXBlockRequested: ((String) -> Void)?
 
+    // MARK: Task Chip Hit-Testing Types
+    public enum TaskChipKind: Equatable, Sendable {
+        case category
+        case dueDate
+        case priority
+        case flag
+        case inspectorTrigger
+    }
+
+    public struct TaskChipHitRect: Equatable, Sendable {
+        public let paragraphId: UUID
+        public let kind: TaskChipKind
+        public let rect: NSRect
+    }
+
     // MARK: Internal State
     public private(set) var hiddenCharacterRanges: [NSRange] = []
+    public private(set) var taskChipHitRects: [TaskChipHitRect] = []
+    internal private(set) var hoveredChecklistParagraphId: UUID?
+    private var highlightedParagraphId: UUID?
+    private var highlightFadeTimer: Timer?
     internal private(set) var lastReportedHeight: CGFloat = 0
     private var lastLayoutWidth: CGFloat = 0
     private var isUpdatingInternally: Bool = false
@@ -741,7 +768,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 indentLevel: lastParagraph.indentLevel,
                 isCollapsed: lastParagraph.isCollapsed,
                 codeLanguage: lastParagraph.codeLanguage,
-                alignment: lastParagraph.alignment
+                alignment: lastParagraph.alignment,
+                taskMeta: lastParagraph.style == .checklist ? lastParagraph.taskMeta : nil
             )
         } else {
             trailingEmptyParagraphAttributes = nil
@@ -756,14 +784,20 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
         if storage.length == 0 {
             if !typingAttributes.isEmpty {
-                let style = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
-                let isChecked = (typingAttributes[.aexusIsChecked] as? Bool) ?? false
-                let indent = (typingAttributes[.aexusIndentLevel] as? Int) ?? 0
-                let isCollapsed = (typingAttributes[.aexusIsCollapsed] as? Bool) ?? false
-                let lang = typingAttributes[.aexusCodeLanguage] as? String
+                let rawStyle = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? settings.newNoteStartsWith
+                let isHeadingStyle = (rawStyle == .title || rawStyle == .heading || rawStyle == .subheading)
+                let style: ParagraphStyle = (isHeadingStyle && settings.newNoteStartsWith != rawStyle) ? settings.newNoteStartsWith : rawStyle
+                let resetToDefault = (style != rawStyle)
+                let isChecked = resetToDefault ? false : ((typingAttributes[.aexusIsChecked] as? Bool) ?? false)
+                let indent = resetToDefault ? 0 : ((typingAttributes[.aexusIndentLevel] as? Int) ?? 0)
+                let isCollapsed = resetToDefault ? false : ((typingAttributes[.aexusIsCollapsed] as? Bool) ?? false)
+                let lang = resetToDefault ? nil : (typingAttributes[.aexusCodeLanguage] as? String)
                 let align = (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
                 let pid = (typingAttributes[.aexusParagraphId] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
-                trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
+                let taskMeta: TaskMetadata? = (style == .checklist && !resetToDefault)
+                    ? RichNoteConverter.decodeTaskMetadata(typingAttributes[.aexusTaskMetadataJSON] as? String)
+                    : nil
+                let base = RichNoteConverter.baseAttributes(
                     for: style,
                     settings: settings,
                     paragraphId: pid,
@@ -771,8 +805,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     indentLevel: indent,
                     isCollapsed: isCollapsed,
                     codeLanguage: lang,
-                    alignment: align
+                    alignment: align,
+                    taskMeta: taskMeta
                 )
+                trailingEmptyParagraphAttributes = base
+                if resetToDefault {
+                    typingAttributes = base
+                }
             } else {
                 trailingEmptyParagraphAttributes = nil
             }
@@ -1042,6 +1081,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let itemId = paragraphs[paragraphIndex].id
         let newChecked = !paragraphs[paragraphIndex].isChecked
         paragraphs[paragraphIndex].isChecked = newChecked
+        var meta = paragraphs[paragraphIndex].taskMeta ?? TaskMetadata()
+        meta.completedAt = newChecked ? Date() : nil
+        paragraphs[paragraphIndex].taskMeta = meta
 
         if settings.sortCheckedItemsToBottom {
             paragraphs = RichNoteConverter.sortCheckedItemsToBottom(in: paragraphs, around: paragraphIndex)
@@ -1059,10 +1101,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let targetIndices = checklistGroupIndices(in: paragraphs, around: activeIdx)
         guard !targetIndices.isEmpty else { return }
 
+        let now = Date()
         var changedItems: [(UUID, Bool)] = []
         for i in targetIndices {
             if paragraphs[i].isChecked != allChecked {
                 paragraphs[i].isChecked = allChecked
+                var meta = paragraphs[i].taskMeta ?? TaskMetadata()
+                meta.completedAt = allChecked ? now : nil
+                paragraphs[i].taskMeta = meta
                 changedItems.append((paragraphs[i].id, allChecked))
             }
         }
@@ -1073,33 +1119,82 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
     }
 
-    /// Fires `onSendChecklistToReminders` for the targeted (or active/selected) checklist item(s).
-    public func sendChecklistToReminders(preferredParagraphIndex: Int? = nil) {
-        let paragraphs = currentParagraphs()
+    /// Updates `TaskMetadata` for a checklist paragraph in a single undoable transaction on the editor's undo stack.
+    public func updateTaskMetadata(for paragraphId: UUID, mutate: (inout TaskMetadata) -> Void) {
+        guard textStorage != nil else { return }
+        var paragraphs = currentParagraphs()
+        guard let idx = paragraphs.firstIndex(where: { $0.id == paragraphId && $0.style == .checklist }) else {
+            return
+        }
+        var meta = paragraphs[idx].taskMeta ?? TaskMetadata()
+        mutate(&meta)
+        guard paragraphs[idx].taskMeta != meta else { return }
+        paragraphs[idx].taskMeta = meta
+        replaceStorageWithParagraphs(paragraphs, preservingSelection: true, registerUndo: true, actionName: "Update Task")
+        emitDocumentChange()
+    }
+
+    /// Opens the in-page task inspector popover anchored to the targeted (or active) checklist paragraph.
+    public func openTaskInspectorForActiveChecklist(preferredParagraphIndex: Int? = nil) {
+        guard let storage = textStorage else { return }
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
+        let targetInfo: ParagraphLayoutInfo?
         if let preferred = preferredParagraphIndex,
-           paragraphs.indices.contains(preferred),
-           paragraphs[preferred].style == .checklist {
-            let p = paragraphs[preferred]
-            onSendChecklistToReminders?(p.id, p.plainText, p.isChecked)
-            return
-        }
-
-        let selected = selectedParagraphIndices()
-        let selectedChecklists = selected.filter { paragraphs.indices.contains($0) && paragraphs[$0].style == .checklist }
-        if !selectedChecklists.isEmpty {
-            for idx in selectedChecklists {
-                let p = paragraphs[idx]
-                onSendChecklistToReminders?(p.id, p.plainText, p.isChecked)
+           infos.indices.contains(preferred),
+           infos[preferred].style == .checklist {
+            targetInfo = infos[preferred]
+        } else {
+            let selected = selectedParagraphIndices()
+            if let matchIdx = selected.first(where: { infos.indices.contains($0) && infos[$0].style == .checklist }) {
+                targetInfo = infos[matchIdx]
+            } else if let anchor = preferredParagraphIndex ?? selected.first {
+                targetInfo = [anchor - 1, anchor + 1]
+                    .first(where: { infos.indices.contains($0) && infos[$0].style == .checklist })
+                    .map { infos[$0] }
+            } else {
+                targetInfo = nil
             }
-            return
         }
 
-        if let anchor = preferredParagraphIndex ?? selected.first {
-            for candidate in [anchor - 1, anchor + 1] where paragraphs.indices.contains(candidate) {
-                if paragraphs[candidate].style == .checklist {
-                    let p = paragraphs[candidate]
-                    onSendChecklistToReminders?(p.id, p.plainText, p.isChecked)
-                    return
+        guard let info = targetInfo else { return }
+        if let chipHit = taskChipHitRects.first(where: { $0.paragraphId == info.id }) {
+            onRequestTaskInspector?(info.id, chipHit.rect)
+            return
+        }
+        let anchorRect: NSRect
+        if let line = firstLineMetrics(for: info) {
+            let rightX = textContainerOrigin.x + (textContainer?.containerSize.width ?? bounds.width) - 26
+            anchorRect = NSRect(x: max(textContainerOrigin.x, rightX), y: line.capMidY - 9, width: 22, height: 18)
+        } else {
+            anchorRect = NSRect(x: bounds.midX, y: bounds.midY, width: 22, height: 18)
+        }
+        onRequestTaskInspector?(info.id, anchorRect)
+    }
+
+    /// Scrolls a paragraph into view and briefly flashes a subtle accent highlight.
+    public func scrollToParagraph(_ paragraphId: UUID) {
+        guard let storage = textStorage else { return }
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
+        guard let info = infos.first(where: { $0.id == paragraphId }) else { return }
+        let loc = min(info.contentRange.location, storage.length)
+        setSelectedRange(NSRange(location: loc, length: 0))
+        scrollRangeToVisible(info.fullRange.length > 0 ? info.fullRange : NSRange(location: loc, length: 0))
+        highlightedParagraphId = paragraphId
+        needsDisplay = true
+
+        highlightFadeTimer?.invalidate()
+        highlightFadeTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.highlightedParagraphId == paragraphId {
+                    self.highlightedParagraphId = nil
+                    self.needsDisplay = true
                 }
             }
         }
@@ -1366,13 +1461,21 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             in: storage,
             trailingParagraphAttributes: effectiveTrailingParagraphAttributes
         )
-        guard !infos.isEmpty else { return }
+        guard !infos.isEmpty else {
+            taskChipHitRects = []
+            return
+        }
 
         let accent = RichNoteConverter.accentNSColor(from: settings)
         let origin = textContainerOrigin
         let metrics = RichNoteConverter.gutterMetrics(for: settings)
         let gutterPad = max(48, 48 * metrics.scale)
         var numberedCounters: [Int: Int] = [:]
+
+        // Prune stale chip hit rects for paragraphs no longer present, and refresh rects for drawn checklist rows
+        let validIds = Set(infos.map(\.id))
+        var updatedChipHits = taskChipHitRects.filter { validIds.contains($0.paragraphId) }
+        let activeCaretParagraphId = activeParagraphInfo()?.id
 
         for info in infos {
             if info.style != .numberedList {
@@ -1393,12 +1496,33 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 continue
             }
 
+            // Draw transient highlight flash when scrolled to via `scrollToParagraph(_:)`
+            if highlightedParagraphId == info.id {
+                let flashRect = NSRect(
+                    x: origin.x - 4,
+                    y: line.lineRect.minY - 2,
+                    width: (textContainer?.containerSize.width ?? bounds.width) + 8,
+                    height: line.lineRect.height + 4
+                )
+                let flashPath = NSBezierPath(roundedRect: flashRect, xRadius: 6, yRadius: 6)
+                accent.withAlphaComponent(0.14).setFill()
+                flashPath.fill()
+            }
+
             switch info.style {
             case .heading, .subheading:
                 drawHeadingChevron(for: info, line: line, accent: accent, metrics: metrics)
 
             case .checklist:
                 drawCheckbox(for: info, line: line, accent: accent, metrics: metrics)
+                updatedChipHits.removeAll { $0.paragraphId == info.id }
+                let rowHits = drawTaskChips(
+                    for: info,
+                    line: line,
+                    accent: accent,
+                    showInspectorTrigger: isEditable && (hoveredChecklistParagraphId == info.id || activeCaretParagraphId == info.id)
+                )
+                updatedChipHits.append(contentsOf: rowHits)
 
             case .bulletList:
                 let bulletChar: String
@@ -1456,6 +1580,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 break
             }
         }
+        taskChipHitRects = updatedChipHits
     }
 
     private func checkboxRect(for info: ParagraphLayoutInfo, line: FirstLineMetrics, metrics: RichNoteConverter.ParagraphGutterMetrics) -> NSRect {
@@ -1475,8 +1600,13 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     private func drawCheckbox(for info: ParagraphLayoutInfo, line: FirstLineMetrics, accent: NSColor, metrics: RichNoteConverter.ParagraphGutterMetrics) {
         let rect = checkboxRect(for: info, line: line, metrics: metrics)
         let circle = NSBezierPath(ovalIn: rect)
+        let meta = info.taskMeta
+        let boundCategoryColor: NSColor? = meta?.categoryId
+            .flatMap { taskCategoryById[$0] }
+            .flatMap { RichNoteConverter.nsColor(fromHex: $0.colorHex) }
+
         if info.isChecked {
-            accent.setFill()
+            (boundCategoryColor ?? accent).setFill()
             circle.fill()
 
             let s = rect.width / 16.0
@@ -1490,10 +1620,224 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             NSColor.white.setStroke()
             check.stroke()
         } else {
-            NSColor.tertiaryLabelColor.setStroke()
+            let ringColor: NSColor
+            switch meta?.priority ?? .none {
+            case .high:
+                ringColor = RichNoteConverter.nsColor(fromHex: "#FF3B30") ?? .systemRed
+            case .medium:
+                ringColor = RichNoteConverter.nsColor(fromHex: "#FF9500") ?? .systemOrange
+            case .low:
+                ringColor = RichNoteConverter.nsColor(fromHex: "#007AFF") ?? .systemBlue
+            case .none:
+                if let boundCategoryColor {
+                    ringColor = boundCategoryColor.withAlphaComponent(0.75)
+                } else {
+                    ringColor = NSColor.secondaryLabelColor.withAlphaComponent(0.65)
+                }
+            }
+            ringColor.setStroke()
             circle.lineWidth = max(1.2, 1.5 * (rect.width / 16.0))
             circle.stroke()
         }
+    }
+
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .short
+        f.timeStyle = .none
+        return f
+    }()
+
+    private static let shortDateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .short
+        f.timeStyle = .short
+        return f
+    }()
+
+    private func formatTaskDueDate(_ date: Date, hasTime: Bool) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            if hasTime {
+                let tf = DateFormatter()
+                tf.dateStyle = .none
+                tf.timeStyle = .short
+                return "Today \(tf.string(from: date))"
+            }
+            return "Today"
+        }
+        if cal.isDateInTomorrow(date) {
+            if hasTime {
+                let tf = DateFormatter()
+                tf.dateStyle = .none
+                tf.timeStyle = .short
+                return "Tomorrow \(tf.string(from: date))"
+            }
+            return "Tomorrow"
+        }
+        return hasTime
+            ? Self.shortDateTimeFormatter.string(from: date)
+            : Self.shortDateFormatter.string(from: date)
+    }
+
+    private func drawTaskChips(
+        for info: ParagraphLayoutInfo,
+        line: FirstLineMetrics,
+        accent: NSColor,
+        showInspectorTrigger: Bool
+    ) -> [TaskChipHitRect] {
+        let meta = info.taskMeta
+        let hasChips = meta?.hasVisibleChips ?? false
+        guard hasChips || showInspectorTrigger else { return [] }
+
+        var hits: [TaskChipHitRect] = []
+        let containerWidth = textContainer?.containerSize.width ?? bounds.width
+        var cursorRightX = textContainerOrigin.x + containerWidth - 4
+        let minLeftX = textContainerOrigin.x + 120
+        let chipHeight: CGFloat = 18
+        let chipY = line.capMidY - chipHeight * 0.5
+        let chipRadius: CGFloat = 5
+        let chipGap: CGFloat = 5
+        let chipFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+
+        // 1. Subtle `⋯` inspector trigger button (rightmost) when hovered or caret is on row
+        if showInspectorTrigger {
+            let btnWidth: CGFloat = 22
+            let btnRect = NSRect(x: cursorRightX - btnWidth, y: chipY, width: btnWidth, height: chipHeight)
+            if btnRect.minX >= minLeftX {
+                let bgPath = NSBezierPath(roundedRect: btnRect, xRadius: chipRadius, yRadius: chipRadius)
+                NSColor.quaternaryLabelColor.withAlphaComponent(0.35).setFill()
+                bgPath.fill()
+                let dots = "⋯" as NSString
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                    .foregroundColor: NSColor.secondaryLabelColor
+                ]
+                let size = dots.size(withAttributes: attrs)
+                dots.draw(
+                    at: NSPoint(x: btnRect.midX - size.width * 0.5, y: btnRect.midY - size.height * 0.5),
+                    withAttributes: attrs
+                )
+                hits.append(TaskChipHitRect(paragraphId: info.id, kind: .inspectorTrigger, rect: btnRect))
+                cursorRightX = btnRect.minX - chipGap
+            }
+        }
+
+        guard let meta else { return hits }
+
+        // 2. Flag chip (orange `🚩`)
+        if meta.isFlagged {
+            let flagText = "🚩" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [.font: chipFont]
+            let size = flagText.size(withAttributes: attrs)
+            let width = max(22, ceil(size.width + 8))
+            let rect = NSRect(x: cursorRightX - width, y: chipY, width: width, height: chipHeight)
+            if rect.minX >= minLeftX {
+                let orange = NSColor.systemOrange
+                let path = NSBezierPath(roundedRect: rect, xRadius: chipRadius, yRadius: chipRadius)
+                orange.withAlphaComponent(0.16).setFill()
+                path.fill()
+                flagText.draw(
+                    at: NSPoint(x: rect.midX - size.width * 0.5, y: rect.midY - size.height * 0.5),
+                    withAttributes: attrs
+                )
+                hits.append(TaskChipHitRect(paragraphId: info.id, kind: .flag, rect: rect))
+                cursorRightX = rect.minX - chipGap
+            }
+        }
+
+        // 3. Priority badge (`!`, `!!`, `!!!`)
+        if let symbol = meta.priority.badgeSymbol {
+            let tint = RichNoteConverter.nsColor(fromHex: meta.priority.colorHex) ?? .systemBlue
+            let label = symbol as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11.5, weight: .bold),
+                .foregroundColor: tint
+            ]
+            let size = label.size(withAttributes: attrs)
+            let width = max(20, ceil(size.width + 10))
+            let rect = NSRect(x: cursorRightX - width, y: chipY, width: width, height: chipHeight)
+            if rect.minX >= minLeftX {
+                let path = NSBezierPath(roundedRect: rect, xRadius: chipRadius, yRadius: chipRadius)
+                tint.withAlphaComponent(0.15).setFill()
+                path.fill()
+                label.draw(
+                    at: NSPoint(x: rect.midX - size.width * 0.5, y: rect.midY - size.height * 0.5),
+                    withAttributes: attrs
+                )
+                hits.append(TaskChipHitRect(paragraphId: info.id, kind: .priority, rect: rect))
+                cursorRightX = rect.minX - chipGap
+            }
+        }
+
+        // 4. Due date chip (red tint if overdue & unchecked)
+        if let dueDate = meta.dueDate {
+            let now = Date()
+            let isOverdue: Bool
+            if info.isChecked {
+                isOverdue = false
+            } else if meta.hasTime {
+                isOverdue = dueDate < now
+            } else {
+                isOverdue = Calendar.current.startOfDay(for: dueDate) < Calendar.current.startOfDay(for: now)
+            }
+            let tint: NSColor = isOverdue ? (RichNoteConverter.nsColor(fromHex: "#FF3B30") ?? .systemRed) : .secondaryLabelColor
+            let text = formatTaskDueDate(dueDate, hasTime: meta.hasTime) as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: chipFont,
+                .foregroundColor: tint
+            ]
+            let size = text.size(withAttributes: attrs)
+            let width = ceil(size.width + 12)
+            let rect = NSRect(x: cursorRightX - width, y: chipY, width: width, height: chipHeight)
+            if rect.minX >= minLeftX {
+                let path = NSBezierPath(roundedRect: rect, xRadius: chipRadius, yRadius: chipRadius)
+                (isOverdue ? tint.withAlphaComponent(0.14) : NSColor.quaternaryLabelColor.withAlphaComponent(0.35)).setFill()
+                path.fill()
+                text.draw(
+                    at: NSPoint(x: rect.midX - size.width * 0.5, y: rect.midY - size.height * 0.5),
+                    withAttributes: attrs
+                )
+                hits.append(TaskChipHitRect(paragraphId: info.id, kind: .dueDate, rect: rect))
+                cursorRightX = rect.minX - chipGap
+            }
+        }
+
+        // 5. Category chip (`[● Name]` in category color)
+        if let catId = meta.categoryId, let category = taskCategoryById[catId] {
+            let tint = RichNoteConverter.nsColor(fromHex: category.colorHex) ?? accent
+            let nameStr = category.name as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: chipFont,
+                .foregroundColor: tint
+            ]
+            let textSize = nameStr.size(withAttributes: attrs)
+            let dotSize: CGFloat = 6
+            let width = min(140, ceil(dotSize + 5 + textSize.width + 12))
+            let rect = NSRect(x: cursorRightX - width, y: chipY, width: width, height: chipHeight)
+            if rect.minX >= minLeftX {
+                let path = NSBezierPath(roundedRect: rect, xRadius: chipRadius, yRadius: chipRadius)
+                tint.withAlphaComponent(0.14).setFill()
+                path.fill()
+
+                let dotRect = NSRect(x: rect.minX + 6, y: rect.midY - dotSize * 0.5, width: dotSize, height: dotSize)
+                tint.setFill()
+                NSBezierPath(ovalIn: dotRect).fill()
+
+                let maxTextWidth = rect.width - (dotSize + 15)
+                let drawRect = NSRect(
+                    x: dotRect.maxX + 4,
+                    y: rect.midY - textSize.height * 0.5,
+                    width: max(8, maxTextWidth),
+                    height: textSize.height
+                )
+                nameStr.draw(with: drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+                hits.append(TaskChipHitRect(paragraphId: info.id, kind: .category, rect: rect))
+                cursorRightX = rect.minX - chipGap
+            }
+        }
+
+        return hits
     }
 
     private func drawHeadingChevron(for info: ParagraphLayoutInfo, line: FirstLineMetrics, accent: NSColor, metrics: RichNoteConverter.ParagraphGutterMetrics) {
@@ -1634,41 +1978,51 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard let storage = textStorage else { return }
 
         var newHoveredChevron: Int?
-        var hitInteractiveGutter = false
+        var newHoveredChecklistId: UUID?
+        var hitInteractive = false
 
-        // Fast-path: heading chevrons and checklist circles live in the left gutter (plus scaled indented checklists).
+        // 1. Check trailing task chips hit rects
+        if taskChipHitRects.contains(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }) {
+            hitInteractive = true
+        }
+
+        // 2. Scan visible paragraphs for heading chevrons, checklist checkboxes, and hovered checklist rows
         let metrics = RichNoteConverter.gutterMetrics(for: settings)
         let maxGutterX = max(220, textContainerOrigin.x + 6 * metrics.indentStep + metrics.checklistIndent + 24)
-        if point.x <= maxGutterX {
-            let infos = RichNoteConverter.paragraphInfos(
-                in: storage,
-                trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-            )
-            for info in infos where !isParagraphHidden(info) {
-                guard let line = firstLineMetrics(for: info) else { continue }
-                if line.lineRect.minY > point.y + 16 { break }
-                if line.lineRect.maxY < point.y - 16 { continue }
+        let infos = RichNoteConverter.paragraphInfos(
+            in: storage,
+            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        )
+        for info in infos where !isParagraphHidden(info) {
+            guard let line = firstLineMetrics(for: info) else { continue }
+            if line.lineRect.minY > point.y + 16 { break }
+            if line.lineRect.maxY < point.y - 16 { continue }
+            if info.style == .checklist && point.y >= line.lineRect.minY - 4 && point.y <= line.lineRect.maxY + 4 {
+                newHoveredChecklistId = info.id
+            }
+            if point.x <= maxGutterX {
                 if info.style == .heading || info.style == .subheading {
                     if chevronRect(for: info, line: line, metrics: metrics).insetBy(dx: -4, dy: -4).contains(point) {
                         newHoveredChevron = info.index
-                        hitInteractiveGutter = true
+                        hitInteractive = true
                         break
                     }
                 } else if info.style == .checklist {
                     if checkboxRect(for: info, line: line, metrics: metrics).insetBy(dx: -5, dy: -5).contains(point) {
-                        hitInteractiveGutter = true
+                        hitInteractive = true
                         break
                     }
                 }
             }
         }
 
-        if newHoveredChevron != hoveredChevronParagraphIndex {
+        if newHoveredChevron != hoveredChevronParagraphIndex || newHoveredChecklistId != hoveredChecklistParagraphId {
             hoveredChevronParagraphIndex = newHoveredChevron
+            hoveredChecklistParagraphId = newHoveredChecklistId
             needsDisplay = true
         }
 
-        if hitInteractiveGutter {
+        if hitInteractive {
             NSCursor.pointingHand.set()
             return
         }
@@ -1700,14 +2054,28 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        if hoveredChevronParagraphIndex != nil {
+        if hoveredChevronParagraphIndex != nil || hoveredChecklistParagraphId != nil {
             hoveredChevronParagraphIndex = nil
+            hoveredChecklistParagraphId = nil
             needsDisplay = true
         }
     }
 
     public override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+
+        // 0. Task trailing chips hit-test (`.flag` toggles inline; others open task inspector)
+        if isEditable, let hit = taskChipHitRects.first(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }) {
+            if hit.kind == .flag {
+                updateTaskMetadata(for: hit.paragraphId) { meta in
+                    meta.isFlagged.toggle()
+                }
+            } else {
+                onRequestTaskInspector?(hit.paragraphId, hit.rect)
+            }
+            return
+        }
+
         if let storage = textStorage {
             let infos = RichNoteConverter.paragraphInfos(
                 in: storage,
@@ -2025,6 +2393,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 onSmartTriggerChange?(nil)
                 return
             }
+            if tryApplyInlineTaskShortcutOnSpace() {
+                onSmartTriggerChange?(nil)
+                return
+            }
         }
 
         super.insertText(string, replacementRange: replacementRange)
@@ -2260,6 +2632,14 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             nextCodeLang = nil
         }
 
+        // For non-empty `.checklist` lines, inherit ONLY `categoryId` (clearing checked, due date, priority, flag, completedAt)
+        let nextTaskMeta: TaskMetadata?
+        if nextStyle == .checklist, let catId = info.taskMeta?.categoryId {
+            nextTaskMeta = TaskMetadata(categoryId: catId)
+        } else {
+            nextTaskMeta = nil
+        }
+
         let nextBase = RichNoteConverter.baseAttributes(
             for: nextStyle,
             settings: settings,
@@ -2268,7 +2648,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             indentLevel: nextIndent,
             isCollapsed: false,
             codeLanguage: nextCodeLang,
-            alignment: info.alignment
+            alignment: info.alignment,
+            taskMeta: nextTaskMeta
         )
 
         // Ensure current paragraph's newline keeps current paragraph's attributes, while BOTH any split tail
@@ -2288,7 +2669,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 indentLevel: info.indentLevel,
                 isCollapsed: info.isCollapsed,
                 codeLanguage: info.codeLanguage,
-                alignment: info.alignment
+                alignment: info.alignment,
+                taskMeta: info.style == .checklist ? info.taskMeta : nil
             )
             storage.beginEditing()
             storage.setAttributes(currentBase, range: NSRange(location: newlineIdx, length: 1))
@@ -2434,7 +2816,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 }
             }
 
-            // 2. Backspace at start of list, block quote, or code block outdents or reverts to body
+            // 2. Backspace at start of list, block quote, code block, or heading outdents or reverts to body
             // keeping the caret cleanly at the START of the line (never jumping to the end or leaving ghost `7.`!).
             if let info = activeParagraphInfo(), sel.location == info.contentRange.location {
                 if info.indentLevel > 0 {
@@ -2450,6 +2832,19 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                         clearContent: false,
                         caretPlacement: .start,
                         actionName: "Remove List Style"
+                    )
+                    return
+                } else if (info.style == .title || info.style == .heading || info.style == .subheading)
+                            && (sel.location == 0 || info.contentRange.length == 0) {
+                    convertParagraph(
+                        info,
+                        to: .body,
+                        isChecked: false,
+                        indentLevel: 0,
+                        codeLanguage: nil,
+                        clearContent: false,
+                        caretPlacement: .start,
+                        actionName: "Body"
                     )
                     return
                 }
@@ -2483,7 +2878,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 indentLevel: preDeleteInfo.indentLevel,
                 isCollapsed: preDeleteInfo.isCollapsed,
                 codeLanguage: preDeleteInfo.codeLanguage,
-                alignment: preDeleteInfo.alignment
+                alignment: preDeleteInfo.alignment,
+                taskMeta: preDeleteInfo.style == .checklist ? preDeleteInfo.taskMeta : nil
             )
             trailingEmptyParagraphAttributes = preservedBase
             typingAttributes = preservedBase
@@ -2686,7 +3082,138 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 caretPlacement: .start,
                 registerUndo: false
             )
-            registerUndoSnapshot(beforeSnapshot, actionName: "Format Paragraph")
+        registerUndoSnapshot(beforeSnapshot, actionName: "Format Paragraph")
+        }
+        return true
+    }
+
+    // MARK: - Inline Task Metadata Shortcuts (`@today`, `@tomorrow`, `@YYYY-MM-DD`, `!1/!2/!3`, `!low/!med/!high`, `!flag`)
+
+    private static let isoDateShortcutRegex = try? NSRegularExpression(
+        pattern: #"(?:^|\s)(@(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2}))?)$"#
+    )
+
+    @discardableResult
+    public func tryApplyInlineTaskShortcutOnSpace() -> Bool {
+        guard let storage = textStorage,
+              let info = activeParagraphInfo(),
+              info.style == .checklist else { return false }
+        let sel = selectedRange()
+        guard sel.length == 0, sel.location > info.contentRange.location else { return false }
+
+        let beforeRange = NSRange(location: info.contentRange.location, length: sel.location - info.contentRange.location)
+        let beforeText = (storage.string as NSString).substring(with: beforeRange)
+
+        var tokenLengthUTF16: Int = 0
+        var mutation: ((inout TaskMetadata) -> Void)?
+
+        // 1. Check `@YYYY-MM-DD` or `@YYYY-MM-DD HH:mm`
+        if let regex = Self.isoDateShortcutRegex {
+            let nsBefore = beforeText as NSString
+            let fullRange = NSRange(location: 0, length: nsBefore.length)
+            if let match = regex.firstMatch(in: beforeText, options: [], range: fullRange),
+               match.numberOfRanges >= 5 {
+                let tokenRange = match.range(at: 1)
+                let year = Int(nsBefore.substring(with: match.range(at: 2))) ?? 0
+                let month = Int(nsBefore.substring(with: match.range(at: 3))) ?? 0
+                let day = Int(nsBefore.substring(with: match.range(at: 4))) ?? 0
+                var hasTime = false
+                var hour = 0
+                var minute = 0
+                if match.numberOfRanges >= 7,
+                   match.range(at: 5).location != NSNotFound,
+                   match.range(at: 6).location != NSNotFound {
+                    hour = Int(nsBefore.substring(with: match.range(at: 5))) ?? 0
+                    minute = Int(nsBefore.substring(with: match.range(at: 6))) ?? 0
+                    hasTime = (0...23).contains(hour) && (0...59).contains(minute)
+                }
+                var comps = DateComponents()
+                comps.year = year
+                comps.month = month
+                comps.day = day
+                comps.hour = hasTime ? hour : 0
+                comps.minute = hasTime ? minute : 0
+                comps.second = 0
+                if (1...12).contains(month), (1...31).contains(day),
+                   let parsedDate = Calendar.current.date(from: comps) {
+                    tokenLengthUTF16 = tokenRange.length
+                    mutation = { meta in
+                        meta.dueDate = parsedDate
+                        meta.hasTime = hasTime
+                    }
+                }
+            }
+        }
+
+        // 2. Single-word tokens (`@today`, `@tomorrow`, `!1`/`!low`, `!2`/`!med`, `!3`/`!high`, `!flag`)
+        if mutation == nil {
+            let token: String
+            if let lastSpace = beforeText.lastIndex(where: { $0 == " " || $0 == "\t" }) {
+                token = String(beforeText[beforeText.index(after: lastSpace)...])
+            } else {
+                token = beforeText
+            }
+            let lower = token.lowercased()
+            let cal = Calendar.current
+            switch lower {
+            case "@today":
+                let today = cal.startOfDay(for: Date())
+                tokenLengthUTF16 = (token as NSString).length
+                mutation = { meta in
+                    meta.dueDate = today
+                    meta.hasTime = false
+                }
+            case "@tomorrow":
+                let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date())) ?? Date()
+                tokenLengthUTF16 = (token as NSString).length
+                mutation = { meta in
+                    meta.dueDate = tomorrow
+                    meta.hasTime = false
+                }
+            case "!1", "!low":
+                tokenLengthUTF16 = (token as NSString).length
+                mutation = { $0.priority = .low }
+            case "!2", "!med", "!medium":
+                tokenLengthUTF16 = (token as NSString).length
+                mutation = { $0.priority = .medium }
+            case "!3", "!high":
+                tokenLengthUTF16 = (token as NSString).length
+                mutation = { $0.priority = .high }
+            case "!flag":
+                tokenLengthUTF16 = (token as NSString).length
+                mutation = { $0.isFlagged = true }
+            default:
+                break
+            }
+        }
+
+        guard let mutateMeta = mutation, tokenLengthUTF16 > 0 else { return false }
+
+        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: sel)
+        var deleteStart = sel.location - tokenLengthUTF16
+        var deleteLen = tokenLengthUTF16
+        // Also eat one preceding space if there was one right before the token (so we don't leave trailing double space)
+        if deleteStart > info.contentRange.location && (storage.string as NSString).character(at: deleteStart - 1) == 32 {
+            deleteStart -= 1
+            deleteLen += 1
+        }
+
+        isUpdatingInternally = true
+        storage.beginEditing()
+        storage.deleteCharacters(in: NSRange(location: deleteStart, length: deleteLen))
+        storage.endEditing()
+        isUpdatingInternally = false
+
+        var paragraphs = currentParagraphs()
+        if let idx = paragraphs.firstIndex(where: { $0.id == info.id }) {
+            var meta = paragraphs[idx].taskMeta ?? TaskMetadata()
+            mutateMeta(&meta)
+            paragraphs[idx].taskMeta = meta
+            replaceStorageWithParagraphs(paragraphs, preservingSelection: false, registerUndo: false)
+            let safeCaret = min(deleteStart, textStorage?.length ?? 0)
+            setSelectedRange(NSRange(location: safeCaret, length: 0))
+            registerUndoSnapshot(beforeSnapshot, actionName: "Update Task")
+            emitDocumentChange()
         }
         return true
     }
@@ -2910,6 +3437,25 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             }
         }
 
+        // 5. Task Category Trigger `::` on `.checklist` paragraphs
+        if info.style == .checklist, let openRange = beforeCaret.range(of: "::", options: .backwards) {
+            let beforeTrigger = beforeCaret[..<openRange.lowerBound]
+            let validBoundary = beforeTrigger.isEmpty || beforeTrigger.last?.isWhitespace == true
+            let afterOpen = String(beforeCaret[openRange.upperBound...])
+            if validBoundary && !afterOpen.contains("\n") && !afterOpen.contains(" ") {
+                let utf16Offset = (String(beforeTrigger) as NSString).length
+                let triggerLoc = lineStart + utf16Offset
+                onSmartTriggerChange?(SmartTriggerState(
+                    segmentId: segmentId,
+                    kind: .taskCategory(query: afterOpen),
+                    triggerRange: NSRange(location: triggerLoc, length: caret - triggerLoc),
+                    caretRectInScreen: caretRects.screen,
+                    caretRectInTextView: caretRects.view
+                ))
+                return
+            }
+        }
+
         onSmartTriggerChange?(nil)
     }
 
@@ -3106,8 +3652,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             setChecklistCheckedState(allChecked: false)
         case .deleteChecked:
             deleteCheckedChecklistItems()
-        case .sendChecklistToReminders:
-            sendChecklistToReminders()
+        case .editActiveTaskMetadata:
+            openTaskInspectorForActiveChecklist()
+        case .scrollToParagraph(let paragraphId):
+            scrollToParagraph(paragraphId)
         case .moveLineUp:
             moveSelectedLines(direction: -1)
         case .moveLineDown:
@@ -3142,7 +3690,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             window?.makeFirstResponder(self)
         case .openFind:
             onOpenFindRequested?()
-        case .insertTable, .insertSketch, .insertAudio, .insertAttachment, .insertDivider, .insertDatabase, .insertLaTeX:
+        case .insertTable, .insertSketch, .insertAudio, .insertAttachment, .insertDivider, .insertDatabase, .insertDrawioDiagram, .insertLaTeX:
             onInsertBlockCommand?(command)
         }
     }
@@ -3658,6 +4206,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             paragraphs[i].style = style
             if style != .checklist {
                 paragraphs[i].isChecked = false
+                paragraphs[i].taskMeta = nil
             }
             if style != .heading && style != .subheading {
                 paragraphs[i].isCollapsed = false
@@ -3702,8 +4251,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         if allAlreadyChecklist {
             let allChecked = selectedIndices.allSatisfy { paragraphs[$0].isChecked }
             let newState = !allChecked
+            let now = Date()
             for i in selectedIndices {
                 paragraphs[i].isChecked = newState
+                var meta = paragraphs[i].taskMeta ?? TaskMetadata()
+                meta.completedAt = newState ? now : nil
+                paragraphs[i].taskMeta = meta
                 toggledItems.append((paragraphs[i].id, newState))
             }
             if settings.sortCheckedItemsToBottom, let first = selectedIndices.first {
@@ -3819,7 +4372,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                     indentLevel: target.indentLevel,
                     isCollapsed: target.isCollapsed,
                     codeLanguage: target.codeLanguage,
-                    alignment: target.alignment
+                    alignment: target.alignment,
+                    taskMeta: target.style == .checklist ? target.taskMeta : nil
                 )
             }
         }
@@ -3871,6 +4425,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard paragraphs.indices.contains(info.index) else { return }
         paragraphs[info.index].style = style
         paragraphs[info.index].isChecked = style == .checklist ? isChecked : false
+        if style != .checklist {
+            paragraphs[info.index].taskMeta = nil
+        }
         if let indentLevel {
             paragraphs[info.index].indentLevel = indentLevel
         }
@@ -3890,7 +4447,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             indentLevel: targetParagraph.indentLevel,
             isCollapsed: targetParagraph.isCollapsed,
             codeLanguage: targetParagraph.codeLanguage,
-            alignment: targetParagraph.alignment
+            alignment: targetParagraph.alignment,
+            taskMeta: targetParagraph.style == .checklist ? targetParagraph.taskMeta : nil
         )
         replaceStorageWithParagraphs(
             paragraphs,
@@ -3946,7 +4504,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
                 indentLevel: target.indentLevel,
                 isCollapsed: target.isCollapsed,
                 codeLanguage: target.codeLanguage,
-                alignment: target.alignment
+                alignment: target.alignment,
+                taskMeta: target.style == .checklist ? target.taskMeta : nil
             )
         }
 
@@ -5027,9 +5586,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         // 3. Top-level contextual action when on or near a checklist line
         if let checklistIdx {
-            let sendTopItem = makeActionItem("Send to Reminders & Board", #selector(ctxSendChecklistToReminders(_:)))
-            sendTopItem.representedObject = checklistIdx
-            customItems.append(sendTopItem)
+            let editTaskTopItem = makeActionItem("Set Category & Due Date…", #selector(ctxEditTaskMetadata(_:)))
+            editTaskTopItem.representedObject = checklistIdx
+            customItems.append(editTaskTopItem)
         }
 
         // 4. Checklist Submenu
@@ -5040,9 +5599,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         checklistSubmenu.addItem(makeActionItem("Uncheck All", #selector(ctxUncheckAll)))
         checklistSubmenu.addItem(makeActionItem("Delete Checked Items", #selector(ctxDeleteChecked)))
         checklistSubmenu.addItem(NSMenuItem.separator())
-        let sendSubItem = makeActionItem("Send to Reminders & Board", #selector(ctxSendChecklistToReminders(_:)))
-        sendSubItem.representedObject = checklistIdx
-        checklistSubmenu.addItem(sendSubItem)
+        let editTaskSubItem = makeActionItem("Set Category & Due Date…", #selector(ctxEditTaskMetadata(_:)))
+        editTaskSubItem.representedObject = checklistIdx
+        checklistSubmenu.addItem(editTaskSubItem)
         checklistItem.submenu = checklistSubmenu
         customItems.append(checklistItem)
 
@@ -5059,7 +5618,6 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         insertSubmenu.addItem(NSMenuItem.separator())
         insertSubmenu.addItem(makeActionItem("Database", #selector(ctxInsertDatabase)))
         insertSubmenu.addItem(makeActionItem("Kanban Board", #selector(ctxInsertBoard)))
-        insertSubmenu.addItem(makeActionItem("Reminders List", #selector(ctxInsertReminders)))
         insertItem.submenu = insertSubmenu
         customItems.append(insertItem)
 
@@ -5152,9 +5710,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         applyCommand(.highlight(color))
     }
     @objc private func ctxRemoveHighlight() { applyCommand(.highlight(nil)) }
-    @objc private func ctxSendChecklistToReminders(_ sender: Any?) {
+    @objc private func ctxEditTaskMetadata(_ sender: Any?) {
         let preferredIdx = (sender as? NSMenuItem)?.representedObject as? Int
-        sendChecklistToReminders(preferredParagraphIndex: preferredIdx)
+        openTaskInspectorForActiveChecklist(preferredParagraphIndex: preferredIdx)
     }
     @objc private func ctxInsertTable() { applyCommand(.insertTable) }
     @objc private func ctxInsertSketch() { applyCommand(.insertSketch) }
@@ -5164,7 +5722,6 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     @objc private func ctxInsertDivider() { applyCommand(.insertDivider) }
     @objc private func ctxInsertDatabase() { applyCommand(.insertDatabase(nil)) }
     @objc private func ctxInsertBoard() { applyCommand(.insertDatabase(.board)) }
-    @objc private func ctxInsertReminders() { applyCommand(.insertDatabase(.reminders)) }
     @objc private func ctxAddLink() { onOpenAddLinkRequested?() }
     @objc private func ctxToggleChecklist() { applyCommand(.toggleChecklist) }
     @objc private func ctxCheckAll() { applyCommand(.checkAll) }
@@ -5246,7 +5803,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             indentLevel: info.indentLevel,
             isCollapsed: info.isCollapsed,
             codeLanguage: info.codeLanguage,
-            alignment: info.alignment
+            alignment: info.alignment,
+            taskMeta: info.style == .checklist ? info.taskMeta : nil
         )
     }
 
@@ -5282,6 +5840,7 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
     let settings: AppSettings
     let attachmentStore: AttachmentStore
     let availableNotes: [NoteSummary]
+    let taskCategories: [TaskCategory]
     let isReadOnly: Bool
     let isSmartTriggerActive: Bool
     let siblingLinesBefore: [String]
@@ -5303,7 +5862,7 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
     let onOpenFindRequested: () -> Void
     let onOpenAddLinkRequested: () -> Void
     let onChecklistToggled: ((UUID, Bool) -> Void)?
-    let onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
+    let onRequestTaskInspector: ((UUID, NSRect) -> Void)?
     let onPasteParsedDocument: ((NoteDocument) -> Void)?
     let onInsertLaTeXBlockRequested: ((String) -> Void)?
 
@@ -5319,6 +5878,7 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.settings = settings
         textView.attachmentStore = attachmentStore
         textView.availableNotes = availableNotes
+        textView.taskCategories = taskCategories
         textView.isEditable = !isReadOnly
         textView.isSelectable = true
         textView.isSmartTriggerActive = isSmartTriggerActive
@@ -5368,6 +5928,9 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.noteId = noteId
         textView.attachmentStore = attachmentStore
         textView.availableNotes = availableNotes
+        if textView.taskCategories != taskCategories {
+            textView.taskCategories = taskCategories
+        }
         textView.isEditable = !isReadOnly
         textView.isSmartTriggerActive = isSmartTriggerActive
         textView.siblingLinesBefore = siblingLinesBefore
@@ -5411,7 +5974,7 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.onOpenFindRequested = nil
         textView.onOpenAddLinkRequested = nil
         textView.onChecklistToggled = nil
-        textView.onSendChecklistToReminders = nil
+        textView.onRequestTaskInspector = nil
         textView.onPasteParsedDocument = nil
         textView.onInsertLaTeXBlockRequested = nil
     }
@@ -5464,8 +6027,8 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.onChecklistToggled = { [weak coordinator] itemId, isChecked in
             coordinator?.parent.onChecklistToggled?(itemId, isChecked)
         }
-        textView.onSendChecklistToReminders = { [weak coordinator] itemId, lineText, isChecked in
-            coordinator?.parent.onSendChecklistToReminders?(itemId, lineText, isChecked)
+        textView.onRequestTaskInspector = { [weak coordinator] paragraphId, anchorRect in
+            coordinator?.parent.onRequestTaskInspector?(paragraphId, anchorRect)
         }
         textView.onPasteParsedDocument = { [weak coordinator] parsed in
             coordinator?.parent.onPasteParsedDocument?(parsed)

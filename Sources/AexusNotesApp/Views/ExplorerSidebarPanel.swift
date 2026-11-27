@@ -1,19 +1,36 @@
 import SwiftUI
 import AppKit
 import AexusCore
+import AexusWorkspace
 
 /// High-performance VS Code-inspired Explorer sidebar panel styled in luminous macOS Light Paper.
-/// Subscribes strictly to `SidebarStore`, flattens the folder/note hierarchy into a single
+/// Subscribes strictly to `SidebarStore` and `WorkspaceStore`, unifying Files, Databases, and Custom Categories into a single
 /// virtualized `LazyVStack` of pure `Equatable` leaf rows with 0ms tap response and zero hover thrash.
 public struct ExplorerSidebarPanel: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var workspaceStore: WorkspaceStore
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
 
+    @AppStorage("aexus.explorer.categoriesExpanded") private var isCategoriesSectionExpanded: Bool = true
     @State private var expandedFolderIds: Set<UUID> = []
     @State private var hasPerformedInitialExpand: Bool = false
     @State private var isPinnedSectionExpanded: Bool = true
     @State private var isFoldersSectionExpanded: Bool = true
+
+    // Databases & Task Categories rename/delete state + section hover states
+    @State private var renameDatabaseTarget: WorkspaceDatabase? = nil
+    @State private var renameDatabaseDraft: String = ""
+    @State private var databasePendingDelete: WorkspaceDatabase? = nil
+    @State private var isCategoriesHeaderHovered: Bool = false
+    @State private var expandedCategoryIds: Set<UUID> = []
+    @State private var isCreateCategoryPopoverPresented: Bool = false
+    @State private var editingCategory: TaskCategory? = nil
+    @State private var categoryPendingDelete: TaskCategory? = nil
+    @State private var isPinnedHeaderHovered: Bool = false
+    @State private var isFilesHeaderHovered: Bool = false
+    @State private var isExplorerMoreHovered: Bool = false
 
     // Inline folder rename & single mutually-exclusive VS Code-style tree selection state
     @State private var renamingFolderId: UUID?
@@ -41,6 +58,7 @@ public struct ExplorerSidebarPanel: View {
     public init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._workspaceStore = ObservedObject(wrappedValue: appState.workspaceStore)
     }
 
     public var body: some View {
@@ -93,8 +111,93 @@ public struct ExplorerSidebarPanel: View {
                 }
             )
         }
+        .popover(item: $editingCategory, arrowEdge: .trailing) { category in
+            ExplorerTaskCategoryEditorPopover(
+                existing: category,
+                onSave: { name, icon, colorHex in
+                    var updated = category
+                    updated.name = name
+                    updated.icon = icon
+                    updated.colorHex = colorHex
+                    updated.updatedAt = Date()
+                    appState.updateTaskCategory(updated)
+                    editingCategory = nil
+                },
+                onCancel: {
+                    editingCategory = nil
+                }
+            )
+        }
+        .alert(
+            "Delete Category \"\(categoryPendingDelete?.name ?? "Category")\"?",
+            isPresented: Binding(
+                get: { categoryPendingDelete != nil },
+                set: { if !$0 { categoryPendingDelete = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) {
+                categoryPendingDelete = nil
+            }
+            Button("Delete", role: .destructive) {
+                if let cat = categoryPendingDelete {
+                    appState.deleteTaskCategory(id: cat.id)
+                }
+                categoryPendingDelete = nil
+            }
+        } message: {
+            Text("Tasks using this category will stay in their notes with no category assigned.")
+        }
+        .sheet(item: $renameDatabaseTarget) { target in
+            ExplorerRenameDatabaseSheet(
+                currentTitle: target.title,
+                draft: $renameDatabaseDraft,
+                accentColor: WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme),
+                onSave: { newTitle in
+                    var updated = target
+                    updated.title = newTitle
+                    workspaceStore.updateDatabase(updated)
+                    renameDatabaseTarget = nil
+                },
+                onCancel: {
+                    renameDatabaseTarget = nil
+                }
+            )
+        }
+        .alert(
+            "Delete \"\(databasePendingDelete?.title ?? "Database")\"?",
+            isPresented: Binding(
+                get: { databasePendingDelete != nil },
+                set: { if !$0 { databasePendingDelete = nil } }
+            )
+        ) {
+            Button("Cancel", role: .cancel) {
+                databasePendingDelete = nil
+            }
+            Button("Delete", role: .destructive) {
+                if let db = databasePendingDelete {
+                    workspaceStore.deleteDatabase(id: db.id)
+                    appState.showToast("Deleted \"\(db.title)\"", icon: "trash")
+                }
+                databasePendingDelete = nil
+            }
+        } message: {
+            Text("All tasks, cards, and properties inside this database will be permanently deleted.")
+        }
         .onAppear {
             performInitialExpandIfNeeded()
+            if case .taskCategory(let catId) = sidebarStore.selectedDestination {
+                expandedCategoryIds.insert(catId)
+            }
+        }
+        .onChange(of: sidebarStore.selectedDestination) { _, nextDestination in
+            if case .taskCategory(let catId) = nextDestination {
+                expandedCategoryIds.insert(catId)
+            }
+        }
+        .onDisappear {
+            activeDirectDrag = nil
+            activeDirectDropTarget = nil
+            WorkspaceCursorTrackingView.pruneStaleHoverOwnersAndSyncCursor()
         }
         .onChange(of: sidebarStore.snapshot.folders.count) { _, _ in
             performInitialExpandIfNeeded()
@@ -141,16 +244,22 @@ public struct ExplorerSidebarPanel: View {
     // MARK: - Single Mutually-Exclusive Explorer Tree Selection
 
     /// Active folder selected in the Explorer tree. When non-nil, NO note row is highlighted.
+    /// Returns `nil` whenever `centerMode == .databaseStudio` so Smart Lists and Folders never co-highlight.
     private var activeTreeSelectedFolderId: UUID? {
+        guard sidebarStore.centerMode != .databaseStudio else {
+            return nil
+        }
         if let renamingFolderId {
             return renamingFolderId
         }
         return focusedFolderId
     }
 
-    /// Active note selected in the Explorer tree. Only non-nil when no folder is selected and selection wasn't cleared.
+    /// Active note selected in the Explorer tree. Only non-nil when Studio is inactive, no folder is selected, and selection wasn't cleared.
     private var activeTreeSelectedNoteId: UUID? {
-        guard activeTreeSelectedFolderId == nil, !isTreeSelectionCleared else {
+        guard sidebarStore.centerMode != .databaseStudio,
+              activeTreeSelectedFolderId == nil,
+              !isTreeSelectionCleared else {
             return nil
         }
         return sidebarStore.selectedNoteId
@@ -182,7 +291,6 @@ public struct ExplorerSidebarPanel: View {
 
     private var explorerHeader: some View {
         let accentColor = sidebarStore.accentColor
-        let isSplitVisible = sidebarStore.isSplitNotesListVisible
         let isTreeScope = sidebarStore.explorerScope == .tree
         let snapshot = sidebarStore.snapshot
         let z = sidebarStore.uiZoomScale
@@ -221,69 +329,91 @@ public struct ExplorerSidebarPanel: View {
                 createFolderInActiveContext()
             }
 
-            Menu {
-                Section("View") {
-                    ForEach(ExplorerScope.allCases) { scope in
-                        let badge = scopeBadgeCount(for: scope, snapshot: snapshot)
-                        Button {
-                            appState.setExplorerScope(scope)
-                        } label: {
-                            let labelText = badge.map { "\(scope.title) (\($0))" } ?? scope.title
-                            if sidebarStore.explorerScope == scope {
-                                Label(labelText, systemImage: "checkmark")
-                            } else {
-                                Text(labelText)
-                            }
-                        }
+            WorkspacePopoverDropdown(
+                arrowEdge: .bottom,
+                minMenuWidth: 215
+            ) { isOpen in
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 20.5 * min(1.3, z), weight: isOpen ? .semibold : .medium))
+                    .foregroundStyle(
+                        isOpen
+                            ? accentColor
+                            : (isExplorerMoreHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
+                    )
+                    .frame(width: 38, height: 38)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(
+                                isOpen
+                                    ? AppleNotesTheme.railActivePillFill(accent: accentColor)
+                                    : (isExplorerMoreHovered ? AppleNotesTheme.hoverSurface : Color.clear)
+                            )
+                    )
+                    .animation(.easeOut(duration: 0.14), value: isExplorerMoreHovered)
+                    .animation(.easeOut(duration: 0.14), value: isOpen)
+                    .contentShape(Rectangle())
+                    .onHover { isExplorerMoreHovered = $0 }
+            } content: { dismiss in
+                WorkspaceDropdownSectionHeader("View")
+
+                ForEach(ExplorerScope.allCases) { scope in
+                    let badge = scopeBadgeCount(for: scope, snapshot: snapshot)
+                    WorkspaceDropdownRow(
+                        title: scope.title,
+                        systemImage: scopeIconName(for: scope),
+                        trailingBadge: badge.map(String.init),
+                        isSelected: sidebarStore.explorerScope == scope,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        appState.setExplorerScope(scope)
                     }
                 }
 
-                Divider()
+                WorkspaceDropdownDivider()
 
-                Button {
+                WorkspaceDropdownRow(
+                    title: "New Top-Level Folder",
+                    systemImage: "folder.badge.plus",
+                    accentColor: accentColor
+                ) {
+                    dismiss()
                     if sidebarStore.explorerScope != .tree {
                         appState.setExplorerScope(.tree)
                     }
                     isFoldersSectionExpanded = true
                     createAndBeginRenamingFolder(parentId: nil)
-                } label: {
-                    Label("New Top-Level Folder", systemImage: "folder.badge.plus")
-                }
-
-                Button {
-                    appState.isSplitNotesListVisible.toggle()
-                    if appState.isSplitNotesListVisible && appState.viewMode != .list {
-                        appState.viewMode = .list
-                    }
-                } label: {
-                    Label(
-                        isSplitVisible ? "Hide Split Notes List" : "Show Split Notes List",
-                        systemImage: "rectangle.split.2x1"
-                    )
                 }
 
                 if isTreeScope && !expandedFolderIds.isEmpty {
-                    Button {
+                    WorkspaceDropdownRow(
+                        title: "Collapse All Folders",
+                        systemImage: "rectangle.compress.vertical",
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
                         expandedFolderIds.removeAll()
-                    } label: {
-                        Label("Collapse All Folders", systemImage: "rectangle.compress.vertical")
                     }
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 20.5 * min(1.3, z), weight: .medium))
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 38, height: 38)
-                    .contentShape(Rectangle())
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
             .help("Explorer View & Filter Options")
+            .accessibilityLabel("Explorer View & Filter Options")
         }
         .padding(.horizontal, 16)
-        .frame(height: round(58 * min(1.3, z)))
+        .frame(height: round(WorkspaceDesignTokens.headerHeight * min(1.25, z)))
+    }
+
+    private func scopeIconName(for scope: ExplorerScope) -> String {
+        switch scope {
+        case .tree:
+            return "list.bullet.indent"
+        case .all:
+            return "tray.full"
+        case .quick:
+            return "bolt"
+        case .locked:
+            return "lock"
+        }
     }
 
     // Shown ONLY when an explicit filter scope (All / Quick / Locked) is active
@@ -312,6 +442,7 @@ public struct ExplorerSidebarPanel: View {
                 .foregroundStyle(AppleNotesTheme.secondaryText)
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 9)
@@ -333,6 +464,7 @@ public struct ExplorerSidebarPanel: View {
     private var treeExplorerBody: some View {
         let snapshot = sidebarStore.snapshot
         let accentColor = sidebarStore.accentColor
+        let accessibleAccent = sidebarStore.accessibleAccentColor
         let accentHex = snapshot.accentHex
         let activeFolderId = activeTreeSelectedFolderId
         let activeNoteId = activeTreeSelectedNoteId
@@ -388,12 +520,14 @@ public struct ExplorerSidebarPanel: View {
                                         }
                                         .buttonStyle(.bordered)
                                         .controlSize(.regular)
+                                        .workspacePointingHand()
 
                                         Button("New Folder") {
                                             createAndBeginRenamingFolder(parentId: nil)
                                         }
                                         .buttonStyle(.bordered)
                                         .controlSize(.regular)
+                                        .workspacePointingHand()
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -410,6 +544,18 @@ public struct ExplorerSidebarPanel: View {
                                 }
                             }
                         }
+
+                        HairlineDivider(axis: .horizontal)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 8)
+
+                        categoriesSection(
+                            snapshot: snapshot,
+                            accentColor: accentColor,
+                            accessibleAccent: accessibleAccent,
+                            accentHex: accentHex,
+                            z: sidebarStore.uiZoomScale
+                        )
 
                         // VS Code-style empty root drop zone: click to deselect, or drop ANY note/folder here to move out to Top Level!
                         ZStack(alignment: .top) {
@@ -497,6 +643,11 @@ public struct ExplorerSidebarPanel: View {
             }
         }
         .coordinateSpace(name: "explorerTreeSpace")
+        .onContinuousHover { phase in
+            if case .active = phase, activeDirectDrag != nil, NSEvent.pressedMouseButtons == 0 {
+                cancelActiveDirectDragIfNeeded()
+            }
+        }
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -634,6 +785,17 @@ public struct ExplorerSidebarPanel: View {
                 onMoveToTopLevel: {
                     appState.moveFolder(id: folder.id, newParentId: nil)
                 },
+                onCompileDrawioDiagram: {
+                    appState.drawioStore.bootstrapIfNeeded()
+                    _ = appState.drawioStore.compileFolderSubgraphToDiagram(
+                        folderId: folder.id,
+                        isDark: appState.preferredColorScheme == .dark
+                    )
+                },
+                onInsertIntoDrawioCanvas: {
+                    appState.openDrawioStudio()
+                    appState.drawioStore.insertFolderSubgraphOntoActiveCanvas(folderId: folder.id)
+                },
                 onExportMarkdown: {
                     if let fullFolder = sidebarStore.snapshot.foldersById[folder.id] {
                         appState.exportFolderAsMarkdown(fullFolder)
@@ -694,6 +856,7 @@ public struct ExplorerSidebarPanel: View {
                 isTopLevel: isTopLevelNote,
                 isBeingDragged: isBeingDirectDragged,
                 dropInsertionEdge: dropInsertionEdge,
+                taskSummary: sidebarStore.snapshot.taskStatsByNoteId[note.id],
                 accentColor: accentColor,
                 accentHex: accentHex,
                 uiZoomScale: sidebarStore.uiZoomScale,
@@ -738,6 +901,19 @@ public struct ExplorerSidebarPanel: View {
                         location: location
                     )
                 },
+                onCompileDrawioDiagram: {
+                    if let resolved = appState.note(for: note.id) {
+                        appState.drawioStore.bootstrapIfNeeded()
+                        _ = appState.drawioStore.compileNoteToDiagram(
+                            note: resolved,
+                            isDark: appState.preferredColorScheme == .dark
+                        )
+                    }
+                },
+                onInsertIntoDrawioCanvas: {
+                    appState.openDrawioStudio(spotlightNoteId: note.id)
+                    appState.drawioStore.insertNoteOntoActiveCanvas(noteId: note.id)
+                },
                 onCopyDeepLink: {
                     appState.copyDeepLink(for: note.id)
                 },
@@ -770,16 +946,366 @@ public struct ExplorerSidebarPanel: View {
                 }
             )
             .id(item.id)
+
+        case .database(let db, let depth):
+            let isStudioActive = (sidebarStore.centerMode == .databaseStudio)
+            let isDbSelected = isStudioActive && workspaceStore.selectedDatabase?.id == db.id
+            let openCount = workspaceStore.allItems.reduce(into: 0) { count, item in
+                if item.databaseId == db.id && !item.isCompleted { count += 1 }
+            }
+            ExplorerTreeDatabaseRow(
+                id: db.id,
+                title: db.title,
+                icon: db.icon,
+                colorHex: db.colorHex,
+                depth: depth,
+                openCount: openCount,
+                isSelected: isDbSelected,
+                accentColor: accentColor,
+                accessibleAccent: sidebarStore.accessibleAccentColor,
+                accentHex: accentHex,
+                uiZoomScale: sidebarStore.uiZoomScale,
+                onSelect: {
+                    clearTreeSelection()
+                    appState.openWorkspaceStudio(databaseId: db.id)
+                }
+            )
+            .equatable()
+            .contextMenu {
+                Button {
+                    clearTreeSelection()
+                    appState.openWorkspaceStudio(databaseId: db.id, viewType: .list)
+                } label: {
+                    Label("Open as List", systemImage: DatabaseViewType.list.iconName)
+                }
+
+                Button {
+                    clearTreeSelection()
+                    appState.openWorkspaceStudio(databaseId: db.id, viewType: .board)
+                } label: {
+                    Label("Open as Board", systemImage: DatabaseViewType.board.iconName)
+                }
+
+                Button {
+                    clearTreeSelection()
+                    appState.openWorkspaceStudio(databaseId: db.id, viewType: .table)
+                } label: {
+                    Label("Open as Table", systemImage: DatabaseViewType.table.iconName)
+                }
+
+                Button {
+                    clearTreeSelection()
+                    appState.openWorkspaceStudio(databaseId: db.id, viewType: .calendar)
+                } label: {
+                    Label("Open as Calendar", systemImage: DatabaseViewType.calendar.iconName)
+                }
+
+                Button {
+                    clearTreeSelection()
+                    appState.openWorkspaceStudio(databaseId: db.id, viewType: .gallery)
+                } label: {
+                    Label("Open as Gallery", systemImage: DatabaseViewType.gallery.iconName)
+                }
+
+                Divider()
+
+                Menu {
+                    Button {
+                        appState.moveDatabase(db.id, toFolder: nil)
+                    } label: {
+                        Label("Top Level (Files Root)", systemImage: "arrow.up.to.line")
+                    }
+                    .disabled(db.folderId == nil)
+
+                    let targetFolders = sidebarStore.snapshot.folders.filter { $0.id != defaultId }
+                    if !targetFolders.isEmpty {
+                        Divider()
+                        ForEach(targetFolders) { folder in
+                            Button {
+                                appState.moveDatabase(db.id, toFolder: folder.id)
+                            } label: {
+                                Label(folder.name, systemImage: folder.icon)
+                            }
+                            .disabled(db.folderId == folder.id)
+                        }
+                    }
+                } label: {
+                    Label("Move to Folder", systemImage: "folder")
+                }
+
+                Button {
+                    renameDatabaseDraft = db.title
+                    renameDatabaseTarget = db
+                } label: {
+                    Label("Rename…", systemImage: "pencil")
+                }
+
+                Divider()
+
+                Button(role: .destructive) {
+                    databasePendingDelete = db
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+            .id(item.id)
         }
     }
 
-    // MARK: - Section Headers
+    // MARK: - Section Headers & Custom Task CATEGORIES Section
+
+    @ViewBuilder
+    private func categoriesSection(
+        snapshot: SidebarSnapshot,
+        accentColor: Color,
+        accessibleAccent: Color,
+        accentHex: String,
+        z: CGFloat
+    ) -> some View {
+        let categories = snapshot.taskCategories
+        let selectedCategoryId: UUID? = {
+            if sidebarStore.centerMode == .noteEditor,
+               case .taskCategory(let id) = sidebarStore.selectedDestination {
+                return id
+            }
+            return nil
+        }()
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        isCategoriesSectionExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11 * z, weight: .bold))
+                            .rotationEffect(.degrees(isCategoriesSectionExpanded ? 90 : 0))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .frame(width: round(12 * z))
+
+                        Text("CATEGORIES")
+                            .font(AppleNotesTheme.sidebarSectionFont(scale: z))
+                            .tracking(0.6)
+                            .foregroundStyle(isCategoriesHeaderHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
+                            .lineLimit(1)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .workspacePointingHand()
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isCategoriesHeaderHovered = hovering
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    isCreateCategoryPopoverPresented = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12 * min(1.2, z), weight: .semibold))
+                        .foregroundStyle(isCreateCategoryPopoverPresented ? accentColor : AppleNotesTheme.secondaryText)
+                        .frame(width: round(24 * min(1.2, z)), height: round(24 * min(1.2, z)))
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isCreateCategoryPopoverPresented ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .workspacePointingHand()
+                .help("New Task Category")
+                .accessibilityLabel("New Task Category")
+                .popover(isPresented: $isCreateCategoryPopoverPresented, arrowEdge: .trailing) {
+                    ExplorerTaskCategoryEditorPopover(
+                        existing: nil,
+                        onSave: { name, icon, colorHex in
+                            _ = appState.createTaskCategory(name: name, icon: icon, colorHex: colorHex)
+                            isCreateCategoryPopoverPresented = false
+                        },
+                        onCancel: {
+                            isCreateCategoryPopoverPresented = false
+                        }
+                    )
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .frame(height: round(28 * min(1.2, z)))
+
+            if isCategoriesSectionExpanded {
+                if categories.isEmpty {
+                    Button {
+                        isCreateCategoryPopoverPresented = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.circle")
+                                .font(.system(size: 12 * z))
+                            Text("Add Category")
+                                .font(.system(size: 12.5 * z, weight: .medium))
+                        }
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .workspacePointingHand()
+                } else {
+                    ForEach(Array(categories.enumerated()), id: \.element.id) { index, category in
+                        let incompleteCount = snapshot.incompleteTaskCountByCategoryId[category.id, default: 0]
+                        let isExpanded = expandedCategoryIds.contains(category.id)
+                        let catTasks = sortedTasks(forCategory: category.id)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            ExplorerTaskCategoryRow(
+                                category: category,
+                                incompleteCount: incompleteCount,
+                                isSelected: selectedCategoryId == category.id,
+                                isExpanded: isExpanded,
+                                accentColor: accentColor,
+                                accessibleAccent: accessibleAccent,
+                                accentHex: accentHex,
+                                uiZoomScale: z,
+                                onSelect: {
+                                    clearTreeSelection()
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        if expandedCategoryIds.contains(category.id) {
+                                            expandedCategoryIds.remove(category.id)
+                                        } else {
+                                            expandedCategoryIds.insert(category.id)
+                                        }
+                                    }
+                                    appState.selectTaskCategory(category.id)
+                                }
+                            )
+                            .equatable()
+                            .contextMenu {
+                                Button {
+                                    editingCategory = category
+                                } label: {
+                                    Label("Rename / Edit Icon & Color…", systemImage: "pencil")
+                                }
+
+                                if index > 0 {
+                                    Button {
+                                        var ids = categories.map(\.id)
+                                        ids.swapAt(index, index - 1)
+                                        appState.reorderTaskCategories(ids)
+                                    } label: {
+                                        Label("Move Up", systemImage: "arrow.up")
+                                    }
+                                }
+
+                                if index < categories.count - 1 {
+                                    Button {
+                                        var ids = categories.map(\.id)
+                                        ids.swapAt(index, index + 1)
+                                        appState.reorderTaskCategories(ids)
+                                    } label: {
+                                        Label("Move Down", systemImage: "arrow.down")
+                                    }
+                                }
+
+                                Divider()
+
+                                Button(role: .destructive) {
+                                    categoryPendingDelete = category
+                                } label: {
+                                    Label("Delete Category", systemImage: "trash")
+                                }
+                            }
+
+                            if isExpanded {
+                                if catTasks.isEmpty {
+                                    Text("No tasks yet")
+                                        .font(.system(size: 11.5 * z))
+                                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                                        .padding(.leading, 30)
+                                        .padding(.vertical, 4)
+                                } else {
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        ForEach(catTasks) { task in
+                                            ExplorerInlineCategoryTaskRow(
+                                                task: task,
+                                                categoryColorHex: category.colorHex,
+                                                uiZoomScale: z,
+                                                onToggle: {
+                                                    appState.toggleIndexedTask(task)
+                                                },
+                                                onOpen: {
+                                                    clearTreeSelection()
+                                                    appState.openTaskInNote(task)
+                                                }
+                                            )
+                                            .equatable()
+                                        }
+                                    }
+                                    .padding(.leading, 18)
+                                    .padding(.trailing, 4)
+                                    .padding(.bottom, 4)
+                                }
+                            }
+                        }
+                    }
+                    .onMove { source, destination in
+                        var ids = categories.map(\.id)
+                        ids.move(fromOffsets: source, toOffset: destination)
+                        appState.reorderTaskCategories(ids)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sortedTasks(forCategory categoryId: UUID) -> [IndexedNoteTask] {
+        appState.indexedTasks
+            .filter { $0.categoryId == categoryId }
+            .sorted { lhs, rhs in
+                if lhs.isChecked != rhs.isChecked { return !lhs.isChecked && rhs.isChecked }
+                if let ld = lhs.dueDate, let rd = rhs.dueDate, ld != rd { return ld < rd }
+                if (lhs.dueDate != nil) != (rhs.dueDate != nil) { return lhs.dueDate != nil }
+                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                return lhs.sortOrder < rhs.sortOrder
+            }
+    }
+
+    private func createAndOpenWorkspaceDatabase(
+        baseTitle: String,
+        icon: String,
+        colorHex: String,
+        defaultView: DatabaseViewType
+    ) {
+        let existingTitles = Set(workspaceStore.databases.map { $0.title.lowercased() })
+        var candidate = baseTitle
+        var suffix = 2
+        while existingTitles.contains(candidate.lowercased()) {
+            candidate = "\(baseTitle) \(suffix)"
+            suffix += 1
+        }
+        if let created = workspaceStore.createDatabase(
+            title: candidate,
+            icon: icon,
+            colorHex: colorHex,
+            defaultView: defaultView
+        ) {
+            clearTreeSelection()
+            appState.openWorkspaceStudio(databaseId: created.id, viewType: defaultView)
+            appState.showToast("Created \"\(created.title)\"", icon: icon)
+        }
+    }
 
     private func pinnedSectionHeader(count: Int, accentColor: Color) -> some View {
         let z = sidebarStore.uiZoomScale
         return HStack(spacing: 6) {
             Button {
-                isPinnedSectionExpanded.toggle()
+                withAnimation(.snappy(duration: 0.22)) {
+                    isPinnedSectionExpanded.toggle()
+                }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.right")
@@ -795,11 +1321,17 @@ public struct ExplorerSidebarPanel: View {
                     Text("PINNED")
                         .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                         .tracking(0.6)
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .foregroundStyle(isPinnedHeaderHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isPinnedHeaderHovered = hovering
+                }
+            }
 
             Spacer(minLength: 4)
 
@@ -817,7 +1349,9 @@ public struct ExplorerSidebarPanel: View {
         let z = sidebarStore.uiZoomScale
         return HStack(spacing: 6) {
             Button {
-                isFoldersSectionExpanded.toggle()
+                withAnimation(.snappy(duration: 0.22)) {
+                    isFoldersSectionExpanded.toggle()
+                }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.right")
@@ -829,11 +1363,17 @@ public struct ExplorerSidebarPanel: View {
                     Text("FILES")
                         .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                         .tracking(0.6)
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .foregroundStyle(isFilesHeaderHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isFilesHeaderHovered = hovering
+                }
+            }
 
             Spacer(minLength: 4)
 
@@ -872,8 +1412,8 @@ public struct ExplorerSidebarPanel: View {
         let defaultId = snapshot.defaultFolderId
 
         // Treat the system default "Notes" folder as the transparent VS Code / Obsidian workspace root:
-        // top-level user folders (including any legacy children of defaultId) and loose standalone notes
-        // live side-by-side at depth 0!
+        // top-level user folders (including any legacy children of defaultId), loose standalone notes,
+        // and root-level WorkspaceDatabases live side-by-side at depth 0!
         var topLevelFolders: [FolderRowModel] = (snapshot.childFoldersByParent[nil] ?? [])
             .filter { !$0.isDefault && $0.id != defaultId }
         if let defaultId, let legacyChildren = snapshot.childFoldersByParent[defaultId] {
@@ -881,10 +1421,20 @@ public struct ExplorerSidebarPanel: View {
         }
         let looseTopLevelNotes: [NoteRowModel] = defaultId.flatMap { snapshot.directNotesByFolder[$0] } ?? []
 
-        guard !topLevelFolders.isEmpty || !looseTopLevelNotes.isEmpty else { return [] }
+        var databasesByFolder: [UUID: [WorkspaceDatabase]] = [:]
+        var rootDatabases: [WorkspaceDatabase] = []
+        for db in workspaceStore.databases {
+            if let fid = db.folderId, fid != defaultId, snapshot.folderRowsById[fid] != nil {
+                databasesByFolder[fid, default: []].append(db)
+            } else {
+                rootDatabases.append(db)
+            }
+        }
+
+        guard !topLevelFolders.isEmpty || !looseTopLevelNotes.isEmpty || !rootDatabases.isEmpty else { return [] }
 
         var items: [ExplorerFlatItem] = []
-        items.reserveCapacity(snapshot.folders.count + snapshot.totalActiveNotesCount)
+        items.reserveCapacity(snapshot.folders.count + snapshot.totalActiveNotesCount + workspaceStore.databases.count)
         var visitedFolders: Set<UUID> = []
 
         func appendBranch(_ folder: FolderRowModel, depth: Int) {
@@ -903,6 +1453,11 @@ public struct ExplorerSidebarPanel: View {
                     items.append(.note(note, depth: depth + 1, isInPinned: false))
                 }
             }
+            if let folderDatabases = databasesByFolder[folder.id] {
+                for db in folderDatabases {
+                    items.append(.database(db, depth: depth + 1))
+                }
+            }
         }
 
         for rootFolder in topLevelFolders {
@@ -910,6 +1465,9 @@ public struct ExplorerSidebarPanel: View {
         }
         for looseNote in looseTopLevelNotes {
             items.append(.note(looseNote, depth: 0, isInPinned: false))
+        }
+        for rootDb in rootDatabases {
+            items.append(.database(rootDb, depth: 0))
         }
         return items
     }
@@ -1079,6 +1637,9 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func selectNoteRow(_ note: NoteRowModel, fromPinnedSection: Bool = false) {
+        if sidebarStore.centerMode != .noteEditor {
+            sidebarStore.centerMode = .noteEditor
+        }
         focusedFolderId = nil
         isTreeFocused = false
         isTreeSelectionCleared = false
@@ -1094,6 +1655,9 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func createNote(inFolderId targetFolderId: UUID?) {
+        if sidebarStore.centerMode != .noteEditor {
+            sidebarStore.centerMode = .noteEditor
+        }
         if sidebarStore.explorerScope == .locked {
             appState.setExplorerScope(.tree)
         }
@@ -1113,6 +1677,9 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func createNoteInActiveContext() {
+        if sidebarStore.centerMode != .noteEditor {
+            sidebarStore.centerMode = .noteEditor
+        }
         if sidebarStore.explorerScope == .quick || sidebarStore.selectedDestination == .quickNotes {
             if let created = appState.createNewNote(isQuickNote: true) {
                 focusedFolderId = nil
@@ -1137,6 +1704,9 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func createFolderInActiveContext() {
+        if sidebarStore.centerMode != .noteEditor {
+            sidebarStore.centerMode = .noteEditor
+        }
         if sidebarStore.explorerScope != .tree {
             appState.setExplorerScope(.tree)
         }
@@ -1146,6 +1716,9 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func createAndBeginRenamingFolder(parentId: UUID?) {
+        if sidebarStore.centerMode != .noteEditor {
+            sidebarStore.centerMode = .noteEditor
+        }
         if let created = appState.createFolder(name: "New Folder", parentId: parentId) {
             isFoldersSectionExpanded = true
             if let parentId {
@@ -1176,13 +1749,23 @@ public struct ExplorerSidebarPanel: View {
                 handled = true
             } else if payload.hasPrefix("folder:"),
                       let draggedFolderId = UUID(uuidString: String(payload.dropFirst("folder:".count))),
-                      draggedFolderId != folderId {
+                      draggedFolderId != folderId,
+                      !isFolder(folderId, descendantOf: draggedFolderId) {
                 appState.moveFolder(id: draggedFolderId, newParentId: folderId)
                 expandedFolderIds.insert(folderId)
                 handled = true
             }
         }
         return handled
+    }
+
+    private func cancelActiveDirectDragIfNeeded() {
+        let hadActiveDrag = (activeDirectDrag != nil || activeDirectDropTarget != nil)
+        activeDirectDrag = nil
+        activeDirectDropTarget = nil
+        if hadActiveDrag {
+            WorkspaceCursorTrackingView.pruneStaleHoverOwnersAndSyncCursor()
+        }
     }
 
     private func handleDirectDragChanged(payload: ExplorerTreeDragPayload, location: CGPoint) {
@@ -1201,7 +1784,7 @@ public struct ExplorerSidebarPanel: View {
         let target = resolveDirectDropTarget(at: location, for: payload)
         activeDirectDrag = nil
         activeDirectDropTarget = nil
-        NSCursor.arrow.set()
+        WorkspaceCursorTrackingView.pruneStaleHoverOwnersAndSyncCursor()
 
         guard let target else { return }
         let rootFolderId = sidebarStore.snapshot.defaultFolderId ?? appState.defaultFolderId
@@ -1288,6 +1871,9 @@ public struct ExplorerSidebarPanel: View {
     }
 
     private func resolveDirectDropTarget(at location: CGPoint, for payload: ExplorerTreeDragPayload) -> ExplorerTreeDropTarget? {
+        if filesHeaderFrame != .zero && location.y < filesHeaderFrame.minY - 4 {
+            return nil
+        }
         let snapshot = sidebarStore.snapshot
         let rootFolderId = snapshot.defaultFolderId ?? appState.defaultFolderId
         let orderedNoteIdsByFolder = snapshot.directNotesByFolder.mapValues { $0.map(\.id) }
@@ -1408,6 +1994,7 @@ private struct ExplorerEmptyRootZoneFrameKey: PreferenceKey {
 private enum ExplorerFlatItem: Identifiable, Equatable {
     case folder(FolderRowModel, depth: Int, isExpanded: Bool)
     case note(NoteRowModel, depth: Int, isInPinned: Bool)
+    case database(WorkspaceDatabase, depth: Int)
 
     var id: String {
         switch self {
@@ -1415,6 +2002,8 @@ private enum ExplorerFlatItem: Identifiable, Equatable {
             return "folder-\(folder.id.uuidString)"
         case .note(let note, _, let isInPinned):
             return isInPinned ? "pinned-note-\(note.id.uuidString)" : "tree-note-\(note.id.uuidString)"
+        case .database(let db, _):
+            return "database-\(db.id.uuidString)"
         }
     }
 }
@@ -1450,22 +2039,542 @@ private struct ExplorerHeaderIconButton: View {
                                 : (isHovered && !isDisabled ? AppleNotesTheme.hoverSurface : Color.clear)
                         )
                 )
+                .animation(.easeOut(duration: 0.14), value: isHovered)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
+        .workspacePointingHand(!isDisabled)
         .onHover { isHovered = $0 }
         .help(tooltip)
         .accessibilityLabel(tooltip)
     }
 }
 
+// MARK: - Explorer Database Tree Row & Custom Task Category Rows
+
+private struct ExplorerTreeDatabaseRow: View, Equatable {
+    let id: UUID
+    let title: String
+    let icon: String
+    let colorHex: String
+    let depth: Int
+    let openCount: Int
+    let isSelected: Bool
+    let accentColor: Color
+    let accessibleAccent: Color
+    let accentHex: String
+    let uiZoomScale: CGFloat
+    let onSelect: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    static func == (lhs: ExplorerTreeDatabaseRow, rhs: ExplorerTreeDatabaseRow) -> Bool {
+        lhs.id == rhs.id
+            && lhs.title == rhs.title
+            && lhs.icon == rhs.icon
+            && lhs.colorHex == rhs.colorHex
+            && lhs.depth == rhs.depth
+            && lhs.openCount == rhs.openCount
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
+    }
+
+    private var rowLeadingPadding: CGFloat {
+        ExplorerTreeMetrics.baseLeading
+            + CGFloat(depth) * ExplorerTreeMetrics.indentStep
+            + ExplorerTreeMetrics.chevronWidth * uiZoomScale
+            + 6 * min(1.25, uiZoomScale)
+    }
+
+    var body: some View {
+        let iconColor: Color = colorHex.uppercased() == "#007AFF"
+            ? WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
+            : Color(hex: colorHex)
+        let z = uiZoomScale
+
+        HStack(spacing: 7 * min(1.25, z)) {
+            Image(systemName: icon.isEmpty ? "tablecells" : icon)
+                .font(.system(size: 14 * z, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? accentColor : iconColor)
+                .frame(width: 20 * z, height: 20 * z)
+
+            Text(title)
+                .font(.system(size: 14 * z, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.primaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 6)
+
+            if openCount > 0 {
+                Text("\(openCount)")
+                    .font(.system(size: 11.5 * z, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.secondaryText)
+            }
+        }
+        .padding(.leading, rowLeadingPadding)
+        .padding(.trailing, 10)
+        .padding(.vertical, 6.5 * min(1.25, z))
+        .background(
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .fill(
+                    isSelected
+                        ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
+                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
+                )
+                .padding(.vertical, 0.5)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .stroke(
+                    isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
+                    lineWidth: 0.9
+                )
+                .padding(.vertical, 0.5)
+        )
+        .overlay(alignment: .leading) {
+            TreeIndentGuidesOverlay(depth: depth)
+        }
+        .contentShape(Rectangle())
+        .workspacePointingHand()
+        .onTapGesture { onSelect() }
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct ExplorerTaskCategoryRow: View, Equatable {
+    let category: TaskCategory
+    let incompleteCount: Int
+    let isSelected: Bool
+    let isExpanded: Bool
+    let accentColor: Color
+    let accessibleAccent: Color
+    let accentHex: String
+    let uiZoomScale: CGFloat
+    let onSelect: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    static func == (lhs: ExplorerTaskCategoryRow, rhs: ExplorerTaskCategoryRow) -> Bool {
+        lhs.category == rhs.category
+            && lhs.incompleteCount == rhs.incompleteCount
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isExpanded == rhs.isExpanded
+            && lhs.accentHex == rhs.accentHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
+    }
+
+    var body: some View {
+        let catColor = Color(hex: category.colorHex)
+        let z = uiZoomScale
+        let clampedZ = min(1.2, z)
+
+        Button(action: onSelect) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5 * z, weight: .bold))
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    .frame(width: round(11 * clampedZ))
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(catColor.opacity(isSelected ? 0.24 : 0.14))
+                        .frame(width: round(22 * clampedZ), height: round(22 * clampedZ))
+                    Image(systemName: category.icon.isEmpty ? "folder.badge.gearshape" : category.icon)
+                        .font(.system(size: 11 * clampedZ, weight: .semibold))
+                        .foregroundStyle(catColor)
+                }
+
+                Text(category.name)
+                    .font(.system(size: 13.5 * z, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 6)
+
+                if incompleteCount > 0 {
+                    Text("\(incompleteCount)")
+                        .font(.system(size: 12 * z, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? accessibleAccent : AppleNotesTheme.secondaryText)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            isSelected
+                                ? accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                                : WorkspaceDesignTokens.subtleFill(colorScheme),
+                            in: Capsule(style: .continuous)
+                        )
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: round(30 * clampedZ))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
+                            : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .stroke(
+                        isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
+                        lineWidth: 0.9
+                    )
+            )
+            .animation(.easeOut(duration: 0.14), value: isHovered)
+            .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .workspacePointingHand()
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct ExplorerInlineCategoryTaskRow: View, Equatable {
+    let task: IndexedNoteTask
+    let categoryColorHex: String
+    let uiZoomScale: CGFloat
+    let onToggle: () -> Void
+    let onOpen: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    static func == (lhs: ExplorerInlineCategoryTaskRow, rhs: ExplorerInlineCategoryTaskRow) -> Bool {
+        lhs.task == rhs.task
+            && lhs.categoryColorHex == rhs.categoryColorHex
+            && lhs.uiZoomScale == rhs.uiZoomScale
+    }
+
+    private static let shortDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MMM d"
+        return df
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+
+    private func formattedDue(_ date: Date, hasTime: Bool) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return hasTime ? "Today \(Self.timeFormatter.string(from: date))" : "Today"
+        }
+        if cal.isDateInTomorrow(date) {
+            return "Tomorrow"
+        }
+        return Self.shortDateFormatter.string(from: date)
+    }
+
+    var body: some View {
+        let catColor = Color(hex: categoryColorHex)
+        let z = uiZoomScale
+        let now = Date()
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let isOverdue: Bool = {
+            guard !task.isChecked, let due = task.dueDate else { return false }
+            return task.hasTime ? (due < now) : (due < startOfToday)
+        }()
+
+        HStack(alignment: .top, spacing: 6) {
+            Button(action: onToggle) {
+                Image(systemName: task.isChecked ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13 * z, weight: .medium))
+                    .foregroundStyle(
+                        task.isChecked
+                            ? catColor
+                            : (task.priority != .none ? Color(hex: task.priority.colorHex) : catColor.opacity(0.75))
+                    )
+                    .padding(.top, 1.5)
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+
+            Button(action: onOpen) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 4) {
+                        Text(task.title.isEmpty ? "Untitled Task" : task.title)
+                            .font(.system(size: 12.5 * z, weight: .regular))
+                            .foregroundStyle(task.isChecked ? AppleNotesTheme.tertiaryText : AppleNotesTheme.primaryText)
+                            .strikethrough(task.isChecked)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        if let badge = task.priority.badgeSymbol {
+                            Text(badge)
+                                .font(.system(size: 10.5 * z, weight: .bold))
+                                .foregroundStyle(Color(hex: task.priority.colorHex))
+                        }
+
+                        if task.isFlagged {
+                            Image(systemName: "flag.fill")
+                                .font(.system(size: 9.5 * z))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
+                    HStack(spacing: 5) {
+                        Text(task.noteTitle.isEmpty ? "New Note" : task.noteTitle)
+                            .font(.system(size: 10.5 * z))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .lineLimit(1)
+
+                        if let due = task.dueDate {
+                            Text(formattedDue(due, hasTime: task.hasTime))
+                                .font(.system(size: 10.5 * z, weight: .medium))
+                                .foregroundStyle(
+                                    isOverdue
+                                        ? WorkspaceDesignTokens.adaptiveOverdueColor(colorScheme)
+                                        : AppleNotesTheme.secondaryText
+                                )
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
+        )
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct ExplorerTaskCategoryEditorPopover: View {
+    let existing: TaskCategory?
+    let onSave: (_ name: String, _ icon: String, _ colorHex: String) -> Void
+    let onCancel: () -> Void
+
+    @State private var name: String
+    @State private var icon: String
+    @State private var colorHex: String
+
+    private static let symbolChoices: [String] = [
+        "folder.badge.gearshape",
+        "sparkles",
+        "hammer.fill",
+        "bolt.shield.fill",
+        "star.fill",
+        "flag.fill",
+        "briefcase.fill",
+        "lightbulb.fill",
+        "wrench.and.screwdriver.fill",
+        "cpu",
+        "globe",
+        "bookmark.fill",
+        "flame.fill",
+        "leaf.fill",
+        "person.2.fill",
+        "checkmark.seal.fill"
+    ]
+
+    init(
+        existing: TaskCategory?,
+        onSave: @escaping (_ name: String, _ icon: String, _ colorHex: String) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.existing = existing
+        self.onSave = onSave
+        self.onCancel = onCancel
+        self._name = State(initialValue: existing?.name ?? "")
+        self._icon = State(initialValue: existing?.icon ?? "folder.badge.gearshape")
+        self._colorHex = State(initialValue: existing?.colorHex ?? "#007AFF")
+    }
+
+    private var canSave: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(existing == nil ? "New Category" : "Edit Category")
+                .font(.system(size: 13.5, weight: .semibold))
+
+            TextField("Category name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    if canSave {
+                        onSave(name.trimmingCharacters(in: .whitespacesAndNewlines), icon, colorHex)
+                    }
+                }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Color")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(AppleNotesTheme.folderColorSwatches, id: \.hex) { swatch in
+                        Button {
+                            colorHex = swatch.hex
+                        } label: {
+                            Circle()
+                                .fill(Color(hex: swatch.hex))
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.primary.opacity(colorHex.caseInsensitiveCompare(swatch.hex) == .orderedSame ? 0.8 : 0), lineWidth: 2)
+                                        .padding(-2)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(swatch.name)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Icon")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(28), spacing: 6), count: 8), spacing: 6) {
+                    ForEach(Self.symbolChoices, id: \.self) { symbol in
+                        let selected = (icon == symbol)
+                        Button {
+                            icon = symbol
+                        } label: {
+                            Image(systemName: symbol)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(selected ? Color(hex: colorHex) : .secondary)
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(selected ? Color(hex: colorHex).opacity(0.16) : Color.clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    onCancel()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button(existing == nil ? "Create" : "Save") {
+                    onSave(name.trimmingCharacters(in: .whitespacesAndNewlines), icon, colorHex)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSave)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 280)
+    }
+}
+
+private struct ExplorerRenameDatabaseSheet: View {
+    let currentTitle: String
+    @Binding var draft: String
+    let accentColor: Color
+    let onSave: (String) -> Void
+    let onCancel: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var focusToken: Int = 1
+    @State private var isFieldFocused: Bool = false
+
+    var body: some View {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canSave = !trimmed.isEmpty && trimmed != currentTitle
+
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Rename List")
+                .font(.system(size: 16, weight: .semibold))
+
+            WorkspaceCommitTextField(
+                text: $draft,
+                placeholder: "List title",
+                font: .systemFont(ofSize: WorkspaceDesignTokens.rowTitle, weight: .regular),
+                focusToken: focusToken,
+                onFocusChange: { focused in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isFieldFocused = focused
+                    }
+                },
+                onCancel: onCancel,
+                onSubmit: {
+                    let liveTrimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !liveTrimmed.isEmpty && liveTrimmed != currentTitle {
+                        onSave(liveTrimmed)
+                    }
+                }
+            )
+            .padding(.horizontal, 9)
+            .frame(height: 32)
+            .background(
+                RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous)
+                    .fill(
+                        isFieldFocused
+                            ? WorkspaceDesignTokens.cardBackground(colorScheme)
+                            : WorkspaceDesignTokens.subtleFill(colorScheme)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous)
+                    .stroke(
+                        isFieldFocused ? accentColor.opacity(0.8) : WorkspaceDesignTokens.border(colorScheme),
+                        lineWidth: isFieldFocused ? 1.25 : 0.9
+                    )
+            )
+
+            HStack {
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                    .workspacePointingHand()
+
+                Spacer()
+
+                Button("Save") {
+                    let liveTrimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !liveTrimmed.isEmpty && liveTrimmed != currentTitle {
+                        onSave(liveTrimmed)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accentColor)
+                .disabled(!canSave)
+                .keyboardShortcut(.return, modifiers: .command)
+                .workspacePointingHand(canSave)
+            }
+        }
+        .padding(20)
+        .frame(width: 330)
+        .onAppear {
+            focusToken &+= 1
+        }
+    }
+}
+
 // MARK: - Tree Vertical Indent Guides
 
 private enum ExplorerTreeMetrics {
-    static let baseLeading: CGFloat = 10
-    static let indentStep: CGFloat = 16
-    static let chevronWidth: CGFloat = 16
+    static let baseLeading: CGFloat = 8
+    static let indentStep: CGFloat = 12
+    static let chevronWidth: CGFloat = 14
 
     /// Horizontal center of a folder's chevron at a given depth.
     static func guideX(forLevel level: Int) -> CGFloat {
@@ -1515,6 +2624,8 @@ private struct ExplorerFolderRowView: View, Equatable {
     let onCreateSubfolder: () -> Void
     let onCustomize: () -> Void
     let onMoveToTopLevel: () -> Void
+    let onCompileDrawioDiagram: () -> Void
+    let onInsertIntoDrawioCanvas: () -> Void
     let onExportMarkdown: () -> Void
     let onDelete: () -> Void
     let onHandleDrop: ([String]) -> Bool
@@ -1574,17 +2685,17 @@ private struct ExplorerFolderRowView: View, Equatable {
 
     var body: some View {
         let chevronW = ExplorerTreeMetrics.chevronWidth * uiZoomScale
-        let iconSize = 19 * uiZoomScale
-        let iconBox = 25 * uiZoomScale
+        let iconSize = 15 * uiZoomScale
+        let iconBox = 20 * uiZoomScale
 
-        HStack(spacing: 7 * min(1.3, uiZoomScale)) {
+        HStack(spacing: 6 * min(1.25, uiZoomScale)) {
             // Instant disclosure chevron (plain indicator; whole row toggles expand/collapse like VS Code)
             if hasExpandableContent {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12.5 * uiZoomScale, weight: .bold))
+                    .font(.system(size: 10.5 * uiZoomScale, weight: .bold))
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    .frame(width: chevronW, height: 24 * uiZoomScale)
+                    .frame(width: chevronW, height: 20 * uiZoomScale)
             } else {
                 Spacer()
                     .frame(width: chevronW)
@@ -1598,11 +2709,11 @@ private struct ExplorerFolderRowView: View, Equatable {
             if isRenaming {
                 ExplorerInlineRenameField(
                     initialText: folder.name,
-                    fontSize: 17 * uiZoomScale,
+                    fontSize: 14 * uiZoomScale,
                     onCommit: onCommitRename,
                     onCancel: onCancelRename
                 )
-                .frame(height: 26 * uiZoomScale)
+                .frame(height: 22 * uiZoomScale)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(
@@ -1615,7 +2726,7 @@ private struct ExplorerFolderRowView: View, Equatable {
                 )
             } else {
                 Text(folder.name)
-                    .font(.system(size: 17 * uiZoomScale, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 14 * uiZoomScale, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -1624,7 +2735,7 @@ private struct ExplorerFolderRowView: View, Equatable {
 
                 if folder.noteCount > 0 {
                     Text("\(folder.noteCount)")
-                        .font(.system(size: 14 * uiZoomScale, weight: .semibold))
+                        .font(.system(size: 12.5 * uiZoomScale, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(isSelected ? AppleNotesTheme.secondaryText : AppleNotesTheme.tertiaryText)
                         .padding(.leading, 2)
@@ -1632,23 +2743,24 @@ private struct ExplorerFolderRowView: View, Equatable {
             }
         }
         .padding(.leading, ExplorerTreeMetrics.baseLeading + CGFloat(depth) * ExplorerTreeMetrics.indentStep)
-        .padding(.trailing, 12)
-        .padding(.vertical, 10 * min(1.3, uiZoomScale))
+        .padding(.trailing, 10)
+        .padding(.vertical, 6.5 * min(1.25, uiZoomScale))
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                 .fill(rowBackgroundFill)
-                .padding(.vertical, 1)
+                .padding(.vertical, 0.5)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(rowBorderStroke, lineWidth: effectiveDropTargeted ? 1.5 : 1.0)
-                .padding(.vertical, 1)
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .stroke(rowBorderStroke, lineWidth: effectiveDropTargeted ? 1.5 : 0.9)
+                .padding(.vertical, 0.5)
         )
         .overlay(alignment: .leading) {
             TreeIndentGuidesOverlay(depth: depth)
         }
         .opacity(isBeingDragged ? 0.45 : 1.0)
         .contentShape(Rectangle())
+        .workspacePointingHand(!isRenaming)
         .onTapGesture {
             guard !isRenaming else { return }
             onSelect()
@@ -1697,6 +2809,16 @@ private struct ExplorerFolderRowView: View, Equatable {
 
             Divider()
 
+            Button(action: onCompileDrawioDiagram) {
+                Label("Compile Folder to Draw.io Diagram", systemImage: "wand.and.stars")
+            }
+
+            Button(action: onInsertIntoDrawioCanvas) {
+                Label("Insert Folder Notes onto Draw.io Canvas", systemImage: "flowchart")
+            }
+
+            Divider()
+
             Button(action: onExportMarkdown) {
                 Label("Export Folder as Markdown…", systemImage: "square.and.arrow.up")
             }
@@ -1721,6 +2843,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let isTopLevel: Bool
     let isBeingDragged: Bool
     let dropInsertionEdge: ExplorerDropEdge?
+    let taskSummary: NoteTaskSummary?
     let accentColor: Color
     let accentHex: String
     let uiZoomScale: CGFloat
@@ -1736,10 +2859,13 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     let onHandleDropToTopLevel: (([String]) -> Bool)?
     let onDirectDragChanged: ((CGPoint) -> Void)?
     let onDirectDragEnded: ((CGPoint) -> Void)?
+    let onCompileDrawioDiagram: () -> Void
+    let onInsertIntoDrawioCanvas: () -> Void
     let onCopyDeepLink: () -> Void
     let onExportMarkdown: () -> Void
     let onDelete: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered: Bool = false
     @State private var isDropTargeted: Bool = false
 
@@ -1751,6 +2877,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
             && lhs.isTopLevel == rhs.isTopLevel
             && lhs.isBeingDragged == rhs.isBeingDragged
             && lhs.dropInsertionEdge == rhs.dropInsertionEdge
+            && lhs.taskSummary == rhs.taskSummary
             && lhs.accentHex == rhs.accentHex
             && lhs.uiZoomScale == rhs.uiZoomScale
     }
@@ -1771,13 +2898,13 @@ private struct ExplorerInlineNoteRow: View, Equatable {
 
     private var noteLeadingPadding: CGFloat {
         if isInPinnedSection {
-            return 12
+            return 10
         }
         // Align file icons cleanly with sibling folder icons (scaled chevronWidth + gap) at every depth & zoom
         return ExplorerTreeMetrics.baseLeading
             + CGFloat(depth) * ExplorerTreeMetrics.indentStep
             + ExplorerTreeMetrics.chevronWidth * uiZoomScale
-            + 6.5 * min(1.3, uiZoomScale)
+            + 6 * min(1.25, uiZoomScale)
     }
 
     private var rowFill: Color {
@@ -1804,38 +2931,62 @@ private struct ExplorerInlineNoteRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 10 * min(1.3, uiZoomScale)) {
+        HStack(spacing: 7 * min(1.25, uiZoomScale)) {
             Image(systemName: leadingIconName)
-                .font(.system(size: 18.5 * uiZoomScale, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 15 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(leadingIconColor)
-                .frame(width: 24 * uiZoomScale, height: 24 * uiZoomScale)
+                .frame(width: 20 * uiZoomScale, height: 20 * uiZoomScale)
 
             Text(note.title.isEmpty ? "New Note" : note.title)
-                .font(.system(size: 17 * uiZoomScale, weight: isSelected ? .semibold : .regular))
+                .font(.system(size: 14 * uiZoomScale, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
 
             Spacer(minLength: 6)
 
+            if !note.isRedactedLocked, let summary = taskSummary, summary.total > 0 {
+                let isOverdue = summary.hasOverdue
+                let overdueTint = WorkspaceDesignTokens.adaptiveOverdueColor(colorScheme)
+                let badgeTint: Color = isSelected ? accentColor : AppleNotesTheme.secondaryText
+                let badgeFill: Color = isSelected
+                    ? accentColor.opacity(colorScheme == .dark ? 0.18 : 0.11)
+                    : WorkspaceDesignTokens.subtleFill(colorScheme)
+
+                HStack(spacing: 4 * min(1.2, uiZoomScale)) {
+                    if isOverdue {
+                        Circle()
+                            .fill(overdueTint)
+                            .frame(width: 5, height: 5)
+                    }
+                    Text("\(summary.completed)/\(summary.total)")
+                        .font(.system(size: 11 * uiZoomScale, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(badgeTint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(badgeFill, in: Capsule(style: .continuous))
+            }
+
             if !isInPinnedSection && note.isPinned {
                 Image(systemName: "pin.fill")
-                    .font(.system(size: 13.5 * uiZoomScale, weight: .medium))
+                    .font(.system(size: 11.5 * uiZoomScale, weight: .medium))
                     .foregroundStyle(accentColor.opacity(0.85))
             }
         }
         .padding(.leading, noteLeadingPadding)
-        .padding(.trailing, 12)
-        .padding(.vertical, 10 * min(1.3, uiZoomScale))
+        .padding(.trailing, 10)
+        .padding(.vertical, 6.5 * min(1.25, uiZoomScale))
         .background(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                 .fill(rowFill)
-                .padding(.vertical, 1)
+                .padding(.vertical, 0.5)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .stroke(rowStroke, lineWidth: isDropTargeted ? 1.5 : 1.0)
-                .padding(.vertical, 1)
+            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                .stroke(rowStroke, lineWidth: isDropTargeted ? 1.5 : 0.9)
+                .padding(.vertical, 0.5)
         )
         .overlay(alignment: .leading) {
             TreeIndentGuidesOverlay(depth: depth)
@@ -1858,6 +3009,7 @@ private struct ExplorerInlineNoteRow: View, Equatable {
         }
         .opacity(isBeingDragged ? 0.45 : 1.0)
         .contentShape(Rectangle())
+        .workspacePointingHand()
         .onTapGesture {
             onSelect()
         }
@@ -1926,6 +3078,18 @@ private struct ExplorerInlineNoteRow: View, Equatable {
 
             Divider()
 
+            Button(action: onCompileDrawioDiagram) {
+                Label("Compile Outline to Draw.io Diagram", systemImage: "wand.and.stars")
+            }
+            .disabled(note.isRedactedLocked)
+
+            Button(action: onInsertIntoDrawioCanvas) {
+                Label("Insert onto Active Draw.io Canvas", systemImage: "flowchart")
+            }
+            .disabled(note.isRedactedLocked)
+
+            Divider()
+
             Button(action: onCopyDeepLink) {
                 Label("Copy Deep Link", systemImage: "link")
             }
@@ -1991,6 +3155,7 @@ private struct ExplorerFolderCustomizationPopover: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .workspacePointingHand()
                         .help(swatch.name)
                     }
                 }
@@ -2020,6 +3185,7 @@ private struct ExplorerFolderCustomizationPopover: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .workspacePointingHand()
                     }
                 }
             }
@@ -2034,6 +3200,7 @@ private struct ExplorerFolderCustomizationPopover: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color(hex: selectedColorHex))
+                .workspacePointingHand()
             }
         }
         .padding(14)
@@ -2191,7 +3358,7 @@ private struct ExplorerKeyResponderHost: NSViewRepresentable {
 
 private struct ExplorerInlineRenameField: NSViewRepresentable {
     let initialText: String
-    var fontSize: CGFloat = 17
+    var fontSize: CGFloat = 14
     let onCommit: (String, Bool) -> Void
     let onCancel: (Bool) -> Void
 
@@ -2262,12 +3429,14 @@ private struct ExplorerInlineRenameField: NSViewRepresentable {
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             if commandSelector == #selector(NSResponder.insertNewline(_:))
                 || commandSelector == #selector(NSResponder.insertLineBreak(_:)) {
+                guard !textView.hasMarkedText() else { return false }
                 guard !didFinish else { return true }
                 didFinish = true
                 onCommit(control.stringValue, true)
                 return true
             }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                guard !textView.hasMarkedText() else { return false }
                 guard !didFinish else { return true }
                 didFinish = true
                 onCancel(true)

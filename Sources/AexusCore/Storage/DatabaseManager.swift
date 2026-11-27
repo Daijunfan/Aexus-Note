@@ -227,7 +227,7 @@ public struct DatabaseConnection {
 
 /// Thread-safe SQLite3 manager with WAL mode, foreign keys, and FTS5 indexing.
 public final class DatabaseManager: @unchecked Sendable {
-    public static let currentSchemaVersion: Int = 3
+    public static let currentSchemaVersion: Int = 6
 
     public let databaseURL: URL
     private let queue = DispatchQueue(label: "com.aexus.notes.database")
@@ -349,12 +349,842 @@ public final class DatabaseManager: @unchecked Sendable {
             if existingVersion < 3 {
                 try migrateToV3(on: conn)
             }
+            if existingVersion < 4 {
+                try migrateToV4(on: conn)
+            }
+            if existingVersion < 5 {
+                try migrateToV5(on: conn)
+            }
+            if existingVersion < 6 {
+                try migrateToV6(on: conn)
+            }
             try conn.execute("PRAGMA user_version = \(currentSchemaVersion);")
             try conn.execute("COMMIT;")
         } catch {
             try? conn.execute("ROLLBACK;")
             throw error
         }
+    }
+
+    /// Idempotent, non-destructive v5 -> v6 migration introducing MarginNote Study Studio tables,
+    /// Notion Block Pages & DatabaseV2 config columns, XMind standalone MindMap workbooks, and Entity Cross-Links.
+    private static func migrateToV6(on conn: DatabaseConnection) throws {
+        try migrateToV2(on: conn)
+        try conn.execute("""
+        CREATE TABLE IF NOT EXISTS study_documents (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            format TEXT NOT NULL DEFAULT 'pdf',
+            page_count INTEGER NOT NULL DEFAULT 1,
+            current_page INTEGER NOT NULL DEFAULT 0,
+            reading_progress REAL NOT NULL DEFAULT 0,
+            paper_tone TEXT NOT NULL DEFAULT 'paper',
+            folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+            linked_mindmap_id TEXT,
+            linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_study_documents_updated
+            ON study_documents(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS study_excerpts (
+            id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES study_documents(id) ON DELETE CASCADE,
+            parent_id TEXT REFERENCES study_excerpts(id) ON DELETE SET NULL,
+            kind TEXT NOT NULL DEFAULT 'text',
+            page_index INTEGER NOT NULL DEFAULT 0,
+            rect_json TEXT,
+            chapter_id TEXT,
+            quote_text TEXT NOT NULL DEFAULT '',
+            card_title TEXT NOT NULL DEFAULT '',
+            comment_text TEXT NOT NULL DEFAULT '',
+            color_hex TEXT NOT NULL DEFAULT '#FFD60A',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            snapshot_image_path TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_collapsed INTEGER NOT NULL DEFAULT 0,
+            linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+            linked_mindmap_node_id TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_study_excerpts_doc
+            ON study_excerpts(document_id, sort_order ASC);
+
+        CREATE TABLE IF NOT EXISTS study_ink_strokes (
+            id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES study_documents(id) ON DELETE CASCADE,
+            page_index INTEGER NOT NULL DEFAULT 0,
+            tool TEXT NOT NULL DEFAULT 'pen',
+            color_hex TEXT NOT NULL DEFAULT '#FF3B30',
+            line_width REAL NOT NULL DEFAULT 2.5,
+            opacity REAL NOT NULL DEFAULT 1.0,
+            points_json TEXT NOT NULL DEFAULT '[]',
+            created_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_study_ink_doc_page
+            ON study_ink_strokes(document_id, page_index);
+
+        CREATE TABLE IF NOT EXISTS study_flashcards (
+            id TEXT PRIMARY KEY,
+            document_id TEXT REFERENCES study_documents(id) ON DELETE CASCADE,
+            excerpt_id TEXT REFERENCES study_excerpts(id) ON DELETE SET NULL,
+            front TEXT NOT NULL,
+            back TEXT NOT NULL,
+            cloze_source TEXT,
+            deck_name TEXT NOT NULL DEFAULT 'Default',
+            state TEXT NOT NULL DEFAULT 'new',
+            stability REAL NOT NULL DEFAULT 0,
+            difficulty REAL NOT NULL DEFAULT 5.0,
+            elapsed_days REAL NOT NULL DEFAULT 0,
+            scheduled_days REAL NOT NULL DEFAULT 0,
+            reps INTEGER NOT NULL DEFAULT 0,
+            lapses INTEGER NOT NULL DEFAULT 0,
+            due_at REAL NOT NULL,
+            last_review_at REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_study_flashcards_due
+            ON study_flashcards(due_at ASC);
+
+        CREATE TABLE IF NOT EXISTS block_pages (
+            id TEXT PRIMARY KEY,
+            parent_page_id TEXT REFERENCES block_pages(id) ON DELETE SET NULL,
+            folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT 'doc.richtext',
+            cover_style TEXT,
+            is_favorite INTEGER NOT NULL DEFAULT 0,
+            is_template INTEGER NOT NULL DEFAULT 0,
+            is_full_width INTEGER NOT NULL DEFAULT 0,
+            is_deleted INTEGER NOT NULL DEFAULT 0,
+            blocks_json TEXT NOT NULL DEFAULT '[]',
+            properties_json TEXT NOT NULL DEFAULT '{}',
+            linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_block_pages_parent
+            ON block_pages(parent_page_id, is_deleted, sort_order ASC);
+
+        CREATE TABLE IF NOT EXISTS mindmap_documents (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT 'arrow.triangle.branch',
+            folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+            structure_raw TEXT NOT NULL DEFAULT 'mindMap',
+            theme_id TEXT NOT NULL DEFAULT 'classicPaper',
+            root_node_id TEXT NOT NULL,
+            nodes_json TEXT NOT NULL DEFAULT '[]',
+            annotations_json TEXT NOT NULL DEFAULT '{}',
+            linked_study_doc_id TEXT REFERENCES study_documents(id) ON DELETE SET NULL,
+            linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
+            is_favorite INTEGER NOT NULL DEFAULT 0,
+            node_count INTEGER NOT NULL DEFAULT 1,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_mindmap_docs_updated
+            ON mindmap_documents(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS entity_cross_links (
+            id TEXT PRIMARY KEY,
+            source_kind TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            source_sub_id TEXT,
+            target_kind TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            target_sub_id TEXT,
+            relation_type TEXT NOT NULL DEFAULT 'reference',
+            created_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cross_links_source
+            ON entity_cross_links(source_kind, source_id);
+        CREATE INDEX IF NOT EXISTS idx_cross_links_target
+            ON entity_cross_links(target_kind, target_id);
+        """)
+
+        let wsCols: [String] = try conn.query("PRAGMA table_info(workspace_databases);") { $0.string(1) }
+        if !wsCols.isEmpty {
+            if !wsCols.contains("advanced_config_json") {
+                try conn.execute("ALTER TABLE workspace_databases ADD COLUMN advanced_config_json TEXT NOT NULL DEFAULT '{}';")
+            }
+            if !wsCols.contains("parent_page_id") {
+                try conn.execute("ALTER TABLE workspace_databases ADD COLUMN parent_page_id TEXT;")
+            }
+        }
+    }
+
+    /// Idempotent, non-destructive v4 -> v5 migration introducing custom `task_categories`,
+    /// `note_tasks_index`, `workspace_databases.folder_id`, and lossless migration of legacy
+    /// system reminders into native in-page checklist tasks.
+    private static func migrateToV5(on conn: DatabaseConnection) throws {
+        // Ensure workspace tables exist even if an older partial v2/v3 DB skipped v2 DDL.
+        try migrateToV2(on: conn)
+        try conn.execute("""
+        CREATE TABLE IF NOT EXISTS task_categories (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT 'folder.badge.gearshape',
+            color_hex TEXT NOT NULL DEFAULT '#007AFF',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_task_categories_sort
+            ON task_categories(sort_order ASC, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS note_tasks_index (
+            note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            paragraph_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            indent_level INTEGER NOT NULL DEFAULT 0,
+            is_checked INTEGER NOT NULL DEFAULT 0,
+            completed_at REAL,
+            due_date REAL,
+            has_time INTEGER NOT NULL DEFAULT 0,
+            priority INTEGER NOT NULL DEFAULT 0,
+            is_flagged INTEGER NOT NULL DEFAULT 0,
+            category_id TEXT REFERENCES task_categories(id) ON DELETE SET NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (note_id, paragraph_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_note_tasks_category
+            ON note_tasks_index(category_id, is_checked);
+        CREATE INDEX IF NOT EXISTS idx_note_tasks_due
+            ON note_tasks_index(due_date) WHERE due_date IS NOT NULL;
+        """)
+
+        let wsCols: [String] = try conn.query("PRAGMA table_info(workspace_databases);") { $0.string(1) }
+        if !wsCols.isEmpty && !wsCols.contains("folder_id") {
+            try conn.execute("ALTER TABLE workspace_databases ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL;")
+        }
+
+        try migrateSystemRemindersToFilesInV5(on: conn)
+    }
+
+    private struct LegacyReminderRow {
+        let id: UUID
+        let databaseId: UUID
+        let title: String
+        let notes: String
+        let isCompleted: Bool
+        let completedAt: Date?
+        let dueDate: Date?
+        let hasTime: Bool
+        let priority: TaskPriority
+        let isFlagged: Bool
+        let subtasks: [TaskSubtask]
+        let propertyValues: [UUID: PropertyValue]
+        let linkedNoteId: UUID?
+        let linkedChecklistItemId: UUID?
+        let createdAt: Date
+        let updatedAt: Date
+    }
+
+    private static func migrateSystemRemindersToFilesInV5(on conn: DatabaseConnection) throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let now = Date()
+
+        // 1. Query legacy system reminders databases (if any exist).
+        let systemDBs: [(id: UUID, propertiesJSON: String)] = try conn.query(
+            """
+            SELECT id, properties_json
+            FROM workspace_databases
+            WHERE is_system_reminders = 1
+            ORDER BY created_at ASC;
+            """
+        ) { row in
+            (try row.uuid(0), row.string(1))
+        }
+
+        if !systemDBs.isEmpty {
+            // Map databaseId -> select property options for optional category extraction.
+            var selectOptionByDBAndOptionId: [UUID: [UUID: PropertyOption]] = [:]
+            for dbRow in systemDBs {
+                if let data = dbRow.propertiesJSON.data(using: .utf8),
+                   let schemas = try? decoder.decode([DatabasePropertySchema].self, from: data) {
+                    var optionMap: [UUID: PropertyOption] = [:]
+                    let selectSchemas = schemas.filter { $0.type == .select }
+                    let prioritized = selectSchemas.sorted { lhs, rhs in
+                        let lMatch = lhs.name.localizedCaseInsensitiveContains("category")
+                        let rMatch = rhs.name.localizedCaseInsensitiveContains("category")
+                        if lMatch != rMatch { return lMatch }
+                        return false
+                    }
+                    for schema in prioritized {
+                        for opt in schema.options where optionMap[opt.id] == nil {
+                            optionMap[opt.id] = opt
+                        }
+                    }
+                    selectOptionByDBAndOptionId[dbRow.id] = optionMap
+                }
+            }
+
+            let systemDBIds = systemDBs.map(\.id)
+            var allItems: [LegacyReminderRow] = []
+            for dbId in systemDBIds {
+                let rows: [LegacyReminderRow] = try conn.query(
+                    """
+                    SELECT id, database_id, title, notes, is_completed, completed_at,
+                           due_date, has_time, priority, is_flagged, subtasks_json,
+                           property_values_json, linked_note_id, linked_checklist_item_id,
+                           created_at, updated_at
+                    FROM workspace_items
+                    WHERE database_id = ?
+                    ORDER BY is_completed ASC, sort_order ASC, created_at ASC;
+                    """,
+                    params: [.uuid(dbId)]
+                ) { row in
+                    let subtasksData = Data(row.string(10).utf8)
+                    let subtasks = (try? decoder.decode([TaskSubtask].self, from: subtasksData)) ?? []
+                    let propValues = Self.decodeLegacyPropertyValues(row.string(11), decoder: decoder)
+                    return LegacyReminderRow(
+                        id: try row.uuid(0),
+                        databaseId: try row.uuid(1),
+                        title: row.string(2),
+                        notes: row.string(3),
+                        isCompleted: row.bool(4),
+                        completedAt: row.optionalDate(5),
+                        dueDate: row.optionalDate(6),
+                        hasTime: row.bool(7),
+                        priority: TaskPriority(rawValue: row.int(8)) ?? .none,
+                        isFlagged: row.bool(9),
+                        subtasks: subtasks,
+                        propertyValues: propValues,
+                        linkedNoteId: row.optionalUUID(12),
+                        linkedChecklistItemId: row.optionalUUID(13),
+                        createdAt: row.date(14),
+                        updatedAt: row.date(15)
+                    )
+                }
+                allItems.append(contentsOf: rows)
+            }
+
+            // Load any pre-existing categories so migration is idempotent.
+            var categoryIdByName: [String: UUID] = [:]
+            let existingCats: [(id: UUID, name: String)] = try conn.query(
+                "SELECT id, name FROM task_categories ORDER BY sort_order ASC, created_at ASC;"
+            ) { (try $0.uuid(0), $0.string(1)) }
+            for cat in existingCats {
+                categoryIdByName[cat.name.lowercased()] = cat.id
+            }
+            var nextCategorySortOrder = try conn.scalarInt("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM task_categories;")
+
+            let fallbackPalette: [(icon: String, colorHex: String)] = [
+                ("folder.badge.gearshape", "#007AFF"),
+                ("sparkles", "#5856D6"),
+                ("hammer.fill", "#FF9500"),
+                ("bolt.shield.fill", "#34C759"),
+                ("star.fill", "#AF52DE"),
+                ("flag.fill", "#FF2D55"),
+                ("bookmark.fill", "#00C7BE"),
+                ("tray.full.fill", "#E5A900")
+            ]
+
+            func ensureCategory(name rawName: String, preferredColorHex: String? = nil) throws -> UUID {
+                let cleanName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = cleanName.lowercased()
+                if let existingId = categoryIdByName[key] {
+                    return existingId
+                }
+                let style = Self.categoryStyle(
+                    for: cleanName,
+                    preferredColorHex: preferredColorHex,
+                    fallbackIndex: nextCategorySortOrder,
+                    palette: fallbackPalette
+                )
+                let catId = UUID()
+                try conn.run(
+                    """
+                    INSERT INTO task_categories (id, name, icon, color_hex, sort_order, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    params: [
+                        .uuid(catId),
+                        .text(cleanName),
+                        .text(style.icon),
+                        .text(style.colorHex),
+                        .int(Int64(nextCategorySortOrder)),
+                        .date(now),
+                        .date(now)
+                    ]
+                )
+                categoryIdByName[key] = catId
+                nextCategorySortOrder += 1
+                return catId
+            }
+
+            func resolveCategoryId(for item: LegacyReminderRow) throws -> UUID? {
+                // 1. Prefer explicit select property value from property_values_json if present.
+                if let optionMap = selectOptionByDBAndOptionId[item.databaseId] {
+                    for value in item.propertyValues.values {
+                        if case .select(let optId) = value,
+                           let optId,
+                           let option = optionMap[optId] {
+                            let label = option.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !label.isEmpty {
+                                return try ensureCategory(name: label, preferredColorHex: option.colorHex)
+                            }
+                        }
+                    }
+                }
+                // 2. Otherwise detect "<L1>-<L2>-<rest>" hyphen prefix in item title.
+                if let prefix = Self.extractHyphenCategoryPrefix(from: item.title) {
+                    return try ensureCategory(name: prefix)
+                }
+                return nil
+            }
+
+            var standaloneItems: [(item: LegacyReminderRow, meta: TaskMetadata)] = []
+            var linkedItemsByNoteId: [UUID: [(item: LegacyReminderRow, meta: TaskMetadata)]] = [:]
+            var linkedNoteOrder: [UUID] = []
+
+            for item in allItems {
+                let categoryId = try resolveCategoryId(for: item)
+                let meta = TaskMetadata(
+                    categoryId: categoryId,
+                    dueDate: item.dueDate,
+                    hasTime: item.hasTime,
+                    priority: item.priority,
+                    isFlagged: item.isFlagged,
+                    completedAt: item.isCompleted ? (item.completedAt ?? now) : nil
+                )
+
+                if let linkedNoteId = item.linkedNoteId {
+                    let noteUnlockedExists = try conn.scalarInt(
+                        "SELECT COUNT(*) FROM notes WHERE id = ? AND is_locked = 0;",
+                        params: [.uuid(linkedNoteId)]
+                    ) > 0
+                    if noteUnlockedExists {
+                        if linkedItemsByNoteId[linkedNoteId] == nil {
+                            linkedNoteOrder.append(linkedNoteId)
+                        }
+                        linkedItemsByNoteId[linkedNoteId, default: []].append((item, meta))
+                        continue
+                    }
+                }
+                standaloneItems.append((item, meta))
+            }
+
+            // Case A: Merge linked items into their existing unlocked notes.
+            for noteId in linkedNoteOrder {
+                guard let entries = linkedItemsByNoteId[noteId], !entries.isEmpty else { continue }
+                guard let noteRow: (docBlob: Data?, isDeleted: Bool) = try conn.queryOne(
+                    "SELECT document_json, is_deleted FROM notes WHERE id = ? AND is_locked = 0;",
+                    params: [.uuid(noteId)],
+                    map: { ($0.blob(0), $0.bool(1)) }
+                ) else {
+                    continue
+                }
+                var document: NoteDocument
+                if let blob = noteRow.docBlob, let decoded = try? decoder.decode(NoteDocument.self, from: blob) {
+                    document = decoded
+                } else {
+                    document = .empty()
+                }
+
+                for (item, meta) in entries {
+                    let sortedSubtasks = item.subtasks.sorted { $0.sortOrder < $1.sortOrder }
+                    var matched = false
+                    if let targetParagraphId = item.linkedChecklistItemId {
+                        for segIdx in document.segments.indices {
+                            if case .richText(let segId, var paragraphs) = document.segments[segIdx],
+                               let pIdx = paragraphs.firstIndex(where: { $0.id == targetParagraphId }) {
+                                paragraphs[pIdx].style = .checklist
+                                paragraphs[pIdx].isChecked = item.isCompleted
+                                paragraphs[pIdx].taskMeta = meta
+                                let baseIndent = paragraphs[pIdx].indentLevel
+                                var insertOffset = pIdx + 1
+                                for sub in sortedSubtasks {
+                                    let subPara = RichParagraph(
+                                        style: .checklist,
+                                        runs: [TextRun(text: sub.title)],
+                                        isChecked: sub.isCompleted,
+                                        indentLevel: baseIndent + 1
+                                    )
+                                    paragraphs.insert(subPara, at: insertOffset)
+                                    insertOffset += 1
+                                }
+                                document.segments[segIdx] = .richText(id: segId, paragraphs: paragraphs)
+                                matched = true
+                                break
+                            }
+                        }
+                    }
+
+                    if !matched {
+                        var newParagraphs: [RichParagraph] = [
+                            RichParagraph(
+                                style: .checklist,
+                                runs: [TextRun(text: item.title)],
+                                isChecked: item.isCompleted,
+                                indentLevel: 0,
+                                taskMeta: meta
+                            )
+                        ]
+                        let trimmedNotes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmedNotes.isEmpty {
+                            newParagraphs.append(RichParagraph(style: .body, runs: [TextRun(text: item.notes)], indentLevel: 1))
+                        }
+                        for sub in sortedSubtasks {
+                            newParagraphs.append(
+                                RichParagraph(
+                                    style: .checklist,
+                                    runs: [TextRun(text: sub.title)],
+                                    isChecked: sub.isCompleted,
+                                    indentLevel: 1
+                                )
+                            )
+                        }
+
+                        if let lastRichIdx = document.segments.lastIndex(where: {
+                            if case .richText = $0 { return true }
+                            return false
+                        }), case .richText(let segId, var paragraphs) = document.segments[lastRichIdx] {
+                            paragraphs.append(contentsOf: newParagraphs)
+                            document.segments[lastRichIdx] = .richText(id: segId, paragraphs: paragraphs)
+                        } else {
+                            document.segments.append(.richText(id: UUID(), paragraphs: newParagraphs))
+                        }
+                    }
+                }
+
+                let metrics = LinkAndTagParser.analyze(document: document)
+                let docData = try encoder.encode(document)
+                let tagsData = try encoder.encode(metrics.tags)
+                let tagsJSON = String(data: tagsData, encoding: .utf8) ?? "[]"
+
+                try conn.run(
+                    """
+                    UPDATE notes
+                    SET title = ?, snippet = ?, document_json = ?, plain_text = ?, tags_json = ?,
+                        has_checklist = ?, has_attachments = ?, has_tables = ?, has_sketches = ?,
+                        has_links = ?, has_math = ?, word_count = ?, character_count = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    params: [
+                        .text(metrics.title),
+                        .text(metrics.snippet),
+                        .blob(docData),
+                        .text(metrics.plainText),
+                        .text(tagsJSON),
+                        .bool(metrics.hasChecklist),
+                        .bool(metrics.hasAttachments),
+                        .bool(metrics.hasTables),
+                        .bool(metrics.hasSketches),
+                        .bool(metrics.hasLinks),
+                        .bool(metrics.hasMath),
+                        .int(Int64(metrics.wordCount)),
+                        .int(Int64(metrics.characterCount)),
+                        .date(now),
+                        .uuid(noteId)
+                    ]
+                )
+
+                try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(noteId)])
+                if !noteRow.isDeleted {
+                    let ocrPieces: [String] = try conn.query(
+                        "SELECT ocr_text FROM attachments WHERE note_id = ? AND ocr_text IS NOT NULL ORDER BY created_at ASC;",
+                        params: [.uuid(noteId)]
+                    ) { $0.string(0) }
+                    try conn.run(
+                        "INSERT INTO notes_fts (note_id, title, plain_text, tags, ocr_text) VALUES (?, ?, ?, ?, ?);",
+                        params: [
+                            .uuid(noteId),
+                            .text(metrics.title),
+                            .text(metrics.plainText),
+                            .text(metrics.tags.joined(separator: " ")),
+                            .text(ocrPieces.joined(separator: "\n"))
+                        ]
+                    )
+                }
+            }
+
+            // Case B: Migrate standalone items into a pinned "待办事项" note in Work (or default Notes) folder.
+            if !standaloneItems.isEmpty {
+                let targetFolderId = try Self.resolveMigrationTargetFolderId(on: conn, now: now)
+                var paragraphs: [RichParagraph] = [
+                    RichParagraph(style: .body, runs: [TextRun(text: "待办事项")])
+                ]
+                for (item, meta) in standaloneItems {
+                    paragraphs.append(
+                        RichParagraph(
+                            style: .checklist,
+                            runs: [TextRun(text: item.title)],
+                            isChecked: item.isCompleted,
+                            indentLevel: 0,
+                            taskMeta: meta
+                        )
+                    )
+                    let trimmedNotes = item.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedNotes.isEmpty {
+                        paragraphs.append(
+                            RichParagraph(
+                                style: .body,
+                                runs: [TextRun(text: item.notes)],
+                                indentLevel: 1
+                            )
+                        )
+                    }
+                    let sortedSubtasks = item.subtasks.sorted { $0.sortOrder < $1.sortOrder }
+                    for sub in sortedSubtasks {
+                        paragraphs.append(
+                            RichParagraph(
+                                style: .checklist,
+                                runs: [TextRun(text: sub.title)],
+                                isChecked: sub.isCompleted,
+                                indentLevel: 1
+                            )
+                        )
+                    }
+                }
+
+                let todoDoc = NoteDocument(
+                    schemaVersion: NoteDocument.currentSchemaVersion,
+                    segments: [.richText(id: UUID(), paragraphs: paragraphs)]
+                )
+                let metrics = LinkAndTagParser.analyze(document: todoDoc)
+                let docData = try encoder.encode(todoDoc)
+                let tagsData = try encoder.encode(metrics.tags)
+                let tagsJSON = String(data: tagsData, encoding: .utf8) ?? "[]"
+                let noteId = UUID()
+                let nextSortOrder = try conn.scalarInt(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notes WHERE folder_id = ? AND is_deleted = 0;",
+                    params: [.uuid(targetFolderId)]
+                )
+
+                try conn.run(
+                    """
+                    INSERT INTO notes (
+                        id, folder_id, title, snippet, document_json, plain_text,
+                        encrypted_payload, salt, is_pinned, is_locked, is_quick_note,
+                        is_deleted, deleted_at, created_at, updated_at, tags_json,
+                        has_checklist, has_attachments, has_tables, has_sketches,
+                        has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+                        sort_order
+                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, 1, 0, 0, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?);
+                    """,
+                    params: [
+                        .uuid(noteId),
+                        .uuid(targetFolderId),
+                        .text(metrics.title),
+                        .text(metrics.snippet),
+                        .blob(docData),
+                        .text(metrics.plainText),
+                        .date(now),
+                        .date(now),
+                        .text(tagsJSON),
+                        .bool(metrics.hasChecklist),
+                        .bool(metrics.hasAttachments),
+                        .bool(metrics.hasTables),
+                        .bool(metrics.hasSketches),
+                        .bool(metrics.hasLinks),
+                        .bool(metrics.hasMath),
+                        .int(Int64(metrics.wordCount)),
+                        .int(Int64(metrics.characterCount)),
+                        .int(Int64(nextSortOrder))
+                    ]
+                )
+
+                try conn.run(
+                    "INSERT INTO notes_fts (note_id, title, plain_text, tags, ocr_text) VALUES (?, ?, ?, ?, '');",
+                    params: [
+                        .uuid(noteId),
+                        .text(metrics.title),
+                        .text(metrics.plainText),
+                        .text(metrics.tags.joined(separator: " "))
+                    ]
+                )
+            }
+
+            // Delete old system reminders databases (cascades workspace_items).
+            try conn.run("DELETE FROM workspace_databases WHERE is_system_reminders = 1;")
+        }
+
+        // Normalize legacy default_view & delete obsolete reminder preferences metadata.
+        try conn.run("UPDATE workspace_databases SET default_view = 'list' WHERE default_view = 'reminders';")
+        try conn.run("DELETE FROM metadata WHERE key = 'workspace.reminder_preferences.v1';")
+
+        // Rebuild note_tasks_index across all active, unlocked notes.
+        try conn.run("DELETE FROM note_tasks_index;")
+        let activeNotes: [(id: UUID, docBlob: Data?)] = try conn.query(
+            "SELECT id, document_json FROM notes WHERE is_deleted = 0 AND is_locked = 0;"
+        ) { (try $0.uuid(0), $0.blob(1)) }
+
+        for entry in activeNotes {
+            guard let blob = entry.docBlob,
+                  let doc = try? decoder.decode(NoteDocument.self, from: blob) else {
+                continue
+            }
+            try NoteRepository.syncNoteTasksIndexOnConnection(
+                conn,
+                noteId: entry.id,
+                document: doc,
+                isDeleted: false,
+                isLocked: false
+            )
+        }
+    }
+
+    private static func resolveMigrationTargetFolderId(on conn: DatabaseConnection, now: Date) throws -> UUID {
+        // 1. Prefer folder matching "work" (case-insensitive).
+        if let workId = try conn.queryOne(
+            "SELECT id FROM folders WHERE LOWER(name) = 'work' ORDER BY sort_order ASC, created_at ASC LIMIT 1;",
+            map: { try $0.uuid(0) }
+        ) {
+            return workId
+        }
+        // 2. Fallback to stored default Notes folder.
+        if let metaBlob = (try conn.queryOne(
+            "SELECT value FROM metadata WHERE key = 'default_notes_folder_id';",
+            map: { $0.blob(0) }
+        )) ?? nil,
+           let rawId = String(data: metaBlob, encoding: .utf8),
+           let folderId = UUID(uuidString: rawId),
+           try conn.scalarInt("SELECT COUNT(*) FROM folders WHERE id = ?;", params: [.uuid(folderId)]) > 0 {
+            return folderId
+        }
+        // 3. Fallback to root "Notes" folder.
+        if let notesId = try conn.queryOne(
+            "SELECT id FROM folders WHERE LOWER(name) = 'notes' AND parent_id IS NULL ORDER BY sort_order ASC, created_at ASC LIMIT 1;",
+            map: { try $0.uuid(0) }
+        ) {
+            return notesId
+        }
+        // 4. Fallback to first existing folder.
+        if let anyId = try conn.queryOne(
+            "SELECT id FROM folders ORDER BY sort_order ASC, created_at ASC LIMIT 1;",
+            map: { try $0.uuid(0) }
+        ) {
+            return anyId
+        }
+        // 5. Create default "Notes" folder if DB has no folders yet.
+        let newId = UUID()
+        try conn.run(
+            """
+            INSERT INTO folders (id, name, parent_id, icon, color_hex, sort_order, sort_preference, created_at, updated_at)
+            VALUES (?, 'Notes', NULL, 'folder', NULL, 0, NULL, ?, ?);
+            """,
+            params: [.uuid(newId), .date(now), .date(now)]
+        )
+        try conn.run(
+            "INSERT INTO metadata (key, value) VALUES ('default_notes_folder_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+            params: [.blob(Data(newId.uuidString.utf8))]
+        )
+        return newId
+    }
+
+    private static func extractHyphenCategoryPrefix(from title: String) -> String? {
+        let parts = title.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count >= 3 else { return nil }
+        let l1 = parts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+        let l2 = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !l1.isEmpty, !l2.isEmpty else { return nil }
+        return "\(l1)-\(l2)"
+    }
+
+    private static func categoryStyle(
+        for name: String,
+        preferredColorHex: String?,
+        fallbackIndex: Int,
+        palette: [(icon: String, colorHex: String)]
+    ) -> (icon: String, colorHex: String) {
+        switch name {
+        case "网页端-Research":
+            return ("sparkles", "#5856D6")
+        case "网页端-Eng":
+            return ("hammer.fill", "#007AFF")
+        case "Anti-Eng":
+            return ("bolt.shield.fill", "#FF9500")
+        default:
+            let lower = name.lowercased()
+            let fallback = palette[abs(fallbackIndex) % palette.count]
+            let color = preferredColorHex ?? fallback.colorHex
+            if lower.contains("research") {
+                return ("sparkles", preferredColorHex ?? "#5856D6")
+            } else if lower.contains("anti") || lower.contains("security") {
+                return ("bolt.shield.fill", preferredColorHex ?? "#FF9500")
+            } else if lower.contains("eng") || lower.contains("dev") {
+                return ("hammer.fill", preferredColorHex ?? "#007AFF")
+            }
+            return (fallback.icon, color)
+        }
+    }
+
+    private static func decodeLegacyPropertyValues(_ json: String, decoder: JSONDecoder) -> [UUID: PropertyValue] {
+        let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "{}", trimmed != "[]",
+              let data = trimmed.data(using: .utf8) else {
+            return [:]
+        }
+        if let stringKeyed = try? decoder.decode([String: PropertyValue].self, from: data) {
+            var resolved: [UUID: PropertyValue] = [:]
+            for (k, v) in stringKeyed {
+                if let uuid = UUID(uuidString: k) {
+                    resolved[uuid] = v
+                }
+            }
+            return resolved
+        }
+        return (try? decoder.decode([UUID: PropertyValue].self, from: data)) ?? [:]
+    }
+
+    /// Idempotent, non-destructive v3 -> v4 migration introducing native Draw.io multi-page diagrams & 1:1 node-note bindings.
+    private static func migrateToV4(on conn: DatabaseConnection) throws {
+        try conn.execute("""
+        CREATE TABLE IF NOT EXISTS drawio_diagrams (
+            id TEXT PRIMARY KEY,
+            folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            xml_content TEXT NOT NULL,
+            svg_preview TEXT,
+            icon TEXT NOT NULL DEFAULT 'square.on.circle',
+            accent_hex TEXT NOT NULL DEFAULT '#F08705',
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            auto_bind_new_nodes INTEGER NOT NULL DEFAULT 1,
+            sync_edges_to_links INTEGER NOT NULL DEFAULT 1,
+            node_count INTEGER NOT NULL DEFAULT 0,
+            edge_count INTEGER NOT NULL DEFAULT 0,
+            page_count INTEGER NOT NULL DEFAULT 1,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS drawio_node_bindings (
+            diagram_id TEXT NOT NULL REFERENCES drawio_diagrams(id) ON DELETE CASCADE,
+            page_id TEXT NOT NULL,
+            page_name TEXT NOT NULL DEFAULT 'Page-1',
+            cell_id TEXT NOT NULL,
+            cell_label TEXT NOT NULL DEFAULT '',
+            note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (diagram_id, page_id, cell_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_drawio_diagrams_sort
+            ON drawio_diagrams(is_pinned DESC, sort_order ASC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_drawio_bindings_note
+            ON drawio_node_bindings(note_id);
+        """)
     }
 
     /// Idempotent, non-destructive v2 -> v3 migration adding per-folder manual `sort_order` on `notes`.
@@ -531,5 +1361,6 @@ public final class DatabaseManager: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_note_id);
         CREATE INDEX IF NOT EXISTS idx_note_versions_note_id ON note_versions(note_id, created_at DESC);
         """)
+        try migrateToV4(on: conn)
     }
 }

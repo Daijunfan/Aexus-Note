@@ -313,7 +313,7 @@ final class NavigationAndQuickSwitcherTests: XCTestCase {
         sqlite3_close(rawDB)
 
         let migratedDB = try DatabaseManager(databaseURL: dbURL)
-        XCTAssertEqual(try migratedDB.currentSchemaVersion(), 3)
+        XCTAssertEqual(try migratedDB.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
         let repo = NoteRepository(database: migratedDB, attachmentStore: AttachmentStore(baseURL: tempDir))
         let assigned = try repo.reorderNotes(inFolder: folderId, orderedNoteIds: [noteBId, noteAId])
         XCTAssertEqual(assigned[noteBId], 0)

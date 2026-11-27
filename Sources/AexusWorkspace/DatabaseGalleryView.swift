@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import AexusCore
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Responsive Notion-style Gallery card grid over a `WorkspaceDatabase`.
 public struct DatabaseGalleryView: View {
@@ -13,7 +16,9 @@ public struct DatabaseGalleryView: View {
 
     @State private var isAddingCard = false
     @State private var newCardTitle = ""
-    @FocusState private var isNewCardFocused: Bool
+    @State private var newCardFocusToken: Int = 0
+    @State private var isNewCardInputFocused: Bool = false
+    @State private var isHoveringNewCardSlot: Bool = false
 
     public init(
         store: WorkspaceStore,
@@ -80,6 +85,7 @@ public struct DatabaseGalleryView: View {
             Spacer()
             Button {
                 isAddingCard = true
+                newCardFocusToken &+= 1
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "plus")
@@ -93,6 +99,7 @@ public struct DatabaseGalleryView: View {
                 .background(accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
         }
     }
 
@@ -101,40 +108,71 @@ public struct DatabaseGalleryView: View {
     private var newCardSlot: some View {
         Group {
             if isAddingCard {
+                let canAdd = !newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(alignment: .leading, spacing: 10) {
                     Text("New Card")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    TextField("Card title…", text: $newCardTitle)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($isNewCardFocused)
-                        .onAppear {
-                            DispatchQueue.main.async {
-                                isNewCardFocused = true
-                            }
-                        }
-                        .onSubmit { createCard() }
-                        .onExitCommand {
-                            newCardTitle = ""
-                            isAddingCard = false
-                        }
+
+                    HStack(spacing: 0) {
+                        #if canImport(AppKit)
+                        WorkspaceCommitTextField(
+                            text: $newCardTitle,
+                            placeholder: "Card title…",
+                            font: .systemFont(ofSize: 13, weight: .regular),
+                            focusToken: newCardFocusToken,
+                            onFocusChange: { isNewCardInputFocused = $0 },
+                            onCancel: {
+                                newCardTitle = ""
+                                isAddingCard = false
+                                isNewCardInputFocused = false
+                            },
+                            onSubmit: { createCard() }
+                        )
+                        .frame(height: 19)
+                        #else
+                        TextField("Card title…", text: $newCardTitle)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .onSubmit { createCard() }
+                        #endif
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(isNewCardInputFocused ? accentColor : NotionSurfaceStyle.border(colorScheme), lineWidth: 0.9)
+                    )
+
                     HStack {
                         Button("Cancel") {
                             newCardTitle = ""
                             isAddingCard = false
+                            isNewCardInputFocused = false
                         }
                         .buttonStyle(.borderless)
                         .font(.caption)
+                        .workspacePointingHand()
 
                         Spacer()
 
-                        Button("Add Card") {
+                        Button {
                             createCard()
+                        } label: {
+                            Text("Add Card")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(canAdd ? Color.white : .secondary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    canAdd ? accentColor : NotionSurfaceStyle.subtleFill(colorScheme),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(accentColor)
-                        .controlSize(.small)
-                        .disabled(newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(.plain)
+                        .disabled(!canAdd)
+                        .workspacePointingHand(canAdd)
                     }
                     Spacer(minLength: 0)
                 }
@@ -151,6 +189,7 @@ public struct DatabaseGalleryView: View {
             } else {
                 Button {
                     isAddingCard = true
+                    newCardFocusToken &+= 1
                 } label: {
                     VStack(spacing: 8) {
                         Image(systemName: "plus.circle")
@@ -158,23 +197,29 @@ public struct DatabaseGalleryView: View {
                             .foregroundStyle(accentColor)
                         Text("New Card")
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isHoveringNewCardSlot ? .primary : .secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: compact ? 136 : 168)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(NotionSurfaceStyle.panelBackground(colorScheme).opacity(0.55))
+                            .fill(NotionSurfaceStyle.panelBackground(colorScheme).opacity(isHoveringNewCardSlot ? 0.85 : 0.55))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(
-                                NotionSurfaceStyle.strongBorder(colorScheme),
+                                isHoveringNewCardSlot ? accentColor.opacity(0.45) : NotionSurfaceStyle.strongBorder(colorScheme),
                                 style: StrokeStyle(lineWidth: 1, dash: [5, 4])
                             )
                     )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isHoveringNewCardSlot = hovering
+                    }
+                }
             }
         }
     }
@@ -231,6 +276,7 @@ private struct GalleryItemCard: View {
                             .padding(.top, 1)
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
 
                     Text(item.title)
                         .font(.system(size: 13.5, weight: .semibold))
@@ -317,11 +363,14 @@ private struct GalleryItemCard: View {
             y: 1
         )
         .contentShape(Rectangle())
+        .workspacePointingHand()
         .onTapGesture {
             store.openItemDetail(item)
         }
         .onHover { hovering in
-            isHovering = hovering
+            withAnimation(.easeOut(duration: 0.14)) {
+                isHovering = hovering
+            }
         }
         .contextMenu {
             Button("Open Details") { store.openItemDetail(item) }
@@ -542,6 +591,7 @@ private struct GalleryItemCard: View {
                         .background(accentColor.opacity(0.11), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                 }
 
                 Spacer(minLength: 0)

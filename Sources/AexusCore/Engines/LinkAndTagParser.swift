@@ -403,6 +403,13 @@ public enum LinkAndTagParser {
                 if !trimmed.isEmpty {
                     blocks.append(trimmed)
                 }
+            case .drawioDiagram(_, _, let caption):
+                if let caption {
+                    let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        blocks.append(trimmed)
+                    }
+                }
             case .attachment, .sketch, .divider, .database:
                 break
             }
@@ -475,7 +482,7 @@ public enum LinkAndTagParser {
                 if snippet.isEmpty && !trimmed.isEmpty {
                     snippet = trimmed
                 }
-            case .divider, .database:
+            case .divider, .database, .drawioDiagram:
                 break
             }
         }

@@ -7,6 +7,7 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
+import AexusStudy
 
 // MARK: - Navigation & Workspace Enums
 
@@ -16,6 +17,7 @@ public enum SidebarDestination: Hashable, Identifiable {
     case locked
     case folder(UUID)
     case smartFolder(UUID)
+    case taskCategory(UUID)
     case recentlyDeleted
 
     public var id: String {
@@ -25,6 +27,7 @@ public enum SidebarDestination: Hashable, Identifiable {
         case .locked: return "locked"
         case .folder(let id): return "folder:\(id.uuidString)"
         case .smartFolder(let id): return "smartFolder:\(id.uuidString)"
+        case .taskCategory(let id): return "taskCategory:\(id.uuidString)"
         case .recentlyDeleted: return "recentlyDeleted"
         }
     }
@@ -33,22 +36,28 @@ public enum SidebarDestination: Hashable, Identifiable {
 public enum SidebarActivityTab: String, CaseIterable, Identifiable {
     case explorer
     case search
-    case tasks
+    case study
+    case workspace
+    case mindmap
     case tagsAndSmart
     case attachments
     case graph
+    case drawio
     case trash
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .explorer: return "Explorer"
+        case .explorer: return "Files"
         case .search: return "Search"
-        case .tasks: return "Tasks & Databases"
+        case .study: return "Study Studio"
+        case .workspace: return "Pages & Databases"
+        case .mindmap: return "Mind Maps"
         case .tagsAndSmart: return "Tags & Smart Folders"
         case .attachments: return "Attachments"
         case .graph: return "Knowledge Graph"
+        case .drawio: return "Draw.io Studio"
         case .trash: return "Recently Deleted"
         }
     }
@@ -57,10 +66,13 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
         switch self {
         case .explorer: return "folder"
         case .search: return "magnifyingglass"
-        case .tasks: return "checklist"
+        case .study: return "book.pages"
+        case .workspace: return "square.grid.2x2"
+        case .mindmap: return "arrow.triangle.branch"
         case .tagsAndSmart: return "tag"
         case .attachments: return "paperclip"
         case .graph: return "point.3.connected.trianglepath.dotted"
+        case .drawio: return "flowchart"
         case .trash: return "trash"
         }
     }
@@ -69,10 +81,13 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
         switch self {
         case .explorer: return "⌃1"
         case .search: return "⌃2"
-        case .tasks: return "⌥⌘5"
+        case .study: return "⌘6"
+        case .workspace: return "⌘7"
+        case .mindmap: return "⌘8"
         case .tagsAndSmart: return "⌃3"
         case .attachments: return "⌃4"
         case .graph: return "⌃5"
+        case .drawio: return "⌘5"
         case .trash: return "⌃6"
         }
     }
@@ -201,6 +216,10 @@ public final class AppState: ObservableObject {
     public let searchEngine: SearchEngine?
     public let workspaceRepository: WorkspaceRepository
     public let workspaceStore: WorkspaceStore
+    public let crossLinkRepository: CrossLinkRepository
+    public let studyStore: StudyStore
+    public let blockWorkspaceStore: BlockWorkspaceStore
+    public let mindMapStore: MindMapStudioStore
     public let ocrService: OCRService
     public let importExportService: ImportExportService
     public let backupManager: BackupManager
@@ -211,6 +230,7 @@ public final class AppState: ObservableObject {
     public let sidebarStore = SidebarStore()
     public let editorStatsStore = EditorStatsStore()
     public let mapStore: XmindNodeStyleStore
+    public let drawioStore: DrawioStudioStore
 
     private struct StorageUnavailableError: LocalizedError {
         var errorDescription: String? { "Local database storage is unavailable." }
@@ -284,6 +304,8 @@ public final class AppState: ObservableObject {
     @Published public var allAttachments: [Attachment] = []
     @Published public var allLinks: [NoteLink] = []
     @Published public var tagCounts: [(tag: String, count: Int)] = []
+    @Published public var taskCategories: [TaskCategory] = []
+    @Published public var indexedTasks: [IndexedNoteTask] = []
     @Published public var templates: [NoteTemplate] = []
     @Published public var settings: AppSettings = AppSettings()
     @Published public var hasMasterPassword: Bool = false
@@ -457,6 +479,8 @@ public final class AppState: ObservableObject {
     @Published public var activeBacklinks: [NoteLink] = []
     @Published public var activeOutgoingLinks: [NoteLink] = []
     @Published public var activeVersions: [NoteVersion] = []
+    @Published public var activeDrawioBacklinks: [DrawioNoteBacklink] = []
+    @Published public var activeCrossLinks: [ResolvedCrossLinkSummary] = []
 
     // MARK: Layout & UI Modals
     @Published public var columnVisibility: NavigationSplitViewVisibility = .all
@@ -549,20 +573,28 @@ public final class AppState: ObservableObject {
         let workspaceDatabase = openedDB ?? (try! DatabaseManager(databaseURL: URL(fileURLWithPath: ":memory:")))
         let wsRepository = WorkspaceRepository(database: workspaceDatabase)
         self.workspaceRepository = wsRepository
-        self.workspaceStore = WorkspaceStore(repository: wsRepository)
+        let wsStore = WorkspaceStore(repository: wsRepository)
+        self.workspaceStore = wsStore
+        self.crossLinkRepository = CrossLinkRepository(database: workspaceDatabase)
+        self.studyStore = StudyStore(
+            database: workspaceDatabase,
+            storageRootURL: store.baseURL.appendingPathComponent("StudyLibrary", isDirectory: true),
+            autoSeedSampleIfEmpty: true
+        )
+        self.blockWorkspaceStore = BlockWorkspaceStore(
+            database: workspaceDatabase,
+            workspaceStore: wsStore
+        )
+        self.mindMapStore = MindMapStudioStore(database: workspaceDatabase)
+        self.drawioStore = DrawioStudioStore(database: workspaceDatabase)
 
         self.startupError = initErrorMessage
+        self.drawioStore.appState = self
 
         self.workspaceStore.onOpenLinkedNote = { [weak self] noteId in
             self?.openNoteFromWorkspace(noteId: noteId)
         }
-        self.workspaceStore.onItemCompletionSyncedToNote = { [weak self] noteId, checklistItemId, isCompleted in
-            self?.applyChecklistCompletionFromWorkspace(
-                noteId: noteId,
-                checklistItemId: checklistItemId,
-                isCompleted: isCompleted
-            )
-        }
+        wireIntegratedStudios()
 
         bootstrap()
         setupObservers()
@@ -606,6 +638,25 @@ public final class AppState: ObservableObject {
                 if didUpgrade {
                     try? repository.saveSettings(loadedSettings)
                 }
+            }
+            let firstLineBodyMetaKey = "settings.first_line_body_migrated.v2"
+            let firstLineBodyMigratedAtKey = "settings.first_line_body_migrated_at"
+            if (try? database?.metadataValue(forKey: firstLineBodyMetaKey)) == nil {
+                if loadedSettings.newNoteStartsWith == .title {
+                    loadedSettings.newNoteStartsWith = .body
+                    try? repository.saveSettings(loadedSettings)
+                }
+                try? repository.refreshBuiltInTemplatesToBodyDefault()
+                if let existingNotes = try? repository.fetchAllNotes(includeDeleted: true) {
+                    for var candidate in existingNotes where !candidate.isLocked {
+                        if Self.normalizeLeadingTitleParagraphToBody(&candidate.document) {
+                            _ = try? repository.saveNote(candidate, preserveUpdatedAt: true)
+                        }
+                    }
+                }
+                try? database?.setMetadataValue(Data("1".utf8), forKey: firstLineBodyMetaKey)
+                let migratedTimestamp = String(Date().timeIntervalSince1970)
+                try? database?.setMetadataValue(Data(migratedTimestamp.utf8), forKey: firstLineBodyMigratedAtKey)
             }
             settings = loadedSettings
             lastAppliedSortOption = settings.defaultSort
@@ -736,7 +787,10 @@ public final class AppState: ObservableObject {
                 case .list, .gallery:
                     if self.sidebarStore.activeSidebarTab == .attachments
                         || self.sidebarStore.activeSidebarTab == .graph
-                        || self.sidebarStore.activeSidebarTab == .tasks {
+                        || self.sidebarStore.activeSidebarTab == .drawio
+                        || self.sidebarStore.activeSidebarTab == .study
+                        || self.sidebarStore.activeSidebarTab == .workspace
+                        || self.sidebarStore.activeSidebarTab == .mindmap {
                         self.sidebarStore.activeSidebarTab = .explorer
                     }
                 }
@@ -744,6 +798,21 @@ public final class AppState: ObservableObject {
             .store(in: &cancellables)
 
         // Notify AppState observers only for shell-level chrome state that MainWorkspaceView / Menus read.
+        var lastObservedCenterMode = sidebarStore.centerMode
+        sidebarStore.$centerMode
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] nextMode in
+                guard let self else { return }
+                let previous = lastObservedCenterMode
+                lastObservedCenterMode = nextMode
+                if previous == .drawioStudio && nextMode != .drawioStudio && self.drawioStore.isBootstrapped {
+                    self.drawioStore.canvasController.flushSnapshotNow()
+                }
+                self.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+
         sidebarStore.$isSidebarPanelExpanded
             .dropFirst()
             .removeDuplicates()
@@ -958,6 +1027,8 @@ public final class AppState: ObservableObject {
             allAttachments: allAttachments,
             allLinks: allLinks,
             tagCounts: tagCounts,
+            taskCategories: taskCategories,
+            indexedTasks: indexedTasks,
             unlockedNoteIds: Set(unlockedNoteCache.keys),
             selectedDestination: selectedDestinationOverride ?? sidebarStore.selectedDestination,
             selectedTags: selectedTagsOverride ?? sidebarStore.selectedTags,
@@ -1188,6 +1259,26 @@ public final class AppState: ObservableObject {
         notes.filter { !$0.isLocked && !$0.isDeleted }
     }
 
+    /// All non-deleted notes whose content is currently readable in this session
+    /// (unencrypted notes + session-unlocked encrypted notes, merged with any live unsaved editor drafts).
+    public var readableActiveNotes: [Note] {
+        notes.compactMap { raw in
+            guard !raw.isDeleted, isNoteUnlocked(raw.id) else { return nil }
+            return note(for: raw.id)
+        }
+    }
+
+    /// Dictionary of all notes merged with decrypted session cache and live unsaved editor drafts.
+    public var liveNotesById: [UUID: Note] {
+        var map = cachedNotesById
+        for id in liveDraftDocuments.keys {
+            if let resolved = note(for: id) {
+                map[id] = resolved
+            }
+        }
+        return map
+    }
+
     public var lockedNotesCount: Int {
         sidebarStore.snapshot.lockedNotesCount
     }
@@ -1219,7 +1310,7 @@ public final class AppState: ObservableObject {
     // MARK: - Reload & Synchronization
 
     public func reloadAll() {
-        flushPendingSaves()
+        flushPendingSaves(flushDrawioCanvas: false)
         guard let repository else { return }
         do {
             let fetchedFolders = try repository.fetchAllFolders()
@@ -1230,6 +1321,8 @@ public final class AppState: ObservableObject {
             let fetchedAttachments = try repository.fetchAllAttachments()
             let fetchedLinks = try repository.fetchAllLinks()
             let fetchedTags = try repository.fetchAllTags()
+            let fetchedTaskCategories = (try? repository.fetchTaskCategories()) ?? []
+            let fetchedIndexedTasks = (try? repository.fetchIndexedTasks(categoryId: nil, folderId: nil, includeCompleted: true)) ?? []
             let fetchedTemplates = try repository.fetchAllTemplates()
             let fetchedHasPassword = cryptoService.hasMasterPassword()
 
@@ -1245,6 +1338,8 @@ public final class AppState: ObservableObject {
             if allAttachments != fetchedAttachments { allAttachments = fetchedAttachments }
             if allLinks != fetchedLinks { allLinks = fetchedLinks }
             if !Self.areTagCountsEqual(tagCounts, fetchedTags) { tagCounts = fetchedTags }
+            if taskCategories != fetchedTaskCategories { taskCategories = fetchedTaskCategories }
+            if indexedTasks != fetchedIndexedTasks { indexedTasks = fetchedIndexedTasks }
             if templates != fetchedTemplates { templates = fetchedTemplates }
             if hasMasterPassword != fetchedHasPassword { hasMasterPassword = fetchedHasPassword }
             if unlockedNoteCache != filteredUnlocked { unlockedNoteCache = filteredUnlocked }
@@ -1256,6 +1351,10 @@ public final class AppState: ObservableObject {
             syncEditorStatsFromActiveNote()
             if isSearchActive {
                 runSearchIfNeeded()
+            }
+            if drawioStore.isBootstrapped {
+                drawioStore.reloadDiagramsAndBindings()
+                drawioStore.pushAllNoteMetadataOverlays()
             }
             refreshActiveNoteContext()
         } catch {
@@ -1273,24 +1372,33 @@ public final class AppState: ObservableObject {
             if !activeBacklinks.isEmpty { activeBacklinks = [] }
             if !activeOutgoingLinks.isEmpty { activeOutgoingLinks = [] }
             if !activeVersions.isEmpty { activeVersions = [] }
+            if !activeDrawioBacklinks.isEmpty { activeDrawioBacklinks = [] }
+            if !activeCrossLinks.isEmpty { activeCrossLinks = [] }
             editorStatsStore.backlinksCount = 0
             editorStatsStore.outgoingLinksCount = 0
             return
         }
 
         let repo = repository
+        let drawioRepo = drawioStore.repository
+        let crossRepo = crossLinkRepository
+        let unlockedIds = Set(unlockedNoteCache.keys)
         activeContextTask = Task { [weak self] in
-            let fetched: ([NoteLink], [NoteLink], [NoteVersion]) = await Task.detached(priority: .userInitiated) {
+            let fetched: ([NoteLink], [NoteLink], [NoteVersion], [DrawioNoteBacklink], [ResolvedCrossLinkSummary]) = await Task.detached(priority: .userInitiated) {
                 let backlinks = (try? repo.fetchBacklinks(for: noteId)) ?? []
                 let outgoing = (try? repo.fetchOutgoingLinks(for: noteId)) ?? []
                 let versions = (try? repo.fetchVersions(for: noteId)) ?? []
-                return (backlinks, outgoing, versions)
+                let drawioLinks = (try? drawioRepo?.fetchDiagramBacklinks(forNote: noteId)) ?? []
+                let crossLinks = (try? crossRepo.resolvedBacklinks(for: .note, id: noteId, unlockedNoteIds: unlockedIds)) ?? []
+                return (backlinks, outgoing, versions, drawioLinks, crossLinks)
             }.value
 
             guard !Task.isCancelled, let self, self.sidebarStore.selectedNoteId == noteId else { return }
             if self.activeBacklinks != fetched.0 { self.activeBacklinks = fetched.0 }
             if self.activeOutgoingLinks != fetched.1 { self.activeOutgoingLinks = fetched.1 }
             if self.activeVersions != fetched.2 { self.activeVersions = fetched.2 }
+            if self.activeDrawioBacklinks != fetched.3 { self.activeDrawioBacklinks = fetched.3 }
+            if self.activeCrossLinks != fetched.4 { self.activeCrossLinks = fetched.4 }
             self.editorStatsStore.backlinksCount = fetched.0.count
             self.editorStatsStore.outgoingLinksCount = fetched.1.count
         }
@@ -1356,7 +1464,7 @@ public final class AppState: ObservableObject {
                 if let draft = self.liveDraftDocuments[noteId] {
                     return draft
                 }
-                return self.baseNote(for: noteId)?.document ?? .empty()
+                return self.baseNote(for: noteId)?.document ?? .empty(defaultParagraphStyle: self.settings.newNoteStartsWith)
             },
             set: { [weak self] newDocument in
                 self?.updateNoteDocument(noteId: noteId, document: newDocument)
@@ -1396,6 +1504,9 @@ public final class AppState: ObservableObject {
             return
         }
         recordUserActivity()
+        if workspaceStore.isActiveUndoOwner {
+            workspaceStore.clearActiveUndoOwner()
+        }
 
         // Buffer keystrokes in non-@Published storage: ZERO AppState/SidebarStore blasts per keystroke.
         liveDraftDocuments[noteId] = document
@@ -1459,6 +1570,9 @@ public final class AppState: ObservableObject {
         // Only refresh SidebarStore snapshot if title, tags (unlocked), or micro-badge flags actually changed.
         if previousSig != nextMeta.sidebarSignature(isLocked: base.isLocked) {
             rebuildSidebarSnapshot()
+            if drawioStore.isBootstrapped {
+                drawioStore.notifyNativeNoteTitleOrMetricsChanged(noteId: noteId, newTitle: metrics.title)
+            }
         }
     }
 
@@ -1522,6 +1636,9 @@ public final class AppState: ObservableObject {
                 if noteId == sidebarStore.selectedNoteId {
                     syncEditorStatsFromActiveNote()
                 }
+                if drawioStore.isBootstrapped {
+                    drawioStore.notifyNativeNoteTitleOrMetricsChanged(noteId: noteId, newTitle: savedLocked.title)
+                }
             } else {
                 let saved = try repository.saveNote(target)
                 if let idx = notes.firstIndex(where: { $0.id == noteId }), notes[idx] != saved {
@@ -1543,6 +1660,10 @@ public final class AppState: ObservableObject {
                    !Self.areTagCountsEqual(tagCounts, fetchedTags) {
                     tagCounts = fetchedTags
                 }
+                if let fetchedTasks = try? repository.fetchIndexedTasks(categoryId: nil, folderId: nil, includeCompleted: true),
+                   fetchedTasks != indexedTasks {
+                    indexedTasks = fetchedTasks
+                }
                 rebuildSidebarSnapshot()
                 if noteId == sidebarStore.selectedNoteId {
                     syncEditorStatsFromActiveNote()
@@ -1551,16 +1672,24 @@ public final class AppState: ObservableObject {
                 if isSearchActive {
                     runSearchIfNeeded()
                 }
+                if drawioStore.isBootstrapped {
+                    drawioStore.notifyNativeNoteTitleOrMetricsChanged(noteId: noteId, newTitle: saved.title)
+                }
             }
         } catch {
             showToast("Autosave failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
         }
     }
 
-    public func flushPendingSaves() {
+    public func flushPendingSaves(flushDrawioCanvas: Bool = true) {
         let pendingIds = Array(pendingSaveDocuments.keys)
         for id in pendingIds {
             commitDocumentSave(noteId: id)
+        }
+        blockWorkspaceStore.flushPendingPageSaves()
+        mindMapStore.commitInlineEditing()
+        if flushDrawioCanvas && drawioStore.isBootstrapped {
+            drawioStore.canvasController.flushSnapshotNow()
         }
         try? repository?.saveSettings(settings)
     }
@@ -1605,7 +1734,7 @@ public final class AppState: ObservableObject {
            case .richText(let segId, var paragraphs)? = initialDoc.segments.first {
             if paragraphs.isEmpty {
                 paragraphs = [
-                    RichParagraph(style: .title, runs: [TextRun(text: trimmedTitle)]),
+                    RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: trimmedTitle)]),
                     RichParagraph(style: .body, runs: [TextRun(text: "")])
                 ]
             } else {
@@ -1635,7 +1764,7 @@ public final class AppState: ObservableObject {
             if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
                 selectedDestination = effectiveIsQuickNote ? .quickNotes : .allNotes
             }
-            if !isQuickNote && (activeSidebarTab == .trash || activeSidebarTab == .tasks) {
+            if !isQuickNote && activeSidebarTab == .trash {
                 activeSidebarTab = .explorer
             }
             if effectiveIsQuickNote {
@@ -1693,9 +1822,6 @@ public final class AppState: ObservableObject {
             if selectedDestination == .recentlyDeleted || selectedDestination == .locked {
                 selectedDestination = .allNotes
             }
-            if activeSidebarTab == .tasks {
-                activeSidebarTab = .explorer
-            }
             sidebarStore.centerMode = .noteEditor
             selectedNoteId = created.id
             selectedNoteIds = [created.id]
@@ -1729,7 +1855,7 @@ public final class AppState: ObservableObject {
         } else {
             sourceDoc = NoteDocument(segments: [
                 .richText(id: UUID(), paragraphs: [
-                    RichParagraph(style: .title, runs: [TextRun(text: name)]),
+                    RichParagraph(style: .body, runs: [TextRun(text: name)]),
                     RichParagraph(style: .body, runs: [TextRun(text: "")])
                 ])
             ])
@@ -1927,6 +2053,7 @@ public final class AppState: ObservableObject {
             if isAlreadyDeleted {
                 try repo.permanentlyDeleteNote(id: noteId)
                 unlockedNoteCache.removeValue(forKey: noteId)
+                drawioStore.handleNotesPermanentlyDeleted([noteId])
                 showToast("Permanently deleted note", icon: "trash.fill")
             } else {
                 try repo.softDeleteNote(id: noteId)
@@ -1953,6 +2080,7 @@ public final class AppState: ObservableObject {
         flushPendingSaves()
         let deletedIds = Set(recentlyDeletedNotes.map(\.id))
         var permanentlyDeletedCount = 0
+        var permanentlyDeletedIds: [UUID] = []
         var softDeletedCount = 0
         do {
             let repo = try requireRepository()
@@ -1960,11 +2088,15 @@ public final class AppState: ObservableObject {
                 if deletedIds.contains(id) {
                     try repo.permanentlyDeleteNote(id: id)
                     permanentlyDeletedCount += 1
+                    permanentlyDeletedIds.append(id)
                 } else {
                     try repo.softDeleteNote(id: id)
                     softDeletedCount += 1
                 }
                 unlockedNoteCache.removeValue(forKey: id)
+            }
+            if !permanentlyDeletedIds.isEmpty {
+                drawioStore.handleNotesPermanentlyDeleted(permanentlyDeletedIds)
             }
             selectedNoteIds.removeAll()
             selectedNoteId = nil
@@ -2023,10 +2155,14 @@ public final class AppState: ObservableObject {
     public func emptyRecentlyDeleted() {
         do {
             let repo = try requireRepository()
-            let count = recentlyDeletedNotes.count
+            let purgedIds = recentlyDeletedNotes.map(\.id)
+            let count = purgedIds.count
             for note in recentlyDeletedNotes {
                 try repo.permanentlyDeleteNote(id: note.id)
                 unlockedNoteCache.removeValue(forKey: note.id)
+            }
+            if !purgedIds.isEmpty {
+                drawioStore.handleNotesPermanentlyDeleted(purgedIds)
             }
             if selectedDestination == .recentlyDeleted {
                 selectedNoteId = nil
@@ -2104,7 +2240,22 @@ public final class AppState: ObservableObject {
         updateFolder(folder)
     }
 
+    public func isFolder(_ candidateId: UUID, descendantOf ancestorId: UUID) -> Bool {
+        if candidateId == ancestorId { return true }
+        let lookup = foldersById
+        var visited = Set<UUID>()
+        var cursor: UUID? = candidateId
+        while let currentId = cursor, visited.insert(currentId).inserted {
+            if currentId == ancestorId { return true }
+            cursor = lookup[currentId]?.parentId
+        }
+        return false
+    }
+
     public func moveFolder(id: UUID, newParentId: UUID?) {
+        if let targetId = newParentId {
+            guard targetId != id, !isFolder(targetId, descendantOf: id) else { return }
+        }
         if let idx = folders.firstIndex(where: { $0.id == id }), folders[idx].parentId == newParentId {
             return
         }
@@ -2324,6 +2475,9 @@ public final class AppState: ObservableObject {
     // MARK: - Links, Navigation, Deep Links & Versions
 
     public func navigateToNote(id: UUID) {
+        if sidebarStore.centerMode == .drawioStudio {
+            drawioStore.canvasController.flushSnapshotNow()
+        }
         guard let target = note(for: id) else {
             showToast("Linked note not found", icon: "exclamationmark.triangle.fill", isError: true)
             return
@@ -2338,7 +2492,12 @@ public final class AppState: ObservableObject {
         if viewMode == .attachments || viewMode == .graph {
             viewMode = .list
         }
-        if activeSidebarTab == .attachments || activeSidebarTab == .graph || activeSidebarTab == .tasks {
+        if activeSidebarTab == .attachments
+            || activeSidebarTab == .graph
+            || activeSidebarTab == .drawio
+            || activeSidebarTab == .study
+            || activeSidebarTab == .workspace
+            || activeSidebarTab == .mindmap {
             activeSidebarTab = .explorer
         }
         sidebarStore.centerMode = .noteEditor
@@ -2568,13 +2727,13 @@ public final class AppState: ObservableObject {
         }), case .richText(let segId, var paragraphs) = doc.segments[firstRichIdx] {
             if paragraphs.isEmpty {
                 paragraphs = [
-                    RichParagraph(style: .title, runs: [TextRun(text: trimmed)]),
+                    RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: trimmed)]),
                     RichParagraph(style: .body, runs: [TextRun(text: "")])
                 ]
             } else {
                 let existingLinkOnly = paragraphs[0].runs.contains(where: { $0.link != nil })
                 if existingLinkOnly {
-                    paragraphs.insert(RichParagraph(style: .title, runs: [TextRun(text: trimmed)]), at: 0)
+                    paragraphs.insert(RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: trimmed)]), at: 0)
                 } else {
                     paragraphs[0].runs = [TextRun(text: trimmed)]
                 }
@@ -2582,7 +2741,7 @@ public final class AppState: ObservableObject {
             doc.segments[firstRichIdx] = .richText(id: segId, paragraphs: paragraphs)
         } else {
             doc.segments.insert(
-                .richText(id: UUID(), paragraphs: [RichParagraph(style: .title, runs: [TextRun(text: trimmed)])]),
+                .richText(id: UUID(), paragraphs: [RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: trimmed)])]),
                 at: 0
             )
         }
@@ -2606,7 +2765,7 @@ public final class AppState: ObservableObject {
         if !trimmed.isEmpty, case .richText(let segId, var paragraphs)? = initialDoc.segments.first {
             if paragraphs.isEmpty {
                 paragraphs = [
-                    RichParagraph(style: .title, runs: [TextRun(text: trimmed)]),
+                    RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: trimmed)]),
                     RichParagraph(style: .body, runs: [TextRun(text: "")])
                 ]
             } else {
@@ -2651,7 +2810,7 @@ public final class AppState: ObservableObject {
         func createRecursive(_ topic: XmindImportedTopic, parentId: UUID?) {
             let trimmedTitle = topic.title.trimmingCharacters(in: .whitespacesAndNewlines)
             var paragraphs: [RichParagraph] = [
-                RichParagraph(style: .title, runs: [TextRun(text: trimmedTitle.isEmpty ? "Untitled Topic" : trimmedTitle)])
+                RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: trimmedTitle.isEmpty ? "Untitled Topic" : trimmedTitle)])
             ]
             let body = topic.noteText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !body.isEmpty {
@@ -2699,9 +2858,64 @@ public final class AppState: ObservableObject {
     }
 
     public func handleOpenURL(_ url: URL) {
+        if url.isFileURL {
+            let ext = url.pathExtension.lowercased()
+            if ext == "pdf" || ext == "epub" {
+                studyStore.bootstrapIfNeeded()
+                if let imported = try? studyStore.importDocument(from: url, copyToLibrary: true) {
+                    openStudyStudio(documentId: imported.id)
+                    WindowManager.shared.bringMainWindowToFront()
+                    showToast("Imported \"\(imported.title)\" into Study Studio", icon: "book.pages")
+                }
+                return
+            }
+            if ext == "xmind" || ext == "opml" {
+                mindMapStore.bootstrapIfNeeded()
+                let baseName = url.deletingPathExtension().lastPathComponent
+                if let data = try? Data(contentsOf: url) {
+                    let parsed: MindMapDocument? = (ext == "xmind")
+                        ? MindMapInteropCodec.importXmindData(data, fallbackTitle: baseName)
+                        : MindMapInteropCodec.importOPML(String(data: data, encoding: .utf8) ?? "", fallbackTitle: baseName)
+                    if let parsed,
+                       let repo = mindMapStore.repository,
+                       let saved = try? repo.saveDocument(parsed) {
+                        mindMapStore.reloadDocuments()
+                        openMindMapStudio(documentId: saved.id)
+                        WindowManager.shared.bringMainWindowToFront()
+                        showToast("Imported Mind Map \"\(saved.title)\"", icon: "arrow.triangle.branch")
+                    }
+                }
+                return
+            }
+            if ext == "drawio" {
+                let isDark = preferredColorScheme == .dark
+                if let imported = drawioStore.importDrawioFile(
+                    at: url,
+                    autoBindVertices: false,
+                    isDark: isDark,
+                    selectImmediately: false
+                ) {
+                    drawioStore.reloadDiagramsAndBindings()
+                    openDrawioStudio(diagramId: imported.id)
+                    WindowManager.shared.bringMainWindowToFront()
+                    showToast("Imported \"\(imported.title)\"", icon: "square.and.arrow.down")
+                }
+            }
+            return
+        }
+        if let entityURI = AexusEntityURI.parse(url.absoluteString) {
+            openEntityURI(entityURI)
+            WindowManager.shared.bringMainWindowToFront()
+            return
+        }
         guard url.scheme?.lowercased() == "aexus-notes" else { return }
         let host = url.host?.lowercased() ?? ""
         switch host {
+        case "drawio":
+            let candidate = url.pathComponents.last ?? ""
+            let diagId = UUID(uuidString: candidate)
+            openDrawioStudio(diagramId: diagId)
+            WindowManager.shared.bringMainWindowToFront()
         case "note":
             let candidate = url.pathComponents.last ?? ""
             if let uuid = UUID(uuidString: candidate) {
@@ -2925,6 +3139,7 @@ public final class AppState: ObservableObject {
             _ = try requireRepository().lockNote(id: noteId, password: password)
             unlockedNoteCache.removeValue(forKey: noteId)
             reloadAll()
+            drawioStore.redactLockedNotesEverywhere([noteId])
             showToast("Note locked", icon: "lock.fill")
         } catch {
             showToast("Lock failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
@@ -2936,6 +3151,9 @@ public final class AppState: ObservableObject {
             _ = try requireRepository().removeLock(id: noteId, password: password)
             unlockedNoteCache.removeValue(forKey: noteId)
             reloadAll()
+            if drawioStore.isBootstrapped {
+                drawioStore.pushAllNoteMetadataOverlays()
+            }
             showToast("Removed lock from note", icon: "lock.open.fill")
         } catch {
             showToast("Remove lock failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
@@ -2944,7 +3162,20 @@ public final class AppState: ObservableObject {
 
     public func unlockNote(id: UUID, password: String) -> Bool {
         do {
-            let decrypted = try requireRepository().unlockNote(id: id, password: password)
+            let repo = try requireRepository()
+            var decrypted = try repo.unlockNote(id: id, password: password)
+            if let migratedAtData = try? database?.metadataValue(forKey: "settings.first_line_body_migrated_at"),
+               let migratedAtString = String(data: migratedAtData, encoding: .utf8),
+               let migratedAt = Double(migratedAtString),
+               decrypted.createdAt.timeIntervalSince1970 < migratedAt {
+                if Self.normalizeLeadingTitleParagraphToBody(&decrypted.document) {
+                    if let savedLocked = try? repo.saveLockedNote(decrypted, password: password) {
+                        if let idx = notes.firstIndex(where: { $0.id == id }) {
+                            notes[idx] = savedLocked
+                        }
+                    }
+                }
+            }
             unlockedNoteCache[id] = decrypted
             sessionMasterPassword = password
             recordUserActivity()
@@ -2957,6 +3188,9 @@ public final class AppState: ObservableObject {
             rebuildSidebarSnapshot()
             syncEditorStatsFromActiveNote()
             refreshActiveNoteContext()
+            if drawioStore.isBootstrapped {
+                drawioStore.pushAllNoteMetadataOverlays()
+            }
             showToast("Unlocked note", icon: "lock.open.fill")
             return true
         } catch {
@@ -2979,7 +3213,7 @@ public final class AppState: ObservableObject {
 
     public func lockAllNotes(showToast shouldShowToast: Bool = true, reason: String = "Locked all protected notes") {
         // Flush edits to locked notes before discarding the session password!
-        flushPendingSaves()
+        flushPendingSaves(flushDrawioCanvas: false)
         let lockedIds = Set(unlockedNoteCache.keys)
         let hadUnlocked = !unlockedNoteCache.isEmpty || sessionMasterPassword != nil
         unlockedNoteCache.removeAll()
@@ -2991,6 +3225,12 @@ public final class AppState: ObservableObject {
         rebuildNotesByIdCache()
         rebuildSidebarSnapshot()
         syncEditorStatsFromActiveNote()
+        let allCurrentlyLockedIds = Set((notes + recentlyDeletedNotes).filter(\.isLocked).map(\.id)).union(lockedIds)
+        if !allCurrentlyLockedIds.isEmpty {
+            drawioStore.redactLockedNotesEverywhere(Array(allCurrentlyLockedIds))
+        } else if drawioStore.isBootstrapped {
+            drawioStore.pushAllNoteMetadataOverlays()
+        }
         if shouldShowToast && hadUnlocked {
             showToast(reason, icon: "lock.fill")
         }
@@ -3024,27 +3264,208 @@ public final class AppState: ObservableObject {
         showToast("Master password updated & locked notes re-encrypted", icon: "lock.shield.fill")
     }
 
-    // MARK: - Workspace Studio, Reminders Sync & Inline Databases
+    // MARK: - First-Line Body Normalization Helper
+
+    @discardableResult
+    public static func normalizeLeadingTitleParagraphToBody(_ document: inout NoteDocument) -> Bool {
+        guard let firstRichIdx = document.segments.firstIndex(where: {
+            if case .richText = $0 { return true }
+            return false
+        }), case .richText(let segId, var paragraphs) = document.segments[firstRichIdx],
+              !paragraphs.isEmpty,
+              paragraphs[0].style == .title else {
+            return false
+        }
+        paragraphs[0].style = .body
+        document.segments[firstRichIdx] = .richText(id: segId, paragraphs: paragraphs)
+        return true
+    }
+
+    // MARK: - Task Categories & In-Page Tasks
+
+    public func reloadTaskData() {
+        guard let repository else { return }
+        if let fetchedCategories = try? repository.fetchTaskCategories(), fetchedCategories != taskCategories {
+            taskCategories = fetchedCategories
+        }
+        if let fetchedTasks = try? repository.fetchIndexedTasks(categoryId: nil, folderId: nil, includeCompleted: true),
+           fetchedTasks != indexedTasks {
+            indexedTasks = fetchedTasks
+        }
+        rebuildSidebarSnapshot()
+    }
+
+    @discardableResult
+    public func createTaskCategory(
+        name: String,
+        icon: String = "folder.badge.gearshape",
+        colorHex: String = "#007AFF"
+    ) -> TaskCategory? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            let created = try requireRepository().createTaskCategory(
+                name: trimmed,
+                icon: icon.isEmpty ? "folder.badge.gearshape" : icon,
+                colorHex: colorHex.isEmpty ? "#007AFF" : colorHex
+            )
+            reloadTaskData()
+            showToast("Created category \"\(created.name)\"", icon: created.icon)
+            return created
+        } catch {
+            showToast("Could not create category: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            return nil
+        }
+    }
+
+    public func updateTaskCategory(_ category: TaskCategory) {
+        do {
+            try requireRepository().updateTaskCategory(category)
+            reloadTaskData()
+        } catch {
+            showToast("Could not update category: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func reorderTaskCategories(_ orderedIds: [UUID]) {
+        do {
+            try requireRepository().reorderTaskCategories(orderedIds)
+            reloadTaskData()
+        } catch {
+            showToast("Could not reorder categories: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deleteTaskCategory(id: UUID) {
+        do {
+            try requireRepository().deleteTaskCategory(id: id)
+            if sidebarStore.selectedDestination == .taskCategory(id) {
+                sidebarStore.selectedDestination = .allNotes
+            }
+            reloadAll()
+            showToast("Deleted category", icon: "trash")
+        } catch {
+            showToast("Could not delete category: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func selectTaskCategory(_ categoryId: UUID) {
+        performBatchedSidebarUpdate {
+            if sidebarStore.centerMode == .drawioStudio {
+                drawioStore.canvasController.flushSnapshotNow()
+            }
+            sidebarStore.centerMode = .noteEditor
+            sidebarStore.activeSidebarTab = .explorer
+            if viewMode == .attachments || viewMode == .graph {
+                viewMode = .list
+            }
+            if isSearchActive {
+                clearSearch()
+            }
+            selectedDestination = .taskCategory(categoryId)
+        }
+        if let activeId = selectedNoteId,
+           !displayedNotes.contains(where: { $0.id == activeId }),
+           let firstId = displayedNotes.first?.id {
+            selectedNoteId = firstId
+            selectedNoteIds = [firstId]
+        }
+    }
+
+    public func toggleIndexedTask(_ task: IndexedNoteTask) {
+        guard let targetNote = note(for: task.noteId) ?? (try? repository?.fetchNote(id: task.noteId)),
+              !targetNote.isDeleted else {
+            return
+        }
+        guard !targetNote.isLocked || unlockedNoteCache[task.noteId] != nil else {
+            showToast("Unlock note to update this task", icon: "lock.fill", isError: true)
+            return
+        }
+
+        var doc = liveDraftDocuments[task.noteId] ?? targetNote.document
+        var didChange = false
+        let nextChecked = !task.isChecked
+        for segIdx in doc.segments.indices {
+            guard case .richText(let segId, var paragraphs) = doc.segments[segIdx] else { continue }
+            var segmentMutated = false
+            for pIdx in paragraphs.indices where paragraphs[pIdx].id == task.paragraphId {
+                paragraphs[pIdx].isChecked = nextChecked
+                var meta = paragraphs[pIdx].taskMeta ?? TaskMetadata()
+                meta.completedAt = nextChecked ? Date() : nil
+                paragraphs[pIdx].taskMeta = meta
+                segmentMutated = true
+                didChange = true
+            }
+            if segmentMutated {
+                doc.segments[segIdx] = .richText(id: segId, paragraphs: paragraphs)
+            }
+        }
+
+        guard didChange else { return }
+        updateNoteDocument(noteId: task.noteId, document: doc)
+        commitDocumentSave(noteId: task.noteId)
+        if sidebarStore.selectedNoteId == task.noteId {
+            objectWillChange.send()
+        }
+    }
+
+    public func openTaskInNote(_ task: IndexedNoteTask) {
+        guard note(for: task.noteId) != nil else {
+            showToast("Task note not found", icon: "exclamationmark.triangle.fill", isError: true)
+            return
+        }
+        if sidebarStore.centerMode == .drawioStudio {
+            drawioStore.canvasController.flushSnapshotNow()
+        }
+        sidebarStore.centerMode = .noteEditor
+        if viewMode == .attachments || viewMode == .graph {
+            viewMode = .list
+        }
+        if activeSidebarTab == .attachments
+            || activeSidebarTab == .graph
+            || activeSidebarTab == .drawio
+            || activeSidebarTab == .study
+            || activeSidebarTab == .workspace
+            || activeSidebarTab == .mindmap {
+            activeSidebarTab = .explorer
+        }
+        selectedNoteId = task.noteId
+        selectedNoteIds = [task.noteId]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            self?.editorCommandController.send(.scrollToParagraph(task.paragraphId))
+        }
+    }
+
+    public func moveDatabase(_ databaseId: UUID, toFolder folderId: UUID?) {
+        workspaceStore.moveDatabase(databaseId, toFolder: folderId)
+    }
+
+    // MARK: - Workspace Studio & Inline Databases
 
     public func openWorkspaceStudio(
         databaseId: UUID? = nil,
-        smartList: ReminderSmartList? = nil,
         viewType: DatabaseViewType? = nil
     ) {
+        if sidebarStore.centerMode == .drawioStudio {
+            drawioStore.canvasController.flushSnapshotNow()
+        }
         if isFocusMode {
             isFocusMode = false
         }
-        sidebarStore.activeSidebarTab = .tasks
+        if sidebarStore.explorerScope != .tree {
+            setExplorerScope(.tree)
+        }
+        if case .folder = sidebarStore.selectedDestination {
+            sidebarStore.selectedDestination = .allNotes
+        }
+        sidebarStore.activeSidebarTab = .explorer
         sidebarStore.centerMode = .databaseStudio
         sidebarStore.isSidebarPanelExpanded = true
 
-        if let smartList {
-            workspaceStore.selectSmartList(smartList)
-        } else if let databaseId {
+        if let databaseId {
             workspaceStore.selectDatabase(databaseId, viewType: viewType)
         } else if let viewType {
             if let fallbackId = workspaceStore.selectedDatabase?.id
-                ?? workspaceStore.systemRemindersDatabase?.id
                 ?? workspaceStore.databases.first?.id {
                 workspaceStore.selectDatabase(fallbackId, viewType: viewType)
             }
@@ -3058,76 +3479,6 @@ public final class AppState: ObservableObject {
         }
         navigateToNote(id: noteId)
         sidebarStore.centerMode = .noteEditor
-        if sidebarStore.activeSidebarTab == .tasks {
-            sidebarStore.activeSidebarTab = .explorer
-        }
-    }
-
-    public func applyChecklistCompletionFromWorkspace(
-        noteId: UUID,
-        checklistItemId: UUID,
-        isCompleted: Bool
-    ) {
-        guard let targetNote = note(for: noteId) ?? (try? repository?.fetchNote(id: noteId)),
-              !targetNote.isDeleted else {
-            return
-        }
-        guard !targetNote.isLocked || unlockedNoteCache[noteId] != nil else {
-            return
-        }
-
-        var doc = liveDraftDocuments[noteId] ?? targetNote.document
-        var didChange = false
-        for segIdx in doc.segments.indices {
-            guard case .richText(let segId, var paragraphs) = doc.segments[segIdx] else { continue }
-            var segmentMutated = false
-            for pIdx in paragraphs.indices where paragraphs[pIdx].id == checklistItemId {
-                if paragraphs[pIdx].isChecked != isCompleted {
-                    paragraphs[pIdx].isChecked = isCompleted
-                    segmentMutated = true
-                    didChange = true
-                }
-            }
-            if segmentMutated {
-                doc.segments[segIdx] = .richText(id: segId, paragraphs: paragraphs)
-            }
-        }
-
-        guard didChange else { return }
-        updateNoteDocument(noteId: noteId, document: doc)
-        commitDocumentSave(noteId: noteId)
-        if sidebarStore.selectedNoteId == noteId {
-            objectWillChange.send()
-        }
-    }
-
-    public func handleEditorChecklistToggled(
-        noteId: UUID,
-        checklistItemId: UUID,
-        isCompleted: Bool
-    ) {
-        workspaceStore.syncFromNoteChecklist(
-            noteId: noteId,
-            checklistItemId: checklistItemId,
-            isCompleted: isCompleted
-        )
-    }
-
-    public func handleSendChecklistToReminders(
-        noteId: UUID,
-        checklistItemId: UUID,
-        title: String,
-        isCompleted: Bool
-    ) {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveTitle = trimmed.isEmpty ? "Checklist Item" : trimmed
-        _ = workspaceStore.sendNoteChecklistToReminders(
-            noteId: noteId,
-            checklistItemId: checklistItemId,
-            title: effectiveTitle,
-            isCompleted: isCompleted
-        )
-        showToast("Sent to Reminders & Board", icon: "checklist")
     }
 
     public func insertInlineDatabaseBlock(
@@ -3139,11 +3490,10 @@ public final class AppState: ObservableObject {
         guard let targetNote = note(for: noteId), !targetNote.isDeleted, isNoteUnlocked(noteId) else { return }
         let resolvedDbId = databaseId
             ?? workspaceStore.selectedDatabase?.id
-            ?? workspaceStore.systemRemindersDatabase?.id
             ?? workspaceStore.databases.first?.id
             ?? workspaceStore.createDatabase(
-                title: "Tasks & Reminders",
-                icon: "checklist",
+                title: "Tasks & Databases",
+                icon: "tablecells",
                 colorHex: "#007AFF",
                 defaultView: preferredViewType ?? .board
             )?.id
@@ -3216,14 +3566,386 @@ public final class AppState: ObservableObject {
 
     // MARK: - VS Code Sidebar Activity Rail & Panel State
 
+    private func wireIntegratedStudios() {
+        // 1. MarginNote Study Studio <-> Notes & MindMaps
+        studyStore.onActivateStudyCenter = { [weak self] in
+            self?.sidebarStore.centerMode = .studyStudio
+        }
+        studyStore.onOpenLinkedNote = { [weak self] noteId in
+            self?.navigateToNote(id: noteId)
+        }
+        studyStore.onOpenLinkedMindMap = { [weak self] mapId in
+            self?.openMindMapStudio(documentId: mapId)
+        }
+        studyStore.onSendExcerptToNote = { [weak self] excerpt in
+            guard let self else { return }
+            if let existingId = excerpt.linkedNoteId, self.note(for: existingId) != nil {
+                self.navigateToNote(id: existingId)
+                return
+            }
+            let titleText = excerpt.cardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? String(excerpt.quoteText.prefix(56)).trimmingCharacters(in: .whitespacesAndNewlines)
+                : excerpt.cardTitle
+            let resolvedTitle = titleText.isEmpty ? "Study Excerpt (P.\(excerpt.pageIndex + 1))" : titleText
+            var md = "# \(resolvedTitle)\n\n"
+            if !excerpt.quoteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                md += "> \(excerpt.quoteText.replacingOccurrences(of: "\n", with: "\n> "))\n\n"
+            }
+            if !excerpt.commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                md += "\(excerpt.commentText)\n\n"
+            }
+            md += "_Source: Page \(excerpt.pageIndex + 1)_"
+            let doc = self.importExportService.parseMarkdown(md)
+            if let created = try? self.requireRepository().createNote(inFolder: self.defaultFolderId, title: resolvedTitle, document: doc) {
+                self.studyStore.bindExcerptToNote(excerptId: excerpt.id, noteId: created.id)
+                self.reloadAll()
+                self.showToast("Sent excerpt to Note \"\(created.title)\"", icon: "doc.badge.plus")
+            }
+        }
+        studyStore.onSendExcerptToMindMap = { [weak self] doc, excerpts in
+            guard let self else { return }
+            self.mindMapStore.bootstrapIfNeeded()
+            let mapDoc = self.mindMapStore.appendExcerptsToMindMap(documentTitle: doc.title, excerpts: excerpts)
+            self.studyStore.bindDocumentToMindMap(documentId: doc.id, mindMapId: mapDoc.id)
+            self.openMindMapStudio(documentId: mapDoc.id)
+            self.showToast("Pushed \(excerpts.count) study cards to Mind Map", icon: "arrow.triangle.branch")
+        }
+
+        // 2. Notion Block Workspace <-> Notes, Study & MindMaps
+        blockWorkspaceStore.onOpenNote = { [weak self] noteId in
+            self?.navigateToNote(id: noteId)
+        }
+        blockWorkspaceStore.onCreateOrUpdateNote = { [weak self] candidate in
+            guard let self, let repo = self.repository else { return nil }
+            let targetFolder = self.foldersById[candidate.folderId] != nil
+                ? candidate.folderId
+                : (self.defaultFolderId ?? candidate.folderId)
+            var mutable = candidate
+            mutable.folderId = targetFolder
+            let saved: Note?
+            if self.note(for: mutable.id) != nil {
+                saved = try? repo.saveNote(mutable)
+            } else {
+                saved = (try? repo.createNote(inFolder: targetFolder, title: mutable.title, document: mutable.document))
+            }
+            self.reloadAll()
+            return saved?.id
+        }
+        blockWorkspaceStore.onOpenMindMap = { [weak self] mapId in
+            self?.openMindMapStudio(documentId: mapId)
+        }
+        blockWorkspaceStore.onCreateMindMapDocument = { [weak self] mapDoc in
+            guard let self else { return }
+            self.mindMapStore.bootstrapIfNeeded()
+            self.mindMapStore.reloadDocuments()
+            self.openMindMapStudio(documentId: mapDoc.id)
+            self.showToast("Generated Mind Map \"\(mapDoc.title)\"", icon: "arrow.triangle.branch")
+        }
+        blockWorkspaceStore.onCreateMindMapFromPage = { [weak self] page in
+            self?.blockWorkspaceStore.generateMindMap(from: page)
+        }
+        blockWorkspaceStore.onSendPageToStudy = { [weak self] page in
+            guard let self else { return }
+            self.studyStore.bootstrapIfNeeded()
+            let md = self.blockWorkspaceStore.markdownText(for: page)
+            let safeName = page.displayTitle.replacingOccurrences(of: "/", with: "-")
+            let tmpURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("\(safeName.isEmpty ? "BlockPage" : safeName)-\(page.id.uuidString.prefix(6)).md")
+            if (try? md.write(to: tmpURL, atomically: true, encoding: .utf8)) != nil,
+               let studyDoc = try? self.studyStore.importDocument(from: tmpURL, copyToLibrary: true) {
+                try? FileManager.default.removeItem(at: tmpURL)
+                _ = try? self.crossLinkRepository.link(
+                    sourceKind: .blockPage,
+                    sourceId: page.id,
+                    targetKind: .studyDocument,
+                    targetId: studyDoc.id,
+                    relation: .compiledTo
+                )
+                self.openStudyStudio(documentId: studyDoc.id)
+                self.showToast("Opened \"\(page.displayTitle)\" in Study Studio", icon: "book.pages")
+            }
+        }
+        blockWorkspaceStore.onOpenStudyExcerpt = { [weak self] excerptId, docId, pageIndex in
+            self?.openStudyStudio(documentId: docId, excerptId: excerptId, pageIndex: pageIndex)
+        }
+
+        // 3. XMind MindMap Studio <-> Notes, Study & Block Workspace
+        mindMapStore.onActivateStudio = { [weak self] in
+            self?.sidebarStore.centerMode = .mindmapStudio
+        }
+        mindMapStore.onNavigateToNote = { [weak self] noteId in
+            self?.navigateToNote(id: noteId)
+        }
+        mindMapStore.onNavigateToBlockPage = { [weak self] pageId in
+            self?.openBlockWorkspace(pageId: pageId)
+        }
+        mindMapStore.onNavigateToStudyExcerpt = { [weak self] docId, excerptId, pageIndex in
+            self?.openStudyStudio(documentId: docId, excerptId: excerptId, pageIndex: pageIndex)
+        }
+        mindMapStore.onBindOrCreateNoteForNode = { [weak self] mapDoc, node in
+            guard let self, let repo = self.repository else { return nil }
+            if let existingId = node.linkedNoteId, self.note(for: existingId) != nil {
+                self.navigateToNote(id: existingId)
+                return existingId
+            }
+            let title = node.displayTitle
+            let md = node.noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "# \(title)\n\n"
+                : "# \(title)\n\n\(node.noteText)"
+            let parsedDoc = self.importExportService.parseMarkdown(md)
+            guard let created = try? repo.createNote(inFolder: self.defaultFolderId, title: title, document: parsedDoc) else {
+                return nil
+            }
+            _ = try? self.crossLinkRepository.link(
+                sourceKind: .mindMapNode,
+                sourceId: mapDoc.id,
+                sourceSubId: node.id.uuidString,
+                targetKind: .note,
+                targetId: created.id,
+                relation: .reference
+            )
+            self.reloadAll()
+            self.showToast("Bound topic to Note \"\(created.title)\"", icon: "link.badge.plus")
+            return created.id
+        }
+        mindMapStore.onExportToNote = { [weak self] mapDoc, markdown in
+            guard let self, let repo = self.repository else { return nil }
+            let doc = self.importExportService.parseMarkdown(markdown)
+            guard let created = try? repo.createNote(inFolder: self.defaultFolderId, title: mapDoc.title, document: doc) else {
+                return nil
+            }
+            _ = try? self.crossLinkRepository.link(
+                sourceKind: .mindMap,
+                sourceId: mapDoc.id,
+                targetKind: .note,
+                targetId: created.id,
+                relation: .compiledTo
+            )
+            self.reloadAll()
+            self.showToast("Exported Mind Map to Note \"\(created.title)\"", icon: "doc.text")
+            return created.id
+        }
+    }
+
+    public func openStudyStudio(
+        documentId: UUID? = nil,
+        excerptId: UUID? = nil,
+        pageIndex: Int? = nil,
+        expandSidebar: Bool = true
+    ) {
+        if sidebarStore.centerMode == .drawioStudio {
+            drawioStore.canvasController.flushSnapshotNow()
+        }
+        studyStore.bootstrapIfNeeded()
+        if let documentId {
+            studyStore.selectDocument(documentId)
+        } else if let excerptId,
+                  let foundDoc = (try? studyStore.repository?.fetchExcerpt(id: excerptId))?.documentId {
+            studyStore.selectDocument(foundDoc)
+        }
+        isFocusMode = false
+        performBatchedSidebarUpdate {
+            activeSidebarTab = .study
+            sidebarStore.centerMode = .studyStudio
+            if expandSidebar {
+                isSidebarPanelExpanded = true
+            }
+        }
+        if let excerptId {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.studyStore.jumpToExcerpt(id: excerptId)
+            }
+        } else if let pageIndex {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.studyStore.scrollToPageAndHighlight(pageIndex: pageIndex, rect: nil)
+            }
+        }
+    }
+
+    public func openBlockWorkspace(
+        pageId: UUID? = nil,
+        databaseId: UUID? = nil,
+        expandSidebar: Bool = true
+    ) {
+        if sidebarStore.centerMode == .drawioStudio {
+            drawioStore.canvasController.flushSnapshotNow()
+        }
+        blockWorkspaceStore.bootstrapIfNeeded()
+        if let pageId {
+            blockWorkspaceStore.selectPage(pageId)
+        } else if let databaseId {
+            blockWorkspaceStore.selectDatabase(databaseId)
+        }
+        isFocusMode = false
+        performBatchedSidebarUpdate {
+            activeSidebarTab = .workspace
+            sidebarStore.centerMode = .blockWorkspace
+            if expandSidebar {
+                isSidebarPanelExpanded = true
+            }
+        }
+    }
+
+    public func openMindMapStudio(
+        documentId: UUID? = nil,
+        nodeId: UUID? = nil,
+        expandSidebar: Bool = true
+    ) {
+        if sidebarStore.centerMode == .drawioStudio {
+            drawioStore.canvasController.flushSnapshotNow()
+        }
+        mindMapStore.bootstrapIfNeeded()
+        if let documentId {
+            mindMapStore.selectDocument(documentId)
+        }
+        if let nodeId {
+            mindMapStore.selectNode(nodeId)
+        }
+        isFocusMode = false
+        performBatchedSidebarUpdate {
+            activeSidebarTab = .mindmap
+            sidebarStore.centerMode = .mindmapStudio
+            if expandSidebar {
+                isSidebarPanelExpanded = true
+            }
+        }
+    }
+
+    public func generateMindMapFromNote(_ note: Note) {
+        guard !note.isDeleted, isNoteUnlocked(note.id) else { return }
+        flushPendingSaves(flushDrawioCanvas: false)
+        let latest = self.note(for: note.id) ?? note
+        mindMapStore.bootstrapIfNeeded()
+        let mapDoc = mindMapStore.createMindMapFromNote(note: latest)
+        _ = try? crossLinkRepository.link(
+            sourceKind: .note,
+            sourceId: latest.id,
+            targetKind: .mindMap,
+            targetId: mapDoc.id,
+            relation: .compiledTo
+        )
+        refreshActiveNoteContext(forTargetNoteId: latest.id)
+        openMindMapStudio(documentId: mapDoc.id)
+        showToast("Generated Mind Map \"\(mapDoc.title)\"", icon: "arrow.triangle.branch")
+    }
+
+    public func convertNoteToBlockPage(_ note: Note) {
+        guard !note.isDeleted, isNoteUnlocked(note.id) else { return }
+        flushPendingSaves(flushDrawioCanvas: false)
+        let latest = self.note(for: note.id) ?? note
+        blockWorkspaceStore.bootstrapIfNeeded()
+        let page = blockWorkspaceStore.importPageFromNote(latest, selectImmediately: true)
+        refreshActiveNoteContext(forTargetNoteId: latest.id)
+        openBlockWorkspace(pageId: page.id)
+        showToast("Opened \"\(page.displayTitle)\" in Block Pages", icon: "square.grid.2x2")
+    }
+
+    public func sendNoteToStudyStudio(_ note: Note) {
+        guard !note.isDeleted, isNoteUnlocked(note.id) else { return }
+        flushPendingSaves(flushDrawioCanvas: false)
+        let latest = self.note(for: note.id) ?? note
+        studyStore.bootstrapIfNeeded()
+        let md = importExportService.exportMarkdown(latest)
+        let safeTitle = (latest.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled-Note" : latest.title)
+            .replacingOccurrences(of: "/", with: "-")
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(safeTitle)-\(latest.id.uuidString.prefix(6)).md")
+        do {
+            try md.write(to: tmpURL, atomically: true, encoding: .utf8)
+            var studyDoc = try studyStore.importDocument(from: tmpURL, copyToLibrary: true)
+            try? FileManager.default.removeItem(at: tmpURL)
+            studyDoc.linkedNoteId = latest.id
+            if let saved = try? studyStore.repository?.saveDocument(studyDoc) {
+                studyDoc = saved
+                studyStore.reloadAll()
+            }
+            _ = try? crossLinkRepository.link(
+                sourceKind: .note,
+                sourceId: latest.id,
+                targetKind: .studyDocument,
+                targetId: studyDoc.id,
+                relation: .compiledTo
+            )
+            refreshActiveNoteContext(forTargetNoteId: latest.id)
+            openStudyStudio(documentId: studyDoc.id)
+            showToast("Opened \"\(studyDoc.title)\" in Study Studio", icon: "book.pages")
+        } catch {
+            showToast("Failed to send note to Study Studio: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func openCrossLink(_ item: ResolvedCrossLinkSummary) {
+        let ep = item.counterpart
+        openEntityURI(AexusEntityURI(kind: ep.kind, entityId: ep.entityId, subId: ep.subId))
+    }
+
+    public func openEntityURI(_ uri: AexusEntityURI) {
+        switch uri.kind {
+        case .note:
+            navigateToNote(id: uri.entityId)
+            if let sub = uri.subId, let paraId = UUID(uuidString: sub) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                    self?.editorCommandController.scrollToParagraphId = paraId
+                }
+            }
+        case .studyDocument:
+            let excerptUUID = uri.subId.flatMap(UUID.init(uuidString:))
+            openStudyStudio(documentId: uri.entityId, excerptId: excerptUUID, pageIndex: uri.pageIndex)
+        case .studyExcerpt:
+            openStudyStudio(documentId: nil, excerptId: uri.entityId, pageIndex: uri.pageIndex)
+        case .studyFlashcard:
+            studyStore.bootstrapIfNeeded()
+            studyStore.rightPaneMode = .flashcardReview
+            openStudyStudio()
+        case .blockPage:
+            openBlockWorkspace(pageId: uri.entityId)
+        case .workspaceDatabase, .workspaceItem:
+            openBlockWorkspace(databaseId: uri.entityId)
+        case .mindMap:
+            let nodeUUID = uri.subId.flatMap(UUID.init(uuidString:))
+            openMindMapStudio(documentId: uri.entityId, nodeId: nodeUUID)
+        case .mindMapNode:
+            let nodeUUID = uri.subId.flatMap(UUID.init(uuidString:))
+            openMindMapStudio(documentId: nodeUUID != nil ? uri.entityId : nil, nodeId: nodeUUID ?? uri.entityId)
+        case .drawioDiagram:
+            openDrawioStudio(diagramId: uri.entityId)
+        }
+    }
+
     public func selectSidebarTab(_ tab: SidebarActivityTab) {
+        if sidebarStore.centerMode == .drawioStudio && tab != .drawio {
+            drawioStore.canvasController.flushSnapshotNow()
+        }
         if isFocusMode {
             isFocusMode = false
             activeSidebarTab = tab
             isSidebarPanelExpanded = true
         } else if activeSidebarTab == tab && isSidebarPanelExpanded {
-            if tab == .tasks && sidebarStore.centerMode != .databaseStudio {
-                sidebarStore.centerMode = .databaseStudio
+            if tab == .explorer && sidebarStore.centerMode != .noteEditor {
+                sidebarStore.centerMode = .noteEditor
+                if viewMode == .attachments || viewMode == .graph {
+                    viewMode = .list
+                }
+                return
+            }
+            if tab == .study && sidebarStore.centerMode != .studyStudio {
+                studyStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .studyStudio
+                return
+            }
+            if tab == .workspace && sidebarStore.centerMode != .blockWorkspace {
+                blockWorkspaceStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .blockWorkspace
+                return
+            }
+            if tab == .mindmap && sidebarStore.centerMode != .mindmapStudio {
+                mindMapStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .mindmapStudio
+                return
+            }
+            if tab == .drawio && sidebarStore.centerMode != .drawioStudio {
+                drawioStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .drawioStudio
                 return
             }
             isSidebarPanelExpanded = false
@@ -3235,8 +3957,18 @@ public final class AppState: ObservableObject {
 
         performBatchedSidebarUpdate {
             switch tab {
-            case .tasks:
-                sidebarStore.centerMode = .databaseStudio
+            case .study:
+                studyStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .studyStudio
+            case .workspace:
+                blockWorkspaceStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .blockWorkspace
+            case .mindmap:
+                mindMapStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .mindmapStudio
+            case .drawio:
+                drawioStore.bootstrapIfNeeded()
+                sidebarStore.centerMode = .drawioStudio
             case .attachments:
                 sidebarStore.centerMode = .noteEditor
                 if viewMode != .attachments {
@@ -3387,6 +4119,10 @@ public final class AppState: ObservableObject {
     }
 
     public func toggleInspector() {
+        if sidebarStore.centerMode == .drawioStudio {
+            drawioStore.isSplitStudioVisible.toggle()
+            return
+        }
         isInspectorVisible.toggle()
     }
 
@@ -3448,13 +4184,13 @@ public final class AppState: ObservableObject {
         showToast("Copied Markdown to clipboard", icon: "doc.on.clipboard")
     }
 
-    public func printActiveNote() {
-        guard let active = activeNote else { return }
-        guard isNoteUnlocked(active.id) else {
+    public func printActiveNote(explicitNote: Note? = nil) {
+        guard let target = explicitNote ?? activeNote else { return }
+        guard isNoteUnlocked(target.id) else {
             showToast("Unlock note before printing", icon: "lock.fill", isError: true)
             return
         }
-        WindowManager.shared.printNote(active, importExportService: importExportService)
+        WindowManager.shared.printNote(target, importExportService: importExportService)
     }
 
     public func exportFolderAsMarkdown(_ folder: Folder) {
@@ -3546,7 +4282,7 @@ public final class AppState: ObservableObject {
     }
 
     public func createBackup() {
-        flushPendingSaves()
+        flushPendingSaves(flushDrawioCanvas: false)
         guard let destDir = WindowManager.shared.chooseDirectory(
             title: "Create Aexus Notes Backup",
             message: "Creates a portable .aexusbackup archive with all notes, folders, and attachments.",
@@ -3555,26 +4291,38 @@ public final class AppState: ObservableObject {
 
         let stamp = Self.backupTimestampFormatter.string(from: Date())
         let targetURL = destDir.appendingPathComponent("AexusNotes-\(stamp).aexusbackup", isDirectory: true)
-        do {
-            let bundle = try backupManager.exportBackup(from: try requireRepository(), to: targetURL)
-            showToast("Backup created: \(bundle.lastPathComponent)", icon: "externaldrive.badge.checkmark")
-        } catch {
-            showToast("Backup failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+        drawioStore.canvasController.flushSnapshotNow { [weak self] in
+            guard let self else { return }
+            do {
+                let bundle = try self.backupManager.exportBackup(from: try self.requireRepository(), to: targetURL)
+                self.showToast("Backup created: \(bundle.lastPathComponent)", icon: "externaldrive.badge.checkmark")
+            } catch {
+                self.showToast("Backup failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            }
         }
     }
 
     public func restoreBackup() {
         guard let bundleURL = WindowManager.shared.chooseBackupToRestore() else { return }
-        flushPendingSaves()
+        flushPendingSaves(flushDrawioCanvas: false)
         do {
             let repo = try requireRepository()
             try backupManager.restoreBackup(from: bundleURL, into: repo)
             unlockedNoteCache.removeAll()
             sessionMasterPassword = nil
-            settings = (try? repo.loadSettings()) ?? AppSettings()
+            var restoredSettings = (try? repo.loadSettings()) ?? AppSettings()
+            if restoredSettings.newNoteStartsWith == .title {
+                restoredSettings.newNoteStartsWith = .body
+                try? repo.saveSettings(restoredSettings)
+            }
+            settings = restoredSettings
             sidebarStore.zoomScale = settings.clampedZoomScale
             reloadAll()
             workspaceStore.reloadAll()
+            studyStore.reloadAll()
+            blockWorkspaceStore.reloadAll()
+            mindMapStore.reloadDocuments()
+            drawioStore.resetAfterBackupRestore(isDark: preferredColorScheme == .dark)
             selectedDestination = .allNotes
             selectedNoteId = displayedNotes.first?.id
             showToast("Restored backup from \(bundleURL.lastPathComponent)", icon: "arrow.clockwise.circle.fill")
@@ -3596,6 +4344,12 @@ public final class AppState: ObservableObject {
     }
 
     public var canHandleCommandDelete: Bool {
+        if let drawio = AexusDrawioWKWebView.focusedController {
+            return !AexusDrawioWKWebView.isResponderComposingMarkedText && drawio.selectionCount > 0
+        }
+        if sidebarStore.centerMode != .noteEditor {
+            return false
+        }
         if shouldRouteZoomToDiagramCanvas {
             return selectedNoteId != nil || !notes.isEmpty
         }
@@ -3611,6 +4365,14 @@ public final class AppState: ObservableObject {
     }
 
     public func handleCommandDelete() {
+        if let drawio = AexusDrawioWKWebView.focusedController {
+            guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return }
+            drawio.performCommand("deleteOrDeleteLine")
+            return
+        }
+        if sidebarStore.centerMode != .noteEditor {
+            return
+        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(name: .aexusDiagramDeleteCommand, object: nil)
             return
@@ -3631,9 +4393,12 @@ public final class AppState: ObservableObject {
             return false
         }
         // Only route to the main window's diagram when a Quick/Detached note window isn't key.
-        if let keyTitle = NSApp.keyWindow?.title,
-           keyTitle == "Quick Note" || keyTitle == "Note" {
-            return false
+        if let keyWindow = NSApp.keyWindow {
+            if keyWindow.identifier?.rawValue == "aexus.secondaryNoteWindow"
+                || keyWindow.title.hasPrefix("Quick Note")
+                || keyWindow.title != "Aexus Notes" {
+                return false
+            }
         }
         return true
     }
@@ -3646,6 +4411,18 @@ public final class AppState: ObservableObject {
             } else {
                 showToast("Maximum Text Size", icon: "textformat.size.larger")
             }
+            return
+        }
+        if let drawio = AexusDrawioWKWebView.focusedController {
+            drawio.performCommand("zoomIn")
+            return
+        }
+        if sidebarStore.centerMode == .studyStudio {
+            studyStore.readerController.zoomIn()
+            return
+        }
+        if sidebarStore.centerMode == .mindmapStudio {
+            mindMapStore.zoomBy(factor: 1.15)
             return
         }
         if shouldRouteZoomToDiagramCanvas {
@@ -3685,6 +4462,18 @@ public final class AppState: ObservableObject {
             }
             return
         }
+        if let drawio = AexusDrawioWKWebView.focusedController {
+            drawio.performCommand("zoomOut")
+            return
+        }
+        if sidebarStore.centerMode == .studyStudio {
+            studyStore.readerController.zoomOut()
+            return
+        }
+        if sidebarStore.centerMode == .mindmapStudio {
+            mindMapStore.zoomBy(factor: 1.0 / 1.15)
+            return
+        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(
                 name: .aexusDiagramZoomCommand,
@@ -3719,6 +4508,18 @@ public final class AppState: ObservableObject {
             showToast("Reset Selected Text Size", icon: "textformat.size")
             return
         }
+        if let drawio = AexusDrawioWKWebView.focusedController {
+            drawio.performCommand("resetZoom")
+            return
+        }
+        if sidebarStore.centerMode == .studyStudio {
+            studyStore.readerController.resetZoom()
+            return
+        }
+        if sidebarStore.centerMode == .mindmapStudio {
+            mindMapStore.resetZoom()
+            return
+        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(
                 name: .aexusDiagramZoomCommand,
@@ -3751,4 +4552,212 @@ public final class AppState: ObservableObject {
         df.dateFormat = "yyyy-MM-dd-HHmm"
         return df
     }()
+
+    // MARK: - Native Draw.io Studio & 1:1 Node-Note Organic Fusion Helpers
+
+    public func resolvedCreationFolderId() -> UUID? {
+        if case .folder(let folderId) = selectedDestination, foldersById[folderId] != nil {
+            return folderId
+        }
+        return defaultFolderId
+    }
+
+    public func openDrawioStudio(
+        diagramId: UUID? = nil,
+        pageId: String? = nil,
+        cellId: String? = nil,
+        spotlightNoteId: UUID? = nil
+    ) {
+        flushPendingSaves()
+        if isFocusMode {
+            isFocusMode = false
+        }
+        drawioStore.bootstrapIfNeeded()
+        sidebarStore.activeSidebarTab = .drawio
+        sidebarStore.centerMode = .drawioStudio
+        sidebarStore.isSidebarPanelExpanded = true
+
+        let targetDiagramId = diagramId ?? drawioStore.activeDiagram?.id
+        if let targetDiagramId {
+            let spotlight: DrawioSpotlightTarget?
+            if pageId != nil || cellId != nil || spotlightNoteId != nil {
+                spotlight = DrawioSpotlightTarget(
+                    diagramId: targetDiagramId,
+                    pageId: pageId,
+                    cellId: cellId,
+                    noteId: spotlightNoteId
+                )
+            } else {
+                spotlight = nil
+            }
+            let isDark = preferredColorScheme == .dark
+                || (preferredColorScheme == nil && NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+            drawioStore.selectDiagram(id: targetDiagramId, isDark: isDark, spotlight: spotlight)
+        }
+    }
+
+    @discardableResult
+    public func createNoteWithExplicitId(
+        id: UUID,
+        title: String,
+        bodyText: String = "",
+        inFolder explicitFolderId: UUID? = nil
+    ) -> UUID? {
+        guard let repository else { return nil }
+        let folderId = explicitFolderId ?? resolvedCreationFolderId() ?? (try? repository.defaultNotesFolder().id)
+        guard let resolvedFolder = folderId else { return nil }
+
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = trimmedTitle.isEmpty ? "Untitled Node" : trimmedTitle
+        var paragraphs: [RichParagraph] = [
+            RichParagraph(style: settings.newNoteStartsWith, runs: [TextRun(text: effectiveTitle)])
+        ]
+        let trimmedBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBody.isEmpty {
+            for line in trimmedBody.components(separatedBy: .newlines) {
+                paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: line)]))
+            }
+        } else {
+            paragraphs.append(RichParagraph(style: .body, runs: [TextRun(text: "")]))
+        }
+
+        let doc = NoteDocument(
+            schemaVersion: NoteDocument.currentSchemaVersion,
+            segments: [.richText(id: UUID(), paragraphs: paragraphs)]
+        )
+        let now = Date()
+        let note = Note(
+            id: id,
+            folderId: resolvedFolder,
+            title: effectiveTitle,
+            document: doc,
+            createdAt: now,
+            updatedAt: now
+        )
+        guard let saved = try? repository.saveNote(note, preserveUpdatedAt: true) else {
+            return nil
+        }
+        return saved.id
+    }
+
+    @discardableResult
+    public func createSynthesisNote(document: NoteDocument, inFolder explicitFolderId: UUID? = nil) -> Note? {
+        flushPendingSaves()
+        let targetFolder = explicitFolderId ?? resolvedCreationFolderId()
+        guard let created = try? requireRepository().createNote(
+            inFolder: targetFolder,
+            document: document,
+            isPinned: false,
+            isQuickNote: false
+        ) else {
+            return nil
+        }
+        reloadAll()
+        return created
+    }
+
+    public func connectNotesSilently(sourceId: UUID, targetId: UUID) {
+        guard sourceId != targetId,
+              let sourceNote = note(for: sourceId),
+              let targetNote = note(for: targetId),
+              !sourceNote.isDeleted,
+              !targetNote.isDeleted,
+              isNoteUnlocked(sourceId) else {
+            return
+        }
+        if allLinks.contains(where: { $0.sourceNoteId == sourceId && $0.targetNoteId == targetId }) {
+            return
+        }
+        let targetTitle = targetNote.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Untitled Note"
+            : targetNote.title
+        let currentDoc = liveDraftDocuments[sourceId] ?? sourceNote.document
+        let updatedDoc = LinkAndTagParser.addingNoteLink(
+            to: currentDoc,
+            targetId: targetId,
+            targetTitle: targetTitle
+        )
+        guard updatedDoc != currentDoc else { return }
+        updateNoteDocument(noteId: sourceId, document: updatedDoc)
+        commitDocumentSave(noteId: sourceId)
+    }
+
+    public func disconnectNotesSilently(sourceId: UUID, targetId: UUID) {
+        guard sourceId != targetId,
+              let sourceNote = note(for: sourceId),
+              !sourceNote.isDeleted,
+              isNoteUnlocked(sourceId) else {
+            return
+        }
+        guard allLinks.contains(where: { $0.sourceNoteId == sourceId && $0.targetNoteId == targetId }) else {
+            return
+        }
+        let targetTitle = note(for: targetId)?.title ?? ""
+        let currentDoc = liveDraftDocuments[sourceId] ?? sourceNote.document
+        let updatedDoc = LinkAndTagParser.removingNoteLink(
+            from: currentDoc,
+            targetId: targetId,
+            targetTitle: targetTitle
+        )
+        guard updatedDoc != currentDoc else { return }
+        updateNoteDocument(noteId: sourceId, document: updatedDoc)
+        commitDocumentSave(noteId: sourceId)
+    }
+
+    public func softDeleteNoteSilently(noteId: UUID) {
+        try? repository?.softDeleteNote(id: noteId)
+        unlockedNoteCache.removeValue(forKey: noteId)
+    }
+
+    public func restoreNoteSilently(noteId: UUID) {
+        try? repository?.restoreNote(id: noteId)
+    }
+
+    public func insertInlineDrawioBlock(
+        into noteId: UUID,
+        diagramId: UUID? = nil,
+        commandController: EditorCommandController? = nil
+    ) {
+        guard let targetNote = note(for: noteId), !targetNote.isDeleted, isNoteUnlocked(noteId) else { return }
+        drawioStore.bootstrapIfNeeded()
+        let resolvedDiagId = diagramId
+            ?? drawioStore.activeDiagram?.id
+            ?? drawioStore.diagrams.first?.id
+            ?? drawioStore.createBlankDiagram(title: "\(targetNote.title.isEmpty ? "Note" : targetNote.title) Diagram")?.id
+        guard let finalDiagramId = resolvedDiagId else { return }
+
+        var doc = liveDraftDocuments[noteId] ?? targetNote.document
+        let diagTitle = drawioStore.diagrams.first(where: { $0.id == finalDiagramId })?.title
+        let block = DocumentSegment.drawioDiagram(id: UUID(), diagramId: finalDiagramId, caption: diagTitle)
+
+        let activeController = commandController ?? editorCommandController
+        if let targetSegId = activeController.activeSegmentId,
+           let segIdx = doc.segments.firstIndex(where: { $0.id == targetSegId }),
+           case .richText(let existingId, let paragraphs) = doc.segments[segIdx] {
+            let splitIndex = activeController.activeParagraphIndex ?? max(0, paragraphs.count - 1)
+            let clamped = min(max(0, splitIndex), max(0, paragraphs.count - 1))
+            let before = paragraphs.isEmpty ? [] : Array(paragraphs.prefix(clamped + 1))
+            let after = (clamped + 1 < paragraphs.count) ? Array(paragraphs.suffix(from: clamped + 1)) : []
+            var replacement: [DocumentSegment] = []
+            if !before.isEmpty {
+                replacement.append(.richText(id: existingId, paragraphs: before))
+            }
+            replacement.append(block)
+            if !after.isEmpty {
+                replacement.append(.richText(id: UUID(), paragraphs: after))
+            } else {
+                replacement.append(.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])]))
+            }
+            doc.segments.replaceSubrange(segIdx...segIdx, with: replacement)
+        } else {
+            doc.segments.append(block)
+            doc.segments.append(.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: "")])]))
+        }
+
+        updateNoteDocument(noteId: noteId, document: doc)
+        commitDocumentSave(noteId: noteId)
+        if sidebarStore.selectedNoteId == noteId {
+            objectWillChange.send()
+        }
+    }
 }

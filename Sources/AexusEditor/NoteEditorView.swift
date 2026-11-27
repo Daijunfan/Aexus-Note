@@ -18,7 +18,8 @@ public struct SlashCommandItem: Identifiable, Equatable, Sendable {
         SlashCommandItem(id: "heading", slashKey: "heading", title: "Heading", subtitle: "Large section heading", icon: "textformat.size.larger", command: .heading),
         SlashCommandItem(id: "subheading", slashKey: "subheading", title: "Subheading", subtitle: "Medium subsection heading", icon: "textformat.size", command: .subheading),
         SlashCommandItem(id: "title", slashKey: "title", title: "Title", subtitle: "Top-level note title", icon: "text.alignleft", command: .title),
-        SlashCommandItem(id: "checklist", slashKey: "checklist", title: "Checklist", subtitle: "Interactive to-do list", icon: "checklist", command: .checklist),
+        SlashCommandItem(id: "checklist", slashKey: "checklist", title: "Checklist", subtitle: "Interactive to-do list with categories & due dates", icon: "checklist", command: .checklist),
+        SlashCommandItem(id: "todo", slashKey: "todo", title: "Todo / Task", subtitle: "Native in-page task with category, due date & priority", icon: "checkmark.circle", command: .checklist),
         SlashCommandItem(id: "bullet", slashKey: "bullet", title: "Bulleted List", subtitle: "Simple bullet points", icon: "list.bullet", command: .bulletList),
         SlashCommandItem(id: "dashed", slashKey: "dashed", title: "Dashed List", subtitle: "Dashed list items", icon: "minus", command: .dashedList),
         SlashCommandItem(id: "numbered", slashKey: "numbered", title: "Numbered List", subtitle: "Ordered numbered steps", icon: "list.number", command: .numberedList),
@@ -27,11 +28,11 @@ public struct SlashCommandItem: Identifiable, Equatable, Sendable {
         SlashCommandItem(id: "audio", slashKey: "audio", title: "Audio", subtitle: "Voice recording & transcript", icon: "waveform", command: .insertAudio),
         SlashCommandItem(id: "code", slashKey: "code", title: "Code Block", subtitle: "Monostyled syntax-highlighted code", icon: "chevron.left.forwardslash.chevron.right", command: .monostyled),
         SlashCommandItem(id: "latex", slashKey: "latex", title: "LaTeX Equation", subtitle: "Display math formula block ($$...$$)", icon: "function", command: .insertLaTeX(nil)),
+        SlashCommandItem(id: "drawio", slashKey: "drawio", title: "Draw.io Diagram", subtitle: "Embed a live synced Draw.io diagram block", icon: "flowchart", command: .insertDrawioDiagram(nil)),
         SlashCommandItem(id: "quote", slashKey: "quote", title: "Block Quote", subtitle: "Indented accented quote", icon: "text.quote", command: .blockQuote),
         SlashCommandItem(id: "divider", slashKey: "divider", title: "Divider", subtitle: "Horizontal visual separator", icon: "minus.rectangle", command: .insertDivider),
         SlashCommandItem(id: "database", slashKey: "database", title: "Database", subtitle: "Embed a structured database block", icon: "square.grid.2x2", command: .insertDatabase(nil)),
         SlashCommandItem(id: "board", slashKey: "board", title: "Kanban Board", subtitle: "Embed a board view of tasks", icon: "rectangle.split.3x1", command: .insertDatabase(.board)),
-        SlashCommandItem(id: "reminders", slashKey: "reminders", title: "Reminders List", subtitle: "Embed a synced reminders checklist", icon: "checklist.checked", command: .insertDatabase(.reminders)),
         SlashCommandItem(id: "link", slashKey: "link", title: "Link", subtitle: "Link to a note or webpage", icon: "link", command: .insertLink(targetTitle: ""))
     ]
 
@@ -69,9 +70,18 @@ public struct NoteEditorView: View {
     public let onQuickLook: ((URL) -> Void)?
     public let onAttachmentDeleted: ((UUID) -> Void)?
     public let onChecklistToggled: ((UUID, Bool) -> Void)?
-    public let onSendChecklistToReminders: ((UUID, String, Bool) -> Void)?
+    public let taskCategories: [TaskCategory]
+    public let onCreateTaskCategory: ((String, String, String) -> TaskCategory?)?
     public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)?
     public let onRequestInsertDatabase: ((DatabaseViewType?) -> Void)?
+    public let drawioBlockBuilder: ((UUID, String?, @escaping () -> Void, @escaping (UUID, String?) -> Void) -> AnyView)?
+    public let onRequestInsertDrawio: ((UUID?) -> Void)?
+
+    private struct ActiveTaskInspectorTarget: Identifiable, Equatable {
+        let id: UUID // paragraphId
+        let segmentId: UUID
+        let anchorRectInTextView: CGRect
+    }
 
     @State private var registry = SegmentTextViewRegistry()
     @State private var handlerToken = UUID()
@@ -80,6 +90,7 @@ public struct NoteEditorView: View {
     @State private var smartTrigger: SmartTriggerState?
     @State private var triggerSelectedIndex: Int = 0
     @State private var showAddLinkSheet: Bool = false
+    @State private var activeTaskInspector: ActiveTaskInspectorTarget?
 
     // Find & Replace Bar State
     @State private var showFindBar: Bool = false
@@ -109,9 +120,12 @@ public struct NoteEditorView: View {
         onQuickLook: ((URL) -> Void)? = nil,
         onAttachmentDeleted: ((UUID) -> Void)? = nil,
         onChecklistToggled: ((UUID, Bool) -> Void)? = nil,
-        onSendChecklistToReminders: ((UUID, String, Bool) -> Void)? = nil,
+        taskCategories: [TaskCategory] = [],
+        onCreateTaskCategory: ((String, String, String) -> TaskCategory?)? = nil,
         databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)? = nil,
-        onRequestInsertDatabase: ((DatabaseViewType?) -> Void)? = nil
+        onRequestInsertDatabase: ((DatabaseViewType?) -> Void)? = nil,
+        drawioBlockBuilder: ((UUID, String?, @escaping () -> Void, @escaping (UUID, String?) -> Void) -> AnyView)? = nil,
+        onRequestInsertDrawio: ((UUID?) -> Void)? = nil
     ) {
         self._document = document
         self.noteId = noteId
@@ -128,9 +142,12 @@ public struct NoteEditorView: View {
         self.onQuickLook = onQuickLook
         self.onAttachmentDeleted = onAttachmentDeleted
         self.onChecklistToggled = onChecklistToggled
-        self.onSendChecklistToReminders = onSendChecklistToReminders
+        self.taskCategories = taskCategories
+        self.onCreateTaskCategory = onCreateTaskCategory
         self.databaseBlockBuilder = databaseBlockBuilder
         self.onRequestInsertDatabase = onRequestInsertDatabase
+        self.drawioBlockBuilder = drawioBlockBuilder
+        self.onRequestInsertDrawio = onRequestInsertDrawio
     }
 
     private var accentColor: Color {
@@ -196,6 +213,8 @@ public struct NoteEditorView: View {
                             smartTriggerOverlay(for: trigger, canvasSize: canvasGeo.size)
                                 .zIndex(50)
                         }
+
+                        taskInspectorPopoverAnchor(canvasSize: canvasGeo.size)
                     }
                     .onChange(of: commandController.scrollToParagraphId) { _, targetId in
                         guard let targetId else { return }
@@ -224,6 +243,7 @@ public struct NoteEditorView: View {
             commandController.activeParagraphIndex = nil
             smartTrigger = nil
             triggerSelectedIndex = 0
+            activeTaskInspector = nil
             findMatches = []
             activeMatchIndex = 0
             findQuery = ""
@@ -301,6 +321,7 @@ public struct NoteEditorView: View {
                 settings: settings,
                 attachmentStore: attachmentStore,
                 availableNotes: availableNotes,
+                taskCategories: taskCategories,
                 isReadOnly: isReadOnly,
                 isSmartTriggerActive: smartTrigger?.segmentId == segId,
                 siblingLinesBefore: siblingLines.before,
@@ -374,7 +395,14 @@ public struct NoteEditorView: View {
                     showAddLinkSheet = true
                 },
                 onChecklistToggled: onChecklistToggled,
-                onSendChecklistToReminders: onSendChecklistToReminders,
+                onRequestTaskInspector: { paragraphId, anchorRect in
+                    guard !isReadOnly else { return }
+                    activeTaskInspector = ActiveTaskInspectorTarget(
+                        id: paragraphId,
+                        segmentId: segId,
+                        anchorRectInTextView: anchorRect
+                    )
+                },
                 onPasteParsedDocument: { parsed in
                     splicePastedDocument(parsed, intoSegmentId: segId)
                 },
@@ -530,7 +558,92 @@ public struct NoteEditorView: View {
             .padding(.leading, 26)
             .padding(.trailing, 22)
             .padding(.vertical, 6)
+
+        case .drawioDiagram(let segId, let diagramId, let caption):
+            Group {
+                if let builder = drawioBlockBuilder {
+                    builder(
+                        diagramId,
+                        caption,
+                        {
+                            deleteSegment(id: segId)
+                        },
+                        { updatedDiagramId, updatedCaption in
+                            updateDrawioSegment(
+                                id: segId,
+                                diagramId: updatedDiagramId,
+                                caption: updatedCaption
+                            )
+                        }
+                    )
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "flowchart.fill")
+                            .foregroundStyle(.orange)
+                        Text((caption?.isEmpty == false) ? caption! : "Embedded Draw.io Diagram")
+                            .font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        if !isReadOnly {
+                            Button(role: .destructive) {
+                                deleteSegment(id: segId)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(12)
+                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+            }
+            .padding(.leading, 26)
+            .padding(.trailing, 22)
+            .padding(.vertical, 6)
         }
+    }
+
+    // MARK: - Task Inspector Popover Anchor
+
+    @ViewBuilder
+    private func taskInspectorPopoverAnchor(canvasSize: CGSize) -> some View {
+        let target = activeTaskInspector
+        let segOrigin = target.flatMap { segmentFrames[$0.segmentId]?.origin } ?? CGPoint(x: 40, y: 40)
+        let anchorX = max(16, min(segOrigin.x + (target?.anchorRectInTextView.midX ?? 0), max(16, canvasSize.width - 16)))
+        let anchorY = max(16, min(segOrigin.y + (target?.anchorRectInTextView.maxY ?? 0), max(16, canvasSize.height - 16)))
+
+        Color.clear
+            .frame(width: 1, height: 1)
+            .allowsHitTesting(false)
+            .popover(item: $activeTaskInspector, arrowEdge: .bottom) { inspectorTarget in
+                InPageTaskInspectorPopover(
+                    initialMetadata: currentTaskMetadata(for: inspectorTarget.id, in: inspectorTarget.segmentId),
+                    categories: taskCategories,
+                    onCreateCategory: onCreateTaskCategory,
+                    onUpdate: { updatedMeta in
+                        registry.textView(for: inspectorTarget.segmentId)?.updateTaskMetadata(for: inspectorTarget.id) { meta in
+                            meta = updatedMeta
+                        }
+                    },
+                    onDismiss: {
+                        activeTaskInspector = nil
+                    }
+                )
+            }
+            .offset(x: anchorX, y: anchorY)
+    }
+
+    private func currentTaskMetadata(for paragraphId: UUID, in segmentId: UUID) -> TaskMetadata {
+        if let tv = registry.textView(for: segmentId),
+           let p = tv.currentParagraphs().first(where: { $0.id == paragraphId }) {
+            return p.taskMeta ?? TaskMetadata()
+        }
+        for segment in document.segments {
+            if case .richText(let segId, let paragraphs) = segment, segId == segmentId,
+               let p = paragraphs.first(where: { $0.id == paragraphId }) {
+                return p.taskMeta ?? TaskMetadata()
+            }
+        }
+        return TaskMetadata()
     }
 
     // MARK: - Floating Autocomplete Overlays
@@ -552,6 +665,8 @@ public struct NoteEditorView: View {
                 tagPopover(query: query, trigger: trigger)
             case .slashCommand(let query):
                 slashCommandPopover(query: query, trigger: trigger)
+            case .taskCategory(let query):
+                taskCategoryPopover(query: query, trigger: trigger)
             }
         }
         .frame(width: popoverWidth)
@@ -605,65 +720,77 @@ public struct NoteEditorView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(matches.enumerated()), id: \.element.id) { idx, summary in
-                            Button {
-                                applyNoteLinkSelection(summary, trigger: trigger)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "doc.text")
-                                        .foregroundStyle(accentColor)
-                                        .frame(width: 16)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(summary.title)
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { idx, summary in
+                                Button {
+                                    applyNoteLinkSelection(summary, trigger: trigger)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "doc.text")
+                                            .foregroundStyle(accentColor)
+                                            .frame(width: 16)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(summary.title)
+                                                .font(.subheadline.weight(.medium))
+                                                .lineLimit(1)
+                                            Text(summary.folderName)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .id(idx)
+                            }
+
+                            if offerCreate {
+                                let createIdx = matches.count
+                                Button {
+                                    createAndInsertNoteLink(title: query.trimmingCharacters(in: .whitespacesAndNewlines), trigger: trigger)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .foregroundStyle(accentColor)
+                                            .frame(width: 16)
+                                        Text("Create new note \"\(query.trimmingCharacters(in: .whitespacesAndNewlines))\"")
                                             .font(.subheadline.weight(.medium))
                                             .lineLimit(1)
-                                        Text(summary.folderName)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                        Spacer()
                                     }
-                                    Spacer()
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(createIdx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                    )
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                )
+                                .buttonStyle(.plain)
+                                .id(createIdx)
                             }
-                            .buttonStyle(.plain)
                         }
-
-                        if offerCreate {
-                            let createIdx = matches.count
-                            Button {
-                                createAndInsertNoteLink(title: query.trimmingCharacters(in: .whitespacesAndNewlines), trigger: trigger)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "plus.circle.fill")
-                                        .foregroundStyle(accentColor)
-                                        .frame(width: 16)
-                                    Text("Create new note \"\(query.trimmingCharacters(in: .whitespacesAndNewlines))\"")
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(createIdx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                )
-                            }
-                            .buttonStyle(.plain)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 6)
+                    }
+                    .frame(maxHeight: 220)
+                    .onChange(of: triggerSelectedIndex) { _, newIdx in
+                        withAnimation(.easeOut(duration: 0.1)) {
+                            scrollProxy.scrollTo(newIdx, anchor: nil)
                         }
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 6)
+                    .onChange(of: query) { _, _ in
+                        scrollProxy.scrollTo(0, anchor: .top)
+                    }
                 }
-                .frame(maxHeight: 220)
             }
         }
     }
@@ -704,38 +831,49 @@ public struct NoteEditorView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(tags.enumerated()), id: \.element) { idx, tag in
-                            let isNew = !availableTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame })
-                            Button {
-                                applyTagSelection(tag, trigger: trigger)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Text("#\(tag)")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(accentColor)
-                                    Spacer()
-                                    if isNew {
-                                        Text("New tag")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(tags.enumerated()), id: \.element) { idx, tag in
+                                let isNew = !availableTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame })
+                                Button {
+                                    applyTagSelection(tag, trigger: trigger)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text("#\(tag)")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(accentColor)
+                                        Spacer()
+                                        if isNew {
+                                            Text("New tag")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                    )
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                )
+                                .buttonStyle(.plain)
+                                .id(idx)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 6)
+                    }
+                    .frame(maxHeight: 200)
+                    .onChange(of: triggerSelectedIndex) { _, newIdx in
+                        withAnimation(.easeOut(duration: 0.1)) {
+                            scrollProxy.scrollTo(newIdx, anchor: nil)
                         }
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 6)
+                    .onChange(of: query) { _, _ in
+                        scrollProxy.scrollTo(0, anchor: .top)
+                    }
                 }
-                .frame(maxHeight: 200)
             }
         }
     }
@@ -765,45 +903,170 @@ public struct NoteEditorView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                            Button {
-                                applySlashCommand(item, trigger: trigger)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: item.icon)
-                                        .foregroundStyle(accentColor)
-                                        .frame(width: 18)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        HStack(spacing: 4) {
-                                            Text(item.title)
-                                                .font(.subheadline.weight(.medium))
-                                            Text("/\(item.slashKey)")
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                                Button {
+                                    applySlashCommand(item, trigger: trigger)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: item.icon)
+                                            .foregroundStyle(accentColor)
+                                            .frame(width: 18)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            HStack(spacing: 4) {
+                                                Text(item.title)
+                                                    .font(.subheadline.weight(.medium))
+                                                Text("/\(item.slashKey)")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            Text(item.subtitle)
                                                 .font(.caption2)
-                                                .foregroundStyle(.tertiary)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
                                         }
-                                        Text(item.subtitle)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                        Spacer()
                                     }
-                                    Spacer()
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                    )
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                )
+                                .buttonStyle(.plain)
+                                .id(idx)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 6)
+                    }
+                    .frame(maxHeight: 240)
+                    .onChange(of: triggerSelectedIndex) { _, newIdx in
+                        withAnimation(.easeOut(duration: 0.1)) {
+                            scrollProxy.scrollTo(newIdx, anchor: nil)
                         }
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 6)
+                    .onChange(of: query) { _, _ in
+                        scrollProxy.scrollTo(0, anchor: .top)
+                    }
                 }
-                .frame(maxHeight: 240)
+            }
+        }
+    }
+
+    private func filteredTaskCategories(for query: String) -> [TaskCategory] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return Array(taskCategories.prefix(10)) }
+        return Array(taskCategories.filter { $0.name.lowercased().contains(q) }.prefix(10))
+    }
+
+    private func shouldOfferCreateTaskCategory(query: String, matches: [TaskCategory]) -> Bool {
+        guard onCreateTaskCategory != nil else { return false }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return !matches.contains { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }
+    }
+
+    @ViewBuilder
+    private func taskCategoryPopover(query: String, trigger: SmartTriggerState) -> some View {
+        let matches = filteredTaskCategories(for: query)
+        let offerCreate = shouldOfferCreateTaskCategory(query: query, matches: matches)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Label("Task Category", systemImage: "folder.badge.gearshape")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("↵ to set")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+
+            if matches.isEmpty && !offerCreate {
+                Text("Type a category name…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+            } else {
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { idx, category in
+                                let tint = RichNoteConverter.nsColor(fromHex: category.colorHex).map(Color.init(nsColor:)) ?? accentColor
+                                Button {
+                                    applyTaskCategorySelection(category, trigger: trigger)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Circle()
+                                            .fill(tint)
+                                            .frame(width: 8, height: 8)
+                                        Image(systemName: category.icon)
+                                            .font(.caption)
+                                            .foregroundStyle(tint)
+                                            .frame(width: 14)
+                                        Text(category.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .id(idx)
+                            }
+
+                            if offerCreate {
+                                let createIdx = matches.count
+                                Button {
+                                    createAndApplyTaskCategory(name: trimmed, trigger: trigger)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "plus.circle.fill")
+                                            .foregroundStyle(accentColor)
+                                            .frame(width: 16)
+                                        Text("Create \"\(trimmed)\"")
+                                            .font(.subheadline.weight(.medium))
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .fill(createIdx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .id(createIdx)
+                            }
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 6)
+                    }
+                    .frame(maxHeight: 220)
+                    .onChange(of: triggerSelectedIndex) { _, newIdx in
+                        withAnimation(.easeOut(duration: 0.1)) {
+                            scrollProxy.scrollTo(newIdx, anchor: nil)
+                        }
+                    }
+                    .onChange(of: query) { _, _ in
+                        scrollProxy.scrollTo(0, anchor: .top)
+                    }
+                }
             }
         }
     }
@@ -819,6 +1082,9 @@ public struct NoteEditorView: View {
             totalCount = filteredTags(for: query).count
         case .slashCommand(let query):
             totalCount = SlashCommandItem.matching(query: query).count
+        case .taskCategory(let query):
+            let matches = filteredTaskCategories(for: query)
+            totalCount = matches.count + (shouldOfferCreateTaskCategory(query: query, matches: matches) ? 1 : 0)
         }
 
         switch action {
@@ -857,6 +1123,13 @@ public struct NoteEditorView: View {
                 if idx < items.count {
                     applySlashCommand(items[idx], trigger: trigger)
                 }
+            case .taskCategory(let query):
+                let matches = filteredTaskCategories(for: query)
+                if idx < matches.count {
+                    applyTaskCategorySelection(matches[idx], trigger: trigger)
+                } else {
+                    createAndApplyTaskCategory(name: query.trimmingCharacters(in: .whitespacesAndNewlines), trigger: trigger)
+                }
             }
             return true
         }
@@ -894,6 +1167,30 @@ public struct NoteEditorView: View {
         commandController.activeSegmentId = trigger.segmentId
         commandController.activeParagraphIndex = targetTextView?.currentParagraphIndex()
         handleCommand(item.command)
+    }
+
+    private func applyTaskCategorySelection(_ category: TaskCategory, trigger: SmartTriggerState) {
+        if let tv = registry.textView(for: trigger.segmentId) {
+            let pIdx = tv.currentParagraphIndex()
+            let paragraphs = tv.currentParagraphs()
+            let targetParagraphId = paragraphs.indices.contains(pIdx) ? paragraphs[pIdx].id : nil
+            tv.removeTriggerRange(trigger.triggerRange)
+            if let targetParagraphId {
+                tv.updateTaskMetadata(for: targetParagraphId) { meta in
+                    meta.categoryId = category.id
+                }
+            }
+        }
+        smartTrigger = nil
+    }
+
+    private func createAndApplyTaskCategory(name: String, trigger: SmartTriggerState) {
+        guard !name.isEmpty else { return }
+        if let created = onCreateTaskCategory?(name, "folder.badge.gearshape", "#007AFF") {
+            applyTaskCategorySelection(created, trigger: trigger)
+        } else {
+            smartTrigger = nil
+        }
     }
 
     // MARK: - In-Note Find & Replace Bar
@@ -1099,10 +1396,16 @@ public struct NoteEditorView: View {
             guard !isReadOnly else { return }
             syncActiveCursorContext()
             onRequestInsertDatabase?(viewType)
+        case .insertDrawioDiagram(let diagramId):
+            guard !isReadOnly else { return }
+            syncActiveCursorContext()
+            onRequestInsertDrawio?(diagramId)
         case .insertAttachment:
             presentAttachmentOpenPanel()
-        case .setTextColor, .showCustomColorPanel, .sendChecklistToReminders:
+        case .setTextColor, .showCustomColorPanel, .editActiveTaskMetadata:
             activeOrFirstTextView()?.applyCommand(command)
+        case .scrollToParagraph(let paragraphId):
+            commandController.scrollToParagraphId = paragraphId
         case .insertInlineLink(let inlineLink):
             guard !isReadOnly else { return }
             insertInlineLinkIntoActiveEditor(inlineLink)
@@ -1123,7 +1426,7 @@ public struct NoteEditorView: View {
             }
         case .focusEditor:
             if let tv = activeOrFirstTextView() {
-                tv.window?.makeFirstResponder(tv)
+                (tv.window ?? NSApp.keyWindow)?.makeFirstResponder(tv)
             }
         default:
             activeOrFirstTextView()?.applyCommand(command)
@@ -1232,6 +1535,16 @@ public struct NoteEditorView: View {
         ) {
             document = updated
         }
+    }
+
+    private func updateDrawioSegment(id: UUID, diagramId: UUID, caption: String?) {
+        guard !isReadOnly else { return }
+        guard let idx = document.segments.firstIndex(where: { $0.id == id }),
+              case .drawioDiagram(_, let existingDiagramId, let existingCaption) = document.segments[idx] else {
+            return
+        }
+        guard existingDiagramId != diagramId || existingCaption != caption else { return }
+        document.segments[idx] = .drawioDiagram(id: id, diagramId: diagramId, caption: caption)
     }
 
     private func insertBlockSegment(_ newSegment: DocumentSegment) {
@@ -1374,7 +1687,7 @@ public struct NoteEditorView: View {
     public static func removeSegment(
         id: UUID,
         from document: inout NoteDocument,
-        fallbackStyle: ParagraphStyle = .title,
+        fallbackStyle: ParagraphStyle = .body,
         onAttachmentDeleted: ((UUID) -> Void)? = nil
     ) -> [UUID] {
         var segments = document.segments
@@ -1408,7 +1721,7 @@ public struct NoteEditorView: View {
             if let previewId = sketchData.previewAttachmentId {
                 deletedIds.append(previewId)
             }
-        case .richText, .table, .bookmark, .divider, .database, .latex:
+        case .richText, .table, .bookmark, .divider, .database, .drawioDiagram, .latex:
             break
         }
         for attId in deletedIds {
@@ -1485,7 +1798,10 @@ public struct NoteEditorView: View {
                     proxy.scrollTo(segId, anchor: .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    _ = registry.textView(for: segId)?.focusParagraph(id: paragraphId)
+                    if let tv = registry.textView(for: segId) {
+                        _ = tv.focusParagraph(id: paragraphId)
+                        tv.scrollToParagraph(paragraphId)
+                    }
                     commandController.scrollToParagraphId = nil
                 }
                 return
@@ -1654,7 +1970,7 @@ private struct DatabasePlaceholderBlockView: View {
 
     private var viewLabel: String {
         switch preferredViewType {
-        case .reminders: return "Reminders List"
+        case .list: return "List View"
         case .board: return "Kanban Board"
         case .table: return "Table Database"
         case .calendar: return "Calendar View"
@@ -1665,7 +1981,7 @@ private struct DatabasePlaceholderBlockView: View {
 
     private var iconName: String {
         switch preferredViewType {
-        case .reminders: return "checklist.checked"
+        case .list: return "list.bullet"
         case .board: return "rectangle.split.3x1"
         case .table: return "tablecells"
         case .calendar: return "calendar"

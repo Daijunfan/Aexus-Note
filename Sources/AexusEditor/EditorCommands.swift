@@ -104,7 +104,7 @@ public enum EditorCommand: Equatable, Sendable {
     case checkAll
     case uncheckAll
     case deleteChecked
-    case sendChecklistToReminders
+    case editActiveTaskMetadata
     case moveLineUp
     case moveLineDown
     case indent
@@ -118,9 +118,11 @@ public enum EditorCommand: Equatable, Sendable {
     case insertDivider
     case insertLaTeX(String?)
     case insertDatabase(DatabaseViewType?)
+    case insertDrawioDiagram(UUID?)
     case insertLink(targetTitle: String)
     case insertInlineLink(InlineLink)
     case openFind
+    case scrollToParagraph(UUID)
     case focusEditor
 
     public static var title: EditorCommand { .setParagraphStyle(.title) }
@@ -193,9 +195,29 @@ public struct FocusedEditorCommandControllerKey: FocusedValueKey {
     public typealias Value = EditorCommandController
 }
 
+/// SwiftUI focused value key exposing the currently active, unlocked, non-deleted `Note` in the focused window scene.
+public struct FocusedSceneNoteKey: FocusedValueKey {
+    public typealias Value = Note
+}
+
+/// SwiftUI focused value key distinguishing the primary 3-column workspace scene (`true`) from Quick/Detached note windows (`false`).
+public struct FocusedIsMainWorkspaceSceneKey: FocusedValueKey {
+    public typealias Value = Bool
+}
+
 public extension FocusedValues {
     var editorCommandController: EditorCommandController? {
         get { self[FocusedEditorCommandControllerKey.self] }
         set { self[FocusedEditorCommandControllerKey.self] = newValue }
+    }
+
+    var focusedSceneNote: Note? {
+        get { self[FocusedSceneNoteKey.self] }
+        set { self[FocusedSceneNoteKey.self] = newValue }
+    }
+
+    var isMainWorkspaceScene: Bool? {
+        get { self[FocusedIsMainWorkspaceSceneKey.self] }
+        set { self[FocusedIsMainWorkspaceSceneKey.self] = newValue }
     }
 }

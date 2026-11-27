@@ -19,8 +19,7 @@ public enum WorkspaceRepositoryError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Thread-safe SQLite repository powering unified Reminders, Trello Kanban Boards,
-/// Notion-style multi-view Databases, Smart Lists, and bi-directional Note Checklist linkage.
+/// Thread-safe SQLite repository powering multi-view Workspace Databases (Board, Table, List, Calendar, Gallery).
 public final class WorkspaceRepository: @unchecked Sendable {
     public let database: DatabaseManager
 
@@ -40,17 +39,36 @@ public final class WorkspaceRepository: @unchecked Sendable {
         self.database = database
     }
 
+    @discardableResult
+    public func setDefaultNewItemColumn(databaseId: UUID, columnId: UUID?) throws -> WorkspaceDatabase {
+        let now = Date()
+        return try database.inTransaction { conn in
+            guard var db = try Self.fetchDatabase(id: databaseId, on: conn) else {
+                throw WorkspaceRepositoryError.databaseNotFound(databaseId)
+            }
+            if let columnId, !db.columns.contains(where: { $0.id == columnId }) {
+                throw WorkspaceRepositoryError.columnNotFound(columnId)
+            }
+            for idx in db.columns.indices {
+                db.columns[idx].isDefaultNewItemStage = (db.columns[idx].id == columnId)
+            }
+            db.updatedAt = now
+            try Self.upsertDatabase(db, on: conn)
+            return db
+        }
+    }
+
     // MARK: - Database CRUD
 
-    /// Fetches all workspace databases, ordering the system Reminders database first, then by creation date.
+    /// Fetches all workspace databases ordered by creation date.
     public func fetchDatabases() throws -> [WorkspaceDatabase] {
         try database.perform { conn in
             try conn.query(
                 """
-                SELECT id, title, icon, color_hex, columns_json, properties_json, views_json,
-                       default_view, is_system_reminders, created_at, updated_at
+                SELECT id, title, icon, color_hex, folder_id, columns_json, properties_json, views_json,
+                       default_view, created_at, updated_at
                 FROM workspace_databases
-                ORDER BY is_system_reminders DESC, created_at ASC;
+                ORDER BY created_at ASC;
                 """,
                 map: Self.mapDatabase
             )
@@ -63,19 +81,17 @@ public final class WorkspaceRepository: @unchecked Sendable {
         }
     }
 
-    public func fetchSystemRemindersDatabase() throws -> WorkspaceDatabase? {
-        try database.perform { conn in
-            try conn.queryOne(
-                """
-                SELECT id, title, icon, color_hex, columns_json, properties_json, views_json,
-                       default_view, is_system_reminders, created_at, updated_at
-                FROM workspace_databases
-                WHERE is_system_reminders = 1
-                ORDER BY created_at ASC
-                LIMIT 1;
-                """,
-                map: Self.mapDatabase
-            )
+    @discardableResult
+    public func moveDatabase(id: UUID, toFolder folderId: UUID?) throws -> WorkspaceDatabase {
+        let now = Date()
+        return try database.inTransaction { conn in
+            guard var db = try Self.fetchDatabase(id: id, on: conn) else {
+                throw WorkspaceRepositoryError.databaseNotFound(id)
+            }
+            db.folderId = folderId
+            db.updatedAt = now
+            try Self.upsertDatabase(db, on: conn)
+            return db
         }
     }
 
@@ -270,6 +286,57 @@ public final class WorkspaceRepository: @unchecked Sendable {
         }
     }
 
+    /// Assigns monotonic `sortOrder = 0, 1, 2...` across `orderedItemIds` within `databaseId`
+    /// without modifying `columnId`, `isCompleted`, or `completedAt` (used for ungrouped flat-list reordering).
+    public func reorderDatabaseItemsPreservingColumns(databaseId: UUID, orderedItemIds: [UUID]) throws {
+        let now = Date()
+        try database.inTransaction { conn in
+            guard try Self.fetchDatabase(id: databaseId, on: conn) != nil else {
+                throw WorkspaceRepositoryError.databaseNotFound(databaseId)
+            }
+
+            var nextSortIndex = 0
+            let explicitIdSet = Set(orderedItemIds)
+            for itemId in orderedItemIds {
+                guard var item = try Self.fetchItem(id: itemId, on: conn),
+                      item.databaseId == databaseId else {
+                    continue
+                }
+                if item.sortOrder != nextSortIndex {
+                    item.sortOrder = nextSortIndex
+                    item.updatedAt = now
+                    try Self.upsertItem(item, on: conn)
+                }
+                nextSortIndex += 1
+            }
+
+            if nextSortIndex > 0 {
+                let allOpenDbItems = try conn.query(
+                    """
+                    SELECT \(Self.itemSelectColumns)
+                    FROM workspace_items
+                    WHERE database_id = ? AND is_completed = 0
+                    ORDER BY sort_order ASC, created_at ASC;
+                    """,
+                    params: [.uuid(databaseId)],
+                    map: Self.mapItem
+                )
+                for var remaining in allOpenDbItems where !explicitIdSet.contains(remaining.id) {
+                    if remaining.sortOrder != nextSortIndex {
+                        remaining.sortOrder = nextSortIndex
+                        remaining.updatedAt = now
+                        try Self.upsertItem(remaining, on: conn)
+                    }
+                    nextSortIndex += 1
+                }
+            }
+        }
+    }
+
+    public func reorderItemsFlat(databaseId: UUID, orderedItemIds: [UUID]) throws {
+        try reorderDatabaseItemsPreservingColumns(databaseId: databaseId, orderedItemIds: orderedItemIds)
+    }
+
     @discardableResult
     public func addSubtask(itemId: UUID, title: String) throws -> WorkspaceItem {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -325,11 +392,29 @@ public final class WorkspaceRepository: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    public func updateSubtaskTitle(itemId: UUID, subtaskId: UUID, title: String) throws -> WorkspaceItem {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Date()
+        return try database.inTransaction { conn in
+            guard var item = try Self.fetchItem(id: itemId, on: conn) else {
+                throw WorkspaceRepositoryError.itemNotFound(itemId)
+            }
+            guard let idx = item.subtasks.firstIndex(where: { $0.id == subtaskId }) else {
+                throw WorkspaceRepositoryError.subtaskNotFound(subtaskId)
+            }
+            item.subtasks[idx].title = trimmed.isEmpty ? "Untitled Subtask" : trimmed
+            item.updatedAt = now
+            try Self.upsertItem(item, on: conn)
+            return item
+        }
+    }
+
     // MARK: - Trello <-> Reminders Bi-Directional Linkage
 
     /// Toggles completion state and synchronizes the item's Kanban column atomically:
     /// - Completing (`true`) sets `completedAt` and moves the item to the database's `isCompletedStage == true` column (if present).
-    /// - Uncompleting (`false`) clears `completedAt` and, if the item is currently in a completed-stage column, moves it to the first non-completed column.
+    /// - Uncompleting (`false`) clears `completedAt` and, if the item is currently in a completed-stage column, moves it to `explicitDefaultNewItemColumn` (when non-completed) or `firstOpenColumn`.
     @discardableResult
     public func setItemCompleted(itemId: UUID, isCompleted: Bool) throws -> WorkspaceItem {
         let now = Date()
@@ -385,45 +470,6 @@ public final class WorkspaceRepository: @unchecked Sendable {
         }
     }
 
-    // MARK: - Smart Lists Filtering
-
-    /// Fetches items matching an Apple Reminders-style Smart List across all databases.
-    ///
-    /// Filtering rules (evaluated relative to `referenceDate` in `calendar`):
-    /// - `.today`: uncompleted items with a `dueDate` before the start of tomorrow (includes items due today AND overdue items, matching Apple Reminders).
-    /// - `.scheduled`: uncompleted items with a non-nil `dueDate`.
-    /// - `.flagged`: uncompleted items with `isFlagged == true`.
-    /// - `.all`: all uncompleted items across databases.
-    /// - `.completed`: all completed items (`isCompleted == true`) across databases.
-    public func fetchSmartListItems(
-        _ smartList: ReminderSmartList,
-        referenceDate: Date = Date(),
-        calendar: Calendar = .current
-    ) throws -> [WorkspaceItem] {
-        let allItems = try fetchAllItems()
-        let filtered = allItems.filter {
-            Self.matchesSmartList($0, smartList: smartList, referenceDate: referenceDate, calendar: calendar)
-        }
-        return Self.sortSmartListItems(filtered, for: smartList)
-    }
-
-    /// Computes item counts for every `ReminderSmartList` in a single read pass using the exact same rules as `fetchSmartListItems`.
-    public func smartListCounts(
-        referenceDate: Date = Date(),
-        calendar: Calendar = .current
-    ) throws -> [ReminderSmartList: Int] {
-        let allItems = try fetchAllItems()
-        var counts: [ReminderSmartList: Int] = [:]
-        for smartList in ReminderSmartList.allCases {
-            counts[smartList] = allItems.reduce(into: 0) { partialResult, item in
-                if Self.matchesSmartList(item, smartList: smartList, referenceDate: referenceDate, calendar: calendar) {
-                    partialResult += 1
-                }
-            }
-        }
-        return counts
-    }
-
     // MARK: - Note Checklist Linkage
 
     /// Finds workspace items linked to a specific note checklist item (optionally scoped to a specific note).
@@ -463,7 +509,11 @@ public final class WorkspaceRepository: @unchecked Sendable {
         checklistItemId: UUID,
         noteId: UUID,
         title: String,
-        isCompleted: Bool
+        isCompleted: Bool,
+        preferredColumnId: UUID? = nil,
+        defaultDueDate: Date? = nil,
+        defaultPriority: TaskPriority = .none,
+        defaultFlagged: Bool = false
     ) throws -> WorkspaceItem {
         let now = Date()
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -493,11 +543,17 @@ public final class WorkspaceRepository: @unchecked Sendable {
             guard let db = try Self.fetchDatabase(id: databaseId, on: conn) else {
                 throw WorkspaceRepositoryError.databaseNotFound(databaseId)
             }
+            let preferredColumn = preferredColumnId.flatMap { cid in
+                db.columns.first(where: { $0.id == cid && !$0.isCompletedStage })
+                    ?? db.columns.first(where: { $0.id == cid })
+            }
             let targetColumn: KanbanColumn?
             if isCompleted {
-                targetColumn = db.completedColumn ?? db.firstOpenColumn
+                targetColumn = db.completedColumn ?? preferredColumn ?? db.defaultNewItemColumn
             } else {
-                targetColumn = db.firstOpenColumn
+                let openPreferred = preferredColumn.flatMap { !$0.isCompletedStage ? $0 : nil }
+                let openDefault = db.defaultNewItemColumn.flatMap { !$0.isCompletedStage ? $0 : nil }
+                targetColumn = openPreferred ?? openDefault ?? db.firstOpenColumn ?? preferredColumn ?? db.defaultNewItemColumn
             }
             guard let column = targetColumn else {
                 throw WorkspaceRepositoryError.columnNotFound(databaseId)
@@ -511,6 +567,10 @@ public final class WorkspaceRepository: @unchecked Sendable {
                 sortOrder: nextOrder,
                 isCompleted: isCompleted,
                 completedAt: isCompleted ? now : nil,
+                dueDate: defaultDueDate,
+                hasTime: false,
+                priority: defaultPriority,
+                isFlagged: defaultFlagged,
                 linkedNoteId: noteId,
                 linkedChecklistItemId: checklistItemId,
                 createdAt: now,
@@ -564,70 +624,6 @@ public final class WorkspaceRepository: @unchecked Sendable {
         linked_note_id, linked_checklist_item_id, created_at, updated_at
         """
 
-    private static func matchesSmartList(
-        _ item: WorkspaceItem,
-        smartList: ReminderSmartList,
-        referenceDate: Date,
-        calendar: Calendar
-    ) -> Bool {
-        switch smartList {
-        case .today:
-            guard !item.isCompleted, let dueDate = item.dueDate else { return false }
-            let startOfToday = calendar.startOfDay(for: referenceDate)
-            let startOfTomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday)
-                ?? startOfToday.addingTimeInterval(86_400)
-            return dueDate < startOfTomorrow
-        case .scheduled:
-            return !item.isCompleted && item.dueDate != nil
-        case .flagged:
-            return !item.isCompleted && item.isFlagged
-        case .all:
-            return !item.isCompleted
-        case .completed:
-            return item.isCompleted
-        }
-    }
-
-    private static func sortSmartListItems(_ items: [WorkspaceItem], for smartList: ReminderSmartList) -> [WorkspaceItem] {
-        switch smartList {
-        case .completed:
-            return items.sorted { lhs, rhs in
-                let lDate = lhs.completedAt ?? lhs.updatedAt
-                let rDate = rhs.completedAt ?? rhs.updatedAt
-                if lDate != rDate { return lDate > rDate }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            }
-        case .today, .scheduled:
-            return items.sorted { lhs, rhs in
-                switch (lhs.dueDate, rhs.dueDate) {
-                case (let l?, let r?) where l != r:
-                    return l < r
-                case (_?, nil):
-                    return true
-                case (nil, _?):
-                    return false
-                default:
-                    if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
-                    return lhs.sortOrder < rhs.sortOrder
-                }
-            }
-        case .flagged, .all:
-            return items.sorted { lhs, rhs in
-                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
-                switch (lhs.dueDate, rhs.dueDate) {
-                case (let l?, let r?) where l != r:
-                    return l < r
-                case (_?, nil):
-                    return true
-                case (nil, _?):
-                    return false
-                default:
-                    return lhs.sortOrder < rhs.sortOrder
-                }
-            }
-        }
-    }
-
     private static func applyCompletionState(
         to existingItem: WorkspaceItem,
         isCompleted: Bool,
@@ -649,7 +645,9 @@ public final class WorkspaceRepository: @unchecked Sendable {
             }
         } else {
             let currentColIsCompleted = db.columns.first(where: { $0.id == item.columnId })?.isCompletedStage ?? false
-            if currentColIsCompleted, let openCol = db.firstOpenColumn, openCol.id != item.columnId {
+            let reopenTarget = db.explicitDefaultNewItemColumn.flatMap { !$0.isCompletedStage ? $0 : nil }
+                ?? db.firstOpenColumn
+            if currentColIsCompleted, let openCol = reopenTarget, openCol.id != item.columnId {
                 item.columnId = openCol.id
                 item.sortOrder = try nextSortOrder(databaseId: item.databaseId, columnId: openCol.id, on: conn)
             }
@@ -670,8 +668,8 @@ public final class WorkspaceRepository: @unchecked Sendable {
     private static func fetchDatabase(id: UUID, on conn: DatabaseConnection) throws -> WorkspaceDatabase? {
         try conn.queryOne(
             """
-            SELECT id, title, icon, color_hex, columns_json, properties_json, views_json,
-                   default_view, is_system_reminders, created_at, updated_at
+            SELECT id, title, icon, color_hex, folder_id, columns_json, properties_json, views_json,
+                   default_view, created_at, updated_at
             FROM workspace_databases
             WHERE id = ?;
             """,
@@ -701,18 +699,19 @@ public final class WorkspaceRepository: @unchecked Sendable {
         try conn.run(
             """
             INSERT INTO workspace_databases (
-                id, title, icon, color_hex, columns_json, properties_json, views_json,
+                id, title, icon, color_hex, folder_id, columns_json, properties_json, views_json,
                 default_view, is_system_reminders, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 icon = excluded.icon,
                 color_hex = excluded.color_hex,
+                folder_id = excluded.folder_id,
                 columns_json = excluded.columns_json,
                 properties_json = excluded.properties_json,
                 views_json = excluded.views_json,
                 default_view = excluded.default_view,
-                is_system_reminders = excluded.is_system_reminders,
+                is_system_reminders = 0,
                 updated_at = excluded.updated_at;
             """,
             params: [
@@ -720,11 +719,11 @@ public final class WorkspaceRepository: @unchecked Sendable {
                 .text(db.title),
                 .text(db.icon),
                 .text(db.colorHex),
+                .optionalUUID(db.folderId),
                 .text(columnsJSON),
                 .text(propertiesJSON),
                 .text(viewsJSON),
                 .text(db.defaultViewType.rawValue),
-                .bool(db.isSystemRemindersList),
                 .date(db.createdAt),
                 .date(db.updatedAt)
             ]
@@ -796,11 +795,11 @@ public final class WorkspaceRepository: @unchecked Sendable {
         let title = row.string(1)
         let icon = row.string(2)
         let colorHex = row.string(3)
-        let columns: [KanbanColumn] = try decodeJSONString(row.string(4), decoder: decoder)
-        let properties: [DatabasePropertySchema] = try decodeJSONString(row.string(5), decoder: decoder)
-        let views: [DatabaseViewConfig] = try decodeJSONString(row.string(6), decoder: decoder)
-        let defaultView = DatabaseViewType(rawValue: row.string(7)) ?? .board
-        let isSystemReminders = row.bool(8)
+        let folderId = row.optionalUUID(4)
+        let columns: [KanbanColumn] = try decodeJSONString(row.string(5), decoder: decoder)
+        let properties: [DatabasePropertySchema] = try decodeJSONString(row.string(6), decoder: decoder)
+        let views: [DatabaseViewConfig] = try decodeJSONString(row.string(7), decoder: decoder)
+        let defaultView = DatabaseViewType.fromStorageString(row.string(8))
         let createdAt = row.date(9)
         let updatedAt = row.date(10)
 
@@ -809,11 +808,11 @@ public final class WorkspaceRepository: @unchecked Sendable {
             title: title,
             icon: icon,
             colorHex: colorHex,
+            folderId: folderId,
             columns: columns,
             properties: properties,
             views: views,
             defaultViewType: defaultView,
-            isSystemRemindersList: isSystemReminders,
             createdAt: createdAt,
             updatedAt: updatedAt
         )
@@ -912,7 +911,7 @@ public final class WorkspaceRepository: @unchecked Sendable {
     }
 }
 
-/// Idempotent first-launch seeder creating starter Reminders & Product Roadmap Kanban databases.
+/// Idempotent first-launch seeder creating a starter Product Roadmap Kanban database.
 public enum WorkspaceSeeder {
     @discardableResult
     public static func seedDefaultsIfNeeded(
@@ -926,173 +925,11 @@ public enum WorkspaceSeeder {
 
         let calendar = Calendar.current
         let startOfToday = calendar.startOfDay(for: referenceDate)
-        let todayAfternoon = calendar.date(byAdding: .hour, value: 15, to: startOfToday) ?? referenceDate
         let tomorrowMorning = calendar.date(byAdding: .hour, value: 34, to: startOfToday) ?? referenceDate.addingTimeInterval(86_400)
         let nextWeek = calendar.date(byAdding: .day, value: 5, to: startOfToday) ?? referenceDate.addingTimeInterval(5 * 86_400)
         let yesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday) ?? referenceDate.addingTimeInterval(-86_400)
 
-        // 1. System "Tasks & Reminders" database
-        let inboxCol = KanbanColumn(name: "Inbox", colorHex: "#8E8E93", sortOrder: 0, isCompletedStage: false)
-        let todoCol = KanbanColumn(name: "To Do", colorHex: "#007AFF", sortOrder: 1, isCompletedStage: false)
-        let doingCol = KanbanColumn(name: "In Progress", colorHex: "#FF9500", sortOrder: 2, isCompletedStage: false)
-        let doneCol = KanbanColumn(name: "Done", colorHex: "#34C759", sortOrder: 3, isCompletedStage: true)
-
-        let catWork = PropertyOption(label: "Work", colorHex: "#007AFF")
-        let catPersonal = PropertyOption(label: "Personal", colorHex: "#34C759")
-        let catPlanning = PropertyOption(label: "Planning", colorHex: "#AF52DE")
-        let catErrands = PropertyOption(label: "Errands", colorHex: "#FF9500")
-
-        let categoryProp = DatabasePropertySchema(
-            name: "Category",
-            type: .select,
-            options: [catWork, catPersonal, catPlanning, catErrands],
-            isVisibleInTable: true,
-            isVisibleInCard: true
-        )
-        let estimateProp = DatabasePropertySchema(
-            name: "Estimate (h)",
-            type: .number,
-            isVisibleInTable: true,
-            isVisibleInCard: false
-        )
-        let verifiedProp = DatabasePropertySchema(
-            name: "Verified",
-            type: .checkbox,
-            isVisibleInTable: true,
-            isVisibleInCard: false
-        )
-        let referenceURLProp = DatabasePropertySchema(
-            name: "Reference URL",
-            type: .url,
-            isVisibleInTable: true,
-            isVisibleInCard: false
-        )
-
-        let remindersDB = WorkspaceDatabase(
-            title: "Tasks & Reminders",
-            icon: "checklist",
-            colorHex: "#007AFF",
-            columns: [inboxCol, todoCol, doingCol, doneCol],
-            properties: [categoryProp, estimateProp, verifiedProp, referenceURLProp],
-            views: WorkspaceDatabase.defaultViews(),
-            defaultViewType: .reminders,
-            isSystemRemindersList: true,
-            createdAt: referenceDate,
-            updatedAt: referenceDate
-        )
-        try repository.saveDatabase(remindersDB)
-
-        let reminderItems: [WorkspaceItem] = [
-            WorkspaceItem(
-                databaseId: remindersDB.id,
-                title: "Review Q4 release readiness checklist",
-                notes: "Confirm build signing, backup restore tests, and changelog highlights before tagging.",
-                columnId: doingCol.id,
-                sortOrder: 0,
-                isCompleted: false,
-                dueDate: todayAfternoon,
-                hasTime: true,
-                priority: .high,
-                isFlagged: true,
-                tags: ["release", "work"],
-                subtasks: [
-                    TaskSubtask(title: "Verify SQLite WAL migration on v1 snapshot", isCompleted: true, sortOrder: 0),
-                    TaskSubtask(title: "Run end-to-end export smoke test", isCompleted: false, sortOrder: 1)
-                ],
-                propertyValues: [
-                    categoryProp.id: .select(catWork.id),
-                    estimateProp.id: .number(2.0),
-                    verifiedProp.id: .checkbox(false)
-                ],
-                createdAt: referenceDate,
-                updatedAt: referenceDate
-            ),
-            WorkspaceItem(
-                databaseId: remindersDB.id,
-                title: "Prepare weekly engineering sync agenda",
-                notes: "Collect updates across Core, Rich Editor, and Workspace views.",
-                columnId: todoCol.id,
-                sortOrder: 0,
-                isCompleted: false,
-                dueDate: startOfToday,
-                hasTime: false,
-                priority: .medium,
-                isFlagged: false,
-                tags: ["sync", "planning"],
-                propertyValues: [
-                    categoryProp.id: .select(catPlanning.id),
-                    estimateProp.id: .number(0.5),
-                    referenceURLProp.id: .url("https://developer.apple.com/design/human-interface-guidelines")
-                ],
-                createdAt: referenceDate,
-                updatedAt: referenceDate
-            ),
-            WorkspaceItem(
-                databaseId: remindersDB.id,
-                title: "Renew macOS signing & notarization profile",
-                notes: "Check developer portal expiry and update local keychain credentials.",
-                columnId: todoCol.id,
-                sortOrder: 1,
-                isCompleted: false,
-                dueDate: tomorrowMorning,
-                hasTime: true,
-                priority: .low,
-                isFlagged: false,
-                tags: ["ops"],
-                propertyValues: [
-                    categoryProp.id: .select(catWork.id),
-                    estimateProp.id: .number(1.0)
-                ],
-                createdAt: referenceDate,
-                updatedAt: referenceDate
-            ),
-            WorkspaceItem(
-                databaseId: remindersDB.id,
-                title: "Organize reading list & architecture snippets",
-                notes: "Group bookmarked Swift concurrency articles under Knowledge Graph.",
-                columnId: inboxCol.id,
-                sortOrder: 0,
-                isCompleted: false,
-                dueDate: nil,
-                hasTime: false,
-                priority: .none,
-                isFlagged: true,
-                tags: ["personal", "reading"],
-                propertyValues: [
-                    categoryProp.id: .select(catPersonal.id),
-                    estimateProp.id: .number(1.5)
-                ],
-                createdAt: referenceDate,
-                updatedAt: referenceDate
-            ),
-            WorkspaceItem(
-                databaseId: remindersDB.id,
-                title: "Set up local SQLite WAL workspace storage",
-                notes: "Verified WAL journaling and foreign-key cascades.",
-                columnId: doneCol.id,
-                sortOrder: 0,
-                isCompleted: true,
-                completedAt: yesterday,
-                dueDate: yesterday,
-                hasTime: false,
-                priority: .medium,
-                isFlagged: false,
-                tags: ["core"],
-                propertyValues: [
-                    categoryProp.id: .select(catWork.id),
-                    estimateProp.id: .number(3.0),
-                    verifiedProp.id: .checkbox(true)
-                ],
-                createdAt: yesterday,
-                updatedAt: yesterday
-            )
-        ]
-
-        for item in reminderItems {
-            try repository.saveItem(item)
-        }
-
-        // 2. "Product Roadmap Board" database
+        // "Product Roadmap Board" database
         let backlogCol = KanbanColumn(name: "Backlog", colorHex: "#8E8E93", sortOrder: 0, wipLimit: nil, isCompletedStage: false)
         let inProgressCol = KanbanColumn(name: "In Progress", colorHex: "#FF9500", sortOrder: 1, wipLimit: 3, isCompletedStage: false)
         let reviewCol = KanbanColumn(name: "Review", colorHex: "#AF52DE", sortOrder: 2, wipLimit: 2, isCompletedStage: false)
@@ -1143,14 +980,13 @@ public enum WorkspaceSeeder {
             views: [
                 DatabaseViewConfig(name: "Board", type: .board),
                 DatabaseViewConfig(name: "Table", type: .table),
+                DatabaseViewConfig(name: "List", type: .list),
                 DatabaseViewConfig(name: "Calendar", type: .calendar),
-                DatabaseViewConfig(name: "Gallery", type: .gallery),
-                DatabaseViewConfig(name: "Reminders", type: .reminders)
+                DatabaseViewConfig(name: "Gallery", type: .gallery)
             ],
             defaultViewType: .board,
-            isSystemRemindersList: false,
-            createdAt: referenceDate.addingTimeInterval(1),
-            updatedAt: referenceDate.addingTimeInterval(1)
+            createdAt: referenceDate,
+            updatedAt: referenceDate
         )
         try repository.saveDatabase(roadmapDB)
 
@@ -1158,7 +994,7 @@ public enum WorkspaceSeeder {
             WorkspaceItem(
                 databaseId: roadmapDB.id,
                 title: "Unified Multi-View Database Studio",
-                notes: "Reminders, Kanban Board, Table, Calendar, and Gallery over one SQLite data model.",
+                notes: "Board, Table, List, Calendar, and Gallery over one SQLite data model.",
                 columnId: inProgressCol.id,
                 sortOrder: 0,
                 isCompleted: false,
@@ -1205,7 +1041,7 @@ public enum WorkspaceSeeder {
             WorkspaceItem(
                 databaseId: roadmapDB.id,
                 title: "Calendar Week Timeline & Drag Reschedule",
-                notes: "Allow dragging scheduled reminders across calendar day cells.",
+                notes: "Allow dragging scheduled tasks across calendar day cells.",
                 columnId: backlogCol.id,
                 sortOrder: 0,
                 isCompleted: false,

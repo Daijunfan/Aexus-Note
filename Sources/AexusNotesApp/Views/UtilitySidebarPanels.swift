@@ -189,7 +189,7 @@ public struct GraphSidebarPanel: View {
 
     public var body: some View {
         let z = sidebarStore.uiZoomScale
-        let allUnlockedNotes = appState.unlockedActiveNotes
+        let allUnlockedNotes = appState.readableActiveNotes
         let activeNoteIdsSet = Set(allUnlockedNotes.map(\.id))
         let activeSheet = mapStore.activeSheet
         let activeMapNotes = mapStore.resolvedNotes(from: allUnlockedNotes, forSheet: activeSheet.id)
@@ -236,7 +236,7 @@ public struct GraphSidebarPanel: View {
         .background(AppleNotesTheme.sidebarBackground)
         .onAppear {
             if mapStore.activeSheet.needsLegacyBootstrap {
-                let ids = appState.unlockedActiveNotes.map(\.id)
+                let ids = appState.readableActiveNotes.map(\.id)
                 _ = mapStore.bootstrapLegacySheetIfNeeded(
                     sheetId: mapStore.activeSheetId,
                     noteIds: ids,

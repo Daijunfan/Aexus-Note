@@ -17,6 +17,21 @@ public struct TagCountItem: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+/// Precomputed per-note in-page task completion summary for Explorer rows.
+public struct NoteTaskSummary: Equatable, Hashable, Sendable {
+    public let completed: Int
+    public let total: Int
+    public let hasOverdue: Bool
+
+    public var incomplete: Int { max(0, total - completed) }
+
+    public init(completed: Int, total: Int, hasOverdue: Bool) {
+        self.completed = completed
+        self.total = total
+        self.hasOverdue = hasOverdue
+    }
+}
+
 /// Lightweight, AST-free row representation of a `Note` for zero-cost SwiftUI `Equatable` diffing.
 public struct NoteRowModel: Identifiable, Equatable, Hashable, Sendable {
     public let id: UUID
@@ -313,6 +328,9 @@ public struct SidebarSnapshot: Equatable, Sendable {
     public let trashNotes: [NoteRowModel]
     public let smartFolderRows: [SmartFolderRowModel]
     public let tagCounts: [TagCountItem]
+    public let taskCategories: [TaskCategory]
+    public let taskStatsByNoteId: [UUID: NoteTaskSummary]
+    public let incompleteTaskCountByCategoryId: [UUID: Int]
     public let quickNotesCount: Int
     public let lockedNotesCount: Int
     public let totalActiveNotesCount: Int
@@ -333,6 +351,9 @@ public struct SidebarSnapshot: Equatable, Sendable {
         trashNotes: [],
         smartFolderRows: [],
         tagCounts: [],
+        taskCategories: [],
+        taskStatsByNoteId: [:],
+        incompleteTaskCountByCategoryId: [:],
         quickNotesCount: 0,
         lockedNotesCount: 0,
         totalActiveNotesCount: 0,
@@ -354,6 +375,9 @@ public struct SidebarSnapshot: Equatable, Sendable {
         trashNotes: [NoteRowModel],
         smartFolderRows: [SmartFolderRowModel],
         tagCounts: [TagCountItem],
+        taskCategories: [TaskCategory] = [],
+        taskStatsByNoteId: [UUID: NoteTaskSummary] = [:],
+        incompleteTaskCountByCategoryId: [UUID: Int] = [:],
         quickNotesCount: Int,
         lockedNotesCount: Int,
         totalActiveNotesCount: Int,
@@ -373,6 +397,9 @@ public struct SidebarSnapshot: Equatable, Sendable {
         self.trashNotes = trashNotes
         self.smartFolderRows = smartFolderRows
         self.tagCounts = tagCounts
+        self.taskCategories = taskCategories
+        self.taskStatsByNoteId = taskStatsByNoteId
+        self.incompleteTaskCountByCategoryId = incompleteTaskCountByCategoryId
         self.quickNotesCount = quickNotesCount
         self.lockedNotesCount = lockedNotesCount
         self.totalActiveNotesCount = totalActiveNotesCount
@@ -385,10 +412,14 @@ public struct SidebarSnapshot: Equatable, Sendable {
 
 // MARK: - SidebarStore (Decoupled Sidebar Observable State)
 
-/// Active center workspace mode controlling whether the Note Editor or Database Studio occupies the main canvas.
+/// Active center workspace mode controlling whether the Note Editor, Database Studio, or Draw.io Studio occupies the main canvas.
 public enum WorkspaceCenterMode: String, Hashable, Sendable {
     case noteEditor
     case databaseStudio
+    case drawioStudio
+    case studyStudio
+    case blockWorkspace
+    case mindmapStudio
 }
 
 /// Dedicated observable store for all sidebar & workspace navigation chrome.
@@ -462,6 +493,8 @@ public final class SidebarStore: ObservableObject {
             return snapshot.foldersById[id]?.name ?? "Folder"
         case .smartFolder(let id):
             return snapshot.smartFolderRows.first(where: { $0.id == id })?.smartFolder.name ?? "Smart Folder"
+        case .taskCategory(let id):
+            return snapshot.taskCategories.first(where: { $0.id == id })?.name ?? "Category"
         case .recentlyDeleted:
             return "Recently Deleted"
         }
@@ -481,6 +514,8 @@ public final class SidebarStore: ObservableObject {
         allAttachments: [Attachment],
         allLinks: [NoteLink],
         tagCounts: [(tag: String, count: Int)],
+        taskCategories: [TaskCategory] = [],
+        indexedTasks: [IndexedNoteTask] = [],
         unlockedNoteIds: Set<UUID>,
         selectedDestination: SidebarDestination,
         selectedTags: Set<String>,
@@ -687,6 +722,36 @@ public final class SidebarStore: ObservableObject {
             )
         }
 
+        // 8b. Precompute per-note task summaries & per-category incomplete counts
+        let startOfToday = calendar.startOfDay(for: now)
+        var taskTotalsByNote: [UUID: (completed: Int, total: Int, hasOverdue: Bool)] = [:]
+        var incompleteCountByCategory: [UUID: Int] = [:]
+        var noteIdsByCategory: [UUID: Set<UUID>] = [:]
+
+        for task in indexedTasks {
+            var entry = taskTotalsByNote[task.noteId] ?? (completed: 0, total: 0, hasOverdue: false)
+            entry.total += 1
+            if task.isChecked {
+                entry.completed += 1
+            } else if let due = task.dueDate {
+                let overdue = task.hasTime ? (due < now) : (due < startOfToday)
+                if overdue {
+                    entry.hasOverdue = true
+                }
+            }
+            taskTotalsByNote[task.noteId] = entry
+
+            if let catId = task.categoryId {
+                noteIdsByCategory[catId, default: []].insert(task.noteId)
+                if !task.isChecked {
+                    incompleteCountByCategory[catId, default: 0] += 1
+                }
+            }
+        }
+        let taskStatsByNoteId = taskTotalsByNote.mapValues {
+            NoteTaskSummary(completed: $0.completed, total: $0.total, hasOverdue: $0.hasOverdue)
+        }
+
         // 9. Compute displayedFullNotes & displayedNotes for current destination/search/tags
         var baseDisplayed: [Note]
         if isSearchActive {
@@ -703,6 +768,9 @@ public final class SidebarStore: ObservableObject {
                 baseDisplayed = rawNotesByFolder[folderId] ?? []
             case .smartFolder(let smartFolderId):
                 baseDisplayed = evaluatedSmartFolderNotes[smartFolderId] ?? []
+            case .taskCategory(let categoryId):
+                let matchingNoteIds = noteIdsByCategory[categoryId] ?? []
+                baseDisplayed = activeNotes.filter { matchingNoteIds.contains($0.id) }
             case .recentlyDeleted:
                 baseDisplayed = recentlyDeletedNotes
             }
@@ -773,6 +841,9 @@ public final class SidebarStore: ObservableObject {
             trashNotes: trashRows,
             smartFolderRows: smartFolderRows,
             tagCounts: tagItems,
+            taskCategories: taskCategories,
+            taskStatsByNoteId: taskStatsByNoteId,
+            incompleteTaskCountByCategoryId: incompleteCountByCategory,
             quickNotesCount: quickNotesCount,
             lockedNotesCount: lockedNotesCount,
             totalActiveNotesCount: activeNotes.count,

@@ -215,6 +215,7 @@ public final class NoteRepository: @unchecked Sendable {
 
             for noteId in affectedNoteIds {
                 try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(noteId)])
+                try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(noteId)])
             }
 
             try conn.run("DELETE FROM folders WHERE id = ?;", params: [.uuid(id)])
@@ -286,7 +287,7 @@ public final class NoteRepository: @unchecked Sendable {
         } else if !title.isEmpty {
             initialDoc = NoteDocument(
                 schemaVersion: NoteDocument.currentSchemaVersion,
-                segments: [.richText(id: UUID(), paragraphs: [RichParagraph(style: .title, runs: [TextRun(text: title)])])]
+                segments: [.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: title)])])]
             )
         } else {
             initialDoc = .empty()
@@ -445,6 +446,13 @@ public final class NoteRepository: @unchecked Sendable {
 
             try Self.syncFTS(on: conn, note: updated, ocrText: combinedOCR)
             try Self.replaceOutgoingLinks(outgoingLinks, for: updated.id, on: conn)
+            try Self.syncNoteTasksIndexOnConnection(
+                conn,
+                noteId: updated.id,
+                document: updated.document,
+                isDeleted: updated.isDeleted,
+                isLocked: updated.isLocked
+            )
         }
 
         // Re-resolve any existing unlocked notes that already link to this note's title.
@@ -505,9 +513,11 @@ public final class NoteRepository: @unchecked Sendable {
                 params: [.blob(payload), .optionalBlob(salt), .date(now), .uuid(id)]
             )
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(id)])
+            try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(id)])
             try conn.run("DELETE FROM note_links WHERE source_note_id = ?;", params: [.uuid(id)])
             try conn.run("DELETE FROM note_versions WHERE note_id = ?;", params: [.uuid(id)])
             try conn.run("UPDATE attachments SET ocr_text = NULL WHERE note_id = ?;", params: [.uuid(id)])
+            try DrawioRepository.redactLockedNotesOnConnection(conn, noteIds: [id])
         }
 
         note.document = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
@@ -600,6 +610,7 @@ public final class NoteRepository: @unchecked Sendable {
                 ]
             )
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(note.id)])
+            try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(note.id)])
             try conn.run("DELETE FROM note_versions WHERE note_id = ?;", params: [.uuid(note.id)])
             try conn.run("UPDATE attachments SET ocr_text = NULL WHERE note_id = ?;", params: [.uuid(note.id)])
         }
@@ -725,6 +736,7 @@ public final class NoteRepository: @unchecked Sendable {
                 ]
             )
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(updated.id)])
+            try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(updated.id)])
         }
         updated.document = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
         updated.plainText = ""
@@ -744,6 +756,7 @@ public final class NoteRepository: @unchecked Sendable {
             )
             guard changed > 0 else { throw RepositoryError.noteNotFound(id) }
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(id)])
+            try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(id)])
         }
     }
 
@@ -769,6 +782,13 @@ public final class NoteRepository: @unchecked Sendable {
                 params: [.uuid(targetFolderId), .date(now), .uuid(id)]
             )
             try Self.syncFTS(on: conn, note: existing, ocrText: combinedOCR)
+            try Self.syncNoteTasksIndexOnConnection(
+                conn,
+                noteId: existing.id,
+                document: existing.isLocked ? nil : existing.document,
+                isDeleted: false,
+                isLocked: existing.isLocked
+            )
         }
 
         if !existing.isLocked {
@@ -778,6 +798,7 @@ public final class NoteRepository: @unchecked Sendable {
 
     public func permanentlyDeleteNote(id: UUID) throws {
         try database.inTransaction { conn in
+            try DrawioRepository.stripDeletedNotesOnConnection(conn, noteIds: [id])
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(id)])
             try conn.run("DELETE FROM notes WHERE id = ?;", params: [.uuid(id)])
         }
@@ -794,8 +815,16 @@ public final class NoteRepository: @unchecked Sendable {
                 params: [.date(cutoff)]
             ) { try $0.uuid(0) }
         }
+        guard !expiredIds.isEmpty else { return 0 }
+        try database.inTransaction { conn in
+            try DrawioRepository.stripDeletedNotesOnConnection(conn, noteIds: expiredIds)
+            for noteId in expiredIds {
+                try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(noteId)])
+                try conn.run("DELETE FROM notes WHERE id = ?;", params: [.uuid(noteId)])
+            }
+        }
         for noteId in expiredIds {
-            try permanentlyDeleteNote(id: noteId)
+            try attachmentStore.deleteNoteDirectory(noteId: noteId)
         }
         return expiredIds.count
     }
@@ -1399,6 +1428,291 @@ public final class NoteRepository: @unchecked Sendable {
         try createNote(inFolder: folderId, title: template.name, document: template.document)
     }
 
+    // MARK: - Task Categories & In-Page Task Index
+
+    /// Rebuilds the `note_tasks_index` entries for a single note inside a transaction.
+    public func syncNoteTasksIndex(
+        noteId: UUID,
+        document: NoteDocument?,
+        isDeleted: Bool,
+        isLocked: Bool
+    ) throws {
+        try database.inTransaction { conn in
+            try Self.syncNoteTasksIndexOnConnection(
+                conn,
+                noteId: noteId,
+                document: document,
+                isDeleted: isDeleted,
+                isLocked: isLocked
+            )
+        }
+    }
+
+    internal static func syncNoteTasksIndexOnConnection(
+        _ conn: DatabaseConnection,
+        noteId: UUID,
+        document: NoteDocument?,
+        isDeleted: Bool,
+        isLocked: Bool
+    ) throws {
+        try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(noteId)])
+        guard !isDeleted, !isLocked, let document else { return }
+
+        var validCategoryIds: Set<UUID>?
+        var sortOrder = 0
+        for segment in document.segments {
+            guard case .richText(_, let paragraphs) = segment else { continue }
+            for paragraph in paragraphs where paragraph.style == .checklist {
+                let meta = paragraph.taskMeta
+                var resolvedCategoryId = meta?.categoryId
+                if let candidateId = resolvedCategoryId {
+                    if validCategoryIds == nil {
+                        let existingIds: [UUID] = try conn.query("SELECT id FROM task_categories;") { try $0.uuid(0) }
+                        validCategoryIds = Set(existingIds)
+                    }
+                    if validCategoryIds?.contains(candidateId) != true {
+                        resolvedCategoryId = nil
+                    }
+                }
+
+                try conn.run(
+                    """
+                    INSERT OR REPLACE INTO note_tasks_index (
+                        note_id, paragraph_id, title, indent_level, is_checked,
+                        completed_at, due_date, has_time, priority, is_flagged,
+                        category_id, sort_order
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    params: [
+                        .uuid(noteId),
+                        .uuid(paragraph.id),
+                        .text(paragraph.plainText),
+                        .int(Int64(paragraph.indentLevel)),
+                        .bool(paragraph.isChecked),
+                        .optionalDate(meta?.completedAt),
+                        .optionalDate(meta?.dueDate),
+                        .bool(meta?.hasTime ?? false),
+                        .int(Int64((meta?.priority ?? .none).rawValue)),
+                        .bool(meta?.isFlagged ?? false),
+                        .optionalUUID(resolvedCategoryId),
+                        .int(Int64(sortOrder))
+                    ]
+                )
+                sortOrder += 1
+            }
+        }
+    }
+
+    public func fetchTaskCategories() throws -> [TaskCategory] {
+        try database.perform { conn in
+            try conn.query(
+                """
+                SELECT id, name, icon, color_hex, sort_order, created_at, updated_at
+                FROM task_categories
+                ORDER BY sort_order ASC, created_at ASC;
+                """,
+                map: Self.mapTaskCategory
+            )
+        }
+    }
+
+    @discardableResult
+    public func createTaskCategory(
+        name: String,
+        icon: String = "folder.badge.gearshape",
+        colorHex: String = "#007AFF"
+    ) throws -> TaskCategory {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Date()
+        return try database.inTransaction { conn in
+            let nextOrder = try conn.scalarInt("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM task_categories;")
+            let category = TaskCategory(
+                id: UUID(),
+                name: trimmed.isEmpty ? "Category" : trimmed,
+                icon: icon.isEmpty ? "folder.badge.gearshape" : icon,
+                colorHex: colorHex.isEmpty ? "#007AFF" : colorHex,
+                sortOrder: nextOrder,
+                createdAt: now,
+                updatedAt: now
+            )
+            try Self.upsertTaskCategory(category, on: conn)
+            return category
+        }
+    }
+
+    public func updateTaskCategory(_ category: TaskCategory) throws {
+        var updated = category
+        let trimmed = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            updated.name = trimmed
+        }
+        updated.updatedAt = Date()
+        try database.inTransaction { conn in
+            try Self.upsertTaskCategory(updated, on: conn)
+        }
+    }
+
+    public func reorderTaskCategories(_ orderedIds: [UUID]) throws {
+        let now = Date()
+        try database.inTransaction { conn in
+            let existingIds: [UUID] = try conn.query(
+                "SELECT id FROM task_categories ORDER BY sort_order ASC, created_at ASC;"
+            ) { try $0.uuid(0) }
+            let existingSet = Set(existingIds)
+            var seen = Set<UUID>()
+            var finalOrder: [UUID] = []
+            for id in orderedIds where existingSet.contains(id) && seen.insert(id).inserted {
+                finalOrder.append(id)
+            }
+            for id in existingIds where seen.insert(id).inserted {
+                finalOrder.append(id)
+            }
+            for (index, id) in finalOrder.enumerated() {
+                try conn.run(
+                    "UPDATE task_categories SET sort_order = ?, updated_at = ? WHERE id = ?;",
+                    params: [.int(Int64(index)), .date(now), .uuid(id)]
+                )
+            }
+        }
+    }
+
+    public func deleteTaskCategory(id: UUID) throws {
+        let encoder = Self.makeEncoder()
+        let decoder = Self.makeDecoder()
+
+        try database.inTransaction { conn in
+            // Clear categoryId from unlocked notes' documents that reference this category.
+            let candidateNotes: [(noteId: UUID, docBlob: Data?)] = try conn.query(
+                "SELECT id, document_json FROM notes WHERE is_locked = 0 AND document_json IS NOT NULL;"
+            ) { (try $0.uuid(0), $0.blob(1)) }
+
+            for entry in candidateNotes {
+                guard let blob = entry.docBlob,
+                      var doc = try? decoder.decode(NoteDocument.self, from: blob) else {
+                    continue
+                }
+                var modified = false
+                for segIdx in doc.segments.indices {
+                    if case .richText(let segId, var paragraphs) = doc.segments[segIdx] {
+                        var segChanged = false
+                        for pIdx in paragraphs.indices {
+                            if paragraphs[pIdx].taskMeta?.categoryId == id {
+                                paragraphs[pIdx].taskMeta?.categoryId = nil
+                                segChanged = true
+                            }
+                        }
+                        if segChanged {
+                            doc.segments[segIdx] = .richText(id: segId, paragraphs: paragraphs)
+                            modified = true
+                        }
+                    }
+                }
+                if modified {
+                    let encoded = try encoder.encode(doc)
+                    try conn.run(
+                        "UPDATE notes SET document_json = ? WHERE id = ?;",
+                        params: [.blob(encoded), .uuid(entry.noteId)]
+                    )
+                }
+            }
+
+            // ON DELETE SET NULL automatically clears note_tasks_index.category_id.
+            try conn.run("DELETE FROM task_categories WHERE id = ?;", params: [.uuid(id)])
+        }
+    }
+
+    public func fetchIndexedTasks(
+        categoryId: UUID? = nil,
+        folderId: UUID? = nil,
+        includeCompleted: Bool = true
+    ) throws -> [IndexedNoteTask] {
+        try database.perform { conn in
+            var conditions: [String] = ["n.is_deleted = 0", "n.is_locked = 0"]
+            var params: [SQLiteValue] = []
+            if let categoryId {
+                conditions.append("t.category_id = ?")
+                params.append(.uuid(categoryId))
+            }
+            if let folderId {
+                conditions.append("n.folder_id = ?")
+                params.append(.uuid(folderId))
+            }
+            if !includeCompleted {
+                conditions.append("t.is_checked = 0")
+            }
+
+            let sql = """
+            SELECT t.note_id, n.folder_id, n.title, t.paragraph_id, t.title,
+                   t.indent_level, t.is_checked, t.completed_at, t.due_date,
+                   t.has_time, t.priority, t.is_flagged, t.category_id, t.sort_order
+            FROM note_tasks_index t
+            INNER JOIN notes n ON n.id = t.note_id
+            WHERE \(conditions.joined(separator: " AND "))
+            ORDER BY t.is_checked ASC,
+                     CASE WHEN t.due_date IS NULL THEN 1 ELSE 0 END ASC,
+                     t.due_date ASC,
+                     t.priority DESC,
+                     n.is_pinned DESC,
+                     n.updated_at DESC,
+                     t.sort_order ASC;
+            """
+            return try conn.query(sql, params: params) { row in
+                IndexedNoteTask(
+                    noteId: try row.uuid(0),
+                    folderId: row.optionalUUID(1),
+                    noteTitle: row.string(2),
+                    paragraphId: try row.uuid(3),
+                    title: row.string(4),
+                    indentLevel: row.int(5),
+                    isChecked: row.bool(6),
+                    completedAt: row.optionalDate(7),
+                    dueDate: row.optionalDate(8),
+                    hasTime: row.bool(9),
+                    priority: TaskPriority(rawValue: row.int(10)) ?? .none,
+                    isFlagged: row.bool(11),
+                    categoryId: row.optionalUUID(12),
+                    sortOrder: row.int(13)
+                )
+            }
+        }
+    }
+
+    internal static func upsertTaskCategory(_ category: TaskCategory, on conn: DatabaseConnection) throws {
+        try conn.run(
+            """
+            INSERT INTO task_categories (id, name, icon, color_hex, sort_order, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                icon = excluded.icon,
+                color_hex = excluded.color_hex,
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at;
+            """,
+            params: [
+                .uuid(category.id),
+                .text(category.name),
+                .text(category.icon),
+                .text(category.colorHex),
+                .int(Int64(category.sortOrder)),
+                .date(category.createdAt),
+                .date(category.updatedAt)
+            ]
+        )
+    }
+
+    private static func mapTaskCategory(_ row: SQLiteRow) throws -> TaskCategory {
+        TaskCategory(
+            id: try row.uuid(0),
+            name: row.string(1),
+            icon: row.string(2),
+            colorHex: row.string(3),
+            sortOrder: row.int(4),
+            createdAt: row.date(5),
+            updatedAt: row.date(6)
+        )
+    }
+
     // MARK: - Settings
 
     public func loadSettings() throws -> AppSettings {
@@ -1414,6 +1728,13 @@ public final class NoteRepository: @unchecked Sendable {
     }
 
     // MARK: - Private Helpers
+
+    /// Updates all built-in template rows in `templates` so their first paragraph defaults to `.body`.
+    public func refreshBuiltInTemplatesToBodyDefault() throws {
+        for template in Self.builtInTemplates() {
+            try saveTemplate(template)
+        }
+    }
 
     private func ensureBuiltInTemplatesSeeded() throws {
         let count = try database.perform { conn in
@@ -1434,7 +1755,7 @@ public final class NoteRepository: @unchecked Sendable {
                 description: "Agenda, attendees, discussion notes, and action items.",
                 document: NoteDocument(segments: [
                     .richText(id: UUID(), paragraphs: [
-                        RichParagraph(style: .title, runs: [TextRun(text: "Meeting Notes")]),
+                        RichParagraph(style: .body, runs: [TextRun(text: "Meeting Notes")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Attendees")]),
                         RichParagraph(style: .bulletList, runs: [TextRun(text: "Participant 1")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Agenda & Decisions")]),
@@ -1452,7 +1773,7 @@ public final class NoteRepository: @unchecked Sendable {
                 description: "Morning priorities, reflections, and gratitude.",
                 document: NoteDocument(segments: [
                     .richText(id: UUID(), paragraphs: [
-                        RichParagraph(style: .title, runs: [TextRun(text: "Daily Journal")]),
+                        RichParagraph(style: .body, runs: [TextRun(text: "Daily Journal")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Top Priorities")]),
                         RichParagraph(style: .checklist, runs: [TextRun(text: "Most important task today")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Reflections")]),
@@ -1468,7 +1789,7 @@ public final class NoteRepository: @unchecked Sendable {
                 description: "Goals, milestones table, risks, and stakeholders.",
                 document: NoteDocument(segments: [
                     .richText(id: UUID(), paragraphs: [
-                        RichParagraph(style: .title, runs: [TextRun(text: "Project Brief")]),
+                        RichParagraph(style: .body, runs: [TextRun(text: "Project Brief")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Objective")]),
                         RichParagraph(style: .body, runs: [TextRun(text: "Describe the core outcome and scope.")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Milestones")])
@@ -1488,7 +1809,7 @@ public final class NoteRepository: @unchecked Sendable {
                 description: "Cues, detailed lecture notes, and key summary.",
                 document: NoteDocument(segments: [
                     .richText(id: UUID(), paragraphs: [
-                        RichParagraph(style: .title, runs: [TextRun(text: "Cornell Notes")]),
+                        RichParagraph(style: .body, runs: [TextRun(text: "Cornell Notes")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Key Questions & Cues")]),
                         RichParagraph(style: .bulletList, runs: [TextRun(text: "Core concept or question")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Detailed Notes")]),
@@ -1506,7 +1827,7 @@ public final class NoteRepository: @unchecked Sendable {
                 description: "Environment, repro steps, expected vs actual behavior.",
                 document: NoteDocument(segments: [
                     .richText(id: UUID(), paragraphs: [
-                        RichParagraph(style: .title, runs: [TextRun(text: "Bug Report")]),
+                        RichParagraph(style: .body, runs: [TextRun(text: "Bug Report")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Steps to Reproduce")]),
                         RichParagraph(style: .numberedList, runs: [TextRun(text: "Open Aexus Notes")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Expected vs Actual")]),
@@ -1524,7 +1845,7 @@ public final class NoteRepository: @unchecked Sendable {
                 description: "Wins, lessons learned, and next week's focus.",
                 document: NoteDocument(segments: [
                     .richText(id: UUID(), paragraphs: [
-                        RichParagraph(style: .title, runs: [TextRun(text: "Weekly Review")]),
+                        RichParagraph(style: .body, runs: [TextRun(text: "Weekly Review")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Highlights & Wins")]),
                         RichParagraph(style: .bulletList, runs: [TextRun(text: "Key milestone achieved")]),
                         RichParagraph(style: .heading, runs: [TextRun(text: "Carry-Over Tasks")]),

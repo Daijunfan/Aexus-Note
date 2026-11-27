@@ -700,4 +700,49 @@ final class EditorEditingAndPasteRegressionTests: XCTestCase {
         XCTAssertEqual(tv5.currentParagraphs()[1].style, .body)
         XCTAssertEqual(tv5.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
     }
+
+    func testNewEmptyDocumentDefaultsToBodyFontSize() {
+        let settings = AppSettings()
+        let emptyDoc = NoteDocument.empty()
+        let firstParagraph: RichParagraph?
+        if case .richText(_, let paragraphs) = emptyDoc.segments.first {
+            firstParagraph = paragraphs.first
+        } else {
+            firstParagraph = nil
+        }
+        XCTAssertEqual(firstParagraph?.style, .body)
+
+        let tv = makeEditor(paragraphs: [firstParagraph ?? RichParagraph(style: .body, runs: [TextRun(text: "")])], settings: settings)
+        let expectedBodyFont = RichNoteConverter.baseFont(for: .body, settings: settings)
+        let actualFont = tv.typingAttributes[.font] as? NSFont
+        XCTAssertEqual(tv.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+        XCTAssertEqual(actualFont?.pointSize ?? 0, expectedBodyFont.pointSize, accuracy: 0.01)
+    }
+
+    func testSelectAllDeleteOnTitleNoteResetsTypingAttributesToBody() {
+        let settings = AppSettings()
+        XCTAssertEqual(settings.newNoteStartsWith, .body)
+
+        // 1. Select-All + Delete on a `.title` note resets typingAttributes to `.body`
+        let tv = makeEditor(paragraphs: [
+            RichParagraph(style: .title, runs: [TextRun(text: "Legacy Title Note")])
+        ], settings: settings)
+        XCTAssertEqual(tv.currentParagraphs()[0].style, .title)
+
+        tv.setSelectedRange(NSRange(location: 0, length: tv.textStorage!.length))
+        tv.deleteBackward(nil)
+
+        XCTAssertEqual(tv.textStorage?.length, 0)
+        XCTAssertEqual(tv.typingAttributes[.aexusParagraphStyle] as? String, ParagraphStyle.body.rawValue)
+        XCTAssertEqual(tv.currentParagraphs()[0].style, .body)
+
+        // 2. Backspace at column 0 on a `.title` line downgrades it to `.body`
+        let tv2 = makeEditor(paragraphs: [
+            RichParagraph(style: .title, runs: [TextRun(text: "Heading Text")])
+        ], settings: settings)
+        tv2.setSelectedRange(NSRange(location: 0, length: 0))
+        tv2.deleteBackward(nil)
+        XCTAssertEqual(tv2.currentParagraphs()[0].style, .body)
+        XCTAssertEqual(tv2.currentParagraphs()[0].plainText, "Heading Text")
+    }
 }

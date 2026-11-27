@@ -1,5 +1,6 @@
 import SwiftUI
 import AexusCore
+import AexusWorkspace
 
 /// Sheet for creating or editing a Smart Folder with SF Symbol selection, Match All/Any logic,
 /// and dynamic rules covering every `SmartFolderRule` case.
@@ -91,6 +92,7 @@ public struct SmartFolderEditorSheet: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .help("Choose Smart Folder Icon")
                 .popover(isPresented: $showIconPicker, arrowEdge: .bottom) {
                     iconPickerPopover
@@ -132,6 +134,7 @@ public struct SmartFolderEditorSheet: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                 }
             }
         }
@@ -148,13 +151,16 @@ public struct SmartFolderEditorSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(.primary)
 
-                Picker("", selection: $matchMode) {
-                    Text("All").tag(SmartMatchMode.all)
-                    Text("Any").tag(SmartMatchMode.any)
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 78)
+                WorkspaceSelectDropdown(
+                    selection: $matchMode,
+                    options: [
+                        WorkspaceSelectOption(value: SmartMatchMode.all, title: "All"),
+                        WorkspaceSelectOption(value: SmartMatchMode.any, title: "Any")
+                    ],
+                    style: .field(height: 28),
+                    accentColor: Self.goldenAccent,
+                    minMenuWidth: 110
+                )
 
                 Text("of the following filters:")
                     .font(.subheadline)
@@ -180,6 +186,7 @@ public struct SmartFolderEditorSheet: View {
                                 .foregroundStyle(Self.goldenAccent)
                         }
                         .buttonStyle(.plain)
+                        .workspacePointingHand()
                         Spacer()
                     }
                     .padding(.top, 4)
@@ -196,14 +203,21 @@ public struct SmartFolderEditorSheet: View {
 
     private func ruleRowView(row: Binding<EditableRuleRow>) -> some View {
         HStack(spacing: 10) {
-            Picker("Filter", selection: row.kind) {
-                ForEach(EditableRuleKind.allCases) { kind in
-                    Label(kind.displayName, systemImage: kind.iconName).tag(kind)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(width: 170)
+            WorkspaceSelectDropdown(
+                selection: row.kind,
+                options: EditableRuleKind.allCases.map { kind in
+                    WorkspaceSelectOption(
+                        value: kind,
+                        title: kind.displayName,
+                        systemImage: kind.iconName
+                    )
+                },
+                style: .field(height: 28),
+                accentColor: Self.goldenAccent,
+                fillsWidth: true,
+                minMenuWidth: 190
+            )
+            .frame(width: 174)
 
             ruleValueEditor(row: row)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -218,6 +232,7 @@ public struct SmartFolderEditorSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(rows.count <= 1)
+                .workspacePointingHand(rows.count > 1)
                 .help("Remove Filter")
 
                 Button {
@@ -228,6 +243,7 @@ public struct SmartFolderEditorSheet: View {
                         .foregroundStyle(Self.goldenAccent)
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .help("Add Filter Below")
             }
         }
@@ -249,18 +265,33 @@ public struct SmartFolderEditorSheet: View {
                     .textFieldStyle(.roundedBorder)
 
                 if !availableTags.isEmpty {
-                    Menu {
+                    WorkspacePopoverDropdown(
+                        arrowEdge: .bottom,
+                        minMenuWidth: 170
+                    ) { isOpen in
+                        Image(systemName: "tag")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Self.goldenAccent)
+                            .frame(width: 26, height: 26)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isOpen ? Self.goldenAccent.opacity(0.16) : Color.primary.opacity(0.05))
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    } content: { dismiss in
+                        WorkspaceDropdownSectionHeader("Existing Tags")
                         ForEach(availableTags, id: \.self) { tag in
-                            Button("#\(tag)") {
+                            WorkspaceDropdownRow(
+                                title: "#\(tag)",
+                                systemImage: "number",
+                                isSelected: row.wrappedValue.tagValue == tag,
+                                accentColor: Self.goldenAccent
+                            ) {
                                 row.wrappedValue.tagValue = tag
+                                dismiss()
                             }
                         }
-                    } label: {
-                        Image(systemName: "tag")
-                            .foregroundStyle(Self.goldenAccent)
                     }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 26)
                     .help("Pick Existing Tag")
                 }
             }
@@ -279,38 +310,62 @@ public struct SmartFolderEditorSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Menu {
-                    Button("Today (1 day)") { row.wrappedValue.daysValue = 1 }
-                    Button("7 days") { row.wrappedValue.daysValue = 7 }
-                    Button("14 days") { row.wrappedValue.daysValue = 14 }
-                    Button("30 days") { row.wrappedValue.daysValue = 30 }
-                    Button("90 days") { row.wrappedValue.daysValue = 90 }
-                    Button("1 year (365 days)") { row.wrappedValue.daysValue = 365 }
-                } label: {
+                WorkspacePopoverDropdown(
+                    arrowEdge: .bottom,
+                    minMenuWidth: 185
+                ) { isOpen in
                     Image(systemName: "chevron.down.circle")
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isOpen ? Self.goldenAccent : .secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                } content: { dismiss in
+                    let presets: [(String, Int)] = [
+                        ("Today (1 day)", 1),
+                        ("7 days", 7),
+                        ("14 days", 14),
+                        ("30 days", 30),
+                        ("90 days", 90),
+                        ("1 year (365 days)", 365)
+                    ]
+                    ForEach(presets, id: \.1) { preset in
+                        WorkspaceDropdownRow(
+                            title: preset.0,
+                            systemImage: "calendar",
+                            isSelected: row.wrappedValue.daysValue == preset.1,
+                            accentColor: Self.goldenAccent
+                        ) {
+                            row.wrappedValue.daysValue = preset.1
+                            dismiss()
+                        }
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .frame(width: 22)
+                .help("Quick Day Presets")
             }
 
         case .checklist:
-            Picker("", selection: row.checklistFilter) {
-                Text("Any Checklist").tag(ChecklistFilter.any)
-                Text("Has Unchecked Items").tag(ChecklistFilter.hasUnchecked)
-                Text("All Items Checked").tag(ChecklistFilter.allChecked)
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            WorkspaceSelectDropdown(
+                selection: row.checklistFilter,
+                options: [
+                    WorkspaceSelectOption(value: ChecklistFilter.any, title: "Any Checklist", systemImage: "checklist"),
+                    WorkspaceSelectOption(value: ChecklistFilter.hasUnchecked, title: "Has Unchecked Items", systemImage: "circle"),
+                    WorkspaceSelectOption(value: ChecklistFilter.allChecked, title: "All Items Checked", systemImage: "checkmark.circle.fill")
+                ],
+                style: .field(height: 28),
+                accentColor: Self.goldenAccent,
+                fillsWidth: true
+            )
 
         case .hasAttachments:
-            Picker("", selection: row.attachmentFilter) {
-                ForEach(AttachmentRuleChoice.allCases) { choice in
-                    Text(choice.displayName).tag(choice)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            WorkspaceSelectDropdown(
+                selection: row.attachmentFilter,
+                options: AttachmentRuleChoice.allCases.map { choice in
+                    WorkspaceSelectOption(value: choice, title: choice.displayName, systemImage: choice.iconName)
+                },
+                style: .field(height: 28),
+                accentColor: WorkspaceDesignTokens.accentBlue,
+                fillsWidth: true
+            )
 
         case .inFolder:
             if allFolders.isEmpty {
@@ -318,56 +373,78 @@ public struct SmartFolderEditorSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Picker("", selection: Binding<UUID>(
-                    get: {
-                        if let current = row.wrappedValue.folderId,
-                           allFolders.contains(where: { $0.id == current }) {
-                            return current
-                        }
-                        return allFolders[0].id
+                WorkspaceSelectDropdown(
+                    selection: Binding<UUID>(
+                        get: {
+                            if let current = row.wrappedValue.folderId,
+                               allFolders.contains(where: { $0.id == current }) {
+                                return current
+                            }
+                            return allFolders[0].id
+                        },
+                        set: { row.wrappedValue.folderId = $0 }
+                    ),
+                    options: allFolders.map { folder in
+                        WorkspaceSelectOption(
+                            value: folder.id,
+                            title: folder.name,
+                            systemImage: folder.icon.isEmpty ? "folder" : folder.icon
+                        )
                     },
-                    set: { row.wrappedValue.folderId = $0 }
-                )) {
-                    ForEach(allFolders) { folder in
-                        Label(folder.name, systemImage: folder.icon.isEmpty ? "folder" : folder.icon)
-                            .tag(folder.id)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
+                    style: .field(height: 28),
+                    accentColor: Self.goldenAccent,
+                    fillsWidth: true,
+                    searchablePlaceholder: "Filter folders…"
+                )
             }
 
         case .isPinned:
-            Picker("", selection: row.boolValue) {
-                Text("Is Pinned").tag(true)
-                Text("Not Pinned").tag(false)
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            WorkspaceSelectDropdown(
+                selection: row.boolValue,
+                options: [
+                    WorkspaceSelectOption(value: true, title: "Is Pinned", systemImage: "pin.fill"),
+                    WorkspaceSelectOption(value: false, title: "Not Pinned", systemImage: "pin.slash")
+                ],
+                style: .field(height: 28),
+                accentColor: Self.goldenAccent,
+                fillsWidth: true
+            )
 
         case .isLocked:
-            Picker("", selection: row.boolValue) {
-                Text("Is Locked").tag(true)
-                Text("Not Locked").tag(false)
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            WorkspaceSelectDropdown(
+                selection: row.boolValue,
+                options: [
+                    WorkspaceSelectOption(value: true, title: "Is Locked", systemImage: "lock.fill"),
+                    WorkspaceSelectOption(value: false, title: "Not Locked", systemImage: "lock.open")
+                ],
+                style: .field(height: 28),
+                accentColor: Self.goldenAccent,
+                fillsWidth: true
+            )
 
         case .isQuickNote:
-            Picker("", selection: row.boolValue) {
-                Text("Is Quick Note").tag(true)
-                Text("Not Quick Note").tag(false)
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            WorkspaceSelectDropdown(
+                selection: row.boolValue,
+                options: [
+                    WorkspaceSelectOption(value: true, title: "Is Quick Note", systemImage: "bolt.fill"),
+                    WorkspaceSelectOption(value: false, title: "Not Quick Note", systemImage: "doc.text")
+                ],
+                style: .field(height: 28),
+                accentColor: Self.goldenAccent,
+                fillsWidth: true
+            )
 
         case .hasLinks:
-            Picker("", selection: row.boolValue) {
-                Text("Has Note or Web Links").tag(true)
-                Text("No Links").tag(false)
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            WorkspaceSelectDropdown(
+                selection: row.boolValue,
+                options: [
+                    WorkspaceSelectOption(value: true, title: "Has Note or Web Links", systemImage: "link"),
+                    WorkspaceSelectOption(value: false, title: "No Links", systemImage: "xmark.circle")
+                ],
+                style: .field(height: 28),
+                accentColor: Self.goldenAccent,
+                fillsWidth: true
+            )
 
         case .textContains:
             TextField("Keyword or phrase…", text: row.textValue)
@@ -409,14 +486,16 @@ public struct SmartFolderEditorSheet: View {
                 onCancel()
             }
             .keyboardShortcut(.cancelAction)
+            .workspacePointingHand()
 
             Button(existingFolder == nil ? "Create Smart Folder" : "Save Changes") {
                 saveSmartFolder()
             }
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(.return, modifiers: .command)
             .buttonStyle(.borderedProminent)
-            .tint(Self.goldenAccent)
+            .tint(WorkspaceDesignTokens.accentBlue)
             .disabled(!canSave)
+            .workspacePointingHand(canSave)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
@@ -537,6 +616,17 @@ private enum AttachmentRuleChoice: String, CaseIterable, Identifiable {
         case .audio: return "Audio Recordings"
         case .sketch: return "Sketches"
         case .file: return "Files"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .any: return "paperclip"
+        case .image: return "photo"
+        case .pdf: return "doc.richtext"
+        case .audio: return "waveform"
+        case .sketch: return "scribble"
+        case .file: return "doc"
         }
     }
 

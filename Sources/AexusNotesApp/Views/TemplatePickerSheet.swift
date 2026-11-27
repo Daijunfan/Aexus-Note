@@ -361,6 +361,12 @@ public struct TemplatePickerSheet: View {
                 .foregroundStyle(Self.goldenAccent)
                 .lineLimit(1)
 
+        case .drawioDiagram(_, _, let caption):
+            Label((caption?.isEmpty == false) ? caption! : "Draw.io Diagram", systemImage: "flowchart")
+                .font(.caption2)
+                .foregroundStyle(Self.goldenAccent)
+                .lineLimit(1)
+
         case .latex(_, let expression):
             Label(expression.isEmpty ? "LaTeX Formula" : expression, systemImage: "function")
                 .font(.caption2)

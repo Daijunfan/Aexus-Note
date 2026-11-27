@@ -14,6 +14,8 @@ public struct QuickNoteWindowView: View {
     public let attachmentStore: AttachmentStore
     public let availableNotes: [NoteSummary]
     public let availableTags: [String]
+    public let taskCategories: [TaskCategory]
+    public let onCreateTaskCategory: ((String, String, String) -> TaskCategory?)?
     public let onDocumentChange: (NoteDocument) -> Void
     public let onCreateNewQuickNote: () -> Void
     public let onOpenInMainWindow: (UUID) -> Void
@@ -26,10 +28,10 @@ public struct QuickNoteWindowView: View {
     public let onSelectTag: ((String) -> Void)?
     public let onQuickLook: ((URL) -> Void)?
     public let onAttachmentDeleted: ((UUID) -> Void)?
-    public let onChecklistToggled: ((UUID, UUID, Bool) -> Void)?
-    public let onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)?
     public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)?
     public let onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)?
+    public let drawioBlockBuilder: ((UUID, String?, @escaping () -> Void, @escaping (UUID, String?) -> Void) -> AnyView)?
+    public let onRequestInsertDrawio: ((UUID, UUID?, EditorCommandController) -> Void)?
 
     @State private var isFloatingOnTop: Bool = true
     @State private var showFormattingPopover: Bool = false
@@ -42,6 +44,8 @@ public struct QuickNoteWindowView: View {
         attachmentStore: AttachmentStore,
         availableNotes: [NoteSummary],
         availableTags: [String],
+        taskCategories: [TaskCategory] = [],
+        onCreateTaskCategory: ((String, String, String) -> TaskCategory?)? = nil,
         onDocumentChange: @escaping (NoteDocument) -> Void,
         onCreateNewQuickNote: @escaping () -> Void,
         onOpenInMainWindow: @escaping (UUID) -> Void,
@@ -54,10 +58,10 @@ public struct QuickNoteWindowView: View {
         onSelectTag: ((String) -> Void)? = nil,
         onQuickLook: ((URL) -> Void)? = nil,
         onAttachmentDeleted: ((UUID) -> Void)? = nil,
-        onChecklistToggled: ((UUID, UUID, Bool) -> Void)? = nil,
-        onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)? = nil,
         databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)? = nil,
-        onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)? = nil
+        onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)? = nil,
+        drawioBlockBuilder: ((UUID, String?, @escaping () -> Void, @escaping (UUID, String?) -> Void) -> AnyView)? = nil,
+        onRequestInsertDrawio: ((UUID, UUID?, EditorCommandController) -> Void)? = nil
     ) {
         self._note = note
         self.settings = settings
@@ -65,6 +69,8 @@ public struct QuickNoteWindowView: View {
         self.attachmentStore = attachmentStore
         self.availableNotes = availableNotes
         self.availableTags = availableTags
+        self.taskCategories = taskCategories
+        self.onCreateTaskCategory = onCreateTaskCategory
         self.onDocumentChange = onDocumentChange
         self.onCreateNewQuickNote = onCreateNewQuickNote
         self.onOpenInMainWindow = onOpenInMainWindow
@@ -77,10 +83,10 @@ public struct QuickNoteWindowView: View {
         self.onSelectTag = onSelectTag
         self.onQuickLook = onQuickLook
         self.onAttachmentDeleted = onAttachmentDeleted
-        self.onChecklistToggled = onChecklistToggled
-        self.onSendChecklistToReminders = onSendChecklistToReminders
         self.databaseBlockBuilder = databaseBlockBuilder
         self.onRequestInsertDatabase = onRequestInsertDatabase
+        self.drawioBlockBuilder = drawioBlockBuilder
+        self.onRequestInsertDrawio = onRequestInsertDrawio
     }
 
     public var body: some View {
@@ -248,20 +254,18 @@ public struct QuickNoteWindowView: View {
                             isReadOnly: activeNote.isDeleted,
                             onQuickLook: onQuickLook,
                             onAttachmentDeleted: onAttachmentDeleted,
-                            onChecklistToggled: onChecklistToggled.map { handler in
-                                { checklistId, checked in
-                                    handler(activeNote.id, checklistId, checked)
-                                }
-                            },
-                            onSendChecklistToReminders: onSendChecklistToReminders.map { handler in
-                                { checklistId, title, checked in
-                                    handler(activeNote.id, checklistId, title, checked)
-                                }
-                            },
+                            taskCategories: taskCategories,
+                            onCreateTaskCategory: onCreateTaskCategory,
                             databaseBlockBuilder: databaseBlockBuilder,
                             onRequestInsertDatabase: onRequestInsertDatabase.map { handler in
                                 { viewType in
                                     handler(activeNote.id, viewType, commandController)
+                                }
+                            },
+                            drawioBlockBuilder: drawioBlockBuilder,
+                            onRequestInsertDrawio: onRequestInsertDrawio.map { handler in
+                                { explicitDiagId in
+                                    handler(activeNote.id, explicitDiagId, commandController)
                                 }
                             }
                         )
@@ -314,6 +318,8 @@ public struct QuickNoteWindowView: View {
         }
         .frame(minWidth: 380, minHeight: 340)
         .focusedSceneValue(\.editorCommandController, (note != nil && !isLockedRedacted && note?.isDeleted != true) ? commandController : nil)
+        .focusedSceneValue(\.focusedSceneNote, (!isLockedRedacted && note?.isDeleted == false) ? note : nil)
+        .focusedSceneValue(\.isMainWorkspaceScene, false)
         .background(
             QuickWindowFloatingBridge(
                 isFloating: $isFloatingOnTop,
@@ -345,6 +351,8 @@ public struct DetachedNoteWindowView: View {
     public let attachmentStore: AttachmentStore
     public let availableNotes: [NoteSummary]
     public let availableTags: [String]
+    public let taskCategories: [TaskCategory]
+    public let onCreateTaskCategory: ((String, String, String) -> TaskCategory?)?
     public let onDocumentChange: (NoteDocument) -> Void
     public let onOpenNoteLink: (UUID) -> Void
     public let onCreateNoteLink: (String) -> UUID?
@@ -355,10 +363,10 @@ public struct DetachedNoteWindowView: View {
     public let onSelectTag: ((String) -> Void)?
     public let onQuickLook: ((URL) -> Void)?
     public let onAttachmentDeleted: ((UUID) -> Void)?
-    public let onChecklistToggled: ((UUID, UUID, Bool) -> Void)?
-    public let onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)?
     public let databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)?
     public let onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)?
+    public let drawioBlockBuilder: ((UUID, String?, @escaping () -> Void, @escaping (UUID, String?) -> Void) -> AnyView)?
+    public let onRequestInsertDrawio: ((UUID, UUID?, EditorCommandController) -> Void)?
 
     @StateObject private var commandController = EditorCommandController()
     @State private var isFloatingOnTop: Bool = false
@@ -372,6 +380,8 @@ public struct DetachedNoteWindowView: View {
         attachmentStore: AttachmentStore,
         availableNotes: [NoteSummary],
         availableTags: [String],
+        taskCategories: [TaskCategory] = [],
+        onCreateTaskCategory: ((String, String, String) -> TaskCategory?)? = nil,
         onDocumentChange: @escaping (NoteDocument) -> Void,
         onOpenNoteLink: @escaping (UUID) -> Void,
         onCreateNoteLink: @escaping (String) -> UUID?,
@@ -382,16 +392,18 @@ public struct DetachedNoteWindowView: View {
         onSelectTag: ((String) -> Void)? = nil,
         onQuickLook: ((URL) -> Void)? = nil,
         onAttachmentDeleted: ((UUID) -> Void)? = nil,
-        onChecklistToggled: ((UUID, UUID, Bool) -> Void)? = nil,
-        onSendChecklistToReminders: ((UUID, UUID, String, Bool) -> Void)? = nil,
         databaseBlockBuilder: ((UUID, DatabaseViewType?, @escaping () -> Void, @escaping (UUID, DatabaseViewType) -> Void) -> AnyView)? = nil,
-        onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)? = nil
+        onRequestInsertDatabase: ((UUID, DatabaseViewType?, EditorCommandController) -> Void)? = nil,
+        drawioBlockBuilder: ((UUID, String?, @escaping () -> Void, @escaping (UUID, String?) -> Void) -> AnyView)? = nil,
+        onRequestInsertDrawio: ((UUID, UUID?, EditorCommandController) -> Void)? = nil
     ) {
         self._note = note
         self.settings = settings
         self.attachmentStore = attachmentStore
         self.availableNotes = availableNotes
         self.availableTags = availableTags
+        self.taskCategories = taskCategories
+        self.onCreateTaskCategory = onCreateTaskCategory
         self.onDocumentChange = onDocumentChange
         self.onOpenNoteLink = onOpenNoteLink
         self.onCreateNoteLink = onCreateNoteLink
@@ -402,10 +414,10 @@ public struct DetachedNoteWindowView: View {
         self.onSelectTag = onSelectTag
         self.onQuickLook = onQuickLook
         self.onAttachmentDeleted = onAttachmentDeleted
-        self.onChecklistToggled = onChecklistToggled
-        self.onSendChecklistToReminders = onSendChecklistToReminders
         self.databaseBlockBuilder = databaseBlockBuilder
         self.onRequestInsertDatabase = onRequestInsertDatabase
+        self.drawioBlockBuilder = drawioBlockBuilder
+        self.onRequestInsertDrawio = onRequestInsertDrawio
     }
 
     public var body: some View {
@@ -570,20 +582,18 @@ public struct DetachedNoteWindowView: View {
                         isReadOnly: activeNote.isDeleted,
                         onQuickLook: onQuickLook,
                         onAttachmentDeleted: onAttachmentDeleted,
-                        onChecklistToggled: onChecklistToggled.map { handler in
-                            { checklistId, checked in
-                                handler(activeNote.id, checklistId, checked)
-                            }
-                        },
-                        onSendChecklistToReminders: onSendChecklistToReminders.map { handler in
-                            { checklistId, title, checked in
-                                handler(activeNote.id, checklistId, title, checked)
-                            }
-                        },
+                        taskCategories: taskCategories,
+                        onCreateTaskCategory: onCreateTaskCategory,
                         databaseBlockBuilder: databaseBlockBuilder,
                         onRequestInsertDatabase: onRequestInsertDatabase.map { handler in
                             { viewType in
                                 handler(activeNote.id, viewType, commandController)
+                            }
+                        },
+                        drawioBlockBuilder: drawioBlockBuilder,
+                        onRequestInsertDrawio: onRequestInsertDrawio.map { handler in
+                            { explicitDiagId in
+                                handler(activeNote.id, explicitDiagId, commandController)
                             }
                         }
                     )
@@ -628,6 +638,8 @@ public struct DetachedNoteWindowView: View {
         }
         .frame(minWidth: 460, minHeight: 400)
         .focusedSceneValue(\.editorCommandController, (note != nil && !isLockedRedacted && note?.isDeleted != true) ? commandController : nil)
+        .focusedSceneValue(\.focusedSceneNote, (!isLockedRedacted && note?.isDeleted == false) ? note : nil)
+        .focusedSceneValue(\.isMainWorkspaceScene, false)
         .background(
             QuickWindowFloatingBridge(
                 isFloating: $isFloatingOnTop,
@@ -724,6 +736,7 @@ private struct QuickWindowFloatingBridge: NSViewRepresentable {
         view.onMoveToWindow = { [weak coordinator] window in
             Task { @MainActor in
                 guard let coordinator else { return }
+                window.identifier = NSUserInterfaceItemIdentifier("aexus.secondaryNoteWindow")
                 if !initialTitle.isEmpty && window.title != initialTitle {
                     window.title = initialTitle
                 }

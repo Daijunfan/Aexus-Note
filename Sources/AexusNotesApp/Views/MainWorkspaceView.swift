@@ -9,28 +9,105 @@ import AexusWorkspace
 public struct MainWorkspaceView: View {
     @ObservedObject public var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var drawioStore: DrawioStudioStore
+    @ObservedObject private var workspaceStore: WorkspaceStore
+    @StateObject private var graphPreviewCommandController = EditorCommandController()
+    @State private var activeGraphPreviewNoteId: UUID? = nil
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isGallerySearchFocused: Bool
 
     public init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._drawioStore = ObservedObject(wrappedValue: appState.drawioStore)
+        self._workspaceStore = ObservedObject(wrappedValue: appState.workspaceStore)
+    }
+
+    private var workspaceAccentColor: Color {
+        WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
+    }
+
+    private var workspaceAccentHex: String {
+        colorScheme == .dark ? "#0A84FF" : "#007AFF"
+    }
+
+    private var toolbarEditorController: EditorCommandController {
+        focusedEditorControllerForScene ?? appState.editorCommandController
+    }
+
+    private var editableTargetNote: Note? {
+        if sidebarStore.centerMode == .noteEditor {
+            let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
+            switch effectiveMode {
+            case .list:
+                return appState.activeNote
+            case .graph:
+                return activeGraphPreviewNoteId
+                    .flatMap { appState.note(for: $0) }
+                    .flatMap { $0.isDeleted ? nil : $0 }
+            case .gallery, .attachments:
+                return nil
+            }
+        }
+        if sidebarStore.centerMode == .drawioStudio && appState.drawioStore.isSplitStudioVisible {
+            return appState.drawioStore.resolvedEffectiveSplitNoteId
+                .flatMap { appState.drawioStore.activeNote(for: $0) }
+        }
+        return nil
+    }
+
+    private var scenePrintableNote: Note? {
+        let candidate: Note?
+        switch sidebarStore.centerMode {
+        case .databaseStudio, .studyStudio, .blockWorkspace, .mindmapStudio:
+            candidate = nil
+        case .drawioStudio:
+            candidate = editableTargetNote
+        case .noteEditor:
+            let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
+            switch effectiveMode {
+            case .list, .gallery:
+                candidate = appState.activeNote
+            case .graph:
+                candidate = editableTargetNote
+            case .attachments:
+                candidate = nil
+            }
+        }
+        guard let note = candidate, !note.isDeleted, !appState.isNoteRedactedLocked(note) else {
+            return nil
+        }
+        return note
     }
 
     private var canEditActiveNote: Bool {
-        guard sidebarStore.centerMode == .noteEditor else { return false }
-        guard let active = appState.activeNote else { return false }
+        guard let active = editableTargetNote else { return false }
         return !active.isDeleted && !appState.isNoteRedactedLocked(active)
     }
 
     private var focusedEditorControllerForScene: EditorCommandController? {
-        guard sidebarStore.centerMode == .noteEditor else { return nil }
-        guard let active = appState.activeNote,
+        guard let active = editableTargetNote,
               !active.isDeleted,
               !appState.isNoteRedactedLocked(active) else {
             return nil
         }
-        return appState.editorCommandController
+        if sidebarStore.centerMode == .drawioStudio {
+            guard drawioStore.isSplitStudioVisible else { return nil }
+            return drawioStore.splitEditorCommandController
+        }
+        if sidebarStore.centerMode == .noteEditor {
+            let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
+            switch effectiveMode {
+            case .list:
+                return appState.editorCommandController
+            case .graph:
+                return activeGraphPreviewNoteId != nil ? graphPreviewCommandController : nil
+            case .gallery, .attachments:
+                return nil
+            }
+        }
+        return nil
     }
 
     public var body: some View {
@@ -56,7 +133,6 @@ public struct MainWorkspaceView: View {
         }
         .preferredColorScheme(appState.preferredColorScheme)
         .tint(appState.accentColor)
-        .focusedSceneValue(\.editorCommandController, focusedEditorControllerForScene)
         .onChange(of: sidebarStore.searchFocusToken) { _, _ in
             guard !(sidebarStore.activeSidebarTab == .search && sidebarStore.isSidebarPanelExpanded) else { return }
             if sidebarStore.viewMode == .gallery && sidebarStore.shouldFocusSearchField {
@@ -79,7 +155,7 @@ public struct MainWorkspaceView: View {
         }
         .sheet(isPresented: $appState.isAddLinkSheetPresented) {
             AddLinkSheet(availableNotes: appState.availableNoteSummaries) { inlineLink in
-                appState.editorCommandController.send(.insertInlineLink(inlineLink))
+                toolbarEditorController.send(.insertInlineLink(inlineLink))
                 appState.isAddLinkSheetPresented = false
             }
         }
@@ -154,18 +230,18 @@ public struct MainWorkspaceView: View {
                 SidebarView(appState: appState)
             }
 
-            if sidebarStore.centerMode == .noteEditor
-                && sidebarStore.viewMode == .list
-                && !appState.isFocusMode
-                && sidebarStore.isSplitNotesListVisible {
-                let splitWidth = round(320 * (1.0 + max(0, sidebarStore.uiZoomScale - 1.0) * 0.35))
-                NotesListView(appState: appState, isEmbeddedInSidebar: false)
-                    .frame(width: splitWidth)
-                HairlineDivider(axis: .vertical)
-            }
-
             mainDetailArea
+                .focusedSceneValue(\.editorCommandController, focusedEditorControllerForScene)
+                .focusedSceneValue(\.focusedSceneNote, scenePrintableNote)
+                .focusedSceneValue(\.isMainWorkspaceScene, true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .workspaceGlobalOverlays(
+                    store: appState.workspaceStore,
+                    availableNotes: appState.availableNoteTuples,
+                    accentColor: workspaceAccentColor,
+                    accentHex: workspaceAccentHex,
+                    toastBottomPadding: sidebarStore.centerMode == .noteEditor ? 44 : 18
+                )
 
             if sidebarStore.centerMode == .noteEditor
                 && (appState.isFocusMode || sidebarStore.viewMode != .attachments) {
@@ -176,20 +252,44 @@ public struct MainWorkspaceView: View {
         .background(AppleNotesTheme.editorBackground)
     }
 
-    @ViewBuilder
     private var mainDetailArea: some View {
-        if sidebarStore.centerMode == .databaseStudio {
-            DatabaseStudioView(
-                store: appState.workspaceStore,
-                availableNotes: appState.availableNoteTuples,
-                accentColor: sidebarStore.accessibleAccentColor,
-                accentHex: appState.settings.accentColorHex
-            )
-        } else {
-            let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
-            switch effectiveMode {
-            case .list:
-                NoteDetailView(appState: appState)
+        ZStack {
+            if drawioStore.hasMountedWorkspace || sidebarStore.centerMode == .drawioStudio {
+                let isDrawioActive = (sidebarStore.centerMode == .drawioStudio)
+                DrawioStudioWorkspaceView(appState: appState, isWorkspaceActive: isDrawioActive)
+                    .opacity(isDrawioActive ? 1 : 0)
+                    .allowsHitTesting(isDrawioActive)
+                    .accessibilityHidden(!isDrawioActive)
+            }
+
+            switch sidebarStore.centerMode {
+            case .drawioStudio:
+                EmptyView()
+            case .databaseStudio:
+                EnhancedDatabaseStudioView(
+                    store: appState.workspaceStore,
+                    availableNotes: appState.availableNoteTuples,
+                    accentColor: workspaceAccentColor,
+                    accentHex: workspaceAccentHex
+                )
+            case .studyStudio:
+                StudyStudioHostView(appState: appState)
+            case .blockWorkspace:
+                BlockWorkspaceStudioHostView(appState: appState)
+            case .mindmapStudio:
+                MindMapStudioHostView(appState: appState)
+            case .noteEditor:
+                nonDrawioDetailArea
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var nonDrawioDetailArea: some View {
+        let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
+        switch effectiveMode {
+        case .list:
+            NoteDetailView(appState: appState)
 
             case .gallery:
                 VStack(spacing: 0) {
@@ -252,7 +352,7 @@ public struct MainWorkspaceView: View {
 
             case .graph:
                 KnowledgeGraphView(
-                    notes: appState.unlockedActiveNotes,
+                    notes: appState.readableActiveNotes,
                     folders: sidebarStore.snapshot.folders,
                     links: appState.allLinks,
                     selectedNoteId: sidebarStore.selectedNoteId,
@@ -299,19 +399,32 @@ public struct MainWorkspaceView: View {
                             CanvasNotePreviewHostView(
                                 appState: appState,
                                 noteId: noteId,
-                                onSwitchPreviewNote: onSwitchPreviewNote,
-                                onClosePreview: onClosePreview
+                                externalCommandController: graphPreviewCommandController,
+                                onSwitchPreviewNote: { nextId in
+                                    activeGraphPreviewNoteId = nextId
+                                    onSwitchPreviewNote(nextId)
+                                },
+                                onClosePreview: {
+                                    activeGraphPreviewNoteId = nil
+                                    onClosePreview()
+                                }
                             )
+                            .onAppear { activeGraphPreviewNoteId = noteId }
+                            .onDisappear {
+                                if activeGraphPreviewNoteId == noteId {
+                                    activeGraphPreviewNoteId = nil
+                                }
+                            }
                         )
                     },
                     onDismissNotePreview: {
+                        activeGraphPreviewNoteId = nil
                         appState.flushPendingSaves()
                     },
                     onImportWorkbook: { workbook in
                         appState.importXmindWorkbook(workbook)
                     }
                 )
-            }
         }
     }
 
@@ -323,9 +436,11 @@ public struct MainWorkspaceView: View {
                 note: active,
                 backlinks: appState.activeBacklinks,
                 outgoingLinks: appState.activeOutgoingLinks,
-                allNotes: appState.unlockedActiveNotes,
+                allNotes: appState.readableActiveNotes,
                 allFolders: sidebarStore.snapshot.folders,
                 versions: appState.activeVersions,
+                drawioBacklinks: appState.activeDrawioBacklinks,
+                crossLinks: appState.activeCrossLinks,
                 onSelectNote: { targetId in
                     appState.navigateToNote(id: targetId)
                 },
@@ -358,6 +473,34 @@ public struct MainWorkspaceView: View {
                 onOpenFullGraph: {
                     appState.isFocusMode = false
                     sidebarStore.viewMode = .graph
+                },
+                onLocateInDrawio: { backlink in
+                    appState.openDrawioStudio(
+                        diagramId: backlink.diagramId,
+                        pageId: backlink.pageId,
+                        cellId: backlink.cellId,
+                        spotlightNoteId: backlink.noteId
+                    )
+                },
+                onCompileNoteToDrawio: active.isDeleted ? nil : {
+                    _ = appState.drawioStore.compileNoteToDiagram(
+                        note: active,
+                        direction: .leftToRight,
+                        splitHeadingsIntoSubNotes: true,
+                        isDark: appState.preferredColorScheme == .dark
+                    )
+                },
+                onOpenCrossLink: { summary in
+                    appState.openCrossLink(summary)
+                },
+                onSendToStudyStudio: active.isDeleted ? nil : {
+                    appState.sendNoteToStudyStudio(active)
+                },
+                onConvertToBlockPage: active.isDeleted ? nil : {
+                    appState.convertNoteToBlockPage(active)
+                },
+                onGenerateMindMap: active.isDeleted ? nil : {
+                    appState.generateMindMapFromNote(active)
                 }
             )
             .frame(minWidth: 250, idealWidth: 275, maxWidth: 320)
@@ -398,6 +541,7 @@ public struct MainWorkspaceView: View {
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                 }
             }
             .padding(.horizontal, 8)
@@ -415,13 +559,14 @@ public struct MainWorkspaceView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .fixedSize()
+                .workspacePointingHand()
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
     }
 
-    // MARK: - Minimalist Native macOS Workspace Toolbar (7 Clean Controls)
+    // MARK: - Minimalist Native macOS Workspace Toolbar (Zero Native Dropdowns)
 
     @ToolbarContentBuilder
     private var workspaceToolbar: some ToolbarContent {
@@ -435,6 +580,7 @@ public struct MainWorkspaceView: View {
                     .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
+            .workspacePointingHand()
             .help(sidebarStore.isSidebarPanelExpanded ? "Hide Sidebar (⌥⌘S)" : "Show Sidebar (⌥⌘S)")
         }
 
@@ -448,10 +594,11 @@ public struct MainWorkspaceView: View {
                     .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
+            .workspacePointingHand()
             .help("New Note (⌘N)")
         }
 
-        // Focused Writing Controls: Aa Formatting, Checklist, and unified + Insert Menu
+        // Focused Writing Controls: Aa Formatting, Checklist, and Custom + Insert Popover
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 appState.isFormattingPopoverPresented.toggle()
@@ -462,13 +609,14 @@ public struct MainWorkspaceView: View {
                     .contentShape(Rectangle())
             }
             .disabled(!canEditActiveNote)
+            .workspacePointingHand(canEditActiveNote)
             .help("Text Style & Color (Aa)")
             .popover(isPresented: $appState.isFormattingPopoverPresented, arrowEdge: .bottom) {
-                FormattingPopoverView(controller: appState.editorCommandController)
+                FormattingPopoverView(controller: toolbarEditorController)
             }
 
             Button {
-                appState.editorCommandController.send(.toggleChecklist)
+                toolbarEditorController.send(.toggleChecklist)
             } label: {
                 Image(systemName: "checklist")
                     .font(.system(size: 16, weight: .regular))
@@ -476,83 +624,13 @@ public struct MainWorkspaceView: View {
                     .contentShape(Rectangle())
             }
             .disabled(!canEditActiveNote)
+            .workspacePointingHand(canEditActiveNote)
             .help("Make Checklist (⇧⌘L)")
 
-            Menu {
-                Button {
-                    appState.editorCommandController.send(.insertTable)
-                } label: {
-                    Label("Table", systemImage: "tablecells")
-                }
-
-                Button {
-                    appState.editorCommandController.send(.insertAttachment)
-                } label: {
-                    Label("Attach File…", systemImage: "paperclip")
-                }
-
-                Button {
-                    appState.isAddLinkSheetPresented = true
-                } label: {
-                    Label("Add Link…", systemImage: "link")
-                }
-
-                Divider()
-
-                Button {
-                    appState.editorCommandController.send(.insertSketch)
-                } label: {
-                    Label("Inline Sketch", systemImage: "scribble.variable")
-                }
-
-                Button {
-                    appState.editorCommandController.send(.insertAudio)
-                } label: {
-                    Label("Record Audio", systemImage: "waveform")
-                }
-
-                Button {
-                    appState.editorCommandController.send(.insertLaTeX(nil))
-                } label: {
-                    Label("LaTeX Equation", systemImage: "function")
-                }
-
-                Button {
-                    appState.editorCommandController.send(.insertDivider)
-                } label: {
-                    Label("Divider", systemImage: "minus")
-                }
-
-                Divider()
-
-                Menu("Embed Database") {
-                    Button {
-                        appState.editorCommandController.send(.insertDatabase(.reminders))
-                    } label: {
-                        Label("Reminders List", systemImage: "checklist")
-                    }
-                    Button {
-                        appState.editorCommandController.send(.insertDatabase(.board))
-                    } label: {
-                        Label("Kanban Board", systemImage: "rectangle.split.3x1")
-                    }
-                    Button {
-                        appState.editorCommandController.send(.insertDatabase(.table))
-                    } label: {
-                        Label("Database Table", systemImage: "tablecells")
-                    }
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(minWidth: 30, minHeight: 28)
-                    .contentShape(Rectangle())
-            }
-            .disabled(!canEditActiveNote)
-            .help("Insert Table, Attachment, LaTeX Equation, Link, Sketch, Audio, or Database")
+            insertBlockDropdown
         }
 
-        // Right: Inspector Toggle & Unified More Actions Menu
+        // Right: Inspector Toggle & Custom More Actions Popover
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 appState.toggleInspector()
@@ -562,141 +640,472 @@ public struct MainWorkspaceView: View {
                     .frame(minWidth: 30, minHeight: 28)
                     .contentShape(Rectangle())
             }
-            .disabled(sidebarStore.centerMode == .databaseStudio)
+            .disabled(sidebarStore.centerMode != .noteEditor)
+            .workspacePointingHand(sidebarStore.centerMode == .noteEditor)
             .help("Toggle Inspector (⌥⌘I)")
 
             moreActionsMenu
         }
     }
 
-    private var moreActionsMenu: some View {
-        let isStudio = sidebarStore.centerMode == .databaseStudio
-        let isGallery = !isStudio && sidebarStore.viewMode == .gallery
+    private var insertBlockDropdown: some View {
+        let dropdownAccent = workspaceAccentColor
 
-        return Menu {
-            Button {
-                sidebarStore.isTemplatePickerPresented = true
-            } label: {
-                Label("New Note from Template…", systemImage: "doc.badge.plus")
+        return WorkspacePopoverDropdown(
+            arrowEdge: .bottom,
+            minMenuWidth: 288,
+            maxMenuWidth: 340,
+            maxMenuHeight: 540,
+            resignFirstResponderOnOpen: false
+        ) { isOpen in
+            ToolbarDropdownIconTrigger(
+                systemName: "plus",
+                fontSize: 15.5,
+                weight: .medium,
+                minWidth: 30,
+                isOpen: isOpen,
+                isEnabled: canEditActiveNote
+            )
+        } content: { dismiss in
+            WorkspaceDropdownSectionHeader("Content & Media")
+
+            WorkspaceDropdownRow(
+                title: "Table",
+                systemImage: "tablecells",
+                trailingBadge: "⌥⌘T",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertTable)
             }
 
-            Divider()
+            WorkspaceDropdownRow(
+                title: "Attach File…",
+                systemImage: "paperclip",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertAttachment)
+            }
 
-            Button {
+            WorkspaceDropdownRow(
+                title: "Add Link…",
+                systemImage: "link",
+                trailingBadge: "⌘K",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                appState.isAddLinkSheetPresented = true
+            }
+
+            WorkspaceDropdownRow(
+                title: "Inline Sketch",
+                systemImage: "scribble.variable",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertSketch)
+            }
+
+            WorkspaceDropdownRow(
+                title: "Record Audio",
+                systemImage: "waveform",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertAudio)
+            }
+
+            WorkspaceDropdownRow(
+                title: "LaTeX Equation",
+                systemImage: "function",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertLaTeX(nil))
+            }
+
+            WorkspaceDropdownRow(
+                title: "Divider",
+                systemImage: "minus",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertDivider)
+            }
+
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownSectionHeader("Tasks & Databases")
+
+            WorkspaceDropdownRow(
+                title: "Todo Item",
+                systemImage: "checklist",
+                iconColor: dropdownAccent,
+                trailingBadge: "⇧⌘L",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.toggleChecklist)
+            }
+
+            WorkspaceDropdownRow(
+                title: "Embed List Database",
+                systemImage: "list.bullet",
+                trailingBadge: "/list",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertDatabase(.list))
+            }
+
+            WorkspaceDropdownRow(
+                title: "Embed Kanban Board",
+                systemImage: "rectangle.split.3x1",
+                trailingBadge: "/board",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertDatabase(.board))
+            }
+
+            WorkspaceDropdownRow(
+                title: "Embed Database Table",
+                systemImage: "tablecells",
+                trailingBadge: "/database",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertDatabase(.table))
+            }
+
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownSectionHeader("Diagrams")
+
+            WorkspaceDropdownRow(
+                title: "Embed Draw.io Diagram",
+                systemImage: "square.on.circle",
+                trailingBadge: "/drawio",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                toolbarEditorController.send(.insertDrawioDiagram(nil))
+            }
+
+            WorkspaceDropdownRow(
+                title: "Generate XMind Mind Map…",
+                systemImage: "arrow.triangle.branch",
+                trailingBadge: "⌘8",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                if let active = editableTargetNote {
+                    appState.generateMindMapFromNote(active)
+                } else {
+                    appState.openMindMapStudio()
+                }
+            }
+
+            WorkspaceDropdownRow(
+                title: "Open Note in Block Pages…",
+                systemImage: "square.grid.2x2",
+                trailingBadge: "⌘7",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                if let active = editableTargetNote {
+                    appState.convertNoteToBlockPage(active)
+                } else {
+                    appState.openBlockWorkspace()
+                }
+            }
+
+            WorkspaceDropdownRow(
+                title: "Send Note to Study Studio…",
+                systemImage: "book.pages",
+                trailingBadge: "⌘6",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                if let active = editableTargetNote {
+                    appState.sendNoteToStudyStudio(active)
+                } else {
+                    appState.openStudyStudio()
+                }
+            }
+
+            WorkspaceDropdownRow(
+                title: "Compile Note to Draw.io…",
+                systemImage: "flowchart",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                if let active = editableTargetNote {
+                    _ = appState.drawioStore.compileNoteToDiagram(
+                        note: active,
+                        direction: .leftToRight,
+                        splitHeadingsIntoSubNotes: true,
+                        isDark: appState.preferredColorScheme == .dark
+                    )
+                } else {
+                    appState.openDrawioStudio()
+                }
+            }
+        }
+        .disabled(!canEditActiveNote)
+        .help("Insert Todo, Database, Table, Attachment, Link, Sketch, Audio, LaTeX, or Draw.io")
+    }
+
+    private static func exportFormatIcon(for format: NoteExportFormat) -> String {
+        switch format {
+        case .markdown: return "doc.plaintext"
+        case .html: return "globe"
+        case .pdf: return "doc.richtext"
+        case .rtf: return "text.alignleft"
+        case .plainText: return "doc.text"
+        }
+    }
+
+    private var moreActionsMenu: some View {
+        let isGallery = sidebarStore.centerMode == .noteEditor
+            && !appState.isFocusMode
+            && sidebarStore.viewMode == .gallery
+        let targetNoteForMenu: Note? = {
+            switch sidebarStore.centerMode {
+            case .databaseStudio, .studyStudio, .blockWorkspace, .mindmapStudio:
+                return nil
+            case .drawioStudio:
+                return editableTargetNote
+            case .noteEditor:
+                let effectiveMode: WorkspaceViewMode = appState.isFocusMode ? .list : sidebarStore.viewMode
+                switch effectiveMode {
+                case .list, .gallery:
+                    return appState.activeNote
+                case .graph:
+                    return editableTargetNote
+                case .attachments:
+                    return nil
+                }
+            }
+        }()
+        let usesListOrGallerySelection = sidebarStore.centerMode == .noteEditor
+            && (appState.isFocusMode || sidebarStore.viewMode == .list || sidebarStore.viewMode == .gallery)
+        let dropdownAccent = workspaceAccentColor
+
+        return WorkspacePopoverDropdown(
+            arrowEdge: .bottom,
+            minMenuWidth: 288,
+            maxMenuWidth: 340,
+            maxMenuHeight: 560,
+            resignFirstResponderOnOpen: true
+        ) { isOpen in
+            ToolbarDropdownIconTrigger(
+                systemName: "ellipsis.circle",
+                fontSize: 16.5,
+                weight: .regular,
+                minWidth: 32,
+                isOpen: isOpen,
+                isEnabled: true
+            )
+        } content: { dismiss in
+            WorkspaceDropdownSectionHeader("Workspace")
+
+            WorkspaceDropdownRow(
+                title: "New Note from Template…",
+                systemImage: "doc.badge.plus",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
+                sidebarStore.isTemplatePickerPresented = true
+            }
+
+            WorkspaceDropdownRow(
+                title: isGallery ? "Switch to Editor View" : "Switch to Gallery View",
+                systemImage: isGallery ? "doc.text" : "square.grid.2x2",
+                trailingBadge: isGallery ? "⌘1" : "⌘2",
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
                 appState.isFocusMode = false
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = isGallery ? .list : .gallery
-                if sidebarStore.activeSidebarTab == .tasks {
+                if sidebarStore.activeSidebarTab == .drawio
+                    || sidebarStore.activeSidebarTab == .study
+                    || sidebarStore.activeSidebarTab == .workspace
+                    || sidebarStore.activeSidebarTab == .mindmap {
                     sidebarStore.activeSidebarTab = .explorer
                 }
-            } label: {
-                Label(
-                    isGallery ? "Switch to Editor View" : "Switch to Gallery View",
-                    systemImage: isGallery ? "doc.text" : "square.grid.2x2"
-                )
             }
 
-            Button {
+            WorkspaceDropdownRow(
+                title: appState.isFocusMode ? "Exit Focus Mode" : "Enter Focus Mode",
+                systemImage: appState.isFocusMode
+                    ? "arrow.down.right.and.arrow.up.left"
+                    : "arrow.up.left.and.arrow.down.right",
+                trailingBadge: "⌥⌘D",
+                isSelected: appState.isFocusMode,
+                accentColor: dropdownAccent
+            ) {
+                dismiss()
                 appState.toggleFocusMode()
-            } label: {
-                Label(
-                    appState.isFocusMode ? "Exit Focus Mode" : "Enter Focus Mode",
-                    systemImage: appState.isFocusMode
-                        ? "arrow.down.right.and.arrow.up.left"
-                        : "arrow.up.left.and.arrow.down.right"
-                )
             }
 
-            if !isStudio, let active = appState.activeNote {
-                Divider()
+            if let active = targetNoteForMenu {
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownSectionHeader("Security & Lock")
 
-                // Security Lock submenu
-                Menu {
-                    if active.isLocked {
-                        if appState.isNoteUnlocked(active.id) {
-                            Button {
-                                appState.lockAllNotes()
-                            } label: {
-                                Label("Close All Locked Notes (⌘L)", systemImage: "lock.fill")
-                            }
-                        }
-                        Button {
-                            appState.requestRemoveLock(noteId: active.id)
-                        } label: {
-                            Label("Remove Lock…", systemImage: "lock.open")
-                        }
-                    } else {
-                        Button {
-                            appState.requestLockNote(noteId: active.id)
-                        } label: {
-                            Label("Lock Note", systemImage: "lock.fill")
+                if active.isLocked {
+                    if appState.isNoteUnlocked(active.id) {
+                        WorkspaceDropdownRow(
+                            title: "Close All Locked Notes",
+                            systemImage: "lock.fill",
+                            trailingBadge: "⌘L",
+                            accentColor: dropdownAccent
+                        ) {
+                            dismiss()
+                            appState.lockAllNotes()
                         }
                     }
-                    Divider()
+
+                    WorkspaceDropdownRow(
+                        title: "Remove Lock…",
+                        systemImage: "lock.open",
+                        accentColor: dropdownAccent
+                    ) {
+                        dismiss()
+                        appState.requestRemoveLock(noteId: active.id)
+                    }
+                } else {
+                    WorkspaceDropdownRow(
+                        title: "Lock Note",
+                        systemImage: "lock.fill",
+                        accentColor: dropdownAccent
+                    ) {
+                        dismiss()
+                        appState.requestLockNote(noteId: active.id)
+                    }
+                }
+
+                WorkspaceDropdownRow(
+                    title: appState.hasMasterPassword ? "Change Master Password…" : "Set Master Password…",
+                    systemImage: "key",
+                    accentColor: dropdownAccent
+                ) {
+                    dismiss()
                     if appState.hasMasterPassword {
-                        Button("Change Master Password…") {
-                            appState.isChangeMasterPasswordPresented = true
-                        }
+                        appState.isChangeMasterPasswordPresented = true
                     } else {
-                        Button("Set Master Password…") {
-                            appState.isSetMasterPasswordPresented = true
-                        }
+                        appState.isSetMasterPasswordPresented = true
                     }
-                } label: {
-                    Label(active.isLocked ? "Lock Options" : "Lock Note", systemImage: active.isLocked ? "lock.fill" : "lock")
                 }
 
-                // Share & Export submenu
-                Menu {
-                    Section("Export Note") {
-                        ForEach(NoteExportFormat.allCases) { format in
-                            Button(format.displayName) {
-                                appState.exportNote(active, format: format)
-                            }
-                        }
-                    }
-                    Divider()
-                    Button {
-                        appState.copyNoteAsMarkdown(active)
-                    } label: {
-                        Label("Copy as Markdown", systemImage: "doc.on.clipboard")
-                    }
-                    Button {
-                        appState.copyDeepLink(for: active.id)
-                    } label: {
-                        Label("Copy Deep Link", systemImage: "link")
-                    }
-                    Button {
-                        openWindow(id: "detached-note", value: active.id)
-                    } label: {
-                        Label("Open in New Window", systemImage: "macwindow.badge.plus")
-                    }
-                    Divider()
-                    Button {
-                        appState.printActiveNote()
-                    } label: {
-                        Label("Print / Save as PDF…", systemImage: "printer")
-                    }
-                } label: {
-                    Label("Share & Export", systemImage: "square.and.arrow.up")
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownSectionHeader("Share & Actions")
+
+                WorkspaceDropdownRow(
+                    title: "Copy as Markdown",
+                    systemImage: "doc.on.clipboard",
+                    accentColor: dropdownAccent
+                ) {
+                    dismiss()
+                    appState.copyNoteAsMarkdown(active)
                 }
 
-                Divider()
+                WorkspaceDropdownRow(
+                    title: "Copy Deep Link",
+                    systemImage: "link",
+                    accentColor: dropdownAccent
+                ) {
+                    dismiss()
+                    appState.copyDeepLink(for: active.id)
+                }
 
-                Button(role: .destructive) {
-                    appState.deleteSelectedNotes()
-                } label: {
-                    Label(active.isDeleted ? "Delete Permanently" : "Delete Note", systemImage: "trash")
+                WorkspaceDropdownRow(
+                    title: "Open in New Window",
+                    systemImage: "macwindow.badge.plus",
+                    accentColor: dropdownAccent
+                ) {
+                    dismiss()
+                    openWindow(id: "detached-note", value: active.id)
+                }
+
+                WorkspaceDropdownRow(
+                    title: "Print / Save as PDF…",
+                    systemImage: "printer",
+                    trailingBadge: "⌘P",
+                    accentColor: dropdownAccent
+                ) {
+                    dismiss()
+                    appState.printActiveNote(explicitNote: active)
+                }
+
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownSectionHeader("Export Note")
+
+                ForEach(NoteExportFormat.allCases) { format in
+                    WorkspaceDropdownRow(
+                        title: format.displayName,
+                        systemImage: Self.exportFormatIcon(for: format),
+                        trailingBadge: ".\(format.fileExtension)",
+                        accentColor: dropdownAccent
+                    ) {
+                        dismiss()
+                        appState.exportNote(active, format: format)
+                    }
+                }
+
+                WorkspaceDropdownDivider()
+
+                WorkspaceDropdownRow(
+                    title: active.isDeleted ? "Delete Permanently" : "Delete Note",
+                    systemImage: "trash",
+                    trailingBadge: "⌘⌫",
+                    isDestructive: true,
+                    accentColor: dropdownAccent
+                ) {
+                    dismiss()
+                    if usesListOrGallerySelection {
+                        appState.deleteSelectedNotes()
+                    } else {
+                        appState.deleteNote(noteId: active.id)
+                    }
                 }
             }
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 16.5, weight: .regular))
-                .imageScale(.large)
-                .frame(minWidth: 32, minHeight: 28)
-                .contentShape(Rectangle())
         }
-        .help("More Actions (Templates, Gallery, Focus, Lock, Export, Delete)")
+        .help("More Actions (Templates, Gallery, Focus, Preferences, Lock, Export, Delete)")
+    }
+}
+
+private struct ToolbarDropdownIconTrigger: View {
+    let systemName: String
+    let fontSize: CGFloat
+    let weight: Font.Weight
+    let minWidth: CGFloat
+    let isOpen: Bool
+    let isEnabled: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: fontSize, weight: weight))
+            .foregroundStyle(.primary)
+            .opacity(isEnabled ? 1.0 : 0.38)
+            .frame(minWidth: minWidth, minHeight: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        isEnabled && (isOpen || isHovered)
+                            ? WorkspaceDesignTokens.hoverFill(colorScheme)
+                            : Color.clear
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isHovered = hovering
+                }
+            }
     }
 }
 

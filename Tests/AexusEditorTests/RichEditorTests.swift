@@ -892,7 +892,7 @@ final class RichEditorTests: XCTestCase {
         XCTAssertEqual(RichNoteConverter.toParagraphs(from: customAttr)[0].runs[0].textColorHex, "#12AB34")
     }
 
-    func testContextMenuIncludesTextColorHighlightAndSendToReminders() throws {
+    func testContextMenuIncludesTextColorHighlightAndTaskInspector() throws {
         XCTAssertEqual(TextColorPreset.palette.count, 11)
         XCTAssertEqual(TextColorPreset.colorPresets.count, 10)
 
@@ -903,9 +903,9 @@ final class RichEditorTests: XCTestCase {
         ], settings: AppSettings())
         tv.setSelectedRange(NSRange(location: 0, length: 4))
 
-        var sentReminders: [(UUID, String, Bool)] = []
-        tv.onSendChecklistToReminders = { id, text, checked in
-            sentReminders.append((id, text, checked))
+        var requestedInspector: [(UUID, NSRect)] = []
+        tv.onRequestTaskInspector = { id, rect in
+            requestedInspector.append((id, rect))
         }
 
         let event = try XCTUnwrap(NSEvent.mouseEvent(
@@ -963,18 +963,17 @@ final class RichEditorTests: XCTestCase {
         }
         XCTAssertTrue(highlightMenu.items.contains(where: { $0.title == "Remove Highlight" }))
 
-        // 3. Send to Reminders & Board (top-level contextual + inside Checklist submenu)
-        let topSendItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Send to Reminders & Board" }))
+        // 3. Set Category & Due Date… (top-level contextual + inside Checklist submenu)
+        let topEditTaskItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Set Category & Due Date…" }))
         let checklistMenu = try XCTUnwrap(menu.items.first(where: { $0.title == "Checklist" })?.submenu)
-        XCTAssertTrue(checklistMenu.items.contains(where: { $0.title == "Send to Reminders & Board" }))
+        XCTAssertTrue(checklistMenu.items.contains(where: { $0.title == "Set Category & Due Date…" }))
+        XCTAssertFalse(menu.items.contains(where: { $0.title.localizedCaseInsensitiveContains("Reminder") }))
 
-        if let sendAction = topSendItem.action {
-            tv.perform(sendAction, with: topSendItem)
+        if let editAction = topEditTaskItem.action {
+            tv.perform(editAction, with: topEditTaskItem)
         }
-        XCTAssertEqual(sentReminders.count, 1)
-        XCTAssertEqual(sentReminders[0].0, checklistId)
-        XCTAssertEqual(sentReminders[0].1, "Ship color picker")
-        XCTAssertEqual(sentReminders[0].2, false)
+        XCTAssertEqual(requestedInspector.count, 1)
+        XCTAssertEqual(requestedInspector[0].0, checklistId)
     }
 
     func testChangeColorAppliesColorPanelSRGBHexUndoably() {
@@ -1034,9 +1033,9 @@ final class RichEditorTests: XCTestCase {
         tv.onChecklistToggled = { itemId, isChecked in
             toggledEvents.append((itemId, isChecked))
         }
-        var sentEvents: [(UUID, String, Bool)] = []
-        tv.onSendChecklistToReminders = { itemId, text, isChecked in
-            sentEvents.append((itemId, text, isChecked))
+        var inspectorRequests: [(UUID, NSRect)] = []
+        tv.onRequestTaskInspector = { itemId, rect in
+            inspectorRequests.append((itemId, rect))
         }
 
         tv.loadParagraphs(initial, settings: settings)
@@ -1049,23 +1048,23 @@ final class RichEditorTests: XCTestCase {
         let afterSort = tv.currentParagraphs()
         XCTAssertEqual(afterSort.map(\.id), [id2, id1])
         XCTAssertEqual(afterSort.map(\.isChecked), [false, true])
+        XCTAssertNotNil(afterSort[1].taskMeta?.completedAt)
 
         // Check aexusChecklistItemId still matches moved item's UUID in textStorage
         let updatedInfos = RichNoteConverter.paragraphInfos(in: tv.textStorage!)
         XCTAssertEqual(tv.textStorage?.attribute(.aexusChecklistItemId, at: updatedInfos[1].contentRange.location, effectiveRange: nil) as? String, id1.uuidString)
 
-        // 3. EditorCommand.sendChecklistToReminders fires callback for active checklist line
+        // 3. EditorCommand.editActiveTaskMetadata fires inspector callback for active checklist line
         tv.setSelectedRange(NSRange(location: updatedInfos[0].contentRange.location, length: 0))
-        tv.applyCommand(.sendChecklistToReminders)
-        XCTAssertEqual(sentEvents.count, 1)
-        XCTAssertEqual(sentEvents[0].0, id2)
-        XCTAssertEqual(sentEvents[0].1, "Second task")
-        XCTAssertEqual(sentEvents[0].2, false)
+        tv.applyCommand(.editActiveTaskMetadata)
+        XCTAssertEqual(inspectorRequests.count, 1)
+        XCTAssertEqual(inspectorRequests[0].0, id2)
 
-        // 4. Slash commands for /database, /board, /reminders
+        // 4. Slash commands for /database, /board, /todo (and zero /reminders)
         XCTAssertTrue(SlashCommandItem.matching(query: "database").contains(where: { $0.command == .insertDatabase(nil) }))
         XCTAssertTrue(SlashCommandItem.matching(query: "board").contains(where: { $0.command == .insertDatabase(.board) }))
-        XCTAssertTrue(SlashCommandItem.matching(query: "reminders").contains(where: { $0.command == .insertDatabase(.reminders) }))
+        XCTAssertTrue(SlashCommandItem.matching(query: "todo").contains(where: { $0.command == .checklist }))
+        XCTAssertTrue(SlashCommandItem.matching(query: "reminders").isEmpty)
 
         // 5. NoteEditorView new trailing optional hooks & DocumentSegment.database removal
         let dbSegId = UUID()
@@ -1090,7 +1089,7 @@ final class RichEditorTests: XCTestCase {
             onSelectTag: { _ in },
             onAttachmentAdded: { _ in },
             onChecklistToggled: { _, _ in },
-            onSendChecklistToReminders: { _, _, _ in },
+            taskCategories: [],
             databaseBlockBuilder: { _, _, _, _ in AnyView(EmptyView()) },
             onRequestInsertDatabase: { _ in }
         )
@@ -1125,6 +1124,88 @@ final class RichEditorTests: XCTestCase {
         } else {
             XCTFail("Expected adjacent richText segments to merge after removing database block")
         }
+    }
+
+    func testInPageTaskMetadataRoundtripUndoRedoAndNewlineInheritance() throws {
+        let catId = UUID()
+        let taskId = UUID()
+        let dueDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let meta = TaskMetadata(
+            categoryId: catId,
+            dueDate: dueDate,
+            hasTime: true,
+            priority: .high,
+            isFlagged: true,
+            completedAt: nil
+        )
+
+        // 1. Lossless RichNoteConverter roundtrip + reserved tailIndent for chips
+        let original: [RichParagraph] = [
+            RichParagraph(id: taskId, style: .checklist, runs: [TextRun(text: "Ship native tasks")], isChecked: false, taskMeta: meta),
+            RichParagraph(style: .body, runs: [TextRun(text: "Plain body")], taskMeta: meta)
+        ]
+        let attr = RichNoteConverter.toAttributedString(from: original, settings: AppSettings())
+        let pStyle = try XCTUnwrap(attr.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertLessThan(pStyle.tailIndent, 0, "Checklist with visible chips must reserve negative tailIndent")
+        XCTAssertNotNil(attr.attribute(.aexusTaskMetadataJSON, at: 0, effectiveRange: nil) as? String)
+
+        let roundtripped = RichNoteConverter.toParagraphs(from: attr)
+        XCTAssertEqual(roundtripped.count, 2)
+        XCTAssertEqual(roundtripped[0].taskMeta?.categoryId, catId)
+        XCTAssertEqual(roundtripped[0].taskMeta?.hasTime, true)
+        XCTAssertEqual(roundtripped[0].taskMeta?.priority, .high)
+        XCTAssertEqual(roundtripped[0].taskMeta?.isFlagged, true)
+        XCTAssertEqual(roundtripped[0].taskMeta?.dueDate?.timeIntervalSince1970 ?? 0, dueDate.timeIntervalSince1970, accuracy: 1.0)
+        XCTAssertNil(roundtripped[1].taskMeta, "Non-checklist paragraph must never retain taskMeta")
+
+        // 2. Single-stack Undo/Redo via updateTaskMetadata
+        let undoDelegate = TestUndoTextViewDelegate()
+        undoDelegate.customUndoManager.groupsByEvent = false
+        let tv = AppleNotesTextView.makeTextKit1TextView()
+        tv.delegate = undoDelegate
+        tv.loadParagraphs([
+            RichParagraph(id: taskId, style: .checklist, runs: [TextRun(text: "Ship native tasks")], isChecked: false)
+        ], settings: AppSettings())
+
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.updateTaskMetadata(for: taskId) { m in
+            m.categoryId = catId
+            m.priority = .high
+            m.isFlagged = true
+        }
+        undoDelegate.customUndoManager.endUndoGrouping()
+        XCTAssertEqual(tv.currentParagraphs()[0].taskMeta?.categoryId, catId)
+        XCTAssertEqual(tv.currentParagraphs()[0].taskMeta?.priority, .high)
+        XCTAssertEqual(tv.currentParagraphs()[0].taskMeta?.isFlagged, true)
+
+        undoDelegate.customUndoManager.undo()
+        XCTAssertNil(tv.currentParagraphs()[0].taskMeta)
+
+        undoDelegate.customUndoManager.redo()
+        XCTAssertEqual(tv.currentParagraphs()[0].taskMeta?.categoryId, catId)
+        XCTAssertEqual(tv.currentParagraphs()[0].taskMeta?.priority, .high)
+        XCTAssertEqual(tv.currentParagraphs()[0].taskMeta?.isFlagged, true)
+
+        // 3. Pressing Enter on non-empty checklist inherits ONLY categoryId (clears priority/flag/dueDate)
+        tv.setSelectedRange(NSRange(location: tv.textStorage!.length, length: 0))
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.insertNewline(nil)
+        undoDelegate.customUndoManager.endUndoGrouping()
+        let afterEnter = tv.currentParagraphs()
+        XCTAssertEqual(afterEnter.count, 2)
+        XCTAssertEqual(afterEnter[1].style, .checklist)
+        XCTAssertEqual(afterEnter[1].taskMeta?.categoryId, catId)
+        XCTAssertEqual(afterEnter[1].taskMeta?.priority, TaskPriority.none)
+        XCTAssertEqual(afterEnter[1].taskMeta?.isFlagged, false)
+        XCTAssertNil(afterEnter[1].taskMeta?.dueDate)
+
+        // 4. Pressing Enter on empty checklist downgrades to `.body` and clears taskMeta
+        undoDelegate.customUndoManager.beginUndoGrouping()
+        tv.insertNewline(nil)
+        undoDelegate.customUndoManager.endUndoGrouping()
+        let afterEmptyEnter = tv.currentParagraphs()
+        XCTAssertEqual(afterEmptyEnter[1].style, .body)
+        XCTAssertNil(afterEmptyEnter[1].taskMeta)
     }
 
     private final class TestForwardingUndoTextViewDelegate: NSObject, NSTextViewDelegate {

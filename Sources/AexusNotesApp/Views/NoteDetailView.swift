@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import AexusCore
 import AexusEditor
 import AexusWorkspace
@@ -8,10 +9,15 @@ import AexusWorkspace
 public struct NoteDetailView: View {
     @ObservedObject public var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+    }
+
+    private var workspaceAccentBlue: Color {
+        WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
     }
 
     public var body: some View {
@@ -50,6 +56,10 @@ public struct NoteDetailView: View {
                             }
                         )
 
+                        if !appState.activeDrawioBacklinks.isEmpty {
+                            drawioReverseBacklinkStrip(backlinks: appState.activeDrawioBacklinks)
+                        }
+
                         NoteEditorView(
                             document: appState.documentBinding(for: note.id),
                             noteId: note.id,
@@ -77,20 +87,9 @@ public struct NoteDetailView: View {
                             onAttachmentDeleted: { attachmentId in
                                 appState.deleteAttachment(id: attachmentId)
                             },
-                            onChecklistToggled: { checklistId, checked in
-                                appState.handleEditorChecklistToggled(
-                                    noteId: note.id,
-                                    checklistItemId: checklistId,
-                                    isCompleted: checked
-                                )
-                            },
-                            onSendChecklistToReminders: { checklistId, title, checked in
-                                appState.handleSendChecklistToReminders(
-                                    noteId: note.id,
-                                    checklistItemId: checklistId,
-                                    title: title,
-                                    isCompleted: checked
-                                )
+                            taskCategories: appState.taskCategories,
+                            onCreateTaskCategory: { name, icon, colorHex in
+                                appState.createTaskCategory(name: name, icon: icon, colorHex: colorHex)
                             },
                             databaseBlockBuilder: { dbId, preferredView, onDelete, onUpdate in
                                 AnyView(
@@ -99,17 +98,35 @@ public struct NoteDetailView: View {
                                         databaseId: dbId,
                                         preferredViewType: preferredView,
                                         availableNotes: appState.availableNoteTuples,
-                                        accentColor: sidebarStore.accessibleAccentColor,
+                                        accentColor: workspaceAccentBlue,
                                         onOpenFullStudio: { targetDbId, viewType in
                                             appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
+                                        },
+                                        onDeleteBlock: note.isDeleted ? nil : onDelete,
+                                        onUpdateBlock: note.isDeleted ? nil : onUpdate,
+                                        contextNoteId: note.id
+                                    )
+                                )
+                            },
+                            onRequestInsertDatabase: { viewType in
+                                appState.insertInlineDatabaseBlock(into: note.id, preferredViewType: viewType)
+                            },
+                            drawioBlockBuilder: { diagId, caption, onDelete, onUpdate in
+                                AnyView(
+                                    InlineDrawioDiagramBlockView(
+                                        drawioStore: appState.drawioStore,
+                                        diagramId: diagId,
+                                        caption: caption,
+                                        onOpenInStudio: { targetDiagId in
+                                            appState.openDrawioStudio(diagramId: targetDiagId, spotlightNoteId: note.id)
                                         },
                                         onDeleteBlock: note.isDeleted ? nil : onDelete,
                                         onUpdateBlock: note.isDeleted ? nil : onUpdate
                                     )
                                 )
                             },
-                            onRequestInsertDatabase: { viewType in
-                                appState.insertInlineDatabaseBlock(into: note.id, preferredViewType: viewType)
+                            onRequestInsertDrawio: { explicitDiagId in
+                                appState.insertInlineDrawioBlock(into: note.id, diagramId: explicitDiagId)
                             }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,6 +170,61 @@ public struct NoteDetailView: View {
 
     // MARK: - Recently Deleted Banner
 
+    private func drawioReverseBacklinkStrip(backlinks: [DrawioNoteBacklink]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: "flowchart.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#F08705"))
+                    Text("关联架构图:")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                }
+
+                ForEach(backlinks) { link in
+                    Button {
+                        appState.openDrawioStudio(
+                            diagramId: link.diagramId,
+                            pageId: link.pageId,
+                            cellId: link.cellId,
+                            spotlightNoteId: link.noteId
+                        )
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: link.diagramIcon)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Color(hex: link.diagramAccentHex))
+                            Text("\(link.diagramTitle) · \(link.pageName)")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(AppleNotesTheme.primaryText)
+                                .lineLimit(1)
+                            Image(systemName: "scope")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color(hex: link.diagramAccentHex))
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(Color(hex: link.diagramAccentHex).opacity(0.12))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color(hex: link.diagramAccentHex).opacity(0.28), lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .workspacePointingHand()
+                    .help("一键切换至 Draw.io 画布并聚光灯聚焦对应节点")
+                }
+            }
+            .padding(.horizontal, 26)
+            .padding(.vertical, 5)
+        }
+        .background(AppleNotesTheme.editorBackground)
+    }
+
     private func recentlyDeletedBanner(for note: Note) -> some View {
         let elapsed = note.deletedAt.flatMap { Calendar.current.dateComponents([.day], from: $0, to: Date()).day } ?? 0
         let remaining = max(0, 30 - elapsed)
@@ -174,12 +246,14 @@ public struct NoteDetailView: View {
             .buttonStyle(.borderedProminent)
             .tint(sidebarStore.accentColor)
             .controlSize(.small)
+            .workspacePointingHand()
 
             Button("Delete Permanently", role: .destructive) {
                 appState.deleteNote(noteId: note.id)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .workspacePointingHand()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
@@ -210,6 +284,7 @@ public struct NoteDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(sidebarStore.accentColor)
+                .workspacePointingHand()
 
                 Button {
                     sidebarStore.isTemplatePickerPresented = true
@@ -217,6 +292,7 @@ public struct NoteDetailView: View {
                     Label("From Template", systemImage: "doc.badge.plus")
                 }
                 .buttonStyle(.bordered)
+                .workspacePointingHand()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -251,21 +327,24 @@ private struct NoteTimestampHeaderView: View {
                 Text("\(prefix) \(Self.headerDateFormatter.string(from: date))")
                     .font(AppleNotesTheme.detailTimestampFont)
                     .foregroundStyle(AppleNotesTheme.secondaryText)
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 3)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
             .help("Click to toggle between Edited and Created date")
 
-            HStack {
+            HStack(spacing: 8) {
                 if isFocusMode, let folder {
                     Label(folder.name, systemImage: folder.icon)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .lineLimit(1)
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
                 if isLocked {
                     HStack(spacing: 6) {
@@ -278,13 +357,14 @@ private struct NoteTimestampHeaderView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .buttonStyle(.plain)
                         .foregroundStyle(accessibleAccent)
+                        .workspacePointingHand()
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(accentColor.opacity(0.14)))
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 24)
         }
         .padding(.top, 10)
         .padding(.bottom, 4)
@@ -354,6 +434,7 @@ private struct BottomStatsStripView: View {
                                     .background(Capsule().fill(accentColor.opacity(0.12)))
                             }
                             .buttonStyle(.plain)
+                            .workspacePointingHand()
                         }
                     }
                 }
@@ -372,6 +453,7 @@ private struct BottomStatsStripView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                     .help("Zoom Out (⌘-)")
 
                     Button(action: onResetZoom) {
@@ -381,6 +463,7 @@ private struct BottomStatsStripView: View {
                             .padding(.horizontal, 3)
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                     .help("Reset Zoom to 100% (⌘0)")
 
                     Button(action: onZoomIn) {
@@ -390,6 +473,7 @@ private struct BottomStatsStripView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                     .help("Zoom In (⌘+)")
                 }
                 .foregroundStyle(AppleNotesTheme.secondaryText)
@@ -427,6 +511,7 @@ private struct BottomStatsStripView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
+            .workspacePointingHand()
             .help("Show Backlinks & Inspector (⌥⌘I)")
 
             // Focus Mode toggle button
@@ -450,6 +535,7 @@ private struct BottomStatsStripView: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
+            .workspacePointingHand()
             .help("Toggle Focus Mode (⌥⌘D)")
         }
         .padding(.horizontal, 14)

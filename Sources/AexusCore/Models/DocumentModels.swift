@@ -216,6 +216,125 @@ public enum ParagraphAlignment: String, Codable, CaseIterable, Hashable, Sendabl
     case trailing
 }
 
+/// Priority level for an in-page task or database item.
+public enum TaskPriority: Int, Codable, CaseIterable, Comparable, Hashable, Sendable {
+    case none = 0
+    case low = 1
+    case medium = 2
+    case high = 3
+
+    public static func < (lhs: TaskPriority, rhs: TaskPriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    public var displayName: String {
+        switch self {
+        case .none: return "None"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        }
+    }
+
+    /// Compact exclamation-mark badge symbol (`nil` for `.none`).
+    public var badgeSymbol: String? {
+        switch self {
+        case .none: return nil
+        case .low: return "!"
+        case .medium: return "!!"
+        case .high: return "!!!"
+        }
+    }
+
+    /// Non-optional badge text (`""` for `.none`).
+    public var badgeText: String {
+        badgeSymbol ?? ""
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .none: return "minus"
+        case .low: return "exclamationmark"
+        case .medium: return "exclamationmark.2"
+        case .high: return "exclamationmark.3"
+        }
+    }
+
+    public var colorHex: String {
+        switch self {
+        case .none: return "#8E8E93"
+        case .low: return "#007AFF"
+        case .medium: return "#FF9500"
+        case .high: return "#FF3B30"
+        }
+    }
+
+    public var rgbComponents: (red: Double, green: Double, blue: Double) {
+        switch self {
+        case .none: return (0.557, 0.557, 0.576)
+        case .low: return (0.0, 0.478, 1.0)
+        case .medium: return (1.0, 0.584, 0.0)
+        case .high: return (1.0, 0.231, 0.188)
+        }
+    }
+
+    #if canImport(SwiftUI)
+    public var swiftUIColor: Color {
+        let c = rgbComponents
+        return Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: 1.0)
+    }
+    #endif
+}
+
+/// Optional structured task metadata attached to a `.checklist` `RichParagraph`.
+public struct TaskMetadata: Codable, Hashable, Sendable {
+    public var categoryId: UUID?
+    public var dueDate: Date?
+    public var hasTime: Bool
+    public var priority: TaskPriority
+    public var isFlagged: Bool
+    public var completedAt: Date?
+
+    public init(
+        categoryId: UUID? = nil,
+        dueDate: Date? = nil,
+        hasTime: Bool = false,
+        priority: TaskPriority = .none,
+        isFlagged: Bool = false,
+        completedAt: Date? = nil
+    ) {
+        self.categoryId = categoryId
+        self.dueDate = dueDate
+        self.hasTime = hasTime
+        self.priority = priority
+        self.isFlagged = isFlagged
+        self.completedAt = completedAt
+    }
+
+    public var hasVisibleChips: Bool {
+        categoryId != nil || dueDate != nil || priority != .none || isFlagged
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case categoryId
+        case dueDate
+        case hasTime
+        case priority
+        case isFlagged
+        case completedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.categoryId = try c.decodeIfPresent(UUID.self, forKey: .categoryId)
+        self.dueDate = try c.decodeIfPresent(Date.self, forKey: .dueDate)
+        self.hasTime = try c.decodeIfPresent(Bool.self, forKey: .hasTime) ?? false
+        self.priority = try c.decodeIfPresent(TaskPriority.self, forKey: .priority) ?? .none
+        self.isFlagged = try c.decodeIfPresent(Bool.self, forKey: .isFlagged) ?? false
+        self.completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+    }
+}
+
 /// A single structured paragraph inside a rich text document segment.
 public struct RichParagraph: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
@@ -226,6 +345,7 @@ public struct RichParagraph: Codable, Identifiable, Hashable, Sendable {
     public var isCollapsed: Bool
     public var codeLanguage: String?
     public var alignment: ParagraphAlignment
+    public var taskMeta: TaskMetadata?
 
     public init(
         id: UUID = UUID(),
@@ -235,7 +355,8 @@ public struct RichParagraph: Codable, Identifiable, Hashable, Sendable {
         indentLevel: Int = 0,
         isCollapsed: Bool = false,
         codeLanguage: String? = nil,
-        alignment: ParagraphAlignment = .leading
+        alignment: ParagraphAlignment = .leading,
+        taskMeta: TaskMetadata? = nil
     ) {
         self.id = id
         self.style = style
@@ -245,6 +366,45 @@ public struct RichParagraph: Codable, Identifiable, Hashable, Sendable {
         self.isCollapsed = isCollapsed
         self.codeLanguage = codeLanguage
         self.alignment = alignment
+        self.taskMeta = taskMeta
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case style
+        case runs
+        case isChecked
+        case indentLevel
+        case isCollapsed
+        case codeLanguage
+        case alignment
+        case taskMeta
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.style = try c.decodeIfPresent(ParagraphStyle.self, forKey: .style) ?? .body
+        self.runs = try c.decodeIfPresent([TextRun].self, forKey: .runs) ?? [TextRun()]
+        self.isChecked = try c.decodeIfPresent(Bool.self, forKey: .isChecked) ?? false
+        self.indentLevel = try c.decodeIfPresent(Int.self, forKey: .indentLevel) ?? 0
+        self.isCollapsed = try c.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
+        self.codeLanguage = try c.decodeIfPresent(String.self, forKey: .codeLanguage)
+        self.alignment = try c.decodeIfPresent(ParagraphAlignment.self, forKey: .alignment) ?? .leading
+        self.taskMeta = try c.decodeIfPresent(TaskMetadata.self, forKey: .taskMeta)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(style, forKey: .style)
+        try c.encode(runs, forKey: .runs)
+        try c.encode(isChecked, forKey: .isChecked)
+        try c.encode(indentLevel, forKey: .indentLevel)
+        try c.encode(isCollapsed, forKey: .isCollapsed)
+        try c.encodeIfPresent(codeLanguage, forKey: .codeLanguage)
+        try c.encode(alignment, forKey: .alignment)
+        try c.encodeIfPresent(taskMeta, forKey: .taskMeta)
     }
 
     public var plainText: String {
@@ -366,6 +526,7 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
     case bookmark(id: UUID, url: String, title: String?, descriptionText: String?)
     case divider(id: UUID)
     case database(id: UUID, databaseId: UUID, preferredViewType: DatabaseViewType?)
+    case drawioDiagram(id: UUID, diagramId: UUID, caption: String?)
     case latex(id: UUID, expression: String)
 
     public var id: UUID {
@@ -378,6 +539,7 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
         case .bookmark(let id, _, _, _): return id
         case .divider(let id): return id
         case .database(let id, _, _): return id
+        case .drawioDiagram(let id, _, _): return id
         case .latex(let id, _): return id
         }
     }
@@ -395,6 +557,8 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: " — ")
+        case .drawioDiagram(_, _, let caption):
+            return caption ?? ""
         case .latex(_, let expression):
             return expression
         case .attachment, .sketch, .divider, .database:
@@ -418,7 +582,7 @@ public struct NoteDocument: Codable, Hashable, Sendable {
         self.segments = segments
     }
 
-    public static func empty(defaultParagraphStyle: ParagraphStyle = .title) -> NoteDocument {
+    public static func empty(defaultParagraphStyle: ParagraphStyle = .body) -> NoteDocument {
         NoteDocument(
             schemaVersion: currentSchemaVersion,
             segments: [
@@ -435,13 +599,12 @@ public struct NoteDocument: Codable, Hashable, Sendable {
     public static func fromPlainText(_ text: String) -> NoteDocument {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let paragraphs: [RichParagraph] = lines.enumerated().map { index, line in
-            let style: ParagraphStyle = index == 0 ? .title : .body
-            return RichParagraph(style: style, runs: [TextRun(text: line)])
+        let paragraphs: [RichParagraph] = lines.map { line in
+            RichParagraph(style: .body, runs: [TextRun(text: line)])
         }
         return NoteDocument(
             schemaVersion: currentSchemaVersion,
-            segments: [.richText(id: UUID(), paragraphs: paragraphs.isEmpty ? [RichParagraph(style: .title)] : paragraphs)]
+            segments: [.richText(id: UUID(), paragraphs: paragraphs.isEmpty ? [RichParagraph(style: .body)] : paragraphs)]
         )
     }
 }

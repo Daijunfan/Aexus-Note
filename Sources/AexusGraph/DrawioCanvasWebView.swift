@@ -1,0 +1,2327 @@
+import Foundation
+import SwiftUI
+import AppKit
+import WebKit
+import UniformTypeIdentifiers
+import AexusCore
+
+// MARK: - Bridge Event Payloads & Walkthrough Models
+
+public struct DrawioCreatedNodeEvent: Equatable, Sendable {
+    public let diagramId: UUID?
+    public let pageId: String
+    public let pageName: String
+    public let cellId: String
+    public let rawLabel: String
+    public let plainTitle: String
+    public let noteId: UUID
+    public let clonedFromNoteId: UUID?
+}
+
+public struct DrawioRenamedNodeEvent: Equatable, Sendable {
+    public let diagramId: UUID?
+    public let pageId: String
+    public let pageName: String
+    public let cellId: String
+    public let rawLabel: String
+    public let plainTitle: String
+    public let noteId: UUID
+}
+
+public struct DrawioSnapshotEvent: Sendable {
+    public let diagramId: UUID
+    public let xmlContent: String
+    public let svgPreview: String?
+    public let nodeCount: Int
+    public let edgeCount: Int
+    public let pageCount: Int
+    public let bindings: [DrawioNodeBinding]
+    public let directedEdges: [DrawioDirectedNoteEdge]
+}
+
+public struct DrawioExportFileEvent: Sendable {
+    public let diagramId: UUID?
+    public let filename: String
+    public let format: String
+    public let mimeType: String
+    public let isBase64: Bool
+    public let rawDataString: String
+}
+
+public struct DrawioWalkthroughStep: Identifiable, Equatable, Sendable {
+    public var id: String { "\(pageId):\(cellId)" }
+    public let pageId: String
+    public let pageName: String
+    public let cellId: String
+    public let plainTitle: String
+    public let noteId: UUID?
+}
+
+public struct DrawioCanvasInsertNotePayload: Sendable {
+    public let noteId: UUID
+    public let title: String
+    public let subtitle: String
+
+    public init(noteId: UUID, title: String, subtitle: String = "") {
+        self.noteId = noteId
+        self.title = title
+        self.subtitle = subtitle
+    }
+
+    var dictionaryRepresentation: [String: Any] {
+        [
+            "noteId": noteId.uuidString,
+            "title": title,
+            "subtitle": subtitle
+        ]
+    }
+}
+
+// MARK: - Leak-Free Weak WKScriptMessageHandler Proxy
+
+private final class WeakDrawioMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: DrawioCanvasController?
+
+    init(target: DrawioCanvasController) {
+        self.target = target
+        super.init()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        let body = message.body
+        Task { @MainActor [weak target] in
+            target?.handleScriptMessage(body)
+        }
+    }
+}
+
+// MARK: - Custom AppKit WKWebView Subclass (Menu Shortcut, IME Isolation & Finder/Aexus Drag-Drop)
+
+public final class AexusDrawioWKWebView: WKWebView {
+    weak var canvasController: DrawioCanvasController?
+    public var isCanvasActive: Bool = true
+    var onDropIdentifierString: ((String, CGPoint) -> Bool)?
+    var onDropDrawioFileURLs: (([URL]) -> Bool)?
+    var onDropTargetChanged: ((Bool) -> Void)?
+
+    private var windowResponderObservation: NSKeyValueObservation?
+    private var windowKeyObservers: [NSObjectProtocol] = []
+    private var windowDidResignKey: Bool = false
+
+    public override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        let mergedTypes = Array(Set(registeredDraggedTypes + [.fileURL, .string]))
+        registerForDraggedTypes(mergedTypes)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        let mergedTypes = Array(Set(registeredDraggedTypes + [.fileURL, .string]))
+        registerForDraggedTypes(mergedTypes)
+    }
+
+    deinit {
+        windowResponderObservation?.invalidate()
+        for obs in windowKeyObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installWindowFocusObservers()
+    }
+
+    @MainActor
+    fileprivate func tearDownWindowFocusObservers() {
+        windowResponderObservation?.invalidate()
+        windowResponderObservation = nil
+        for obs in windowKeyObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        windowKeyObservers.removeAll()
+    }
+
+    @MainActor
+    fileprivate func installWindowFocusObservers() {
+        tearDownWindowFocusObservers()
+        windowDidResignKey = false
+
+        guard let win = self.window else {
+            canvasController?.setCanvasFirstResponder(false)
+            return
+        }
+
+        windowResponderObservation = win.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.refreshCanvasFirstResponderState()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.refreshCanvasFirstResponderState()
+                }
+            }
+        }
+
+        let center = NotificationCenter.default
+        windowKeyObservers.append(
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] notification in
+                let notifiedObj = notification.object as? NSWindow
+                let applyOnMain: @MainActor () -> Void = { [weak self] in
+                    guard let self, let myWindow = self.window else { return }
+                    if notifiedObj === myWindow {
+                        self.windowDidResignKey = false
+                    } else if notifiedObj != nil {
+                        self.windowDidResignKey = true
+                    }
+                    self.refreshCanvasFirstResponderState()
+                }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated(applyOnMain)
+                } else {
+                    Task { @MainActor in applyOnMain() }
+                }
+            }
+        )
+        windowKeyObservers.append(
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] notification in
+                let notifiedObj = notification.object as? NSWindow
+                let applyOnMain: @MainActor () -> Void = { [weak self] in
+                    guard let self, let myWindow = self.window else { return }
+                    if notifiedObj === myWindow {
+                        self.windowDidResignKey = true
+                    }
+                    self.refreshCanvasFirstResponderState()
+                }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated(applyOnMain)
+                } else {
+                    Task { @MainActor in applyOnMain() }
+                }
+            }
+        )
+        refreshCanvasFirstResponderState()
+    }
+
+    @MainActor
+    fileprivate func refreshCanvasFirstResponderState() {
+        guard let win = self.window else {
+            canvasController?.setCanvasFirstResponder(false)
+            return
+        }
+        let isRelevantWindow: Bool
+        if win.isKeyWindow || NSApp.keyWindow === win {
+            windowDidResignKey = false
+            isRelevantWindow = true
+        } else if NSApp.keyWindow != nil || windowDidResignKey {
+            isRelevantWindow = false
+        } else {
+            // Offscreen unit-test window where NSApp.keyWindow is nil and this window has not resigned key
+            isRelevantWindow = true
+        }
+        canvasController?.setCanvasFirstResponder(isRelevantWindow && hasResponderFocus)
+    }
+
+    /// Returns `true` if the active `firstResponder` in the key window is currently composing CJK IME marked text.
+    @MainActor
+    public static var isResponderComposingMarkedText: Bool {
+        (NSApp.keyWindow?.firstResponder as? any NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    @MainActor
+    public var isComposingMarkedText: Bool {
+        (self.window?.firstResponder as? any NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    /// Returns the active `DrawioCanvasController` if and only if the key window's `firstResponder`
+    /// currently resides inside an active, visible `AexusDrawioWKWebView`.
+    @MainActor
+    public static var focusedController: DrawioCanvasController? {
+        guard let window = NSApp.keyWindow,
+              let responder = window.firstResponder as? NSView else {
+            return nil
+        }
+        var cur: NSView? = responder
+        while let view = cur {
+            if let drawioWeb = view as? AexusDrawioWKWebView {
+                guard drawioWeb.isCanvasActive && !drawioWeb.isHiddenOrHasHiddenAncestor else {
+                    return nil
+                }
+                return drawioWeb.canvasController
+            }
+            cur = view.superview
+        }
+        return nil
+    }
+
+    @MainActor
+    public var hasResponderFocus: Bool {
+        guard isCanvasActive && !isHiddenOrHasHiddenAncestor,
+              let window = self.window,
+              let responder = window.firstResponder as? NSView else {
+            return false
+        }
+        return responder === self || responder.isDescendant(of: self)
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard hasResponderFocus, !isComposingMarkedText else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let inHtmlInput = canvasController?.isHtmlTextInputFocused == true
+
+        // Keep unmodified Backspace / Forward-Delete strictly inside WebKit so outer SwiftUI commands never steal it
+        if flags.isEmpty && (event.keyCode == 51 || event.keyCode == 117) {
+            self.window?.firstResponder?.keyDown(with: event)
+            return true
+        }
+
+        // Route Command shortcuts directly to WebKit / Draw.io before SwiftUI menu bar swallows them
+        if flags == [.command] {
+            switch key {
+            case "c":
+                NSApp.sendAction(#selector(NSText.copy(_:)), to: self, from: nil)
+                return true
+            case "x":
+                NSApp.sendAction(#selector(NSText.cut(_:)), to: self, from: nil)
+                return true
+            case "v":
+                NSApp.sendAction(#selector(NSText.paste(_:)), to: self, from: nil)
+                return true
+            case "a":
+                canvasController?.performCommand("selectAll")
+                return true
+            case "z":
+                canvasController?.performCommand("undo")
+                return true
+            case "y":
+                canvasController?.performCommand("redo")
+                return true
+            case "s":
+                canvasController?.flushSnapshotNow()
+                canvasController?.onManualSaveFeedback?()
+                return true
+            case "f":
+                canvasController?.performCommand("find")
+                return true
+            case "b":
+                canvasController?.performCommand("bold")
+                return true
+            case "i":
+                canvasController?.performCommand("italic")
+                return true
+            case "u":
+                canvasController?.performCommand("underline")
+                return true
+            case "d":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("duplicate")
+                return true
+            case "g":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("group")
+                return true
+            case "e":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("editStyle")
+                return true
+            case "k":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("editLink")
+                return true
+            case "=", "+":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("zoomIn")
+                return true
+            case "-":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("zoomOut")
+                return true
+            case "0":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("resetZoom")
+                return true
+            default:
+                // ⌘⌫ inside Draw.io deletes to line start in text inputs or deletes selected shapes on canvas
+                if event.keyCode == 51 || event.keyCode == 117 {
+                    canvasController?.performCommand("deleteOrDeleteLine")
+                    return true
+                }
+            }
+        } else if flags == [.command, .shift] {
+            switch key {
+            case "z":
+                canvasController?.performCommand("redo")
+                return true
+            case "v":
+                if !NSApp.sendAction(#selector(NSTextView.pasteAsPlainText(_:)), to: self, from: nil) {
+                    _ = NSApp.sendAction(#selector(NSText.paste(_:)), to: self, from: nil)
+                }
+                return true
+            case "b":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("toBack")
+                return true
+            case "f":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("toFront")
+                return true
+            case "u", "g":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("ungroup")
+                return true
+            case "h":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("fitWindow")
+                return true
+            case "l":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("layers")
+                return true
+            default:
+                break
+            }
+        }
+
+        return super.performKeyEquivalent(with: event)
+    }
+
+    // MARK: - Native AppKit Drag-and-Drop Interception (Aexus Note/Folder Tokens + Finder .drawio/.dio/.xml Files)
+
+    private static let supportedDrawioExtensions: Set<String> = ["drawio", "dio", "xml"]
+
+    private static func extractAexusDragToken(from pasteboard: NSPasteboard) -> String? {
+        guard let raw = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        if raw.hasPrefix("aexus-note:") ||
+           raw.hasPrefix("note:") ||
+           raw.hasPrefix("aexus-folder:") ||
+           raw.hasPrefix("folder:") {
+            return raw
+        }
+        return nil
+    }
+
+    private static func extractDrawioFileURLs(from pasteboard: NSPasteboard) -> [URL] {
+        guard let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] else {
+            return []
+        }
+        return urls.filter { url in
+            Self.supportedDrawioExtensions.contains(url.pathExtension.lowercased())
+        }
+    }
+
+    private func topLeftViewPoint(from sender: any NSDraggingInfo) -> CGPoint {
+        let local = convert(sender.draggingLocation, from: nil)
+        let topY = isFlipped ? local.y : (bounds.height - local.y)
+        return CGPoint(x: max(0, local.x), y: max(0, topY))
+    }
+
+    public override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let pb = sender.draggingPasteboard
+        if Self.extractAexusDragToken(from: pb) != nil || !Self.extractDrawioFileURLs(from: pb).isEmpty {
+            onDropTargetChanged?(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    public override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let pb = sender.draggingPasteboard
+        if Self.extractAexusDragToken(from: pb) != nil || !Self.extractDrawioFileURLs(from: pb).isEmpty {
+            onDropTargetChanged?(true)
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    public override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        onDropTargetChanged?(false)
+        super.draggingExited(sender)
+    }
+
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        onDropTargetChanged?(false)
+        let pb = sender.draggingPasteboard
+        if let token = Self.extractAexusDragToken(from: pb),
+           let handler = onDropIdentifierString {
+            let pt = topLeftViewPoint(from: sender)
+            if handler(token, pt) {
+                return true
+            }
+        }
+        let fileURLs = Self.extractDrawioFileURLs(from: pb)
+        if !fileURLs.isEmpty {
+            let fileHandler = onDropDrawioFileURLs ?? canvasController?.onDropDrawioFileURLs
+            if let fileHandler, fileHandler(fileURLs) {
+                return true
+            }
+        }
+        return super.performDragOperation(sender)
+    }
+}
+
+// MARK: - Offscreen Vector PDF Renderer Helper
+
+@MainActor
+private final class OffscreenVectorPDFExportJob: NSObject, WKNavigationDelegate {
+    private let webView: WKWebView
+    private let pageWidth: CGFloat
+    private let pageHeight: CGFloat
+    private let onComplete: (Data?) -> Void
+
+    init(
+        schemeHandler: DrawioSchemeHandler,
+        svgMarkup: String,
+        width: CGFloat,
+        height: CGFloat,
+        onComplete: @escaping (Data?) -> Void
+    ) {
+        self.pageWidth = max(240, ceil(width))
+        self.pageHeight = max(180, ceil(height))
+        self.onComplete = onComplete
+
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(schemeHandler, forURLScheme: DrawioSchemeHandler.scheme)
+        self.webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: self.pageWidth, height: self.pageHeight),
+            configuration: config
+        )
+        super.init()
+        self.webView.navigationDelegate = self
+
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8"/>
+        <style>
+          @page { margin: 0; size: \(Int(self.pageWidth))px \(Int(self.pageHeight))px; }
+          html, body { margin: 0; padding: 0; width: \(Int(self.pageWidth))px; height: \(Int(self.pageHeight))px; background: #FFFFFF; overflow: hidden; }
+          svg { display: block; width: \(Int(self.pageWidth))px; height: \(Int(self.pageHeight))px; }
+        </style>
+        </head>
+        <body>\(svgMarkup)</body>
+        </html>
+        """
+        let baseURL = URL(string: "\(DrawioSchemeHandler.scheme)://\(DrawioSchemeHandler.host)/")
+        self.webView.loadHTMLString(html, baseURL: baseURL)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let pdfConfig = WKPDFConfiguration()
+        pdfConfig.rect = CGRect(x: 0, y: 0, width: pageWidth, height: pageHeight)
+        webView.createPDF(configuration: pdfConfig) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch result {
+                case .success(let data):
+                    self.onComplete(data)
+                case .failure:
+                    self.onComplete(nil)
+                }
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        onComplete(nil)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        onComplete(nil)
+    }
+}
+
+// MARK: - Observable Draw.io Canvas Controller
+
+@MainActor
+public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    public static let messageHandlerName = "aexusDrawio"
+
+    // Published live canvas, multi-page & selection state
+    @Published public private(set) var isEngineReady: Bool = false
+    @Published public private(set) var isCanvasFirstResponder: Bool = false
+    @Published public private(set) var isHtmlTextInputFocused: Bool = false
+    @Published public private(set) var activeDiagramId: UUID? = nil
+    @Published public private(set) var selectedCellId: String? = nil
+    @Published public private(set) var selectedNoteId: UUID? = nil
+    @Published public private(set) var selectedCellTitle: String = ""
+    @Published public private(set) var selectionCount: Int = 0
+    @Published public private(set) var isSelectedVertex: Bool = false
+    @Published public private(set) var currentPageId: String = "page-1"
+    @Published public private(set) var currentPageName: String = "Page-1"
+    @Published public private(set) var pages: [DrawioPageSummary] = []
+    @Published public var isHeatmapEnabled: Bool = false {
+        didSet {
+            if oldValue != isHeatmapEnabled {
+                pushPreferences(heatmapMode: isHeatmapEnabled)
+            }
+        }
+    }
+
+    // 120Hz Topological Walkthrough State
+    @Published public private(set) var isWalkthroughActive: Bool = false
+    @Published public private(set) var walkthroughSteps: [DrawioWalkthroughStep] = []
+    @Published public private(set) var walkthroughIndex: Int = 0
+
+    // Callbacks wired to DrawioStudioStore / AppState
+    public var onNodesCreated: (([DrawioCreatedNodeEvent]) -> Void)?
+    public var onNodesRestored: (([DrawioCreatedNodeEvent]) -> Void)?
+    public var onNodesRenamed: (([DrawioRenamedNodeEvent]) -> Void)?
+    public var onNodesRemovedFromDiagram: ((UUID?, [UUID]) -> Void)?
+    public var onDiagramSnapshot: ((DrawioSnapshotEvent) -> Void)?
+    public var onDiagramRenamedFromCanvas: ((UUID?, String) -> Void)?
+    public var onDropDrawioFileURLs: (([URL]) -> Bool)?
+    public var onOpenNoteInSplitStudio: ((UUID, String?) -> Void)?
+    public var onJumpToFullNoteEditor: ((UUID) -> Void)?
+    public var onRequestProjectNoteSpec: ((UUID, String) -> Void)?
+    public var onExpandNoteOutlineDownstream: ((UUID, String) -> Void)?
+    public var onRequestPickExistingNoteForCell: ((String, String) -> Void)?
+    public var onSaveExportedFile: ((DrawioExportFileEvent) -> Void)?
+    public var onManualSaveFeedback: (() -> Void)?
+
+    fileprivate weak var webView: AexusDrawioWKWebView?
+    private let schemeHandler = DrawioSchemeHandler()
+    private var activePdfJobs: [ObjectIdentifier: OffscreenVectorPDFExportJob] = [:]
+
+    private struct PendingDiagramLoad {
+        let diagram: DrawioDiagram
+        let darkMode: Bool
+        let spotlight: DrawioSpotlightTarget?
+        let autoBindImportedVertices: Bool
+    }
+    private struct PendingCanvasInsert {
+        let notes: [DrawioCanvasInsertNotePayload]
+        let edges: [DrawioDirectedNoteEdge]
+        let dropPoint: CGPoint?
+    }
+    private var pendingLoad: PendingDiagramLoad?
+    private var lastLoadedRequest: PendingDiagramLoad?
+    private var pendingMetadataOverlays: [DrawioNoteOverlayMetadata]?
+    private var pendingCanvasInserts: [PendingCanvasInsert] = []
+    private var cachedStudioPreferences: DrawioStudioPreferences?
+    private var lastPushedDarkMode: Bool?
+    private var currentLoadedLanguageCode: String?
+
+    public override init() {
+        super.init()
+    }
+
+    fileprivate func setCanvasFirstResponder(_ focused: Bool) {
+        if isCanvasFirstResponder != focused {
+            isCanvasFirstResponder = focused
+        }
+    }
+
+    fileprivate func attachWebView(_ view: AexusDrawioWKWebView, initialDark: Bool) {
+        self.isEngineReady = false
+        self.isHtmlTextInputFocused = false
+        self.lastPushedDarkMode = nil
+        self.webView = view
+        view.canvasController = self
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.installWindowFocusObservers()
+        if pendingLoad == nil, let last = lastLoadedRequest {
+            pendingLoad = PendingDiagramLoad(
+                diagram: last.diagram,
+                darkMode: initialDark,
+                spotlight: nil,
+                autoBindImportedVertices: false
+            )
+        }
+        let langCode = cachedStudioPreferences?.canvasLanguage.resolvedCode ?? "zh"
+        currentLoadedLanguageCode = langCode
+        let entryURL = DrawioSchemeHandler.makeEntryURL(isDark: initialDark, languageCode: langCode)
+        view.load(URLRequest(url: entryURL))
+    }
+
+    fileprivate func detachWebView(_ view: AexusDrawioWKWebView) {
+        view.tearDownWindowFocusObservers()
+        if self.webView === view {
+            self.isEngineReady = false
+            self.isCanvasFirstResponder = false
+            self.isHtmlTextInputFocused = false
+            self.lastPushedDarkMode = nil
+            self.currentLoadedLanguageCode = nil
+            self.webView = nil
+        }
+        view.canvasController = nil
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+    }
+
+    fileprivate func makeSchemeHandler() -> DrawioSchemeHandler {
+        schemeHandler
+    }
+
+    // MARK: - WKNavigationDelegate (Auto-Recovery on WebContent Process Termination)
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard let drawioWeb = webView as? AexusDrawioWKWebView, drawioWeb === self.webView else { return }
+        isEngineReady = false
+        isHtmlTextInputFocused = false
+        let dark = lastPushedDarkMode ?? lastLoadedRequest?.darkMode ?? false
+        if pendingLoad == nil, let last = lastLoadedRequest {
+            pendingLoad = PendingDiagramLoad(
+                diagram: last.diagram,
+                darkMode: dark,
+                spotlight: nil,
+                autoBindImportedVertices: false
+            )
+        }
+        let langCode = cachedStudioPreferences?.canvasLanguage.resolvedCode ?? currentLoadedLanguageCode ?? "zh"
+        currentLoadedLanguageCode = langCode
+        let entryURL = DrawioSchemeHandler.makeEntryURL(isDark: dark, languageCode: langCode)
+        drawioWeb.load(URLRequest(url: entryURL))
+    }
+
+    // MARK: - Native -> JS Bridge Calls (Safe `callAsyncJavaScript` Parameter Passing)
+
+    public func loadDiagram(
+        _ diagram: DrawioDiagram,
+        darkMode: Bool,
+        spotlight: DrawioSpotlightTarget? = nil,
+        autoBindImportedVertices: Bool = false
+    ) {
+        activeDiagramId = diagram.id
+        isHtmlTextInputFocused = false
+        let loadSpec = PendingDiagramLoad(
+            diagram: diagram,
+            darkMode: darkMode,
+            spotlight: spotlight,
+            autoBindImportedVertices: autoBindImportedVertices
+        )
+        lastLoadedRequest = loadSpec
+        guard isEngineReady, let webView else {
+            pendingLoad = loadSpec
+            return
+        }
+
+        var options: [String: Any] = [
+            "title": diagram.title,
+            "autoBindNewNodes": diagram.autoBindNewNodes,
+            "heatmapMode": isHeatmapEnabled,
+            "darkMode": darkMode,
+            "autoBindImportedVertices": autoBindImportedVertices
+        ]
+        if let prefs = cachedStudioPreferences {
+            options["chromeStyle"] = prefs.chromeStyle.rawValue
+            options["showGrid"] = prefs.showGrid
+            options["gridSize"] = prefs.gridSize
+        }
+        if let cachedMeta = pendingMetadataOverlays {
+            options["metadataOverlays"] = Self.serializeOverlayMetadata(cachedMeta)
+        }
+        lastPushedDarkMode = darkMode
+        if let spotlight, spotlight.diagramId == diagram.id {
+            if let pageId = spotlight.pageId { options["targetPageId"] = pageId }
+            if let cellId = spotlight.cellId { options["spotlightCellId"] = cellId }
+            if let noteId = spotlight.noteId { options["spotlightNoteId"] = noteId.uuidString }
+        }
+
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.loadDiagram(diagramId, xmlContent, options) : false;",
+            arguments: [
+                "diagramId": diagram.id.uuidString,
+                "xmlContent": diagram.xmlContent,
+                "options": options
+            ]
+        )
+    }
+
+    public func pushStudioPreferences(_ prefs: DrawioStudioPreferences) {
+        let nextLang = prefs.canvasLanguage.resolvedCode
+        let languageChanged = (currentLoadedLanguageCode != nil && currentLoadedLanguageCode != nextLang)
+        cachedStudioPreferences = prefs
+
+        if languageChanged, let webView {
+            let dark = lastPushedDarkMode ?? lastLoadedRequest?.darkMode ?? false
+            flushSnapshotNow(keepActiveEditor: false) { [weak self, weak webView] in
+                guard let self, let webView, webView === self.webView else { return }
+                self.isEngineReady = false
+                self.isHtmlTextInputFocused = false
+                if self.pendingLoad == nil, let last = self.lastLoadedRequest {
+                    self.pendingLoad = PendingDiagramLoad(
+                        diagram: last.diagram,
+                        darkMode: dark,
+                        spotlight: nil,
+                        autoBindImportedVertices: false
+                    )
+                }
+                self.currentLoadedLanguageCode = nextLang
+                let entryURL = DrawioSchemeHandler.makeEntryURL(isDark: dark, languageCode: nextLang)
+                webView.load(URLRequest(url: entryURL))
+            }
+            return
+        }
+
+        pushPreferences(
+            chromeStyle: prefs.chromeStyle,
+            showGrid: prefs.showGrid,
+            gridSize: prefs.gridSize
+        )
+    }
+
+    public func pushPreferences(
+        autoBindNewNodes: Bool? = nil,
+        heatmapMode: Bool? = nil,
+        darkMode: Bool? = nil,
+        chromeStyle: DrawioEditorChromeStyle? = nil,
+        showGrid: Bool? = nil,
+        gridSize: Int? = nil
+    ) {
+        guard isEngineReady, let webView else { return }
+        var prefs: [String: Any] = [:]
+        if let autoBindNewNodes { prefs["autoBindNewNodes"] = autoBindNewNodes }
+        if let heatmapMode { prefs["heatmapMode"] = heatmapMode }
+        if let darkMode, darkMode != lastPushedDarkMode {
+            prefs["darkMode"] = darkMode
+            lastPushedDarkMode = darkMode
+        }
+        if let chromeStyle { prefs["chromeStyle"] = chromeStyle.rawValue }
+        if let showGrid { prefs["showGrid"] = showGrid }
+        if let gridSize { prefs["gridSize"] = gridSize }
+        guard !prefs.isEmpty else { return }
+        callBridge(
+            on: webView,
+            body: "if (window.AexusDrawioBridge) { window.AexusDrawioBridge.setDiagramPreferences(prefs); }",
+            arguments: ["prefs": prefs]
+        )
+    }
+
+    // MARK: - Multi-Page CRUD & Offline Retina PNG Export
+
+    public func selectPage(id: String) {
+        guard isEngineReady, let webView, !id.isEmpty else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.selectPageById(pageId) : false;",
+            arguments: ["pageId": id]
+        )
+    }
+
+    public func createNewPage(name: String? = nil) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.insertNewPage(name) : null;",
+            arguments: ["name": name ?? NSNull()]
+        )
+    }
+
+    public func duplicateCurrentPage() {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.duplicateCurrentPage() : null;",
+            arguments: [:]
+        )
+    }
+
+    public func renamePage(id: String? = nil, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isEngineReady, let webView, !trimmed.isEmpty else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.renamePageById(pageId, newName) : false;",
+            arguments: [
+                "pageId": id ?? currentPageId,
+                "newName": trimmed
+            ]
+        )
+    }
+
+    public func deletePage(id: String? = nil) {
+        guard isEngineReady, let webView, pages.count > 1 else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.removePageById(pageId) : false;",
+            arguments: [
+                "pageId": id ?? currentPageId
+            ]
+        )
+    }
+
+    public func exportRetinaPNG(scale: Int = 2, transparent: Bool = false) {
+        guard isEngineReady, let webView else { return }
+        let clampedScale = max(1, min(4, scale))
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.exportRasterPng(scale, transparent) : false;",
+            arguments: [
+                "scale": clampedScale,
+                "transparent": transparent
+            ]
+        )
+    }
+
+    private static func serializeOverlayMetadata(_ metadata: [DrawioNoteOverlayMetadata]) -> [[String: Any]] {
+        metadata.map { item in
+            [
+                "noteId": item.noteId.uuidString,
+                "title": item.title,
+                "snippet": item.snippet,
+                "folderName": item.folderName,
+                "folderColorHex": item.folderColorHex,
+                "tags": item.tags,
+                "wordCount": item.wordCount,
+                "checklistDone": item.checklistDone,
+                "checklistTotal": item.checklistTotal,
+                "hasMath": item.hasMath,
+                "hasTables": item.hasTables,
+                "hasAttachments": item.hasAttachments,
+                "isPinned": item.isPinned,
+                "isLocked": item.isLocked,
+                "isRedacted": item.isRedacted,
+                "isDeleted": item.isDeleted
+            ]
+        }
+    }
+
+    public func syncNoteMetadataOverlays(_ metadata: [DrawioNoteOverlayMetadata]) {
+        pendingMetadataOverlays = metadata
+        guard isEngineReady, let webView else { return }
+        let serialized = Self.serializeOverlayMetadata(metadata)
+        callBridge(
+            on: webView,
+            body: "if (window.AexusDrawioBridge) { window.AexusDrawioBridge.syncNoteMetadataOverlays(items, heatmap); }",
+            arguments: [
+                "items": serialized,
+                "heatmap": isHeatmapEnabled
+            ]
+        )
+    }
+
+    public func updateNoteTitleFromNative(noteId: UUID, newTitle: String) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.updateNoteTitleFromNative(noteId, newTitle) : false;",
+            arguments: [
+                "noteId": noteId.uuidString,
+                "newTitle": newTitle
+            ]
+        )
+    }
+
+    public func unbindNotesFromAllPages(_ noteIds: [UUID]) {
+        guard !noteIds.isEmpty else { return }
+        let upperIds = Set(noteIds.map { $0.uuidString.uppercased() })
+        if let pending = pendingLoad {
+            var diag = pending.diagram
+            diag.xmlContent = DrawioRepository.stripNoteBindingsFromXML(diag.xmlContent, matchingNoteIds: upperIds)
+            pendingLoad = PendingDiagramLoad(
+                diagram: diag,
+                darkMode: pending.darkMode,
+                spotlight: pending.spotlight,
+                autoBindImportedVertices: pending.autoBindImportedVertices
+            )
+        }
+        if let last = lastLoadedRequest {
+            var diag = last.diagram
+            diag.xmlContent = DrawioRepository.stripNoteBindingsFromXML(diag.xmlContent, matchingNoteIds: upperIds)
+            lastLoadedRequest = PendingDiagramLoad(
+                diagram: diag,
+                darkMode: last.darkMode,
+                spotlight: last.spotlight,
+                autoBindImportedVertices: last.autoBindImportedVertices
+            )
+        }
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.unbindNotesFromAllPages(ids) : 0;",
+            arguments: [
+                "ids": noteIds.map(\.uuidString)
+            ]
+        )
+    }
+
+    public func redactLockedNotesAcrossAllPages(_ noteIds: [UUID]) {
+        guard !noteIds.isEmpty else { return }
+        let upperIds = Set(noteIds.map { $0.uuidString.uppercased() })
+        if let pending = pendingLoad {
+            var diag = pending.diagram
+            diag.xmlContent = DrawioRepository.redactProjectedSpecFromXML(diag.xmlContent, matchingNoteIds: upperIds)
+            pendingLoad = PendingDiagramLoad(
+                diagram: diag,
+                darkMode: pending.darkMode,
+                spotlight: pending.spotlight,
+                autoBindImportedVertices: pending.autoBindImportedVertices
+            )
+        }
+        if let last = lastLoadedRequest {
+            var diag = last.diagram
+            diag.xmlContent = DrawioRepository.redactProjectedSpecFromXML(diag.xmlContent, matchingNoteIds: upperIds)
+            lastLoadedRequest = PendingDiagramLoad(
+                diagram: diag,
+                darkMode: last.darkMode,
+                spotlight: last.spotlight,
+                autoBindImportedVertices: last.autoBindImportedVertices
+            )
+        }
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.redactLockedNotesAcrossAllPages(ids) : 0;",
+            arguments: [
+                "ids": noteIds.map(\.uuidString)
+            ]
+        )
+    }
+
+    public func autoBindAllUnboundVertices() {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.autoBindAllUnboundPrimaryVertices() : 0;",
+            arguments: [:]
+        )
+    }
+
+    public func insertNotesOnCanvas(
+        notes: [DrawioCanvasInsertNotePayload],
+        edges: [DrawioDirectedNoteEdge] = [],
+        dropPoint: CGPoint? = nil
+    ) {
+        guard !notes.isEmpty else { return }
+        guard isEngineReady, let webView else {
+            pendingCanvasInserts.append(PendingCanvasInsert(notes: notes, edges: edges, dropPoint: dropPoint))
+            return
+        }
+        let notesArr = notes.map(\.dictionaryRepresentation)
+        let edgesArr: [[String: Any]] = edges.map {
+            [
+                "sourceNoteId": $0.sourceNoteId.uuidString,
+                "targetNoteId": $0.targetNoteId.uuidString,
+                "label": $0.label
+            ]
+        }
+        var args: [String: Any] = [
+            "notesList": notesArr,
+            "edgesList": edgesArr
+        ]
+        if let dropPoint {
+            args["dropPoint"] = ["x": Double(dropPoint.x), "y": Double(dropPoint.y)]
+        } else {
+            args["dropPoint"] = NSNull()
+        }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.insertNotesOnCanvas(notesList, edgesList, dropPoint) : 0;",
+            arguments: args
+        )
+    }
+
+    public func createAndBindNoteForSelectedOrSpecificCell(cellId: String? = nil) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.createAndBindNoteForCell(cellId) : null;",
+            arguments: ["cellId": cellId ?? NSNull()]
+        )
+    }
+
+    public func bindCellToExistingNote(cellId: String?, noteId: UUID, noteTitle: String) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.bindCellToExistingNote(cellId, noteId, noteTitle) : false;",
+            arguments: [
+                "cellId": cellId ?? NSNull(),
+                "noteId": noteId.uuidString,
+                "noteTitle": noteTitle
+            ]
+        )
+    }
+
+    public func unbindCell(cellId: String? = nil) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.unbindCell(cellId) : false;",
+            arguments: ["cellId": cellId ?? NSNull()]
+        )
+    }
+
+    public func projectNoteSpecOntoCell(
+        cellId: String?,
+        noteId: UUID,
+        title: String,
+        specSubtitle: String,
+        latexFormula: String?
+    ) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.projectNoteSpecOntoCell(cellId, noteId, title, specSubtitle, latexFormula) : false;",
+            arguments: [
+                "cellId": cellId ?? NSNull(),
+                "noteId": noteId.uuidString,
+                "title": title,
+                "specSubtitle": specSubtitle,
+                "latexFormula": latexFormula ?? NSNull()
+            ]
+        )
+    }
+
+    public func expandDownstreamChildren(
+        parentCellId: String,
+        children: [(title: String, noteId: UUID?)]
+    ) {
+        guard isEngineReady, let webView, !children.isEmpty else { return }
+        let specs: [[String: Any]] = children.map { item in
+            var dict: [String: Any] = ["title": item.title]
+            if let nid = item.noteId {
+                dict["noteId"] = nid.uuidString
+            }
+            return dict
+        }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.expandDownstreamChildren(parentCellId, childSpecs) : 0;",
+            arguments: [
+                "parentCellId": parentCellId,
+                "childSpecs": specs
+            ]
+        )
+    }
+
+    public func spotlight(pageId: String? = nil, cellId: String? = nil, noteId: UUID? = nil) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.spotlightTarget(pageId, cellId, noteId) : false;",
+            arguments: [
+                "pageId": pageId ?? NSNull(),
+                "cellId": cellId ?? NSNull(),
+                "noteId": noteId?.uuidString ?? NSNull()
+            ]
+        )
+    }
+
+    public func runAutoLayout(direction: DrawioFlowDirection) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.runAutoLayout(dir) : false;",
+            arguments: ["dir": direction.rawValue]
+        )
+    }
+
+    public func performCommand(_ command: String) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.performCommand(cmd) : false;",
+            arguments: ["cmd": command]
+        )
+    }
+
+    public func flushSnapshotNow(keepActiveEditor: Bool = false, completion: (() -> Void)? = nil) {
+        guard isEngineReady, let webView else {
+            completion?()
+            return
+        }
+        guard let completion else {
+            callBridge(
+                on: webView,
+                body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.flushSnapshotNow(false, keepActiveEditor) : null;",
+                arguments: ["keepActiveEditor": keepActiveEditor]
+            )
+            return
+        }
+        webView.callAsyncJavaScript(
+            "return window.AexusDrawioBridge ? window.AexusDrawioBridge.flushSnapshotNow(true, keepActiveEditor) : null;",
+            arguments: ["keepActiveEditor": keepActiveEditor],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            Task { @MainActor [weak self] in
+                if case .success(let val) = result, let dict = val as? [String: Any] {
+                    self?.ingestSnapshotPayload(dict)
+                }
+                completion()
+            }
+        }
+    }
+
+    public func flushSnapshotAsync(keepActiveEditor: Bool = false) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            flushSnapshotNow(keepActiveEditor: keepActiveEditor) {
+                continuation.resume()
+            }
+        }
+    }
+
+    // MARK: - 120Hz Topological Walkthrough Controls
+
+    public func startWalkthrough(onStepSelected: ((DrawioWalkthroughStep) -> Void)? = nil) {
+        guard isEngineReady, let webView else { return }
+        webView.callAsyncJavaScript(
+            "return window.AexusDrawioBridge ? window.AexusDrawioBridge.getTopologicalWalkthroughSteps() : [];",
+            arguments: [:],
+            in: nil,
+            in: .page
+        ) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard case .success(let rawValue) = result,
+                      let list = rawValue as? [[String: Any]] else {
+                    return
+                }
+                let parsed: [DrawioWalkthroughStep] = list.compactMap { dict in
+                    guard let cellId = dict["cellId"] as? String else { return nil }
+                    let pageId = (dict["pageId"] as? String) ?? "page-1"
+                    let pageName = (dict["pageName"] as? String) ?? "Page-1"
+                    let title = (dict["plainTitle"] as? String) ?? "Node"
+                    let noteId = (dict["noteId"] as? String).flatMap(UUID.init(uuidString:))
+                    return DrawioWalkthroughStep(
+                        pageId: pageId,
+                        pageName: pageName,
+                        cellId: cellId,
+                        plainTitle: title,
+                        noteId: noteId
+                    )
+                }
+                guard !parsed.isEmpty else { return }
+                withAnimation(.snappy(duration: 0.22)) {
+                    self.walkthroughSteps = parsed
+                    self.walkthroughIndex = 0
+                    self.isWalkthroughActive = true
+                }
+                self.focusWalkthroughStep(at: 0, onStepSelected: onStepSelected)
+            }
+        }
+    }
+
+    public func stepWalkthrough(delta: Int, onStepSelected: ((DrawioWalkthroughStep) -> Void)? = nil) {
+        guard isWalkthroughActive, !walkthroughSteps.isEmpty else { return }
+        let count = walkthroughSteps.count
+        let next = ((walkthroughIndex + delta) % count + count) % count
+        withAnimation(.snappy(duration: 0.18)) {
+            walkthroughIndex = next
+        }
+        focusWalkthroughStep(at: next, onStepSelected: onStepSelected)
+    }
+
+    public func stopWalkthrough() {
+        withAnimation(.snappy(duration: 0.22)) {
+            isWalkthroughActive = false
+            walkthroughSteps = []
+            walkthroughIndex = 0
+        }
+    }
+
+    private func focusWalkthroughStep(at index: Int, onStepSelected: ((DrawioWalkthroughStep) -> Void)?) {
+        guard index >= 0 && index < walkthroughSteps.count else { return }
+        let step = walkthroughSteps[index]
+        spotlight(pageId: step.pageId, cellId: step.cellId, noteId: step.noteId)
+        onStepSelected?(step)
+    }
+
+    private func callBridge(
+        on webView: WKWebView,
+        body: String,
+        arguments: [String: Any]
+    ) {
+        webView.callAsyncJavaScript(
+            body,
+            arguments: arguments,
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    // MARK: - Incoming JS -> Swift Message Router
+
+    private static func parsePagesList(from payload: [String: Any]) -> [DrawioPageSummary]? {
+        guard let rawPages = payload["pages"] as? [[String: Any]] else { return nil }
+        var out: [DrawioPageSummary] = []
+        out.reserveCapacity(rawPages.count)
+        for (idx, item) in rawPages.enumerated() {
+            let id = (item["id"] as? String) ?? "page-\(idx + 1)"
+            let name = (item["name"] as? String) ?? "Page-\(idx + 1)"
+            let parsedIdx = (item["index"] as? Int) ?? idx
+            out.append(DrawioPageSummary(id: id, name: name, index: parsedIdx))
+        }
+        return out
+    }
+
+    fileprivate func ingestSnapshotPayload(_ payload: [String: Any]) {
+        guard let diagIdStr = payload["diagramId"] as? String,
+              let diagId = UUID(uuidString: diagIdStr),
+              let xmlContent = payload["xmlContent"] as? String else {
+            return
+        }
+        let svgPreview = payload["svgPreview"] as? String
+        let nodeCount = (payload["nodeCount"] as? Int) ?? 0
+        let edgeCount = (payload["edgeCount"] as? Int) ?? 0
+        let pageCount = max(1, (payload["pageCount"] as? Int) ?? 1)
+        let rawBindings = (payload["bindings"] as? [[String: Any]]) ?? []
+        let bindings: [DrawioNodeBinding] = rawBindings.compactMap { b in
+            guard let cellId = b["cellId"] as? String,
+                  let noteStr = b["noteId"] as? String,
+                  let noteId = UUID(uuidString: noteStr) else {
+                return nil
+            }
+            return DrawioNodeBinding(
+                diagramId: diagId,
+                pageId: (b["pageId"] as? String) ?? "page-1",
+                pageName: (b["pageName"] as? String) ?? "Page-1",
+                cellId: cellId,
+                cellLabel: (b["cellLabel"] as? String) ?? "",
+                noteId: noteId
+            )
+        }
+        let rawEdges = (payload["directedEdges"] as? [[String: Any]]) ?? []
+        let edges: [DrawioDirectedNoteEdge] = rawEdges.compactMap { e in
+            guard let srcStr = e["sourceNoteId"] as? String,
+                  let dstStr = e["targetNoteId"] as? String,
+                  let src = UUID(uuidString: srcStr),
+                  let dst = UUID(uuidString: dstStr) else {
+                return nil
+            }
+            return DrawioDirectedNoteEdge(
+                sourceNoteId: src,
+                targetNoteId: dst,
+                label: (e["label"] as? String) ?? ""
+            )
+        }
+
+        if let last = lastLoadedRequest, last.diagram.id == diagId {
+            var updatedDiag = last.diagram
+            updatedDiag.xmlContent = xmlContent
+            if let svgPreview { updatedDiag.svgPreview = svgPreview }
+            updatedDiag.nodeCount = nodeCount
+            updatedDiag.edgeCount = edgeCount
+            updatedDiag.pageCount = pageCount
+            lastLoadedRequest = PendingDiagramLoad(
+                diagram: updatedDiag,
+                darkMode: last.darkMode,
+                spotlight: nil,
+                autoBindImportedVertices: false
+            )
+        }
+
+        onDiagramSnapshot?(
+            DrawioSnapshotEvent(
+                diagramId: diagId,
+                xmlContent: xmlContent,
+                svgPreview: svgPreview,
+                nodeCount: nodeCount,
+                edgeCount: edgeCount,
+                pageCount: pageCount,
+                bindings: bindings,
+                directedEdges: edges
+            )
+        )
+    }
+
+    fileprivate func handleScriptMessage(_ rawBody: Any) {
+        guard let envelope = rawBody as? [String: Any],
+              let type = envelope["type"] as? String else {
+            return
+        }
+        let payload = (envelope["payload"] as? [String: Any]) ?? [:]
+
+        switch type {
+        case "ready":
+            isEngineReady = true
+            if let prefs = cachedStudioPreferences {
+                pushPreferences(
+                    chromeStyle: prefs.chromeStyle,
+                    showGrid: prefs.showGrid,
+                    gridSize: prefs.gridSize
+                )
+            }
+            if let pending = pendingLoad {
+                pendingLoad = nil
+                loadDiagram(
+                    pending.diagram,
+                    darkMode: pending.darkMode,
+                    spotlight: pending.spotlight,
+                    autoBindImportedVertices: pending.autoBindImportedVertices
+                )
+            } else if let cached = pendingMetadataOverlays {
+                syncNoteMetadataOverlays(cached)
+            }
+            if !pendingCanvasInserts.isEmpty {
+                let queued = pendingCanvasInserts
+                pendingCanvasInserts.removeAll()
+                for item in queued {
+                    insertNotesOnCanvas(notes: item.notes, edges: item.edges, dropPoint: item.dropPoint)
+                }
+            }
+
+        case "htmlInputFocusChanged":
+            let nextFocused = (payload["focused"] as? Bool) ?? false
+            if isHtmlTextInputFocused != nextFocused {
+                isHtmlTextInputFocused = nextFocused
+            }
+
+        case "selectionChanged":
+            selectionCount = (payload["selectionCount"] as? Int) ?? 0
+            selectedCellId = payload["cellId"] as? String
+            selectedNoteId = (payload["noteId"] as? String).flatMap(UUID.init(uuidString:))
+            selectedCellTitle = (payload["plainTitle"] as? String) ?? ""
+            isSelectedVertex = (payload["isVertex"] as? Bool) ?? false
+            if let pid = payload["pageId"] as? String { currentPageId = pid }
+            if let pname = payload["pageName"] as? String { currentPageName = pname }
+            if let nextPages = Self.parsePagesList(from: payload), pages != nextPages {
+                pages = nextPages
+            }
+
+        case "pagesChanged":
+            if let pid = payload["pageId"] as? String { currentPageId = pid }
+            if let pname = payload["pageName"] as? String { currentPageName = pname }
+            if let nextPages = Self.parsePagesList(from: payload), pages != nextPages {
+                pages = nextPages
+            }
+
+        case "diagramRenamed":
+            let diagId = (payload["diagramId"] as? String).flatMap(UUID.init(uuidString:)) ?? activeDiagramId
+            let title = ((payload["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty {
+                onDiagramRenamedFromCanvas?(diagId, title)
+            }
+
+        case "nodesCreated":
+            let parsed = Self.parseCreatedNodes(from: payload)
+            if !parsed.isEmpty {
+                onNodesCreated?(parsed)
+            }
+
+        case "nodesRestored":
+            let parsed = Self.parseCreatedNodes(from: payload)
+            if !parsed.isEmpty {
+                onNodesRestored?(parsed)
+            }
+
+        case "nodesRenamed":
+            guard let rawList = payload["nodes"] as? [[String: Any]] else { return }
+            let renamed: [DrawioRenamedNodeEvent] = rawList.compactMap { item in
+                guard let cellId = item["cellId"] as? String,
+                      let noteIdStr = item["noteId"] as? String,
+                      let noteId = UUID(uuidString: noteIdStr) else {
+                    return nil
+                }
+                let diagId = (item["diagramId"] as? String).flatMap(UUID.init(uuidString:))
+                return DrawioRenamedNodeEvent(
+                    diagramId: diagId,
+                    pageId: (item["pageId"] as? String) ?? "page-1",
+                    pageName: (item["pageName"] as? String) ?? "Page-1",
+                    cellId: cellId,
+                    rawLabel: (item["label"] as? String) ?? "",
+                    plainTitle: (item["plainTitle"] as? String) ?? "",
+                    noteId: noteId
+                )
+            }
+            if !renamed.isEmpty {
+                onNodesRenamed?(renamed)
+            }
+
+        case "nodesRemovedFromDiagram":
+            let diagId = (payload["diagramId"] as? String).flatMap(UUID.init(uuidString:))
+            let ids = ((payload["unreferencedNoteIds"] as? [String]) ?? []).compactMap(UUID.init(uuidString:))
+            if !ids.isEmpty {
+                onNodesRemovedFromDiagram?(diagId, ids)
+            }
+
+        case "diagramSnapshot":
+            ingestSnapshotPayload(payload)
+
+        case "openNoteInSplitStudio":
+            if let noteStr = payload["noteId"] as? String,
+               let noteId = UUID(uuidString: noteStr) {
+                let cellId = payload["cellId"] as? String
+                onOpenNoteInSplitStudio?(noteId, cellId)
+            }
+
+        case "jumpToFullNoteEditor":
+            if let noteStr = payload["noteId"] as? String,
+               let noteId = UUID(uuidString: noteStr) {
+                onJumpToFullNoteEditor?(noteId)
+            }
+
+        case "requestProjectNoteSpec":
+            if let noteStr = payload["noteId"] as? String,
+               let noteId = UUID(uuidString: noteStr),
+               let cellId = payload["cellId"] as? String {
+                onRequestProjectNoteSpec?(noteId, cellId)
+            }
+
+        case "expandNoteOutlineDownstream":
+            if let noteStr = payload["noteId"] as? String,
+               let noteId = UUID(uuidString: noteStr),
+               let cellId = payload["cellId"] as? String {
+                onExpandNoteOutlineDownstream?(noteId, cellId)
+            }
+
+        case "requestPickExistingNoteForCell":
+            if let cellId = payload["cellId"] as? String {
+                let title = (payload["plainTitle"] as? String) ?? ""
+                onRequestPickExistingNoteForCell?(cellId, title)
+            }
+
+        case "saveExportedFile":
+            let diagId = (payload["diagramId"] as? String).flatMap(UUID.init(uuidString:))
+            let filename = (payload["filename"] as? String) ?? "diagram.drawio"
+            let format = (payload["format"] as? String) ?? "drawio"
+            let mimeType = (payload["mimeType"] as? String) ?? "application/xml"
+            let isBase64 = (payload["isBase64"] as? Bool) ?? false
+            let dataStr = (payload["data"] as? String) ?? ""
+            onSaveExportedFile?(
+                DrawioExportFileEvent(
+                    diagramId: diagId,
+                    filename: filename,
+                    format: format,
+                    mimeType: mimeType,
+                    isBase64: isBase64,
+                    rawDataString: dataStr
+                )
+            )
+
+        case "exportVectorPdf":
+            guard let svgMarkup = payload["svgMarkup"] as? String, !svgMarkup.isEmpty else { return }
+            let diagId = (payload["diagramId"] as? String).flatMap(UUID.init(uuidString:))
+            let filename = (payload["filename"] as? String) ?? "diagram.pdf"
+            let width = CGFloat((payload["width"] as? Double) ?? 800.0)
+            let height = CGFloat((payload["height"] as? Double) ?? 600.0)
+            renderAndExportVectorPDF(
+                diagramId: diagId,
+                filename: filename,
+                svgMarkup: svgMarkup,
+                width: width,
+                height: height
+            )
+
+        case "manualSaveTriggered":
+            onManualSaveFeedback?()
+
+        default:
+            break
+        }
+    }
+
+    private func renderAndExportVectorPDF(
+        diagramId: UUID?,
+        filename: String,
+        svgMarkup: String,
+        width: CGFloat,
+        height: CGFloat
+    ) {
+        var jobBox: OffscreenVectorPDFExportJob?
+        let job = OffscreenVectorPDFExportJob(
+            schemeHandler: DrawioSchemeHandler(explicitRootURL: schemeHandler.webappRootURL),
+            svgMarkup: svgMarkup,
+            width: width,
+            height: height
+        ) { [weak self] pdfData in
+            if let createdJob = jobBox {
+                self?.activePdfJobs.removeValue(forKey: ObjectIdentifier(createdJob))
+            }
+            guard let self, let pdfData, !pdfData.isEmpty else { return }
+            self.onSaveExportedFile?(
+                DrawioExportFileEvent(
+                    diagramId: diagramId,
+                    filename: filename,
+                    format: "pdf",
+                    mimeType: "application/pdf",
+                    isBase64: true,
+                    rawDataString: pdfData.base64EncodedString()
+                )
+            )
+        }
+        jobBox = job
+        activePdfJobs[ObjectIdentifier(job)] = job
+    }
+
+    private static func parseCreatedNodes(from payload: [String: Any]) -> [DrawioCreatedNodeEvent] {
+        guard let rawList = payload["nodes"] as? [[String: Any]] else { return [] }
+        return rawList.compactMap { item in
+            guard let cellId = item["cellId"] as? String,
+                  let noteIdStr = item["noteId"] as? String,
+                  let noteId = UUID(uuidString: noteIdStr) else {
+                return nil
+            }
+            let diagId = (item["diagramId"] as? String).flatMap(UUID.init(uuidString:))
+            let clonedFrom = (item["clonedFromNoteId"] as? String).flatMap(UUID.init(uuidString:))
+            return DrawioCreatedNodeEvent(
+                diagramId: diagId,
+                pageId: (item["pageId"] as? String) ?? "page-1",
+                pageName: (item["pageName"] as? String) ?? "Page-1",
+                cellId: cellId,
+                rawLabel: (item["label"] as? String) ?? "",
+                plainTitle: (item["plainTitle"] as? String) ?? "",
+                noteId: noteId,
+                clonedFromNoteId: clonedFrom
+            )
+        }
+    }
+
+    // MARK: - WKUIDelegate (Native JS prompt/confirm/alert + Auto-Focused Prompt Input + File Open Panel)
+
+    public func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard let window = webView.window, window.isVisible else {
+            completionHandler()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Draw.io"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window) { _ in completionHandler() }
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard let window = webView.window, window.isVisible else {
+            completionHandler(true)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Confirm"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { resp in
+            completionHandler(resp == .alertFirstButtonReturn)
+        }
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        guard let window = webView.window, window.isVisible else {
+            completionHandler(defaultText)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = prompt
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.usesSingleLineMode = true
+        input.lineBreakMode = .byTruncatingTail
+        input.stringValue = defaultText ?? ""
+        alert.accessoryView = input
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.layout()
+        alert.window.initialFirstResponder = input
+        alert.beginSheetModal(for: window) { resp in
+            completionHandler(resp == .alertFirstButtonReturn ? input.stringValue : nil)
+        }
+        DispatchQueue.main.async {
+            alert.window.makeFirstResponder(input)
+            input.currentEditor()?.selectAll(nil)
+        }
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        guard let window = webView.window, window.isVisible else {
+            completionHandler(nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { resp in
+            completionHandler(resp == .OK ? panel.urls : nil)
+        }
+    }
+}
+
+// MARK: - SwiftUI NSViewRepresentable Wrapper
+
+public struct DrawioWebCanvasRepresentable: NSViewRepresentable {
+    public let controller: DrawioCanvasController
+    public let isDark: Bool
+    public let isActive: Bool
+    public let onDropIdentifierString: ((String, CGPoint) -> Bool)?
+    public let onDropDrawioFileURLs: (([URL]) -> Bool)?
+    public let onDropTargetChanged: ((Bool) -> Void)?
+
+    public init(
+        controller: DrawioCanvasController,
+        isDark: Bool,
+        isActive: Bool = true,
+        onDropIdentifierString: ((String, CGPoint) -> Bool)? = nil,
+        onDropDrawioFileURLs: (([URL]) -> Bool)? = nil,
+        onDropTargetChanged: ((Bool) -> Void)? = nil
+    ) {
+        self.controller = controller
+        self.isDark = isDark
+        self.isActive = isActive
+        self.onDropIdentifierString = onDropIdentifierString
+        self.onDropDrawioFileURLs = onDropDrawioFileURLs
+        self.onDropTargetChanged = onDropTargetChanged
+    }
+
+    public func makeNSView(context: Context) -> AexusDrawioWKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.setURLSchemeHandler(controller.makeSchemeHandler(), forURLScheme: DrawioSchemeHandler.scheme)
+
+        let userContent = WKUserContentController()
+        userContent.add(WeakDrawioMessageHandler(target: controller), name: DrawioCanvasController.messageHandlerName)
+        config.userContentController = userContent
+        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+
+        let webView = AexusDrawioWKWebView(frame: .zero, configuration: config)
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.allowsMagnification = false
+        webView.isCanvasActive = isActive
+        webView.isHidden = !isActive
+        webView.onDropIdentifierString = onDropIdentifierString
+        webView.onDropDrawioFileURLs = onDropDrawioFileURLs
+        webView.onDropTargetChanged = onDropTargetChanged
+        controller.attachWebView(webView, initialDark: isDark)
+        return webView
+    }
+
+    public func updateNSView(_ nsView: AexusDrawioWKWebView, context: Context) {
+        nsView.onDropIdentifierString = onDropIdentifierString
+        nsView.onDropDrawioFileURLs = onDropDrawioFileURLs
+        nsView.onDropTargetChanged = onDropTargetChanged
+
+        if nsView.isCanvasActive != isActive {
+            if !isActive {
+                let responderInSubtree: Bool = {
+                    guard let responder = nsView.window?.firstResponder as? NSView else { return false }
+                    return responder === nsView || responder.isDescendant(of: nsView)
+                }()
+                controller.flushSnapshotNow()
+                nsView.isCanvasActive = false
+                nsView.isHidden = true
+                if responderInSubtree {
+                    nsView.window?.makeFirstResponder(nil)
+                }
+                nsView.refreshCanvasFirstResponderState()
+            } else {
+                nsView.isHidden = false
+                nsView.isCanvasActive = true
+                nsView.refreshCanvasFirstResponderState()
+            }
+        } else if nsView.isHidden != !isActive {
+            nsView.isHidden = !isActive
+            nsView.refreshCanvasFirstResponderState()
+        }
+
+        controller.pushPreferences(darkMode: isDark)
+    }
+
+    public static func dismantleNSView(_ nsView: AexusDrawioWKWebView, coordinator: ()) {
+        let owner = nsView.canvasController
+        if let owner, owner.isEngineReady {
+            nsView.callAsyncJavaScript(
+                "return window.AexusDrawioBridge ? window.AexusDrawioBridge.flushSnapshotNow(true, false) : null;",
+                arguments: [:],
+                in: nil,
+                in: .page
+            ) { result in
+                Task { @MainActor in
+                    if case .success(let val) = result, let dict = val as? [String: Any] {
+                        owner.ingestSnapshotPayload(dict)
+                    }
+                    owner.detachWebView(nsView)
+                }
+            }
+        } else {
+            owner?.detachWebView(nsView)
+        }
+    }
+}
+
+// MARK: - Crisp Native Vector SVG Thumbnail Renderer (Light Paper & Dark Aqua #222225 Harmonized)
+
+public struct DrawioSVGThumbnailView: View {
+    public let svgMarkup: String?
+    public let fallbackIcon: String
+    public let accentColor: Color
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(svgMarkup: String?, fallbackIcon: String = "square.on.circle", accentColor: Color = Color.orange) {
+        self.svgMarkup = svgMarkup
+        self.fallbackIcon = fallbackIcon
+        self.accentColor = accentColor
+    }
+
+    private static func normalizedSVGMarkup(_ raw: String, isDark: Bool) -> String {
+        guard isDark else { return raw }
+        var cleaned = raw
+            .replacingOccurrences(of: "background-color: rgb(255, 255, 255);", with: "")
+            .replacingOccurrences(of: "background-color:#ffffff;", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "background-color: #ffffff;", with: "", options: .caseInsensitive)
+        if let bgRectRegex = try? NSRegularExpression(
+            pattern: #"<rect[^>]*\bwidth=["']100%["'][^>]*\bheight=["']100%["'][^>]*\bfill=["'](?:#fff(?:fff)?|white|rgb\(255,\s*255,\s*255\))["'][^>]*/?>"#,
+            options: [.caseInsensitive]
+        ) {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = bgRectRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
+        }
+        return cleaned
+    }
+
+    private var renderedImage: NSImage? {
+        guard let svg = svgMarkup, !svg.isEmpty else {
+            return nil
+        }
+        let prepared = Self.normalizedSVGMarkup(svg, isDark: colorScheme == .dark)
+        guard let data = prepared.data(using: .utf8) else {
+            return nil
+        }
+        return NSImage(data: data)
+    }
+
+    private var surfaceColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.133, green: 0.133, blue: 0.145) // #222225 soft dark canvas surface
+            : Color(red: 0.992, green: 0.988, blue: 0.980) // #FDFCF9 warm paper surface
+    }
+
+    private var borderColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.09)
+            : Color.black.opacity(0.08)
+    }
+
+    public var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(surfaceColor)
+
+            if let image = renderedImage {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(6)
+            } else {
+                VStack(spacing: 4) {
+                    Image(systemName: fallbackIcon)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(accentColor.opacity(colorScheme == .dark ? 0.90 : 0.82))
+                    Text("Draw.io")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Color.secondary)
+                }
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: 0.75)
+        )
+    }
+}
+
+// MARK: - Rock-Solid AppKit Cursor Primitives (.overlay + Ref-Counted Active Owner Set)
+
+#if canImport(AppKit)
+public enum DrawioCursorKind: Equatable, Sendable {
+    case pointingHand
+    case resizeLeftRight
+
+    @MainActor
+    var nsCursor: NSCursor {
+        switch self {
+        case .pointingHand:
+            return .pointingHand
+        case .resizeLeftRight:
+            return .resizeLeftRight
+        }
+    }
+}
+
+internal final class DrawioCursorTrackingView: NSView {
+    @MainActor
+    internal private(set) static var activeHoverOwners: [ObjectIdentifier: DrawioCursorKind] = [:]
+
+    @MainActor
+    internal static var activePointerOwnerIds: Set<ObjectIdentifier> {
+        Set(activeHoverOwners.keys)
+    }
+
+    @MainActor
+    private static var resolvedActiveCursor: NSCursor {
+        if activeHoverOwners.values.contains(.resizeLeftRight) {
+            return .resizeLeftRight
+        }
+        return .pointingHand
+    }
+
+    var cursorKind: DrawioCursorKind = .pointingHand {
+        didSet {
+            guard oldValue != cursorKind else { return }
+            if isRegisteredInOwnerSet {
+                Self.activeHoverOwners[ObjectIdentifier(self)] = cursorKind
+                Self.resolvedActiveCursor.set()
+            }
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    var isEnabled: Bool = true {
+        didSet {
+            guard oldValue != isEnabled else { return }
+            updateTrackingAreas()
+            if isEnabled {
+                if Self.activeHoverOwners.isEmpty {
+                    window?.invalidateCursorRects(for: self)
+                }
+            } else {
+                unregisterOwnerAndRestoreIfNeeded(in: window)
+            }
+        }
+    }
+
+    private var trackingAreaRef: NSTrackingArea?
+    private var isRegisteredInOwnerSet: Bool = false
+
+    deinit {
+        if isRegisteredInOwnerSet && Thread.isMainThread {
+            let ownerId = ObjectIdentifier(self)
+            MainActor.assumeIsolated {
+                let removed = Self.activeHoverOwners.removeValue(forKey: ownerId) != nil
+                if removed && Self.activeHoverOwners.isEmpty {
+                    NSCursor.arrow.set()
+                } else if removed {
+                    Self.resolvedActiveCursor.set()
+                }
+            }
+        }
+    }
+
+    @MainActor
+    internal func registerOwner() {
+        isRegisteredInOwnerSet = true
+        Self.activeHoverOwners[ObjectIdentifier(self)] = cursorKind
+        Self.resolvedActiveCursor.set()
+    }
+
+    @MainActor
+    internal func unregisterOwnerAndRestoreIfNeeded(in targetWindow: NSWindow? = nil) {
+        isRegisteredInOwnerSet = false
+        let removed = Self.activeHoverOwners.removeValue(forKey: ObjectIdentifier(self)) != nil
+        guard removed else { return }
+        if Self.activeHoverOwners.isEmpty {
+            NSCursor.arrow.set()
+            (targetWindow ?? window)?.invalidateCursorRects(for: self)
+        } else {
+            Self.resolvedActiveCursor.set()
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard isEnabled, !bounds.isEmpty else { return }
+        let targetRect = visibleRect.isEmpty ? bounds : visibleRect
+        addCursorRect(targetRect, cursor: cursorKind.nsCursor)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+            trackingAreaRef = nil
+        }
+        guard isEnabled else { return }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if isEnabled {
+            registerOwner()
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isEnabled {
+            registerOwner()
+        } else {
+            unregisterOwnerAndRestoreIfNeeded(in: window)
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        unregisterOwnerAndRestoreIfNeeded(in: window)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if Self.activeHoverOwners.isEmpty {
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if Self.activeHoverOwners.isEmpty {
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            let previousWindow = window
+            unregisterOwnerAndRestoreIfNeeded(in: previousWindow)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+}
+
+internal struct DrawioCursorRepresentable: NSViewRepresentable {
+    let kind: DrawioCursorKind
+    let enabled: Bool
+
+    func makeNSView(context: Context) -> DrawioCursorTrackingView {
+        let view = DrawioCursorTrackingView(frame: .zero)
+        view.cursorKind = kind
+        view.isEnabled = enabled
+        return view
+    }
+
+    func updateNSView(_ nsView: DrawioCursorTrackingView, context: Context) {
+        nsView.cursorKind = kind
+        nsView.isEnabled = enabled
+    }
+}
+#endif
+
+public extension View {
+    /// Displays `NSCursor.pointingHand` via `.overlay(...)` (`hitTest -> nil`) with `@MainActor` ref-counted hover tracking
+    /// so native AppKit controls (`Button`, `Menu`, `Picker`, `Toggle`) never occlude it and unmounting views never clobber cursors.
+    @ViewBuilder
+    func drawioPointingHand(_ enabled: Bool = true) -> some View {
+        #if canImport(AppKit)
+        overlay(DrawioCursorRepresentable(kind: .pointingHand, enabled: enabled))
+        #else
+        self
+        #endif
+    }
+
+    /// Displays `NSCursor.resizeLeftRight` via `.overlay(...)` (`hitTest -> nil`) with ref-counted hover cleanup
+    /// so split-pane dividers never leak stuck `↔` cursors when panes collapse mid-hover.
+    @ViewBuilder
+    func drawioResizeLeftRight(_ enabled: Bool = true) -> some View {
+        #if canImport(AppKit)
+        overlay(DrawioCursorRepresentable(kind: .resizeLeftRight, enabled: enabled))
+        #else
+        self
+        #endif
+    }
+}
+
+// MARK: - CJK IME-Safe Single-Line Commit TextField (Focus Token, Caret-at-End & Field-Editor Sync)
+
+#if canImport(AppKit)
+internal final class DrawioFocusableTextField: NSTextField {
+    weak var coordinatorRef: DrawioCommitTextField.Coordinator?
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            coordinatorRef?.notifyFocusChanged(true)
+        }
+        return accepted
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            coordinatorRef?.fulfillPendingFocusIfNeeded(on: self)
+        }
+    }
+}
+
+/// AppKit-backed single-line `NSTextField` with full CJK IME `hasMarkedText()` protection,
+/// reliable Return/Numpad-Enter commit without parent `.defaultAction` hijacking,
+/// caret-at-end focus restoration (`focusToken`), field-editor clear sync, and `Esc` / `↑` / `↓` command hooks.
+public struct DrawioCommitTextField: NSViewRepresentable {
+    @Binding public var text: String
+    public var placeholder: String
+    public var font: NSFont
+    public var textColor: NSColor?
+    public var alignment: NSTextAlignment
+    public var focusToken: Int
+    public var selectAllOnFocus: Bool
+    public var onFocusChange: ((Bool) -> Void)?
+    public var onMoveUp: (() -> Void)?
+    public var onMoveDown: (() -> Void)?
+    public var onCancel: (() -> Void)?
+    public var onSubmit: () -> Void
+
+    public init(
+        text: Binding<String>,
+        placeholder: String = "",
+        font: NSFont = .systemFont(ofSize: 13.5, weight: .regular),
+        textColor: NSColor? = nil,
+        alignment: NSTextAlignment = .left,
+        focusToken: Int = 0,
+        selectAllOnFocus: Bool = false,
+        onFocusChange: ((Bool) -> Void)? = nil,
+        onMoveUp: (() -> Void)? = nil,
+        onMoveDown: (() -> Void)? = nil,
+        onCancel: (() -> Void)? = nil,
+        onSubmit: @escaping () -> Void
+    ) {
+        self._text = text
+        self.placeholder = placeholder
+        self.font = font
+        self.textColor = textColor
+        self.alignment = alignment
+        self.focusToken = focusToken
+        self.selectAllOnFocus = selectAllOnFocus
+        self.onFocusChange = onFocusChange
+        self.onMoveUp = onMoveUp
+        self.onMoveDown = onMoveDown
+        self.onCancel = onCancel
+        self.onSubmit = onSubmit
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    public func makeNSView(context: Context) -> NSTextField {
+        let textField = DrawioFocusableTextField(frame: .zero)
+        textField.delegate = context.coordinator
+        textField.coordinatorRef = context.coordinator
+        textField.isBordered = false
+        textField.isBezeled = false
+        textField.drawsBackground = false
+        textField.focusRingType = .none
+        textField.usesSingleLineMode = true
+        textField.lineBreakMode = .byClipping
+        textField.cell?.wraps = false
+        textField.cell?.isScrollable = true
+        textField.placeholderString = placeholder
+        textField.font = font
+        textField.textColor = textColor ?? .labelColor
+        textField.alignment = alignment
+        textField.stringValue = text
+        textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        textField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        if focusToken > 0 {
+            context.coordinator.pendingFocusToken = focusToken
+        }
+        return textField
+    }
+
+    public func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+        if nsView.font != font {
+            nsView.font = font
+        }
+        let targetColor = textColor ?? .labelColor
+        if nsView.textColor != targetColor {
+            nsView.textColor = targetColor
+        }
+        if nsView.alignment != alignment {
+            nsView.alignment = alignment
+        }
+
+        // Never overwrite stringValue mid-IME composition (protects CJK Pinyin & candidate selection).
+        // When not composing, also sync active NSTextView field editor so clearing after Return leaves zero ghost text.
+        if !Self.isComposingMarkedText(in: nsView) {
+            if nsView.stringValue != text {
+                nsView.stringValue = text
+            }
+            if let editor = nsView.currentEditor() as? NSTextView,
+               editor.string != text {
+                editor.string = text
+                let endLocation = (text as NSString).length
+                editor.selectedRange = NSRange(location: endLocation, length: 0)
+            }
+        }
+
+        if focusToken > 0 && focusToken != context.coordinator.lastHandledFocusToken {
+            context.coordinator.pendingFocusToken = focusToken
+            context.coordinator.fulfillPendingFocusIfNeeded(on: nsView)
+        }
+    }
+
+    internal static func isComposingMarkedText(in textField: NSTextField) -> Bool {
+        (textField.currentEditor() as? NSTextView)?.hasMarkedText() == true
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: DrawioCommitTextField
+        internal var lastHandledFocusToken: Int = 0
+        internal var pendingFocusToken: Int = 0
+        private var isCurrentlyFocused: Bool = false
+
+        init(parent: DrawioCommitTextField) {
+            self.parent = parent
+        }
+
+        internal func notifyFocusChanged(_ focused: Bool) {
+            guard isCurrentlyFocused != focused else { return }
+            isCurrentlyFocused = focused
+            parent.onFocusChange?(focused)
+        }
+
+        internal func fulfillPendingFocusIfNeeded(on textField: NSTextField) {
+            let requestedToken = pendingFocusToken
+            guard requestedToken > 0, requestedToken != lastHandledFocusToken else { return }
+            guard textField.window != nil else { return }
+            lastHandledFocusToken = requestedToken
+            let shouldSelectAll = parent.selectAllOnFocus
+
+            DispatchQueue.main.async { [weak self, weak textField] in
+                guard let self, let textField, let window = textField.window else { return }
+                Self.focusTextField(textField, in: window, selectAll: shouldSelectAll)
+                self.notifyFocusChanged(true)
+            }
+        }
+
+        internal static func focusTextField(_ textField: NSTextField, in window: NSWindow, selectAll: Bool) {
+            let alreadyFirstResponder = (textField.currentEditor() != nil)
+                && (window.firstResponder === textField.currentEditor())
+            if !alreadyFirstResponder {
+                window.makeFirstResponder(textField)
+            }
+            if let editor = textField.currentEditor() as? NSTextView,
+               !editor.hasMarkedText() {
+                let endLocation = (textField.stringValue as NSString).length
+                if selectAll && endLocation > 0 {
+                    editor.selectedRange = NSRange(location: 0, length: endLocation)
+                } else {
+                    editor.selectedRange = NSRange(location: endLocation, length: 0)
+                }
+            }
+        }
+
+        public func controlTextDidBeginEditing(_ obj: Notification) {
+            notifyFocusChanged(true)
+        }
+
+        public func controlTextDidChange(_ obj: Notification) {
+            guard let textField = obj.object as? NSTextField else { return }
+            guard !DrawioCommitTextField.isComposingMarkedText(in: textField) else { return }
+            let current = textField.stringValue
+            if parent.text != current {
+                parent.text = current
+            }
+        }
+
+        public func controlTextDidEndEditing(_ obj: Notification) {
+            if let textField = obj.object as? NSTextField,
+               !DrawioCommitTextField.isComposingMarkedText(in: textField) {
+                let current = textField.stringValue
+                if parent.text != current {
+                    parent.text = current
+                }
+            }
+            notifyFocusChanged(false)
+        }
+
+        public func control(
+            _ control: NSControl,
+            textView: NSTextView,
+            doCommandBy commandSelector: Selector
+        ) -> Bool {
+            // Let CJK IME commit marked candidates cleanly without premature submission or navigation.
+            if textView.hasMarkedText() {
+                return false
+            }
+
+            switch commandSelector {
+            case #selector(NSResponder.insertNewline(_:)),
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                let isAttachedEditor = (control.currentEditor() === textView)
+                let committed = isAttachedEditor ? textView.string : control.stringValue
+                if parent.text != committed {
+                    parent.text = committed
+                }
+                parent.onSubmit()
+                let postSubmit = self.parent.text
+                if !textView.hasMarkedText() {
+                    if control.stringValue != postSubmit {
+                        control.stringValue = postSubmit
+                    }
+                    if isAttachedEditor && textView.string != postSubmit {
+                        textView.string = postSubmit
+                        let endLocation = (postSubmit as NSString).length
+                        textView.selectedRange = NSRange(location: endLocation, length: 0)
+                    }
+                }
+                return true
+
+            case #selector(NSResponder.cancelOperation(_:)):
+                if let onCancel = parent.onCancel {
+                    onCancel()
+                    return true
+                }
+                return false
+
+            case #selector(NSResponder.moveUp(_:)):
+                if let onMoveUp = parent.onMoveUp {
+                    onMoveUp()
+                    return true
+                }
+                return false
+
+            case #selector(NSResponder.moveDown(_:)):
+                if let onMoveDown = parent.onMoveDown {
+                    onMoveDown()
+                    return true
+                }
+                return false
+
+            default:
+                return false
+            }
+        }
+    }
+}
+#endif

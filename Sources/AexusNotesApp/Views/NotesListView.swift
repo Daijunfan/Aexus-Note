@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import AexusCore
+import AexusWorkspace
 
 /// Authentic macOS Apple Notes middle notes list column featuring Search (`⌥⌘F`) with filter chips,
 /// Pinned + Date-grouped sections, per-folder Sort popover, thumbnails, lock badges, multi-select batch bar,
@@ -14,6 +15,7 @@ public struct NotesListView: View {
     @FocusState private var isSearchFieldFocused: Bool
     @State private var isSortPopoverPresented: Bool = false
     @State private var isPinnedSectionExpanded: Bool = true
+    @State private var isCategoryTasksExpanded: Bool = true
 
     public init(appState: AppState, isEmbeddedInSidebar: Bool = false) {
         self.appState = appState
@@ -41,6 +43,26 @@ public struct NotesListView: View {
         return nil
     }
 
+    private var activeTaskCategory: TaskCategory? {
+        if case .taskCategory(let id) = sidebarStore.selectedDestination {
+            return sidebarStore.snapshot.taskCategories.first(where: { $0.id == id })
+        }
+        return nil
+    }
+
+    private var activeCategoryTasks: [IndexedNoteTask] {
+        guard case .taskCategory(let id) = sidebarStore.selectedDestination else { return [] }
+        return appState.indexedTasks
+            .filter { $0.categoryId == id }
+            .sorted { lhs, rhs in
+                if lhs.isChecked != rhs.isChecked { return !lhs.isChecked && rhs.isChecked }
+                if let ld = lhs.dueDate, let rd = rhs.dueDate, ld != rd { return ld < rd }
+                if (lhs.dueDate != nil) != (rhs.dueDate != nil) { return lhs.dueDate != nil }
+                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
+                return lhs.sortOrder < rhs.sortOrder
+            }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             listHeader
@@ -51,6 +73,10 @@ public struct NotesListView: View {
             }
             if sidebarStore.selectedNoteIds.count > 1 {
                 multiSelectBatchBar
+            }
+            if let category = activeTaskCategory {
+                HairlineDivider(axis: .horizontal)
+                categoryTasksQuickViewStrip(category: category, tasks: activeCategoryTasks)
             }
             HairlineDivider(axis: .horizontal)
             notesScrollContent
@@ -305,6 +331,7 @@ public struct NotesListView: View {
                         .font(.system(size: 14.5 * z))
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .help("Restore Selected Notes")
             } else {
                 Button {
@@ -314,22 +341,35 @@ public struct NotesListView: View {
                         .font(.system(size: 14.5 * z))
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .help("Pin / Unpin Selected")
 
-                Menu {
-                    ForEach(sidebarStore.snapshot.folders) { folder in
-                        Button {
-                            appState.moveSelectedNotes(toFolder: folder.id)
-                        } label: {
-                            Label(folder.name, systemImage: folder.icon)
-                        }
-                    }
-                } label: {
+                WorkspacePopoverDropdown(
+                    arrowEdge: .bottom,
+                    minMenuWidth: 205
+                ) { isOpen in
                     Image(systemName: "folder")
                         .font(.system(size: 14.5 * z))
+                        .foregroundStyle(isOpen ? sidebarStore.accessibleAccentColor : AppleNotesTheme.primaryText)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isOpen ? sidebarStore.accentColor.opacity(0.16) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } content: { dismiss in
+                    WorkspaceDropdownSectionHeader("Move Selected To")
+                    ForEach(sidebarStore.snapshot.folders) { folder in
+                        WorkspaceDropdownRow(
+                            title: folder.name,
+                            systemImage: folder.icon.isEmpty ? "folder" : folder.icon,
+                            accentColor: sidebarStore.accentColor
+                        ) {
+                            dismiss()
+                            appState.moveSelectedNotes(toFolder: folder.id)
+                        }
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
                 .help("Move Selected to Folder")
             }
 
@@ -341,6 +381,7 @@ public struct NotesListView: View {
                     .foregroundStyle(.red)
             }
             .buttonStyle(.plain)
+            .workspacePointingHand()
             .help(sidebarStore.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Delete Selected")
 
             Button("Done") {
@@ -352,10 +393,184 @@ public struct NotesListView: View {
             }
             .font(.system(size: 13 * z, weight: .semibold))
             .buttonStyle(.plain)
+            .workspacePointingHand()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(sidebarStore.accentColor.opacity(0.10))
+    }
+
+    // MARK: - Category Tasks Quick-View Strip
+
+    private func categoryTasksQuickViewStrip(category: TaskCategory, tasks: [IndexedNoteTask]) -> some View {
+        let z = sidebarStore.uiZoomScale
+        let catColor = Color(hex: category.colorHex)
+        let incompleteCount = tasks.filter { !$0.isChecked }.count
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    isCategoryTasksExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10 * z, weight: .bold))
+                        .rotationEffect(.degrees(isCategoryTasksExpanded ? 90 : 0))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .frame(width: 12)
+
+                    Image(systemName: category.icon.isEmpty ? "folder.badge.gearshape" : category.icon)
+                        .font(.system(size: 11.5 * z, weight: .semibold))
+                        .foregroundStyle(catColor)
+
+                    Text("Category Tasks")
+                        .font(.system(size: 12 * z, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+
+                    Spacer(minLength: 4)
+
+                    Text("\(incompleteCount)/\(tasks.count)")
+                        .font(.system(size: 11 * z, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(catColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(catColor.opacity(0.14), in: Capsule(style: .continuous))
+                }
+                .padding(.horizontal, isEmbeddedInSidebar ? 12 : 14)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+
+            if isCategoryTasksExpanded {
+                if tasks.isEmpty {
+                    Text("No tasks in \"\(category.name)\" yet.")
+                        .font(.system(size: 12 * z))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(tasks) { task in
+                                categoryTaskRow(task: task, categoryColor: catColor, z: z)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                    }
+                    .frame(maxHeight: 220)
+                }
+            }
+        }
+        .background(AppleNotesTheme.secondarySurface.opacity(0.45))
+    }
+
+    private func categoryTaskRow(task: IndexedNoteTask, categoryColor: Color, z: CGFloat) -> some View {
+        let now = Date()
+        let startOfToday = Calendar.current.startOfDay(for: now)
+        let isOverdue: Bool = {
+            guard !task.isChecked, let due = task.dueDate else { return false }
+            return task.hasTime ? (due < now) : (due < startOfToday)
+        }()
+
+        return HStack(alignment: .top, spacing: 8) {
+            Button {
+                appState.toggleIndexedTask(task)
+            } label: {
+                Image(systemName: task.isChecked ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 14 * z, weight: .medium))
+                    .foregroundStyle(
+                        task.isChecked
+                            ? categoryColor
+                            : (task.priority != .none ? Color(hex: task.priority.colorHex) : categoryColor.opacity(0.75))
+                    )
+                    .padding(.top, 1.5)
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+
+            Button {
+                appState.openTaskInNote(task)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(task.title.isEmpty ? "Untitled Task" : task.title)
+                            .font(.system(size: 12.5 * z, weight: .medium))
+                            .foregroundStyle(task.isChecked ? AppleNotesTheme.tertiaryText : AppleNotesTheme.primaryText)
+                            .strikethrough(task.isChecked)
+                            .lineLimit(2)
+
+                        if let badge = task.priority.badgeSymbol {
+                            Text(badge)
+                                .font(.system(size: 10.5 * z, weight: .bold))
+                                .foregroundStyle(Color(hex: task.priority.colorHex))
+                        }
+                        if task.isFlagged {
+                            Image(systemName: "flag.fill")
+                                .font(.system(size: 9.5 * z))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(task.noteTitle.isEmpty ? "New Note" : task.noteTitle)
+                            .font(.system(size: 11 * z))
+                            .foregroundStyle(AppleNotesTheme.tertiaryText)
+                            .lineLimit(1)
+
+                        if let due = task.dueDate {
+                            Text(Self.formatTaskDueDate(due, hasTime: task.hasTime))
+                                .font(.system(size: 10.5 * z, weight: .medium))
+                                .foregroundStyle(isOverdue ? Color.red : AppleNotesTheme.secondaryText)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .workspacePointingHand()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .fill(AppleNotesTheme.notesListBackground.opacity(0.65))
+        )
+    }
+
+    private static let taskDueDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return df
+    }()
+
+    private static let taskDueDateTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .short
+        df.timeStyle = .short
+        return df
+    }()
+
+    private static func formatTaskDueDate(_ date: Date, hasTime: Bool) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            if hasTime {
+                let tf = DateFormatter()
+                tf.dateFormat = "HH:mm"
+                return "Today \(tf.string(from: date))"
+            }
+            return "Today"
+        }
+        if cal.isDateInTomorrow(date) {
+            return "Tomorrow"
+        }
+        return hasTime ? taskDueDateTimeFormatter.string(from: date) : taskDueDateFormatter.string(from: date)
     }
 
     // MARK: - Notes Scroll Content (Pinned + Date-Grouped Sections)
@@ -473,6 +688,7 @@ public struct NotesListView: View {
         .padding(.horizontal, isEmbeddedInSidebar ? 6 : 8)
         .padding(.vertical, isEmbeddedInSidebar ? 1.5 : 2)
         .contentShape(Rectangle())
+        .workspacePointingHand()
         .onTapGesture {
             selectNote(note, handleModifiers: true)
         }
@@ -1063,18 +1279,44 @@ private struct SortOptionsPopover: View {
             if appState.activeSortOption != .manual {
                 Divider()
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text("Order")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Picker("Order", selection: $appState.settings.sortDirection) {
-                        Text(appState.activeSortOption == .title ? "A → Z" : "Oldest First")
-                            .tag(SortDirection.ascending)
-                        Text(appState.activeSortOption == .title ? "Z → A" : "Newest First")
-                            .tag(SortDirection.descending)
+                    HStack(spacing: 3) {
+                        ForEach([SortDirection.ascending, SortDirection.descending], id: \.self) { direction in
+                            let isChosen = appState.settings.sortDirection == direction
+                            let label: String = {
+                                if direction == .ascending {
+                                    return appState.activeSortOption == .title ? "A → Z" : "Oldest First"
+                                }
+                                return appState.activeSortOption == .title ? "Z → A" : "Newest First"
+                            }()
+                            Button {
+                                withAnimation(.snappy(duration: 0.18)) {
+                                    appState.settings.sortDirection = direction
+                                }
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 12, weight: isChosen ? .semibold : .medium))
+                                    .foregroundStyle(isChosen ? appState.accentForegroundColor : AppleNotesTheme.primaryText)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 4.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                            .fill(isChosen ? appState.accentColor : Color.clear)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .workspacePointingHand()
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    .padding(2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(AppleNotesTheme.secondarySurface)
+                    )
                 }
             }
 
@@ -1109,5 +1351,6 @@ private struct SortOptionsPopover: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .workspacePointingHand()
     }
 }

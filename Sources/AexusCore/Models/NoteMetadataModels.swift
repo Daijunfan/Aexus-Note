@@ -115,6 +115,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var showWordCountBar: Bool
     public var useBiometricsForLockedNotes: Bool
     public var autoLockMinutes: Int
+    public var taskCompletionGraceDelay: Double
 
     public init(
         appearance: AppAppearance = .light,
@@ -122,7 +123,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         defaultSort: NoteSortOption = .dateEdited,
         sortDirection: SortDirection = .descending,
         groupByDate: Bool = true,
-        newNoteStartsWith: ParagraphStyle = .title,
+        newNoteStartsWith: ParagraphStyle = .body,
         defaultFontSize: CGFloat = 18,
         zoomScale: CGFloat = 1.0,
         sortCheckedItemsToBottom: Bool = false,
@@ -130,7 +131,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         enableMathNotes: Bool = true,
         showWordCountBar: Bool = true,
         useBiometricsForLockedNotes: Bool = true,
-        autoLockMinutes: Int = 5
+        autoLockMinutes: Int = 5,
+        taskCompletionGraceDelay: Double = 0.0
     ) {
         self.appearance = appearance
         self.accentColorHex = accentColorHex
@@ -146,6 +148,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.showWordCountBar = showWordCountBar
         self.useBiometricsForLockedNotes = useBiometricsForLockedNotes
         self.autoLockMinutes = autoLockMinutes
+        self.taskCompletionGraceDelay = taskCompletionGraceDelay
     }
 
     public static func clampedZoomScale(_ raw: CGFloat) -> CGFloat {
@@ -177,6 +180,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         case showWordCountBar
         case useBiometricsForLockedNotes
         case autoLockMinutes
+        case taskCompletionGraceDelay
     }
 
     public init(from decoder: Decoder) throws {
@@ -186,7 +190,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.defaultSort = try container.decodeIfPresent(NoteSortOption.self, forKey: .defaultSort) ?? .dateEdited
         self.sortDirection = try container.decodeIfPresent(SortDirection.self, forKey: .sortDirection) ?? .descending
         self.groupByDate = try container.decodeIfPresent(Bool.self, forKey: .groupByDate) ?? true
-        self.newNoteStartsWith = try container.decodeIfPresent(ParagraphStyle.self, forKey: .newNoteStartsWith) ?? .title
+        self.newNoteStartsWith = try container.decodeIfPresent(ParagraphStyle.self, forKey: .newNoteStartsWith) ?? .body
         self.defaultFontSize = try container.decodeIfPresent(CGFloat.self, forKey: .defaultFontSize) ?? 18
         let rawZoom = try container.decodeIfPresent(CGFloat.self, forKey: .zoomScale) ?? 1.0
         self.zoomScale = Self.clampedZoomScale(rawZoom)
@@ -196,5 +200,6 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.showWordCountBar = try container.decodeIfPresent(Bool.self, forKey: .showWordCountBar) ?? true
         self.useBiometricsForLockedNotes = try container.decodeIfPresent(Bool.self, forKey: .useBiometricsForLockedNotes) ?? true
         self.autoLockMinutes = try container.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 5
+        self.taskCompletionGraceDelay = try container.decodeIfPresent(Double.self, forKey: .taskCompletionGraceDelay) ?? 0.0
     }
 }

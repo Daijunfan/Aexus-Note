@@ -108,6 +108,9 @@ public final class ImportExportService: Sendable {
             case .database(_, let databaseId, let preferredViewType):
                 let viewLabel = preferredViewType?.displayName ?? "Default"
                 lines.append("_[Embedded Database (\(viewLabel)): \(databaseId.uuidString)]_")
+            case .drawioDiagram(_, let diagramId, let caption):
+                let label = (caption?.isEmpty == false) ? caption! : "Draw.io Diagram"
+                lines.append("_[Embedded Draw.io Diagram (\(label)): \(diagramId.uuidString)]_")
             case .latex(_, let expression):
                 lines.append("$$\n\(expression)\n$$")
             }
@@ -174,6 +177,9 @@ public final class ImportExportService: Sendable {
             case .database(_, let databaseId, let preferredViewType):
                 let viewLabel = preferredViewType?.displayName ?? "Default"
                 bodyParts.append("<div class=\"embedded-database\" data-database-id=\"\(escapeHTML(databaseId.uuidString))\">[Embedded Database: \(escapeHTML(viewLabel))]</div>")
+            case .drawioDiagram(_, let diagramId, let caption):
+                let label = (caption?.isEmpty == false) ? caption! : "Draw.io Diagram"
+                bodyParts.append("<div class=\"embedded-drawio\" data-diagram-id=\"\(escapeHTML(diagramId.uuidString))\">[Embedded Draw.io: \(escapeHTML(label))]</div>")
             case .latex(_, let expression):
                 bodyParts.append("<div class=\"math-block\">$$\(escapeHTML(expression))$$</div>")
             }
@@ -1097,6 +1103,9 @@ public final class ImportExportService: Sendable {
                 result.append(NSAttributedString(string: "────────────────────\n", attributes: defaultAttrs))
             case .latex(_, let expression):
                 result.append(NSAttributedString(string: "\(expression)\n", attributes: defaultAttrs))
+            case .drawioDiagram(_, _, let caption):
+                let label = (caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Draw.io Diagram"
+                result.append(NSAttributedString(string: "[Draw.io: \(label)]\n", attributes: defaultAttrs))
             case .attachment, .sketch, .database:
                 break
             }

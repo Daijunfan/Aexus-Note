@@ -11,6 +11,7 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
     private var zoomKeyMonitor: Any?
     private var termSignalSource: DispatchSourceSignal?
+    private var isAwaitingDrawioTerminationFlush = false
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -23,6 +24,33 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
         appState?.flushPendingSaves()
     }
 
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isAwaitingDrawioTerminationFlush else { return .terminateNow }
+        appState?.flushPendingSaves(flushDrawioCanvas: false)
+        guard let appState,
+              appState.drawioStore.isBootstrapped,
+              appState.drawioStore.canvasController.isEngineReady,
+              appState.drawioStore.canvasController.activeDiagramId != nil else {
+            return .terminateNow
+        }
+        isAwaitingDrawioTerminationFlush = true
+        final class ReplyGate { var replied = false }
+        let gate = ReplyGate()
+        let finish: @MainActor () -> Void = { [weak self] in
+            guard !gate.replied else { return }
+            gate.replied = true
+            self?.isAwaitingDrawioTerminationFlush = false
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        appState.drawioStore.canvasController.flushSnapshotNow {
+            finish()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            finish()
+        }
+        return .terminateLater
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         if let monitor = zoomKeyMonitor {
             NSEvent.removeMonitor(monitor)
@@ -30,16 +58,16 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
         }
         termSignalSource?.cancel()
         termSignalSource = nil
-        appState?.flushPendingSaves()
+        appState?.flushPendingSaves(flushDrawioCanvas: false)
     }
 
-    /// Ensures external `SIGTERM` (e.g. from update/install scripts) flushes all pending edits to SQLite before exiting.
+    /// Ensures external `SIGTERM` (e.g. from update/install scripts) flushes all pending edits (including live Draw.io WKWebView state) before exiting.
     private func installTermSignalHandler() {
         guard termSignalSource == nil else { return }
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         source.setEventHandler { [weak self] in
-            self?.appState?.flushPendingSaves()
+            self?.appState?.flushPendingSaves(flushDrawioCanvas: false)
             NSApp.terminate(nil)
         }
         source.resume()
@@ -55,49 +83,109 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                   !flags.contains(.control) else {
                 return event
             }
-            // Intercept ⌘Z / ⇧⌘Z / ⌘Y (Undo/Redo across English, Chinese IME, and non-QWERTY layouts),
+            // Intercept ⌘Z / ⇧⌘Z / ⌘Y (Draw.io, native NSTextView/AppleNotesTextView in noteEditor, WorkspaceStore only in databaseStudio),
             // ⌘+/⌘=/⌘-/⌘0 (selected-text font resize when text is selected, otherwise global/diagram zoom),
             // and ⌘⌫ / ⌘⌦ (native Finder/Notes file & folder Move to Trash when not typing in a text field/editor).
             let lowerChars = event.charactersIgnoringModifiers?.lowercased() ?? ""
             if (lowerChars == "z" || (lowerChars.isEmpty && event.keyCode == 6))
                 && (flags == [.command] || flags == [.command, .shift]) {
+                if let drawio = AexusDrawioWKWebView.focusedController {
+                    guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return event }
+                    drawio.performCommand(flags.contains(.shift) ? "redo" : "undo")
+                    return nil
+                }
                 guard let keyWindow = NSApp.keyWindow,
-                      keyWindow.attachedSheet == nil,
-                      let textView = keyWindow.firstResponder as? NSTextView,
-                      textView.isEditable,
-                      !textView.hasMarkedText() else {
+                      keyWindow.attachedSheet == nil else {
                     return event
                 }
-                if flags.contains(.shift) {
-                    if let appleTV = textView as? AppleNotesTextView {
+                if let appleTV = keyWindow.firstResponder as? AppleNotesTextView {
+                    guard appleTV.isEditable, !appleTV.hasMarkedText() else { return event }
+                    if flags.contains(.shift) {
                         appleTV.redo(nil)
                     } else {
-                        textView.undoManager?.redo()
-                    }
-                } else {
-                    if let appleTV = textView as? AppleNotesTextView {
                         appleTV.undo(nil)
+                    }
+                    return nil
+                }
+                if let textView = keyWindow.firstResponder as? NSTextView {
+                    guard textView.isEditable, !textView.hasMarkedText() else { return event }
+                    if flags.contains(.shift) {
+                        textView.undoManager?.redo()
                     } else {
                         textView.undoManager?.undo()
                     }
+                    return nil
                 }
-                return nil
+                if let appState = self?.appState,
+                   appState.sidebarStore.centerMode == .mindmapStudio {
+                    if flags.contains(.shift) {
+                        if appState.mindMapStore.canRedo {
+                            appState.mindMapStore.redo()
+                            return nil
+                        }
+                    } else {
+                        if appState.mindMapStore.canUndo {
+                            appState.mindMapStore.undo()
+                            return nil
+                        }
+                    }
+                }
+                if let appState = self?.appState,
+                   appState.sidebarStore.centerMode == .databaseStudio {
+                    if flags.contains(.shift) {
+                        if appState.workspaceStore.canRedo {
+                            withAnimation(WorkspaceDesignTokens.microSpring) {
+                                appState.workspaceStore.redoLastAction()
+                            }
+                            return nil
+                        }
+                    } else {
+                        if appState.workspaceStore.canUndo {
+                            withAnimation(WorkspaceDesignTokens.microSpring) {
+                                appState.workspaceStore.undoLastAction()
+                            }
+                            return nil
+                        }
+                    }
+                }
+                return event
             }
             if (lowerChars == "y" || (lowerChars.isEmpty && event.keyCode == 16))
                 && flags == [.command] {
+                if let drawio = AexusDrawioWKWebView.focusedController {
+                    guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return event }
+                    drawio.performCommand("redo")
+                    return nil
+                }
                 guard let keyWindow = NSApp.keyWindow,
-                      keyWindow.attachedSheet == nil,
-                      let textView = keyWindow.firstResponder as? NSTextView,
-                      textView.isEditable,
-                      !textView.hasMarkedText() else {
+                      keyWindow.attachedSheet == nil else {
                     return event
                 }
-                if let appleTV = textView as? AppleNotesTextView {
+                if let appleTV = keyWindow.firstResponder as? AppleNotesTextView {
+                    guard appleTV.isEditable, !appleTV.hasMarkedText() else { return event }
                     appleTV.redo(nil)
-                } else {
-                    textView.undoManager?.redo()
+                    return nil
                 }
-                return nil
+                if let textView = keyWindow.firstResponder as? NSTextView {
+                    guard textView.isEditable, !textView.hasMarkedText() else { return event }
+                    textView.undoManager?.redo()
+                    return nil
+                }
+                if let appState = self?.appState,
+                   appState.sidebarStore.centerMode == .mindmapStudio,
+                   appState.mindMapStore.canRedo {
+                    appState.mindMapStore.redo()
+                    return nil
+                }
+                if let appState = self?.appState,
+                   appState.sidebarStore.centerMode == .databaseStudio,
+                   appState.workspaceStore.canRedo {
+                    withAnimation(WorkspaceDesignTokens.microSpring) {
+                        appState.workspaceStore.redoLastAction()
+                    }
+                    return nil
+                }
+                return event
             }
             switch event.keyCode {
             case 24, 69: // ⌘= / ⇧⌘= (⌘+) / Numpad +
@@ -121,6 +209,12 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                       keyWindow.attachedSheet == nil else {
                     return event
                 }
+                // 0. Draw.io WKWebView focused -> delete to line start in text input or delete selected canvas cells
+                if let drawio = AexusDrawioWKWebView.focusedController {
+                    guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return event }
+                    drawio.performCommand("deleteOrDeleteLine")
+                    return nil
+                }
                 // 1. Explorer folder tree focused -> delete focused folder cleanly
                 if let explorerView = keyWindow.firstResponder as? ExplorerKeyResponderView,
                    explorerView.triggerCommandDelete() {
@@ -139,8 +233,9 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                     return nil
                 }
                 // 3. Main window file/note selection -> Move to Trash (or Permanently Delete in Recently Deleted)
-                let keyTitle = keyWindow.title
-                if keyTitle != "Quick Note" && keyTitle != "Note",
+                let isSecondaryNoteWindow = (keyWindow.identifier?.rawValue == "aexus.secondaryNoteWindow")
+                    || keyWindow.title.hasPrefix("Quick Note")
+                if !isSecondaryNoteWindow && keyWindow.title == "Aexus Notes",
                    let appState = self?.appState,
                    appState.canHandleCommandDelete {
                     DispatchQueue.main.async {
@@ -172,6 +267,10 @@ enum AexusNotesEntryPoint {
     @MainActor
     static func main() {
         #if DEBUG
+        if let dir = ProcessInfo.processInfo.environment["AEXUS_FUSION_AUDIT_DIR"], !dir.isEmpty {
+            OffscreenVisualAudit.runFusionAudit(outputDirectory: dir)
+            Foundation.exit(0)
+        }
         if let dir = ProcessInfo.processInfo.environment["AEXUS_AUDIT_DIR"], !dir.isEmpty {
             OffscreenVisualAudit.run(outputDirectory: dir)
             Foundation.exit(0)
@@ -212,6 +311,10 @@ struct AexusNotesApp: App {
                 attachmentStore: appState.attachmentStore,
                 availableNotes: appState.availableNoteSummaries,
                 availableTags: appState.availableTagNames,
+                taskCategories: appState.taskCategories,
+                onCreateTaskCategory: { name, icon, colorHex in
+                    appState.createTaskCategory(name: name, icon: icon, colorHex: colorHex)
+                },
                 onDocumentChange: { updatedDoc in
                     if let quickId = appState.quickNoteId {
                         appState.updateNoteDocument(noteId: quickId, document: updatedDoc)
@@ -250,21 +353,6 @@ struct AexusNotesApp: App {
                 onAttachmentDeleted: { attachmentId in
                     appState.deleteAttachment(id: attachmentId)
                 },
-                onChecklistToggled: { noteId, checklistId, checked in
-                    appState.handleEditorChecklistToggled(
-                        noteId: noteId,
-                        checklistItemId: checklistId,
-                        isCompleted: checked
-                    )
-                },
-                onSendChecklistToReminders: { noteId, checklistId, title, checked in
-                    appState.handleSendChecklistToReminders(
-                        noteId: noteId,
-                        checklistItemId: checklistId,
-                        title: title,
-                        isCompleted: checked
-                    )
-                },
                 databaseBlockBuilder: { dbId, preferredView, onDelete, onUpdate in
                     let isReadOnly = activeQuickNote?.isDeleted == true
                     return AnyView(
@@ -273,13 +361,14 @@ struct AexusNotesApp: App {
                             databaseId: dbId,
                             preferredViewType: preferredView,
                             availableNotes: appState.availableNoteTuples,
-                            accentColor: appState.sidebarStore.accessibleAccentColor,
+                            accentColor: WorkspaceDesignTokens.accentBlue,
                             onOpenFullStudio: { targetDbId, viewType in
                                 appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
                                 WindowManager.shared.bringMainWindowToFront()
                             },
                             onDeleteBlock: isReadOnly ? nil : onDelete,
-                            onUpdateBlock: isReadOnly ? nil : onUpdate
+                            onUpdateBlock: isReadOnly ? nil : onUpdate,
+                            contextNoteId: activeQuickNote?.id
                         )
                     )
                 },
@@ -287,6 +376,29 @@ struct AexusNotesApp: App {
                     appState.insertInlineDatabaseBlock(
                         into: noteId,
                         preferredViewType: viewType,
+                        commandController: controller
+                    )
+                },
+                drawioBlockBuilder: { diagId, caption, onDelete, onUpdate in
+                    let isReadOnly = activeQuickNote?.isDeleted == true
+                    return AnyView(
+                        InlineDrawioDiagramBlockView(
+                            drawioStore: appState.drawioStore,
+                            diagramId: diagId,
+                            caption: caption,
+                            onOpenInStudio: { targetDiagId in
+                                appState.openDrawioStudio(diagramId: targetDiagId, spotlightNoteId: activeQuickNote?.id)
+                                WindowManager.shared.bringMainWindowToFront()
+                            },
+                            onDeleteBlock: isReadOnly ? nil : onDelete,
+                            onUpdateBlock: isReadOnly ? nil : onUpdate
+                        )
+                    )
+                },
+                onRequestInsertDrawio: { noteId, explicitDiagId, controller in
+                    appState.insertInlineDrawioBlock(
+                        into: noteId,
+                        diagramId: explicitDiagId,
                         commandController: controller
                     )
                 }
@@ -310,6 +422,10 @@ struct AexusNotesApp: App {
                         attachmentStore: appState.attachmentStore,
                         availableNotes: appState.availableNoteSummaries,
                         availableTags: appState.availableTagNames,
+                        taskCategories: appState.taskCategories,
+                        onCreateTaskCategory: { name, icon, colorHex in
+                            appState.createTaskCategory(name: name, icon: icon, colorHex: colorHex)
+                        },
                         onDocumentChange: { updatedDoc in
                             appState.updateNoteDocument(noteId: noteId, document: updatedDoc)
                         },
@@ -338,21 +454,6 @@ struct AexusNotesApp: App {
                         onAttachmentDeleted: { attachmentId in
                             appState.deleteAttachment(id: attachmentId)
                         },
-                        onChecklistToggled: { targetNoteId, checklistId, checked in
-                            appState.handleEditorChecklistToggled(
-                                noteId: targetNoteId,
-                                checklistItemId: checklistId,
-                                isCompleted: checked
-                            )
-                        },
-                        onSendChecklistToReminders: { targetNoteId, checklistId, title, checked in
-                            appState.handleSendChecklistToReminders(
-                                noteId: targetNoteId,
-                                checklistItemId: checklistId,
-                                title: title,
-                                isCompleted: checked
-                            )
-                        },
                         databaseBlockBuilder: { dbId, preferredView, onDelete, onUpdate in
                             AnyView(
                                 InlineDatabaseBlockView(
@@ -360,13 +461,14 @@ struct AexusNotesApp: App {
                                     databaseId: dbId,
                                     preferredViewType: preferredView,
                                     availableNotes: appState.availableNoteTuples,
-                                    accentColor: appState.sidebarStore.accessibleAccentColor,
+                                    accentColor: WorkspaceDesignTokens.accentBlue,
                                     onOpenFullStudio: { targetDbId, viewType in
                                         appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
                                         WindowManager.shared.bringMainWindowToFront()
                                     },
                                     onDeleteBlock: current.isDeleted ? nil : onDelete,
-                                    onUpdateBlock: current.isDeleted ? nil : onUpdate
+                                    onUpdateBlock: current.isDeleted ? nil : onUpdate,
+                                    contextNoteId: current.id
                                 )
                             )
                         },
@@ -374,6 +476,28 @@ struct AexusNotesApp: App {
                             appState.insertInlineDatabaseBlock(
                                 into: targetNoteId,
                                 preferredViewType: viewType,
+                                commandController: controller
+                            )
+                        },
+                        drawioBlockBuilder: { diagId, caption, onDelete, onUpdate in
+                            AnyView(
+                                InlineDrawioDiagramBlockView(
+                                    drawioStore: appState.drawioStore,
+                                    diagramId: diagId,
+                                    caption: caption,
+                                    onOpenInStudio: { targetDiagId in
+                                        appState.openDrawioStudio(diagramId: targetDiagId, spotlightNoteId: current.id)
+                                        WindowManager.shared.bringMainWindowToFront()
+                                    },
+                                    onDeleteBlock: current.isDeleted ? nil : onDelete,
+                                    onUpdateBlock: current.isDeleted ? nil : onUpdate
+                                )
+                            )
+                        },
+                        onRequestInsertDrawio: { targetNoteId, explicitDiagId, controller in
+                            appState.insertInlineDrawioBlock(
+                                into: targetNoteId,
+                                diagramId: explicitDiagId,
                                 commandController: controller
                             )
                         }
@@ -430,27 +554,70 @@ struct AexusNotesApp: App {
 private struct AexusMenuCommands: Commands {
     @ObservedObject var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var drawioCanvasController: DrawioCanvasController
     @ObservedObject private var windowManager = WindowManager.shared
     @FocusedValue(\.editorCommandController) private var focusedController: EditorCommandController?
+    @FocusedValue(\.focusedSceneNote) private var focusedSceneNote: Note?
+    @FocusedValue(\.isMainWorkspaceScene) private var isMainWorkspaceScene: Bool?
     @Environment(\.openWindow) private var openWindow
 
     init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._drawioCanvasController = ObservedObject(wrappedValue: appState.drawioStore.canvasController)
+    }
+
+    private var isMainSceneActive: Bool {
+        isMainWorkspaceScene != false
     }
 
     private var canEdit: Bool {
+        if !isMainSceneActive {
+            return focusedSceneNote != nil
+        }
         guard sidebarStore.centerMode == .noteEditor else { return false }
         guard let active = appState.activeNote else { return false }
         return !active.isDeleted && appState.isNoteUnlocked(active.id)
+    }
+
+    private var effectiveMenuNote: Note? {
+        if let focusedSceneNote {
+            return focusedSceneNote
+        }
+        guard isMainSceneActive && sidebarStore.centerMode == .noteEditor,
+              let active = appState.activeNote,
+              !active.isDeleted,
+              appState.isNoteUnlocked(active.id) else {
+            return nil
+        }
+        return active
+    }
+
+    private var canPrintOrExportPDF: Bool {
+        if !isMainSceneActive {
+            return focusedSceneNote != nil
+        }
+        if sidebarStore.centerMode == .drawioStudio {
+            return true
+        }
+        return focusedSceneNote != nil || canEdit
     }
 
     private var activeEditorController: EditorCommandController {
         focusedController ?? appState.editorCommandController
     }
 
+    private var isDrawioCanvasFocused: Bool {
+        drawioCanvasController.isCanvasFirstResponder
+    }
+
     private var canFormat: Bool {
-        focusedController != nil
+        focusedController != nil && !isDrawioCanvasFocused
+    }
+
+    private func sendFormat(_ command: EditorCommand) {
+        guard !isDrawioCanvasFocused && AexusDrawioWKWebView.focusedController == nil else { return }
+        activeEditorController.send(command)
     }
 
     var body: some Commands {
@@ -492,24 +659,26 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Button("Duplicate Note") {
-                if let id = sidebarStore.selectedNoteId {
-                    appState.duplicateNote(noteId: id)
+                if let target = effectiveMenuNote {
+                    appState.duplicateNote(noteId: target.id)
                 }
             }
-            .disabled(!canEdit)
+            .disabled(effectiveMenuNote == nil || (isMainSceneActive && isDrawioCanvasFocused))
 
             Button(sidebarStore.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Move to Trash") {
                 appState.handleCommandDelete()
             }
             .keyboardShortcut(.delete, modifiers: .command)
-            .disabled(!appState.canHandleCommandDelete)
+            .disabled(!isMainSceneActive || !appState.canHandleCommandDelete)
 
             Button("Open Note in New Window") {
-                if let id = sidebarStore.selectedNoteId {
+                if let target = effectiveMenuNote {
+                    openWindow(id: "detached-note", value: target.id)
+                } else if isMainSceneActive, let id = sidebarStore.selectedNoteId {
                     openWindow(id: "detached-note", value: id)
                 }
             }
-            .disabled(sidebarStore.centerMode == .databaseStudio || sidebarStore.selectedNoteId == nil)
+            .disabled(effectiveMenuNote == nil && (!isMainSceneActive || sidebarStore.centerMode != .noteEditor || sidebarStore.selectedNoteId == nil))
 
             Divider()
 
@@ -521,11 +690,11 @@ private struct AexusMenuCommands: Commands {
             Menu("Export") {
                 ForEach(NoteExportFormat.allCases) { format in
                     Button(format.displayName) {
-                        if let active = appState.activeNote {
+                        if let active = effectiveMenuNote {
                             appState.exportNote(active, format: format)
                         }
                     }
-                    .disabled(!canEdit)
+                    .disabled(effectiveMenuNote == nil || (isMainSceneActive && isDrawioCanvasFocused))
                 }
                 Divider()
                 Button("Export All Notes as Markdown…") {
@@ -541,9 +710,9 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Button("Attach File…") {
-                appState.attachFilesFromPanelToActiveNote()
+                sendFormat(.insertAttachment)
             }
-            .disabled(!canEdit)
+            .disabled(!canFormat)
 
             Button("Close All Locked Notes") {
                 appState.lockAllNotes()
@@ -554,20 +723,45 @@ private struct AexusMenuCommands: Commands {
         // File -> Print (⌘P)
         CommandGroup(replacing: .printItem) {
             Button("Print / Save as PDF…") {
-                appState.printActiveNote()
+                if !isMainSceneActive {
+                    if let sceneNote = focusedSceneNote {
+                        appState.printActiveNote(explicitNote: sceneNote)
+                    }
+                } else if sidebarStore.centerMode == .drawioStudio {
+                    if !isDrawioCanvasFocused
+                        && AexusDrawioWKWebView.focusedController == nil
+                        && appState.drawioStore.isResponderInsideSplitStudio,
+                       let sceneNote = focusedSceneNote {
+                        appState.printActiveNote(explicitNote: sceneNote)
+                    } else {
+                        appState.drawioStore.canvasController.performCommand("exportPdf")
+                    }
+                } else if let sceneNote = focusedSceneNote {
+                    appState.printActiveNote(explicitNote: sceneNote)
+                } else {
+                    appState.printActiveNote()
+                }
             }
             .keyboardShortcut("p", modifiers: .command)
-            .disabled(!canEdit)
+            .disabled(!canPrintOrExportPDF)
         }
 
-        // Edit -> Undo / Redo (⌘Z, ⇧⌘Z, ⌘Y) wired directly to active AppleNotesTextView / NSTextView / window responder
+        // Edit -> Undo / Redo (⌘Z, ⇧⌘Z) — Draw.io -> native NSTextView in noteEditor -> WorkspaceStore only in databaseStudio
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") {
-                if let tv = NSApp.keyWindow?.firstResponder as? AppleNotesTextView {
+                if let drawio = AexusDrawioWKWebView.focusedController {
+                    guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return }
+                    drawio.performCommand("undo")
+                } else if let tv = NSApp.keyWindow?.firstResponder as? AppleNotesTextView {
                     tv.undo(nil)
                 } else if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
-                    if tv.isEditable && !tv.hasMarkedText() {
-                        tv.undoManager?.undo()
+                    guard tv.isEditable && !tv.hasMarkedText() else { return }
+                    tv.undoManager?.undo()
+                } else if sidebarStore.centerMode == .mindmapStudio && appState.mindMapStore.canUndo {
+                    appState.mindMapStore.undo()
+                } else if sidebarStore.centerMode == .databaseStudio && appState.workspaceStore.canUndo {
+                    withAnimation(WorkspaceDesignTokens.microSpring) {
+                        appState.workspaceStore.undoLastAction()
                     }
                 } else {
                     NSApp.keyWindow?.undoManager?.undo()
@@ -576,11 +770,19 @@ private struct AexusMenuCommands: Commands {
             .keyboardShortcut("z", modifiers: .command)
 
             Button("Redo") {
-                if let tv = NSApp.keyWindow?.firstResponder as? AppleNotesTextView {
+                if let drawio = AexusDrawioWKWebView.focusedController {
+                    guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return }
+                    drawio.performCommand("redo")
+                } else if let tv = NSApp.keyWindow?.firstResponder as? AppleNotesTextView {
                     tv.redo(nil)
                 } else if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
-                    if tv.isEditable && !tv.hasMarkedText() {
-                        tv.undoManager?.redo()
+                    guard tv.isEditable && !tv.hasMarkedText() else { return }
+                    tv.undoManager?.redo()
+                } else if sidebarStore.centerMode == .mindmapStudio && appState.mindMapStore.canRedo {
+                    appState.mindMapStore.redo()
+                } else if sidebarStore.centerMode == .databaseStudio && appState.workspaceStore.canRedo {
+                    withAnimation(WorkspaceDesignTokens.microSpring) {
+                        appState.workspaceStore.redoLastAction()
                     }
                 } else {
                     NSApp.keyWindow?.undoManager?.redo()
@@ -594,10 +796,18 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Button("Find in Note…") {
-                activeEditorController.send(.openFind)
+                if let drawio = AexusDrawioWKWebView.focusedController {
+                    drawio.performCommand("find")
+                } else if isMainSceneActive
+                            && sidebarStore.centerMode == .drawioStudio
+                            && !appState.drawioStore.isResponderInsideSplitStudio {
+                    appState.drawioStore.canvasController.performCommand("find")
+                } else {
+                    activeEditorController.send(.openFind)
+                }
             }
             .keyboardShortcut("f", modifiers: .command)
-            .disabled(!canFormat)
+            .disabled(!(canFormat || (isMainSceneActive && sidebarStore.centerMode == .drawioStudio)))
 
             Button("Search Notes…") {
                 appState.focusSearch(allNotesScope: false)
@@ -610,90 +820,90 @@ private struct AexusMenuCommands: Commands {
             .keyboardShortcut("f", modifiers: [.shift, .command])
         }
 
-        // Format Menu (Apple Notes Sequoia exact shortcuts)
+        // Format Menu (Apple Notes Sequoia exact shortcuts; isolated from focused Draw.io canvas)
         CommandMenu("Format") {
             Section("Paragraph Style") {
-                Button("Title") { activeEditorController.send(.title) }
+                Button("Title") { sendFormat(.title) }
                     .keyboardShortcut("t", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Heading") { activeEditorController.send(.heading) }
+                Button("Heading") { sendFormat(.heading) }
                     .keyboardShortcut("h", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Subheading") { activeEditorController.send(.subheading) }
+                Button("Subheading") { sendFormat(.subheading) }
                     .keyboardShortcut("j", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Body") { activeEditorController.send(.body) }
+                Button("Body") { sendFormat(.body) }
                     .keyboardShortcut("b", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Monostyled") { activeEditorController.send(.monostyled) }
+                Button("Monostyled") { sendFormat(.monostyled) }
                     .keyboardShortcut("m", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Block Quote") { activeEditorController.send(.blockQuote) }
+                Button("Block Quote") { sendFormat(.blockQuote) }
                     .keyboardShortcut("'", modifiers: .command)
                     .disabled(!canFormat)
 
                 Divider()
 
-                Button("Checklist") { activeEditorController.send(.checklist) }
+                Button("Checklist") { sendFormat(.checklist) }
                     .keyboardShortcut("l", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Bulleted List") { activeEditorController.send(.bulletList) }
+                Button("Bulleted List") { sendFormat(.bulletList) }
                     .disabled(!canFormat)
 
-                Button("Dashed List") { activeEditorController.send(.dashedList) }
+                Button("Dashed List") { sendFormat(.dashedList) }
                     .disabled(!canFormat)
 
-                Button("Numbered List") { activeEditorController.send(.numberedList) }
+                Button("Numbered List") { sendFormat(.numberedList) }
                     .disabled(!canFormat)
             }
 
             Divider()
 
             Section("Font") {
-                Button("Bold") { activeEditorController.send(.bold) }
+                Button("Bold") { sendFormat(.bold) }
                     .keyboardShortcut("b", modifiers: .command)
                     .disabled(!canFormat)
 
-                Button("Italic") { activeEditorController.send(.italic) }
+                Button("Italic") { sendFormat(.italic) }
                     .keyboardShortcut("i", modifiers: .command)
                     .disabled(!canFormat)
 
-                Button("Underline") { activeEditorController.send(.underline) }
+                Button("Underline") { sendFormat(.underline) }
                     .keyboardShortcut("u", modifiers: .command)
                     .disabled(!canFormat)
 
-                Button("Strikethrough") { activeEditorController.send(.strikethrough) }
+                Button("Strikethrough") { sendFormat(.strikethrough) }
                     .disabled(!canFormat)
 
-                Button("Inline Code") { activeEditorController.send(.inlineCode) }
+                Button("Inline Code") { sendFormat(.inlineCode) }
                     .disabled(!canFormat)
 
                 Divider()
 
-                Button("Bigger") { activeEditorController.send(.increaseFontSize) }
+                Button("Bigger") { sendFormat(.increaseFontSize) }
                     .disabled(!canFormat)
 
-                Button("Smaller") { activeEditorController.send(.decreaseFontSize) }
+                Button("Smaller") { sendFormat(.decreaseFontSize) }
                     .disabled(!canFormat)
 
-                Button("Reset Font Size") { activeEditorController.send(.resetFontSize) }
+                Button("Reset Font Size") { sendFormat(.resetFontSize) }
                     .disabled(!canFormat)
 
                 Menu("Highlight") {
                     ForEach(HighlightColor.allCases, id: \.self) { color in
                         Button(color.displayName) {
-                            activeEditorController.send(.highlight(color))
+                            sendFormat(.highlight(color))
                         }
                     }
                     Divider()
                     Button("Remove Highlight") {
-                        activeEditorController.send(.highlight(nil))
+                        sendFormat(.highlight(nil))
                     }
                 }
                 .disabled(!canFormat)
@@ -701,20 +911,20 @@ private struct AexusMenuCommands: Commands {
                 Menu("Text Color") {
                     ForEach(TextColorPreset.colorPresets) { preset in
                         Button(preset.name) {
-                            activeEditorController.send(.setTextColor(preset.hex))
+                            sendFormat(.setTextColor(preset.hex))
                         }
                     }
                     Divider()
                     Button("Custom Color…") {
-                        activeEditorController.send(.showCustomColorPanel)
+                        sendFormat(.showCustomColorPanel)
                     }
                     Button("Reset to Default") {
-                        activeEditorController.send(.setTextColor(nil))
+                        sendFormat(.setTextColor(nil))
                     }
                 }
                 .disabled(!canFormat)
 
-                Button("Clear Formatting") { activeEditorController.send(.clearFormatting) }
+                Button("Clear Formatting") { sendFormat(.clearFormatting) }
                     .disabled(!canFormat)
             }
 
@@ -722,6 +932,10 @@ private struct AexusMenuCommands: Commands {
 
             Section("Insert") {
                 Button("Add Link…") {
+                    if isDrawioCanvasFocused || AexusDrawioWKWebView.focusedController != nil {
+                        drawioCanvasController.performCommand("editLink")
+                        return
+                    }
                     if let focused = focusedController, focused !== appState.editorCommandController {
                         focused.send(.insertLink(targetTitle: ""))
                     } else {
@@ -729,38 +943,38 @@ private struct AexusMenuCommands: Commands {
                     }
                 }
                 .keyboardShortcut("k", modifiers: .command)
-                .disabled(!canFormat)
+                .disabled(!(canFormat || isDrawioCanvasFocused))
 
-                Button("Table") { activeEditorController.send(.insertTable) }
+                Button("Table") { sendFormat(.insertTable) }
                     .keyboardShortcut("t", modifiers: [.option, .command])
                     .disabled(!canFormat)
 
-                Button("Inline Sketch") { activeEditorController.send(.insertSketch) }
+                Button("Inline Sketch") { sendFormat(.insertSketch) }
                     .disabled(!canFormat)
 
-                Button("Audio Recording") { activeEditorController.send(.insertAudio) }
+                Button("Audio Recording") { sendFormat(.insertAudio) }
                     .disabled(!canFormat)
 
-                Button("LaTeX Equation") { activeEditorController.send(.insertLaTeX(nil)) }
+                Button("LaTeX Equation") { sendFormat(.insertLaTeX(nil)) }
                     .disabled(!canFormat)
 
-                Button("Horizontal Divider") { activeEditorController.send(.insertDivider) }
+                Button("Horizontal Divider") { sendFormat(.insertDivider) }
                     .disabled(!canFormat)
 
                 Divider()
 
                 Button("Inline Database Block") {
-                    activeEditorController.send(.insertDatabase(.table))
+                    sendFormat(.insertDatabase(.table))
                 }
                 .disabled(!canFormat)
 
                 Button("Kanban Board Block") {
-                    activeEditorController.send(.insertDatabase(.board))
+                    sendFormat(.insertDatabase(.board))
                 }
                 .disabled(!canFormat)
 
-                Button("Reminders Block") {
-                    activeEditorController.send(.insertDatabase(.reminders))
+                Button("List Database Block") {
+                    sendFormat(.insertDatabase(.list))
                 }
                 .disabled(!canFormat)
             }
@@ -768,22 +982,20 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Menu("Checklist Actions") {
-                Button("Check All") { activeEditorController.send(.checkAll) }
-                Button("Uncheck All") { activeEditorController.send(.uncheckAll) }
-                Button("Delete Checked Items") { activeEditorController.send(.deleteChecked) }
-                Divider()
-                Button("Send to Reminders & Board") { activeEditorController.send(.sendChecklistToReminders) }
+                Button("Check All") { sendFormat(.checkAll) }
+                Button("Uncheck All") { sendFormat(.uncheckAll) }
+                Button("Delete Checked Items") { sendFormat(.deleteChecked) }
             }
             .disabled(!canFormat)
 
             Menu("Outline & Indentation") {
-                Button("Indent") { activeEditorController.send(.indent) }
-                Button("Outdent") { activeEditorController.send(.outdent) }
-                Button("Move Line Up") { activeEditorController.send(.moveLineUp) }
-                Button("Move Line Down") { activeEditorController.send(.moveLineDown) }
+                Button("Indent") { sendFormat(.indent) }
+                Button("Outdent") { sendFormat(.outdent) }
+                Button("Move Line Up") { sendFormat(.moveLineUp) }
+                Button("Move Line Down") { sendFormat(.moveLineDown) }
                 Divider()
-                Button("Collapse All Headings") { activeEditorController.send(.collapseAllHeadings) }
-                Button("Expand All Headings") { activeEditorController.send(.expandAllHeadings) }
+                Button("Collapse All Headings") { sendFormat(.collapseAllHeadings) }
+                Button("Expand All Headings") { sendFormat(.expandAllHeadings) }
             }
             .disabled(!canFormat)
         }
@@ -793,26 +1005,41 @@ private struct AexusMenuCommands: Commands {
             Divider()
 
             Button("as List") {
+                if sidebarStore.centerMode == .drawioStudio {
+                    appState.drawioStore.canvasController.flushSnapshotNow()
+                }
                 appState.isFocusMode = false
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .list
-                if sidebarStore.activeSidebarTab == .tasks {
+                if sidebarStore.activeSidebarTab == .drawio
+                    || sidebarStore.activeSidebarTab == .study
+                    || sidebarStore.activeSidebarTab == .workspace
+                    || sidebarStore.activeSidebarTab == .mindmap {
                     sidebarStore.activeSidebarTab = .explorer
                 }
             }
             .keyboardShortcut("1", modifiers: .command)
 
             Button("as Gallery") {
+                if sidebarStore.centerMode == .drawioStudio {
+                    appState.drawioStore.canvasController.flushSnapshotNow()
+                }
                 appState.isFocusMode = false
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .gallery
-                if sidebarStore.activeSidebarTab == .tasks {
+                if sidebarStore.activeSidebarTab == .drawio
+                    || sidebarStore.activeSidebarTab == .study
+                    || sidebarStore.activeSidebarTab == .workspace
+                    || sidebarStore.activeSidebarTab == .mindmap {
                     sidebarStore.activeSidebarTab = .explorer
                 }
             }
             .keyboardShortcut("2", modifiers: .command)
 
             Button("Show Attachments Browser") {
+                if sidebarStore.centerMode == .drawioStudio {
+                    appState.drawioStore.canvasController.flushSnapshotNow()
+                }
                 appState.isFocusMode = false
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .attachments
@@ -820,16 +1047,34 @@ private struct AexusMenuCommands: Commands {
             .keyboardShortcut("3", modifiers: .command)
 
             Button("Show Knowledge Graph") {
+                if sidebarStore.centerMode == .drawioStudio {
+                    appState.drawioStore.canvasController.flushSnapshotNow()
+                }
                 appState.isFocusMode = false
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .graph
             }
             .keyboardShortcut("4", modifiers: .command)
 
-            Button("Tasks & Databases Studio") {
-                appState.openWorkspaceStudio()
+            Button("Draw.io Studio") {
+                appState.openDrawioStudio()
             }
-            .keyboardShortcut("5", modifiers: [.command, .option])
+            .keyboardShortcut("5", modifiers: .command)
+
+            Button("Study Studio") {
+                appState.openStudyStudio()
+            }
+            .keyboardShortcut("6", modifiers: .command)
+
+            Button("Pages & Databases") {
+                appState.openBlockWorkspace()
+            }
+            .keyboardShortcut("7", modifiers: .command)
+
+            Button("Mind Maps") {
+                appState.openMindMapStudio()
+            }
+            .keyboardShortcut("8", modifiers: .command)
 
             Divider()
 
@@ -869,18 +1114,6 @@ private struct AexusMenuCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.option, .command])
 
-            Button(sidebarStore.isSplitNotesListVisible ? "Hide Split Notes List" : "Show Split Notes List") {
-                if !sidebarStore.isSplitNotesListVisible {
-                    if appState.isFocusMode {
-                        appState.isFocusMode = false
-                    }
-                    if sidebarStore.viewMode != .list {
-                        sidebarStore.viewMode = .list
-                    }
-                }
-                sidebarStore.isSplitNotesListVisible.toggle()
-            }
-
             Button(appState.isInspectorVisible ? "Hide Inspector" : "Show Inspector") {
                 appState.toggleInspector()
             }
@@ -918,10 +1151,30 @@ private struct AexusMenuCommands: Commands {
             }
             .keyboardShortcut("5", modifiers: .control)
 
+            Button("Draw.io Studio") {
+                appState.selectSidebarTab(.drawio)
+            }
+            .keyboardShortcut("7", modifiers: .control)
+
             Button("Recently Deleted") {
                 appState.selectSidebarTab(.trash)
             }
             .keyboardShortcut("6", modifiers: .control)
+
+            Button("Study Studio Panel") {
+                appState.selectSidebarTab(.study)
+            }
+            .keyboardShortcut("8", modifiers: .control)
+
+            Button("Pages & Databases Panel") {
+                appState.selectSidebarTab(.workspace)
+            }
+            .keyboardShortcut("9", modifiers: .control)
+
+            Button("Mind Maps Panel") {
+                appState.selectSidebarTab(.mindmap)
+            }
+            .keyboardShortcut("0", modifiers: .control)
         }
 
         // Window Menu -> Float on Top & Quick Note

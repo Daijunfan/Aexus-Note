@@ -26,6 +26,18 @@ public struct BackupManifest: Codable, Sendable {
     public var masterPasswordHint: String?
     public var workspaceDatabases: [WorkspaceDatabase]?
     public var workspaceItems: [WorkspaceItem]?
+    public var drawioDiagrams: [DrawioDiagram]?
+    public var drawioNodeBindings: [DrawioNodeBinding]?
+    public var taskCategories: [TaskCategory]?
+    public var studyDocuments: [StudyDocument]?
+    public var studyExcerpts: [StudyExcerpt]?
+    public var studyInkStrokes: [StudyInkStroke]?
+    public var studyFlashcards: [StudyFlashcard]?
+    public var blockPages: [BlockPage]?
+    public var databaseAdvancedConfigs: [UUID: DatabaseAdvancedConfig]?
+    public var databaseParentPageIds: [UUID: UUID]?
+    public var mindMapDocuments: [MindMapDocument]?
+    public var entityCrossLinks: [EntityCrossLink]?
 
     public init(
         schemaVersion: Int = BackupManifest.currentSchemaVersion,
@@ -42,7 +54,19 @@ public struct BackupManifest: Codable, Sendable {
         masterPasswordVerifier: Data? = nil,
         masterPasswordHint: String? = nil,
         workspaceDatabases: [WorkspaceDatabase]? = nil,
-        workspaceItems: [WorkspaceItem]? = nil
+        workspaceItems: [WorkspaceItem]? = nil,
+        drawioDiagrams: [DrawioDiagram]? = nil,
+        drawioNodeBindings: [DrawioNodeBinding]? = nil,
+        taskCategories: [TaskCategory]? = nil,
+        studyDocuments: [StudyDocument]? = nil,
+        studyExcerpts: [StudyExcerpt]? = nil,
+        studyInkStrokes: [StudyInkStroke]? = nil,
+        studyFlashcards: [StudyFlashcard]? = nil,
+        blockPages: [BlockPage]? = nil,
+        databaseAdvancedConfigs: [UUID: DatabaseAdvancedConfig]? = nil,
+        databaseParentPageIds: [UUID: UUID]? = nil,
+        mindMapDocuments: [MindMapDocument]? = nil,
+        entityCrossLinks: [EntityCrossLink]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.exportedAt = exportedAt
@@ -59,6 +83,18 @@ public struct BackupManifest: Codable, Sendable {
         self.masterPasswordHint = masterPasswordHint
         self.workspaceDatabases = workspaceDatabases
         self.workspaceItems = workspaceItems
+        self.drawioDiagrams = drawioDiagrams
+        self.drawioNodeBindings = drawioNodeBindings
+        self.taskCategories = taskCategories
+        self.studyDocuments = studyDocuments
+        self.studyExcerpts = studyExcerpts
+        self.studyInkStrokes = studyInkStrokes
+        self.studyFlashcards = studyFlashcards
+        self.blockPages = blockPages
+        self.databaseAdvancedConfigs = databaseAdvancedConfigs
+        self.databaseParentPageIds = databaseParentPageIds
+        self.mindMapDocuments = mindMapDocuments
+        self.entityCrossLinks = entityCrossLinks
     }
 }
 
@@ -117,6 +153,37 @@ public final class BackupManager: Sendable {
         let workspaceDatabases = try workspaceRepository.fetchDatabases()
         let workspaceItems = try workspaceRepository.fetchAllItems()
 
+        let drawioRepository = DrawioRepository(database: repository.database)
+        let drawioDiagrams = try drawioRepository.fetchAllDiagrams()
+        let drawioNodeBindings = try drawioRepository.fetchAllBindings()
+        let taskCategories = try repository.fetchTaskCategories()
+
+        let studyRepository = StudyRepository(database: repository.database)
+        let studyDocuments = (try? studyRepository.fetchAllDocuments()) ?? []
+        let studyExcerpts = (try? studyRepository.fetchAllExcerpts()) ?? []
+        let studyInkStrokes = studyDocuments.flatMap { (try? studyRepository.fetchInkStrokes(documentId: $0.id)) ?? [] }
+        let studyFlashcards = (try? studyRepository.fetchAllFlashcards()) ?? []
+
+        let blockPageRepository = BlockPageRepository(database: repository.database)
+        let blockPages = (try? blockPageRepository.fetchAllPages(
+            includeDeleted: true,
+            includeTemplates: true,
+            includeSyncedSources: true
+        )) ?? []
+        let databaseAdvancedConfigs = (try? workspaceRepository.fetchAllAdvancedConfigs()) ?? [:]
+        var databaseParentPageIds: [UUID: UUID] = [:]
+        for db in workspaceDatabases {
+            if let pid = try? workspaceRepository.parentPageId(forDatabase: db.id) {
+                databaseParentPageIds[db.id] = pid
+            }
+        }
+
+        let mindMapRepository = MindMapRepository(database: repository.database)
+        let mindMapDocuments = (try? mindMapRepository.fetchAllDocuments()) ?? []
+
+        let crossLinkRepository = CrossLinkRepository(database: repository.database)
+        let entityCrossLinks = (try? crossLinkRepository.fetchAllLinks()) ?? []
+
         let manifest = BackupManifest(
             schemaVersion: Self.currentSchemaVersion,
             exportedAt: Date(),
@@ -132,7 +199,19 @@ public final class BackupManager: Sendable {
             masterPasswordVerifier: masterVerifier,
             masterPasswordHint: masterHint,
             workspaceDatabases: workspaceDatabases,
-            workspaceItems: workspaceItems
+            workspaceItems: workspaceItems,
+            drawioDiagrams: drawioDiagrams,
+            drawioNodeBindings: drawioNodeBindings,
+            taskCategories: taskCategories,
+            studyDocuments: studyDocuments,
+            studyExcerpts: studyExcerpts,
+            studyInkStrokes: studyInkStrokes,
+            studyFlashcards: studyFlashcards,
+            blockPages: blockPages,
+            databaseAdvancedConfigs: databaseAdvancedConfigs,
+            databaseParentPageIds: databaseParentPageIds,
+            mindMapDocuments: mindMapDocuments,
+            entityCrossLinks: entityCrossLinks
         )
 
         let encoder = JSONEncoder()
@@ -145,6 +224,12 @@ public final class BackupManager: Sendable {
         if FileManager.default.fileExists(atPath: attachmentsSource.path) {
             let attachmentsDest = bundleURL.appendingPathComponent("Attachments", isDirectory: true)
             try FileManager.default.copyItem(at: attachmentsSource, to: attachmentsDest)
+        }
+
+        let studyLibrarySource = repository.attachmentStore.baseURL.appendingPathComponent("StudyLibrary", isDirectory: true)
+        if FileManager.default.fileExists(atPath: studyLibrarySource.path) {
+            let studyLibraryDest = bundleURL.appendingPathComponent("StudyLibrary", isDirectory: true)
+            try? FileManager.default.copyItem(at: studyLibrarySource, to: studyLibraryDest)
         }
 
         return bundleURL
@@ -265,6 +350,17 @@ public final class BackupManager: Sendable {
 
         // 4. Perform the entire DB restore inside ONE atomic transaction.
         try repository.database.inTransaction { conn in
+            try conn.run("DELETE FROM entity_cross_links;")
+            try conn.run("DELETE FROM study_flashcards;")
+            try conn.run("DELETE FROM study_ink_strokes;")
+            try conn.run("DELETE FROM study_excerpts;")
+            try conn.run("DELETE FROM mindmap_documents;")
+            try conn.run("DELETE FROM study_documents;")
+            try conn.run("DELETE FROM block_pages;")
+            try conn.run("DELETE FROM note_tasks_index;")
+            try conn.run("DELETE FROM task_categories;")
+            try conn.run("DELETE FROM drawio_node_bindings;")
+            try conn.run("DELETE FROM drawio_diagrams;")
             try conn.run("DELETE FROM workspace_items;")
             try conn.run("DELETE FROM workspace_databases;")
             try conn.run("DELETE FROM notes_fts;")
@@ -519,9 +615,30 @@ public final class BackupManager: Sendable {
                 }
             }
 
+            // Restore task categories before rebuilding note_tasks_index.
+            if let taskCategories = manifest.taskCategories {
+                for category in taskCategories {
+                    try NoteRepository.upsertTaskCategory(category, on: conn)
+                }
+            }
+
+            // Rebuild note_tasks_index for all unlocked active notes.
+            for prepared in preparedNotes where !prepared.note.isLocked && !prepared.note.isDeleted {
+                try NoteRepository.syncNoteTasksIndexOnConnection(
+                    conn,
+                    noteId: prepared.note.id,
+                    document: prepared.note.document,
+                    isDeleted: false,
+                    isLocked: false
+                )
+            }
+
             // Restore workspace databases & items (schemaVersion >= 2).
             if let workspaceDatabases = manifest.workspaceDatabases {
-                for workspaceDB in workspaceDatabases {
+                for var workspaceDB in workspaceDatabases {
+                    if let fid = workspaceDB.folderId, !insertedIds.contains(fid) {
+                        workspaceDB.folderId = nil
+                    }
                     try WorkspaceRepository.upsertDatabase(workspaceDB, on: conn)
                 }
             }
@@ -530,6 +647,140 @@ public final class BackupManager: Sendable {
                     try WorkspaceRepository.upsertItem(item, on: conn)
                 }
             }
+
+            // Restore Draw.io multi-page diagrams & node-to-note bindings.
+            let validNoteIdsForBindings = Set(preparedNotes.map(\.note.id))
+            if let drawioDiagrams = manifest.drawioDiagrams {
+                for var diagram in drawioDiagrams {
+                    if let fid = diagram.folderId, !insertedIds.contains(fid) {
+                        diagram.folderId = nil
+                    }
+                    try DrawioRepository.upsertDiagram(diagram, on: conn)
+                }
+                let validDiagramIds = Set(drawioDiagrams.map(\.id))
+                if let bindings = manifest.drawioNodeBindings {
+                    for binding in bindings where validDiagramIds.contains(binding.diagramId) && validNoteIdsForBindings.contains(binding.noteId) {
+                        try DrawioRepository.insertBinding(binding, on: conn)
+                    }
+                }
+            }
+        }
+
+        // 4b. Restore Schema v6 Study Studio, Block Pages, DatabaseV2 configs, MindMaps & CrossLinks (outside inner DB queue closure).
+        let restoredFolderIds = Set(manifest.folders.map(\.id))
+        let restoredNoteIds = Set(preparedNotes.map(\.note.id))
+
+        let restoredDBIds = Set((manifest.workspaceDatabases ?? []).map(\.id))
+        if let dbConfigs = manifest.databaseAdvancedConfigs, !dbConfigs.isEmpty {
+            let wsRepo = WorkspaceRepository(database: repository.database)
+            for (dbId, cfg) in dbConfigs where restoredDBIds.contains(dbId) {
+                try? wsRepo.saveAdvancedConfig(cfg, forDatabase: dbId)
+            }
+        }
+
+        let studyRepo = StudyRepository(database: repository.database)
+        var restoredStudyDocIds = Set<UUID>()
+        if let studyDocs = manifest.studyDocuments, !studyDocs.isEmpty {
+            for var doc in studyDocs {
+                if let fid = doc.folderId, !restoredFolderIds.contains(fid) { doc.folderId = nil }
+                if let nid = doc.linkedNoteId, !restoredNoteIds.contains(nid) { doc.linkedNoteId = nil }
+                if (try? studyRepo.saveDocument(doc, preserveUpdatedAt: true)) != nil {
+                    restoredStudyDocIds.insert(doc.id)
+                }
+            }
+
+            if let excerpts = manifest.studyExcerpts {
+                var remainingExcerpts = excerpts.filter { restoredStudyDocIds.contains($0.documentId) }
+                var insertedExcerptIds = Set<UUID>()
+                while !remainingExcerpts.isEmpty {
+                    let batch = remainingExcerpts.filter { ex in
+                        guard let pid = ex.parentId else { return true }
+                        return insertedExcerptIds.contains(pid)
+                    }
+                    let nextBatch = batch.isEmpty ? remainingExcerpts : batch
+                    for var ex in nextBatch {
+                        if batch.isEmpty { ex.parentId = nil }
+                        if let nid = ex.linkedNoteId, !restoredNoteIds.contains(nid) { ex.linkedNoteId = nil }
+                        _ = try? studyRepo.saveExcerpt(ex, preserveUpdatedAt: true)
+                        insertedExcerptIds.insert(ex.id)
+                    }
+                    remainingExcerpts.removeAll { insertedExcerptIds.contains($0.id) }
+                }
+            }
+
+            if let strokes = manifest.studyInkStrokes {
+                let validStrokes = strokes.filter { restoredStudyDocIds.contains($0.documentId) }
+                if !validStrokes.isEmpty {
+                    try? studyRepo.saveInkStrokesBatch(validStrokes)
+                }
+            }
+        }
+
+        if let flashcards = manifest.studyFlashcards, !flashcards.isEmpty {
+            let validCards = flashcards.filter { card in
+                guard let did = card.documentId else { return true }
+                return restoredStudyDocIds.contains(did)
+            }
+            if !validCards.isEmpty {
+                try? studyRepo.saveFlashcardsBatch(validCards, preserveUpdatedAt: true)
+            }
+        }
+
+        var insertedPageIds = Set<UUID>()
+        if let pages = manifest.blockPages, !pages.isEmpty {
+            let pageRepo = BlockPageRepository(database: repository.database)
+            var remainingPages = pages
+            while !remainingPages.isEmpty {
+                let batch = remainingPages.filter { pg in
+                    guard let pid = pg.parentPageId else { return true }
+                    return insertedPageIds.contains(pid)
+                }
+                let nextBatch = batch.isEmpty ? remainingPages : batch
+                for var pg in nextBatch {
+                    if batch.isEmpty { pg.parentPageId = nil }
+                    if let fid = pg.folderId, !restoredFolderIds.contains(fid) { pg.folderId = nil }
+                    if let nid = pg.linkedNoteId, !restoredNoteIds.contains(nid) { pg.linkedNoteId = nil }
+                    _ = try? pageRepo.savePage(pg)
+                    insertedPageIds.insert(pg.id)
+                }
+                remainingPages.removeAll { insertedPageIds.contains($0.id) }
+            }
+        }
+
+        if let parentPageMap = manifest.databaseParentPageIds, !parentPageMap.isEmpty {
+            let wsRepo = WorkspaceRepository(database: repository.database)
+            for (dbId, pageId) in parentPageMap where restoredDBIds.contains(dbId) && insertedPageIds.contains(pageId) {
+                try? wsRepo.setParentPageId(pageId, forDatabase: dbId)
+            }
+        }
+
+        if let mindMaps = manifest.mindMapDocuments, !mindMaps.isEmpty {
+            let mmRepo = MindMapRepository(database: repository.database)
+            let restoredStudyIds = Set((manifest.studyDocuments ?? []).map(\.id))
+            for var mm in mindMaps {
+                if let fid = mm.folderId, !restoredFolderIds.contains(fid) { mm.folderId = nil }
+                if let nid = mm.linkedNoteId, !restoredNoteIds.contains(nid) { mm.linkedNoteId = nil }
+                if let sid = mm.linkedStudyDocId, !restoredStudyIds.contains(sid) { mm.linkedStudyDocId = nil }
+                _ = try? mmRepo.saveDocument(mm, preserveUpdatedAt: true)
+            }
+        }
+
+        if let crossLinks = manifest.entityCrossLinks, !crossLinks.isEmpty {
+            let clRepo = CrossLinkRepository(database: repository.database)
+            for link in crossLinks {
+                _ = try? clRepo.upsertLink(link)
+            }
+            _ = try? clRepo.pruneOrphanedLinks()
+        }
+
+        let sourceStudyLib = bundleURL.appendingPathComponent("StudyLibrary", isDirectory: true)
+        if fm.fileExists(atPath: sourceStudyLib.path) {
+            let destStudyLib = repository.attachmentStore.baseURL.appendingPathComponent("StudyLibrary", isDirectory: true)
+            try? validateNoEscapingSymlinks(in: sourceStudyLib)
+            if fm.fileExists(atPath: destStudyLib.path) {
+                try? fm.removeItem(at: destStudyLib)
+            }
+            try? fm.copyItem(at: sourceStudyLib, to: destStudyLib)
         }
 
         // Sync in-memory crypto fallback if repository's crypto service isn't database-backed.

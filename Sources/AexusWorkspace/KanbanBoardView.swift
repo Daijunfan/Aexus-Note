@@ -8,7 +8,7 @@ import AppKit
 
 /// Trello-style Light Paper Kanban Board synced in real time with `WorkspaceStore`.
 /// Supports native cross-column drag-and-drop, 1-click stage transitions, WIP limit alerts,
-/// inline card/column creation, and lockstep completion toggling with Reminders and linked Note checklists.
+/// inline card/column creation, and lockstep completion toggling with linked Note checklists.
 public struct KanbanBoardView: View {
     @ObservedObject public var store: WorkspaceStore
     public let database: WorkspaceDatabase
@@ -22,7 +22,9 @@ public struct KanbanBoardView: View {
     @State private var newColumnName: String = ""
     @State private var newColumnColorHex: String = "#007AFF"
     @State private var newColumnIsCompleted: Bool = false
-    @FocusState private var isAddColumnFocused: Bool
+    @State private var addColumnFocusToken: Int = 0
+    @State private var isAddColumnInputFocused: Bool = false
+    @State private var isHoveringAddColumn: Bool = false
 
     public init(
         store: WorkspaceStore,
@@ -111,28 +113,32 @@ public struct KanbanBoardView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
 
-                    TextField("Column name...", text: $newColumnName)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .focused($isAddColumnFocused)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7)
-                                .stroke(isAddColumnFocused ? accentColor.opacity(0.6) : WorkspaceSurfacePalette.border(colorScheme), lineWidth: 1)
+                    HStack(spacing: 0) {
+                        #if canImport(AppKit)
+                        WorkspaceCommitTextField(
+                            text: $newColumnName,
+                            placeholder: "Column name...",
+                            font: .systemFont(ofSize: 13, weight: .regular),
+                            focusToken: addColumnFocusToken,
+                            onFocusChange: { isAddColumnInputFocused = $0 },
+                            onCancel: { resetAddColumn() },
+                            onSubmit: { commitAddColumn() }
                         )
-                        .onAppear {
-                            DispatchQueue.main.async {
-                                isAddColumnFocused = true
-                            }
-                        }
-                        .onSubmit {
-                            commitAddColumn()
-                        }
-                        .onExitCommand {
-                            resetAddColumn()
-                        }
+                        .frame(height: 19)
+                        #else
+                        TextField("Column name...", text: $newColumnName)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 13))
+                            .onSubmit { commitAddColumn() }
+                        #endif
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(isAddColumnInputFocused ? accentColor.opacity(0.6) : WorkspaceSurfacePalette.border(colorScheme), lineWidth: 1)
+                    )
 
                     // Swatch picker
                     HStack(spacing: 6) {
@@ -157,16 +163,21 @@ public struct KanbanBoardView: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .workspacePointingHand()
                             .help(swatch.name)
                         }
                     }
 
-                    Toggle(isOn: $newColumnIsCompleted) {
+                    HStack(spacing: 8) {
+                        WorkspaceCapsuleSwitch(
+                            label: "Mark as Completed stage",
+                            isOn: $newColumnIsCompleted,
+                            accentColor: accentColor
+                        )
                         Text("Mark as Completed stage")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
-                    .toggleStyle(.checkbox)
 
                     HStack(spacing: 8) {
                         Button("Add Column") {
@@ -178,6 +189,7 @@ public struct KanbanBoardView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .background(accentColor, in: RoundedRectangle(cornerRadius: 6))
+                        .workspacePointingHand()
 
                         Button("Cancel") {
                             resetAddColumn()
@@ -185,6 +197,7 @@ public struct KanbanBoardView: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                        .workspacePointingHand()
                     }
                 }
                 .padding(12)
@@ -198,6 +211,7 @@ public struct KanbanBoardView: View {
             } else {
                 Button {
                     isAddingColumn = true
+                    addColumnFocusToken &+= 1
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
@@ -205,18 +219,27 @@ public struct KanbanBoardView: View {
                         Text("Add Column")
                             .font(.system(size: 12.5, weight: .medium))
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isHoveringAddColumn ? .primary : .secondary)
                     .frame(width: compact ? 168 : 210, height: 40)
-                    .background(WorkspaceSurfacePalette.column(colorScheme).opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                    .background(
+                        WorkspaceSurfacePalette.column(colorScheme).opacity(isHoveringAddColumn ? 0.95 : 0.75),
+                        in: RoundedRectangle(cornerRadius: 12)
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
                             .strokeBorder(
-                                WorkspaceSurfacePalette.border(colorScheme),
+                                isHoveringAddColumn ? accentColor.opacity(0.45) : WorkspaceSurfacePalette.border(colorScheme),
                                 style: StrokeStyle(lineWidth: 1, dash: [4, 3])
                             )
                     )
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isHoveringAddColumn = hovering
+                    }
+                }
             }
         }
     }
@@ -279,7 +302,10 @@ private struct KanbanColumnView: View {
     @State private var newCardTitle: String = ""
     @State private var isRenamingColumn: Bool = false
     @State private var renameDraft: String = ""
-    @FocusState private var isAddCardFocused: Bool
+    @State private var renameColumnFocusToken: Int = 0
+    @State private var addCardFocusToken: Int = 0
+    @State private var isAddCardInputFocused: Bool = false
+    @State private var isHoveringAddCard: Bool = false
 
     private var columnColor: Color {
         Color(wsHex: column.colorHex)
@@ -376,19 +402,41 @@ private struct KanbanColumnView: View {
                 .frame(width: 8, height: 8)
 
             if isRenamingColumn {
-                TextField("Column name", text: $renameDraft)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5)
-                            .stroke(accentColor.opacity(0.6), lineWidth: 1)
+                HStack(spacing: 0) {
+                    #if canImport(AppKit)
+                    WorkspaceCommitTextField(
+                        text: $renameDraft,
+                        placeholder: "Column name",
+                        font: .systemFont(ofSize: 13, weight: .semibold),
+                        focusToken: renameColumnFocusToken,
+                        onFocusChange: { focused in
+                            if !focused {
+                                commitColumnRename()
+                            }
+                        },
+                        onCancel: {
+                            isRenamingColumn = false
+                            renameDraft = column.name
+                        },
+                        onSubmit: {
+                            commitColumnRename()
+                        }
                     )
-                    .onSubmit {
-                        commitColumnRename()
-                    }
+                    .frame(height: 18)
+                    #else
+                    TextField("Column name", text: $renameDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .semibold))
+                        .onSubmit { commitColumnRename() }
+                    #endif
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(accentColor.opacity(0.6), lineWidth: 1)
+                )
 
                 Button {
                     commitColumnRename()
@@ -398,6 +446,7 @@ private struct KanbanColumnView: View {
                         .foregroundStyle(accentColor)
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
             } else {
                 Text(column.name)
                     .font(.system(size: 13, weight: .semibold))
@@ -445,107 +494,149 @@ private struct KanbanColumnView: View {
 
             Spacer(minLength: 4)
 
-            Menu {
-                Button {
+            WorkspacePopoverDropdown(
+                minMenuWidth: 234,
+                maxMenuWidth: 254,
+                maxMenuHeight: 430
+            ) { isOpen in
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isOpen ? .primary : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isOpen ? WorkspaceDesignTokens.hoverFill(colorScheme) : Color.clear)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } content: { dismiss in
+                WorkspaceDropdownRow(
+                    title: "Rename Column",
+                    systemImage: "pencil",
+                    accentColor: accentColor
+                ) {
+                    dismiss()
                     renameDraft = column.name
                     isRenamingColumn = true
-                } label: {
-                    Label("Rename Column", systemImage: "pencil")
+                    renameColumnFocusToken &+= 1
                 }
 
-                Button {
+                WorkspaceDropdownRow(
+                    title: column.isCompletedStage ? "Unmark Completed Stage" : "Mark as Completed Stage",
+                    systemImage: column.isCompletedStage ? "checkmark.circle.fill" : "checkmark.circle",
+                    iconColor: column.isCompletedStage ? WorkspaceDesignTokens.completedColor : nil,
+                    isSelected: column.isCompletedStage,
+                    accentColor: accentColor
+                ) {
                     var updated = column
                     updated.isCompletedStage.toggle()
                     store.updateColumn(databaseId: database.id, column: updated)
-                } label: {
-                    Label(
-                        column.isCompletedStage ? "Unmark Completed Stage" : "Mark as Completed Stage",
-                        systemImage: column.isCompletedStage ? "checkmark.circle.fill" : "checkmark.circle"
-                    )
+                    dismiss()
                 }
 
-                Menu("Column Color") {
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownSectionHeader("Column Color")
+
+                HStack(spacing: 6) {
                     ForEach(WorkspaceSurfacePalette.stageColorSwatches, id: \.hex) { swatch in
+                        let isSelectedSwatch = column.colorHex.caseInsensitiveCompare(swatch.hex) == .orderedSame
+                        let swatchColor = NotionSurfaceStyle.adaptiveColor(forHex: swatch.hex, scheme: colorScheme)
                         Button {
                             var updated = column
                             updated.colorHex = swatch.hex
                             store.updateColumn(databaseId: database.id, column: updated)
                         } label: {
-                            if column.colorHex.caseInsensitiveCompare(swatch.hex) == .orderedSame {
-                                Label(swatch.name, systemImage: "checkmark")
-                            } else {
-                                Text(swatch.name)
-                            }
+                            Circle()
+                                .fill(swatchColor)
+                                .frame(width: 15, height: 15)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white, lineWidth: isSelectedSwatch ? 2 : 0)
+                                )
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(swatchColor, lineWidth: isSelectedSwatch ? 1 : 0)
+                                        .padding(-1.5)
+                                )
                         }
+                        .buttonStyle(.plain)
+                        .workspacePointingHand()
+                        .help(swatch.name)
                     }
                 }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
 
-                Menu("WIP Limit") {
-                    Button {
-                        var updated = column
-                        updated.wipLimit = nil
-                        store.updateColumn(databaseId: database.id, column: updated)
-                    } label: {
-                        if column.wipLimit == nil {
-                            Label("No Limit", systemImage: "checkmark")
-                        } else {
-                            Text("No Limit")
-                        }
-                    }
-                    Divider()
-                    ForEach([1, 2, 3, 5, 8, 10], id: \.self) { limit in
+                WorkspaceDropdownSectionHeader("WIP Limit")
+
+                HStack(spacing: 4) {
+                    let wipOptions: [(label: String, limit: Int?)] = [
+                        ("Off", nil), ("1", 1), ("2", 2), ("3", 3), ("5", 5), ("8", 8), ("10", 10)
+                    ]
+                    ForEach(wipOptions, id: \.label) { opt in
+                        let isChosen = column.wipLimit == opt.limit
                         Button {
                             var updated = column
-                            updated.wipLimit = limit
+                            updated.wipLimit = opt.limit
                             store.updateColumn(databaseId: database.id, column: updated)
                         } label: {
-                            if column.wipLimit == limit {
-                                Label("Max \(limit) cards", systemImage: "checkmark")
-                            } else {
-                                Text("Max \(limit) cards")
-                            }
+                            Text(opt.label)
+                                .font(.system(size: 10.5, weight: isChosen ? .bold : .medium, design: .rounded))
+                                .foregroundStyle(isChosen ? Color.white : .secondary)
+                                .padding(.horizontal, 6.5)
+                                .frame(height: 22)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                        .fill(isChosen ? accentColor : WorkspaceDesignTokens.subtleFill(colorScheme))
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                         }
+                        .buttonStyle(.plain)
+                        .workspacePointingHand()
                     }
                 }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
 
-                Divider()
+                WorkspaceDropdownDivider()
 
-                Button {
+                WorkspaceDropdownRow(
+                    title: "Move Left",
+                    systemImage: "arrow.left",
+                    isDisabled: columnIndex <= 0,
+                    accentColor: accentColor
+                ) {
+                    dismiss()
                     onMoveColumn(-1)
-                } label: {
-                    Label("Move Left", systemImage: "arrow.left")
                 }
-                .disabled(columnIndex <= 0)
 
-                Button {
+                WorkspaceDropdownRow(
+                    title: "Move Right",
+                    systemImage: "arrow.right",
+                    isDisabled: columnIndex >= totalColumns - 1,
+                    accentColor: accentColor
+                ) {
+                    dismiss()
                     onMoveColumn(1)
-                } label: {
-                    Label("Move Right", systemImage: "arrow.right")
                 }
-                .disabled(columnIndex >= totalColumns - 1)
 
-                Divider()
+                WorkspaceDropdownDivider()
 
-                Button(role: .destructive) {
+                WorkspaceDropdownRow(
+                    title: "Delete Column",
+                    systemImage: "trash",
+                    isDestructive: true,
+                    isDisabled: totalColumns <= 1,
+                    accentColor: accentColor
+                ) {
+                    dismiss()
                     store.deleteColumn(databaseId: database.id, columnId: column.id)
-                } label: {
-                    Label("Delete Column", systemImage: "trash")
                 }
-                .disabled(totalColumns <= 1)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
         }
     }
 
     private func commitColumnRename() {
+        guard isRenamingColumn else { return }
         let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, trimmed != column.name {
             var updated = column
@@ -586,30 +677,38 @@ private struct KanbanColumnView: View {
         Group {
             if isAddingCard {
                 VStack(alignment: .leading, spacing: 7) {
-                    TextField("Enter a title for this card...", text: $newCardTitle)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .focused($isAddCardFocused)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(accentColor.opacity(0.55), lineWidth: 1)
-                        )
-                        .onAppear {
-                            DispatchQueue.main.async {
-                                isAddCardFocused = true
+                    HStack(spacing: 0) {
+                        #if canImport(AppKit)
+                        WorkspaceCommitTextField(
+                            text: $newCardTitle,
+                            placeholder: "Enter a title for this card...",
+                            font: .systemFont(ofSize: 12.5, weight: .regular),
+                            focusToken: addCardFocusToken,
+                            onFocusChange: { isAddCardInputFocused = $0 },
+                            onCancel: {
+                                isAddingCard = false
+                                newCardTitle = ""
+                                isAddCardInputFocused = false
+                            },
+                            onSubmit: {
+                                commitAddCard()
                             }
-                        }
-                        .onSubmit {
-                            commitAddCard()
-                        }
-                        .onExitCommand {
-                            isAddingCard = false
-                            newCardTitle = ""
-                            isAddCardFocused = false
-                        }
+                        )
+                        .frame(height: 18)
+                        #else
+                        TextField("Enter a title for this card...", text: $newCardTitle)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .onSubmit { commitAddCard() }
+                        #endif
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(WorkspaceSurfacePalette.card(colorScheme), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(isAddCardInputFocused ? accentColor.opacity(0.65) : accentColor.opacity(0.45), lineWidth: 1)
+                    )
 
                     HStack(spacing: 8) {
                         Button("Add Card") {
@@ -621,20 +720,23 @@ private struct KanbanColumnView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .background(accentColor, in: RoundedRectangle(cornerRadius: 6))
+                        .workspacePointingHand()
 
                         Button("Cancel") {
                             isAddingCard = false
                             newCardTitle = ""
-                            isAddCardFocused = false
+                            isAddCardInputFocused = false
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                        .workspacePointingHand()
                     }
                 }
             } else {
                 Button {
                     isAddingCard = true
+                    addCardFocusToken &+= 1
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "plus")
@@ -643,12 +745,22 @@ private struct KanbanColumnView: View {
                             .font(.system(size: 12, weight: .medium))
                         Spacer()
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isHoveringAddCard ? .primary : .secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isHoveringAddCard ? WorkspaceSurfacePalette.hover(colorScheme) : Color.clear)
+                    )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isHoveringAddCard = hovering
+                    }
+                }
             }
         }
     }
@@ -662,9 +774,7 @@ private struct KanbanColumnView: View {
             columnId: column.id
         )
         newCardTitle = ""
-        DispatchQueue.main.async {
-            isAddCardFocused = true
-        }
+        addCardFocusToken &+= 1
     }
 }
 
@@ -683,6 +793,7 @@ private struct KanbanCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering: Bool = false
     @State private var isDropTargeted: Bool = false
+    @State private var isMoveMenuOpen: Bool = false
 
     private var visibleCardProperties: [DatabasePropertySchema] {
         database.properties.filter(\.isVisibleInCard)
@@ -743,6 +854,7 @@ private struct KanbanCardView: View {
                             .contentShape(Circle().inset(by: -4))
                         }
                         .buttonStyle(.plain)
+                        .workspacePointingHand()
                         .padding(.top, 1.5)
                         .help(item.isCompleted ? "Mark as incomplete" : "Mark as completed")
 
@@ -765,30 +877,36 @@ private struct KanbanCardView: View {
                                         .foregroundStyle(item.isFlagged ? Color(wsHex: "#FF9500") : .secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .workspacePointingHand()
                                 .help(item.isFlagged ? "Remove flag" : "Flag card")
                             }
 
-                            if isHovering {
-                                Menu {
-                                    ForEach(database.sortedColumns) { targetColumn in
-                                        Button {
-                                            store.moveItemToColumn(itemId: item.id, columnId: targetColumn.id)
-                                        } label: {
-                                            if targetColumn.id == item.columnId {
-                                                Label(targetColumn.name, systemImage: "checkmark")
-                                            } else {
-                                                Text(targetColumn.name)
-                                            }
-                                        }
-                                    }
-                                } label: {
+                            if isHovering || isMoveMenuOpen {
+                                WorkspacePopoverDropdown(
+                                    isPresented: $isMoveMenuOpen,
+                                    minMenuWidth: 184,
+                                    maxMenuWidth: 240
+                                ) { isOpen in
                                     Image(systemName: "arrow.right.circle")
                                         .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(isOpen ? accentColor : .secondary)
+                                } content: { dismiss in
+                                    WorkspaceDropdownSectionHeader("Move to Stage")
+                                    ForEach(database.sortedColumns) { targetColumn in
+                                        WorkspaceDropdownRow(
+                                            title: targetColumn.name,
+                                            dotColor: NotionSurfaceStyle.adaptiveColor(
+                                                forHex: targetColumn.colorHex,
+                                                scheme: colorScheme
+                                            ),
+                                            isSelected: targetColumn.id == item.columnId,
+                                            accentColor: accentColor
+                                        ) {
+                                            store.moveItemToColumn(itemId: item.id, columnId: targetColumn.id)
+                                            dismiss()
+                                        }
+                                    }
                                 }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
                                 .help("Move to column")
                             }
                         }
@@ -845,11 +963,14 @@ private struct KanbanCardView: View {
             )
             .opacity(draggingItemId == item.id ? 0.55 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: 10))
+            .workspacePointingHand()
             .onTapGesture {
                 store.openItemDetail(item)
             }
             .onHover { hovering in
-                isHovering = hovering
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isHovering = hovering
+                }
             }
             .onDrag {
                 draggingItemId = item.id
@@ -998,6 +1119,7 @@ private struct KanbanCardView: View {
                     .background(accentColor.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
                 .help("Open linked note")
             }
         }

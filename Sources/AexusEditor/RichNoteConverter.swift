@@ -31,6 +31,7 @@ public extension NSAttributedString.Key {
     static let aexusWikiLinkTitle = NSAttributedString.Key("com.aexus.notes.wikiLinkTitle")
     static let aexusSyntaxHighlighted = NSAttributedString.Key("com.aexus.notes.syntaxHighlighted")
     static let aexusLatexExpression = NSAttributedString.Key("com.aexus.notes.latexExpression")
+    static let aexusTaskMetadataJSON = NSAttributedString.Key("aexus.taskMetadataJSON")
 }
 
 /// Structural descriptor for one paragraph inside an `NSAttributedString`.
@@ -43,10 +44,37 @@ public struct ParagraphLayoutInfo: Equatable, Sendable {
     public let isCollapsed: Bool
     public let codeLanguage: String?
     public let alignment: ParagraphAlignment
+    public let taskMeta: TaskMetadata?
     /// UTF-16 range of paragraph text excluding any trailing newline.
     public let contentRange: NSRange
     /// UTF-16 range of paragraph text including its trailing newline (if any).
     public let fullRange: NSRange
+
+    public init(
+        index: Int,
+        id: UUID,
+        style: ParagraphStyle,
+        isChecked: Bool,
+        indentLevel: Int,
+        isCollapsed: Bool,
+        codeLanguage: String?,
+        alignment: ParagraphAlignment,
+        taskMeta: TaskMetadata? = nil,
+        contentRange: NSRange,
+        fullRange: NSRange
+    ) {
+        self.index = index
+        self.id = id
+        self.style = style
+        self.isChecked = isChecked
+        self.indentLevel = indentLevel
+        self.isCollapsed = isCollapsed
+        self.codeLanguage = codeLanguage
+        self.alignment = alignment
+        self.taskMeta = taskMeta
+        self.contentRange = contentRange
+        self.fullRange = fullRange
+    }
 }
 
 /// Lossless bidirectional converter between `NoteDocument` / `[RichParagraph]` and styled `NSAttributedString`.
@@ -282,11 +310,61 @@ public enum RichNoteConverter {
         style == .blockQuote
     }
 
+    // MARK: - TaskMetadata Encoding & Layout
+
+    private static let taskMetaEncoder: JSONEncoder = {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        return enc
+    }()
+
+    private static let taskMetaDecoder: JSONDecoder = {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return dec
+    }()
+
+    public static func encodeTaskMetadata(_ meta: TaskMetadata?) -> String? {
+        guard let meta else { return nil }
+        guard let data = try? taskMetaEncoder.encode(meta) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func decodeTaskMetadata(_ json: String?) -> TaskMetadata? {
+        guard let json, !json.isEmpty, let data = json.data(using: .utf8) else { return nil }
+        return try? taskMetaDecoder.decode(TaskMetadata.self, from: data)
+    }
+
+    /// Computes trailing horizontal width reserved for in-page task chips so text wraps cleanly without overlapping chips.
+    public static func reservedTaskChipsWidth(
+        for taskMeta: TaskMetadata?,
+        settings: AppSettings = AppSettings()
+    ) -> CGFloat {
+        guard let taskMeta, taskMeta.hasVisibleChips else { return 0 }
+        let s = min(1.35, max(0.85, typographyScale(for: settings)))
+        var width: CGFloat = 24 * s // hover `⋯` trigger + breathing room
+        let gap: CGFloat = 5 * s
+        if taskMeta.isFlagged {
+            width += 24 * s + gap
+        }
+        if let badge = taskMeta.priority.badgeSymbol {
+            width += (16 + CGFloat(badge.count) * 5.5) * s + gap
+        }
+        if taskMeta.dueDate != nil {
+            width += (taskMeta.hasTime ? 98 : 66) * s + gap
+        }
+        if taskMeta.categoryId != nil {
+            width += 96 * s + gap
+        }
+        return min(280, max(56, width.rounded()))
+    }
+
     public static func makeNSParagraphStyle(
         for style: ParagraphStyle,
         indentLevel: Int,
         alignment: ParagraphAlignment,
-        settings: AppSettings = AppSettings()
+        settings: AppSettings = AppSettings(),
+        taskMeta: TaskMetadata? = nil
     ) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         let clampedIndent = max(0, min(indentLevel, 6))
@@ -354,6 +432,9 @@ public enum RichNoteConverter {
             let baseIndent = metrics.checklistIndent + CGFloat(clampedIndent) * indentStep
             p.firstLineHeadIndent = baseIndent
             p.headIndent = baseIndent
+            if let taskMeta, taskMeta.hasVisibleChips {
+                p.tailIndent = -reservedTaskChipsWidth(for: taskMeta, settings: settings)
+            }
         case .bulletList, .dashedList:
             p.paragraphSpacing = (4.0 * s).rounded()
             p.paragraphSpacingBefore = max(1, (1.0 * s).rounded())
@@ -383,15 +464,18 @@ public enum RichNoteConverter {
         indentLevel: Int = 0,
         isCollapsed: Bool = false,
         codeLanguage: String? = nil,
-        alignment: ParagraphAlignment = .leading
+        alignment: ParagraphAlignment = .leading,
+        taskMeta: TaskMetadata? = nil
     ) -> [NSAttributedString.Key: Any] {
         let clampedIndent = max(0, min(indentLevel, 6))
+        let effectiveTaskMeta = style == .checklist ? taskMeta : nil
         let font = baseFont(for: style, settings: settings)
         let nsParagraphStyle = makeNSParagraphStyle(
             for: style,
             indentLevel: clampedIndent,
             alignment: alignment,
-            settings: settings
+            settings: settings,
+            taskMeta: effectiveTaskMeta
         )
 
         let textColor: NSColor
@@ -422,6 +506,9 @@ public enum RichNoteConverter {
 
         if style == .checklist {
             attrs[.aexusChecklistItemId] = paragraphId.uuidString
+            if let encodedMeta = encodeTaskMetadata(effectiveTaskMeta) {
+                attrs[.aexusTaskMetadataJSON] = encodedMeta
+            }
         }
         if let codeLanguage, !codeLanguage.isEmpty, style == .monostyled {
             attrs[.aexusCodeLanguage] = codeLanguage
@@ -650,7 +737,8 @@ public enum RichNoteConverter {
                 indentLevel: paragraph.indentLevel,
                 isCollapsed: paragraph.isCollapsed,
                 codeLanguage: paragraph.codeLanguage,
-                alignment: paragraph.alignment
+                alignment: paragraph.alignment,
+                taskMeta: paragraph.style == .checklist ? paragraph.taskMeta : nil
             )
 
             let runs = paragraph.runs.isEmpty ? [TextRun(text: "")] : paragraph.runs
@@ -753,11 +841,12 @@ public enum RichNoteConverter {
                     id: meta.id,
                     style: meta.style,
                     runs: [TextRun(text: "")],
-                    isChecked: meta.isChecked,
+                    isChecked: meta.style == .checklist ? meta.isChecked : false,
                     indentLevel: meta.indentLevel,
-                    isCollapsed: meta.isCollapsed,
-                    codeLanguage: meta.codeLanguage,
-                    alignment: meta.alignment
+                    isCollapsed: (meta.style == .heading || meta.style == .subheading) ? meta.isCollapsed : false,
+                    codeLanguage: meta.style == .monostyled ? meta.codeLanguage : nil,
+                    alignment: meta.alignment,
+                    taskMeta: meta.style == .checklist ? meta.taskMeta : nil
                 )
             ]
         }
@@ -847,7 +936,8 @@ public enum RichNoteConverter {
                 indentLevel: meta.indentLevel,
                 isCollapsed: (meta.style == .heading || meta.style == .subheading) ? meta.isCollapsed : false,
                 codeLanguage: meta.style == .monostyled ? meta.codeLanguage : nil,
-                alignment: meta.alignment
+                alignment: meta.alignment,
+                taskMeta: meta.style == .checklist ? meta.taskMeta : nil
             ))
 
             if nextLocation > totalLength {
@@ -900,6 +990,7 @@ public enum RichNoteConverter {
                     isCollapsed: (meta.style == .heading || meta.style == .subheading) ? meta.isCollapsed : false,
                     codeLanguage: meta.style == .monostyled ? meta.codeLanguage : nil,
                     alignment: meta.alignment,
+                    taskMeta: meta.style == .checklist ? meta.taskMeta : nil,
                     contentRange: NSRange(location: 0, length: 0),
                     fullRange: NSRange(location: 0, length: 0)
                 )
@@ -947,6 +1038,7 @@ public enum RichNoteConverter {
                 isCollapsed: (meta.style == .heading || meta.style == .subheading) ? meta.isCollapsed : false,
                 codeLanguage: meta.style == .monostyled ? meta.codeLanguage : nil,
                 alignment: meta.alignment,
+                taskMeta: meta.style == .checklist ? meta.taskMeta : nil,
                 contentRange: contentRange,
                 fullRange: fullRange
             ))
@@ -1382,6 +1474,7 @@ public enum RichNoteConverter {
         let isCollapsed: Bool
         let codeLanguage: String?
         let alignment: ParagraphAlignment
+        let taskMeta: TaskMetadata?
     }
 
     private static func paragraphMetadata(from attrs: [NSAttributedString.Key: Any]) -> ExtractedParagraphMeta {
@@ -1393,6 +1486,9 @@ public enum RichNoteConverter {
         let indentLevel = max(0, min((attrs[.aexusIndentLevel] as? Int) ?? 0, 6))
         let isCollapsed = (attrs[.aexusIsCollapsed] as? Bool) ?? false
         let codeLanguage = attrs[.aexusCodeLanguage] as? String
+        let taskMeta: TaskMetadata? = style == .checklist
+            ? decodeTaskMetadata(attrs[.aexusTaskMetadataJSON] as? String)
+            : nil
 
         let alignment: ParagraphAlignment
         if let raw = attrs[.aexusParagraphAlignment] as? String, let parsed = ParagraphAlignment(rawValue: raw) {
@@ -1414,7 +1510,8 @@ public enum RichNoteConverter {
             indentLevel: indentLevel,
             isCollapsed: isCollapsed,
             codeLanguage: codeLanguage,
-            alignment: alignment
+            alignment: alignment,
+            taskMeta: taskMeta
         )
     }
 

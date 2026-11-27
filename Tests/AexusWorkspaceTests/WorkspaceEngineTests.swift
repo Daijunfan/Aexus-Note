@@ -20,70 +20,59 @@ final class WorkspaceEngineTests: XCTestCase {
     }
 
     @MainActor
-    private func makeHarness(seed: Bool = false) throws -> (DatabaseManager, WorkspaceRepository, WorkspaceStore) {
+    private func makeHarness() throws -> (DatabaseManager, WorkspaceRepository, WorkspaceStore) {
         let dbURL = tempDir.appendingPathComponent("\(UUID().uuidString).sqlite")
         let db = try DatabaseManager(databaseURL: dbURL)
         let repo = WorkspaceRepository(database: db)
-        if seed {
-            _ = try WorkspaceSeeder.seedDefaultsIfNeeded(using: repo)
-        }
         let store = WorkspaceStore(repository: repo)
         return (db, repo, store)
     }
 
-    // MARK: - Store Initialization & Smart List Counts
+    // MARK: - Store Initialization, Folder Assignment & Legacy View Decoding
 
     @MainActor
-    func testStoreInitializationAndSeededSmartListCountsAccuracy() throws {
-        let (_, _, store) = try makeHarness(seed: true)
+    func testDatabaseViewTypeListDecodesLegacyRemindersJSON() throws {
+        let legacyData = Data(#""reminders""#.utf8)
+        let decoded = try JSONDecoder().decode(DatabaseViewType.self, from: legacyData)
+        XCTAssertEqual(decoded, .list)
+        XCTAssertEqual(decoded.displayName, "List")
+        XCTAssertEqual(decoded.systemImage, "list.bullet")
 
-        XCTAssertEqual(store.databases.count, 2)
-        XCTAssertNotNil(store.systemRemindersDatabase)
-        XCTAssertEqual(store.systemRemindersDatabase?.title, "Tasks & Reminders")
-        XCTAssertGreaterThanOrEqual(store.allItems.count, 8)
-        XCTAssertTrue(store.isShowingSmartList)
-        XCTAssertEqual(store.currentSmartList, .today)
+        let encoded = try JSONEncoder().encode(DatabaseViewType.list)
+        let encodedString = String(data: encoded, encoding: .utf8)
+        XCTAssertEqual(encodedString, #""list""#)
+    }
 
-        // Every ReminderSmartList case should have an exact count matching items(forSmartList:)
-        for list in ReminderSmartList.allCases {
-            XCTAssertNotNil(store.smartListCounts[list], "Missing count for \(list)")
-            XCTAssertEqual(
-                store.smartListCounts[list],
-                store.items(forSmartList: list).count,
-                "Count mismatch for Smart List \(list)"
-            )
-        }
+    @MainActor
+    func testStoreInitializationCreateAndMoveDatabaseToFolder() throws {
+        let (dbManager, _, store) = try makeHarness()
+        XCTAssertTrue(store.databases.isEmpty)
+        XCTAssertEqual(store.selectionMode, .none)
 
-        // Verify deterministic Smart List boundary conditions (yesterday, today, start of tomorrow, unscheduled, completed)
-        let (_, _, customStore) = try makeHarness(seed: false)
-        let db = try XCTUnwrap(customStore.createDatabase(title: "Boundary Checks", defaultView: .reminders))
-        let doneCol = try XCTUnwrap(db.completedColumn)
-        let openCol = try XCTUnwrap(db.firstOpenColumn)
+        let noteRepo = NoteRepository(database: dbManager)
+        let folder = try noteRepo.createFolder(name: "Projects", parentId: nil)
 
-        let cal = Calendar.current
-        let startOfToday = cal.startOfDay(for: Date())
-        let yesterday = cal.date(byAdding: .day, value: -1, to: startOfToday)!
-        let todayNoon = cal.date(byAdding: .hour, value: 12, to: startOfToday)!
-        let startOfTomorrow = cal.date(byAdding: .day, value: 1, to: startOfToday)!
+        let db = try XCTUnwrap(store.createDatabase(title: "Sprint Tracker", defaultView: .list))
+        XCTAssertEqual(store.databases.count, 1)
+        XCTAssertEqual(db.defaultViewType, .list)
+        XCTAssertNil(db.folderId)
+        XCTAssertEqual(store.selectionMode, .database(db.id))
+        XCTAssertEqual(store.activeViewType, .list)
 
-        _ = customStore.createItem(inDatabase: db.id, title: "Overdue Task", columnId: openCol.id, dueDate: yesterday, priority: .high)
-        _ = customStore.createItem(inDatabase: db.id, title: "Due Today Flagged", columnId: openCol.id, dueDate: todayNoon, hasTime: true, priority: .medium, isFlagged: true)
-        _ = customStore.createItem(inDatabase: db.id, title: "Due Start of Tomorrow", columnId: openCol.id, dueDate: startOfTomorrow, priority: .low)
-        _ = customStore.createItem(inDatabase: db.id, title: "Flagged Unscheduled", columnId: openCol.id, dueDate: nil, isFlagged: true)
-        _ = customStore.createItem(inDatabase: db.id, title: "Completed Today", columnId: doneCol.id, dueDate: startOfToday, isFlagged: true)
+        store.moveDatabase(db.id, toFolder: folder.id)
+        let moved = try XCTUnwrap(store.databases.first(where: { $0.id == db.id }))
+        XCTAssertEqual(moved.folderId, folder.id)
 
-        XCTAssertEqual(customStore.smartListCounts[.today], 2)       // Overdue + Due Today (tomorrow excluded!)
-        XCTAssertEqual(customStore.smartListCounts[.scheduled], 3)   // Overdue + Today + Tomorrow (completed excluded!)
-        XCTAssertEqual(customStore.smartListCounts[.flagged], 2)     // Due Today + Flagged Unscheduled (completed excluded!)
-        XCTAssertEqual(customStore.smartListCounts[.all], 4)         // All uncompleted items
-        XCTAssertEqual(customStore.smartListCounts[.completed], 1)   // Completed Today
+        store.moveDatabase(db.id, toFolder: nil)
+        let unfiled = try XCTUnwrap(store.databases.first(where: { $0.id == db.id }))
+        XCTAssertNil(unfiled.folderId)
     }
 
     // MARK: - toggleItemCompleted Bi-Directional Sync
 
     @MainActor
-    func testToggleItemCompletedSyncsKanbanColumnSmartCountsAndNoteCallback() throws {
-        let (_, _, store) = try makeHarness(seed: false)
+    func testToggleItemCompletedSyncsKanbanColumnAndNoteCallback() throws {
+        let (_, _, store) = try makeHarness()
         let db = try XCTUnwrap(store.createDatabase(title: "Sync Board", defaultView: .board))
         let todoCol = try XCTUnwrap(db.sortedColumns.first(where: { $0.name == "To Do" }))
         let inProgressCol = try XCTUnwrap(db.sortedColumns.first(where: { $0.name == "In Progress" }))
@@ -118,9 +107,6 @@ final class WorkspaceEngineTests: XCTestCase {
             syncedEvents.append((nId, cId, completed))
         }
 
-        XCTAssertEqual(store.smartListCounts[.today], 1)
-        XCTAssertEqual(store.smartListCounts[.completed], 0)
-
         // Toggle false -> true
         store.toggleItemCompleted(id: linkedItem.id)
 
@@ -130,8 +116,6 @@ final class WorkspaceEngineTests: XCTestCase {
         XCTAssertEqual(afterComplete.columnId, doneCol.id)
         XCTAssertEqual(store.inspectedItem?.isCompleted, true)
         XCTAssertEqual(store.inspectedItem?.columnId, doneCol.id)
-        XCTAssertEqual(store.smartListCounts[.today], 0)
-        XCTAssertEqual(store.smartListCounts[.completed], 1)
 
         XCTAssertEqual(syncedEvents.count, 1)
         XCTAssertEqual(syncedEvents[0].0, noteId)
@@ -146,8 +130,6 @@ final class WorkspaceEngineTests: XCTestCase {
         XCTAssertNil(afterReopen.completedAt)
         XCTAssertEqual(afterReopen.columnId, todoCol.id)
         XCTAssertEqual(store.inspectedItem?.isCompleted, false)
-        XCTAssertEqual(store.smartListCounts[.today], 1)
-        XCTAssertEqual(store.smartListCounts[.completed], 0)
 
         XCTAssertEqual(syncedEvents.count, 2)
         XCTAssertEqual(syncedEvents[1].0, noteId)
@@ -164,7 +146,7 @@ final class WorkspaceEngineTests: XCTestCase {
 
     @MainActor
     func testMoveItemToColumnToAndFromDoneFlipsCompletionAndFiresCallback() throws {
-        let (_, _, store) = try makeHarness(seed: false)
+        let (_, _, store) = try makeHarness()
         let db = try XCTUnwrap(store.createDatabase(title: "Kanban Sync", defaultView: .board))
         let todoCol = try XCTUnwrap(db.sortedColumns.first(where: { $0.name == "To Do" }))
         let inProgressCol = try XCTUnwrap(db.sortedColumns.first(where: { $0.name == "In Progress" }))
@@ -214,58 +196,11 @@ final class WorkspaceEngineTests: XCTestCase {
         XCTAssertEqual(syncedEvents[1].2, false)
     }
 
-    // MARK: - sendNoteChecklistToReminders Idempotency & syncFromNoteChecklist
-
-    @MainActor
-    func testSendNoteChecklistToRemindersIsIdempotentAndSyncsFromNote() throws {
-        let (_, _, store) = try makeHarness(seed: true)
-        let remindersDB = try XCTUnwrap(store.systemRemindersDatabase)
-        let initialTotal = store.allItems.count
-
-        let noteId = UUID()
-        let checklistItemId = UUID()
-
-        let first = try XCTUnwrap(store.sendNoteChecklistToReminders(
-            noteId: noteId,
-            checklistItemId: checklistItemId,
-            title: "Book dentist appointment",
-            isCompleted: false
-        ))
-        XCTAssertEqual(first.databaseId, remindersDB.id)
-        XCTAssertEqual(first.linkedNoteId, noteId)
-        XCTAssertEqual(first.linkedChecklistItemId, checklistItemId)
-        XCTAssertFalse(first.isCompleted)
-        XCTAssertEqual(store.allItems.count, initialTotal + 1)
-
-        // Invoking a second time for the exact same (noteId, checklistItemId) returns the existing item without duplicating
-        let second = try XCTUnwrap(store.sendNoteChecklistToReminders(
-            noteId: noteId,
-            checklistItemId: checklistItemId,
-            title: "Book dentist appointment (updated)",
-            isCompleted: false
-        ))
-        XCTAssertEqual(second.id, first.id)
-        XCTAssertEqual(second.title, "Book dentist appointment (updated)")
-        XCTAssertEqual(store.allItems.count, initialTotal + 1)
-
-        // Syncing completion from note updates item & moves to Done column
-        store.syncFromNoteChecklist(noteId: noteId, checklistItemId: checklistItemId, isCompleted: true)
-        let synced = try XCTUnwrap(store.allItems.first(where: { $0.id == first.id }))
-        XCTAssertTrue(synced.isCompleted)
-        XCTAssertEqual(synced.columnId, remindersDB.completedColumn?.id)
-
-        // Syncing incomplete from note moves back to open column
-        store.syncFromNoteChecklist(noteId: noteId, checklistItemId: checklistItemId, isCompleted: false)
-        let reopened = try XCTUnwrap(store.allItems.first(where: { $0.id == first.id }))
-        XCTAssertFalse(reopened.isCompleted)
-        XCTAssertEqual(reopened.columnId, remindersDB.firstOpenColumn?.id)
-    }
-
     // MARK: - Custom Properties & Filtering / Sorting
 
     @MainActor
     func testAddPropertyAndCustomPropertyValuePersistenceAcrossReloadAndFilters() throws {
-        let (_, _, store) = try makeHarness(seed: false)
+        let (_, _, store) = try makeHarness()
         let db = try XCTUnwrap(store.createDatabase(title: "CRM Table", icon: "tablecells", defaultView: .table))
 
         let optAlpha = PropertyOption(label: "Alpha", colorHex: "#007AFF")
@@ -404,7 +339,7 @@ final class WorkspaceEngineTests: XCTestCase {
 
     @MainActor
     func testAddColumnsSubtasksAndToggleSubtasksPersistCleanly() throws {
-        let (_, _, store) = try makeHarness(seed: false)
+        let (_, _, store) = try makeHarness()
         let db = try XCTUnwrap(store.createDatabase(title: "Engineering", defaultView: .board))
         let initialColCount = db.columns.count
 
@@ -450,9 +385,9 @@ final class WorkspaceEngineTests: XCTestCase {
 
     @MainActor
     func testAllWorkspaceViewsConstructCleanlyWithExpectedAPIContracts() throws {
-        let (_, _, store) = try makeHarness(seed: true)
-        let db = try XCTUnwrap(store.databases.first)
-        let item = try XCTUnwrap(store.allItems.first)
+        let (_, _, store) = try makeHarness()
+        let db = try XCTUnwrap(store.createDatabase(title: "Product Roadmap", defaultView: .list))
+        let item = try XCTUnwrap(store.createItem(inDatabase: db.id, title: "Ship v2"))
         let noteTuple = (id: UUID(), title: "Architecture Spec")
 
         let studio = DatabaseStudioView(
@@ -464,17 +399,26 @@ final class WorkspaceEngineTests: XCTestCase {
         XCTAssertEqual(studio.accentHex, "#007AFF")
         XCTAssertEqual(studio.availableNotes.count, 1)
 
+        let listView = DatabaseListView(
+            store: store,
+            database: db,
+            compact: false,
+            accentColor: .accentColor,
+            availableNotes: [noteTuple]
+        )
+        XCTAssertEqual(listView.database?.id, db.id)
+
         let inlineBlock = InlineDatabaseBlockView(
             store: store,
             databaseId: db.id,
-            preferredViewType: .table,
+            preferredViewType: .list,
             availableNotes: [noteTuple],
             accentColor: .accentColor,
             onOpenFullStudio: { _, _ in },
             onUpdateBlock: { _, _ in }
         )
         XCTAssertEqual(inlineBlock.databaseId, db.id)
-        XCTAssertEqual(inlineBlock.preferredViewType, .table)
+        XCTAssertEqual(inlineBlock.preferredViewType, .list)
 
         let tableView = DatabaseTableView(store: store, database: db, compact: false, accentColor: .accentColor)
         XCTAssertEqual(tableView.database.id, db.id)
@@ -557,7 +501,7 @@ final class WorkspaceEngineTests: XCTestCase {
 
     @MainActor
     func testUpdateColumnTogglingIsCompletedStageSyncsItemsAndFiresNoteCallback() throws {
-        let (_, _, store) = try makeHarness(seed: false)
+        let (_, _, store) = try makeHarness()
         let db = try XCTUnwrap(store.createDatabase(title: "Release Pipeline", defaultView: .board))
         store.addColumn(databaseId: db.id, name: "QA Signoff", colorHex: "#AF52DE", isCompletedStage: false)
 
@@ -595,7 +539,6 @@ final class WorkspaceEngineTests: XCTestCase {
         XCTAssertTrue(completedLinked.isCompleted)
         XCTAssertNotNil(completedLinked.completedAt)
         XCTAssertTrue(completedPlain.isCompleted)
-        XCTAssertEqual(store.smartListCounts[.completed], 2)
         XCTAssertEqual(syncedEvents.count, 1)
         XCTAssertEqual(syncedEvents[0].0, noteId)
         XCTAssertEqual(syncedEvents[0].1, checklistId)
@@ -610,7 +553,6 @@ final class WorkspaceEngineTests: XCTestCase {
         XCTAssertFalse(reopenedLinked.isCompleted)
         XCTAssertNil(reopenedLinked.completedAt)
         XCTAssertFalse(reopenedPlain.isCompleted)
-        XCTAssertEqual(store.smartListCounts[.completed], 0)
         XCTAssertEqual(syncedEvents.count, 2)
         XCTAssertEqual(syncedEvents[1].0, noteId)
         XCTAssertEqual(syncedEvents[1].1, checklistId)
@@ -619,7 +561,7 @@ final class WorkspaceEngineTests: XCTestCase {
 
     @MainActor
     func testPropertyFiltersCheckboxFalseMatchesUnsetAndSelectUsesExactOptionMatch() throws {
-        let (_, _, store) = try makeHarness(seed: false)
+        let (_, _, store) = try makeHarness()
         let db = try XCTUnwrap(store.createDatabase(title: "Filter Precision", defaultView: .table))
 
         let optWork = PropertyOption(label: "Work", colorHex: "#007AFF")

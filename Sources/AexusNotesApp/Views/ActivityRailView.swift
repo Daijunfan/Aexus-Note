@@ -1,5 +1,7 @@
 import SwiftUI
 import AexusCore
+import AexusWorkspace
+import AexusStudy
 
 /// Minimalist VS Code-inspired left Activity Rail paired with the luminous macOS Light Paper palette.
 /// Keeps only the 4 primary workspaces on top and 2 calm utilities at the bottom (overflow menu + Settings),
@@ -7,18 +9,24 @@ import AexusCore
 public struct ActivityRailView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var studyStore: StudyStore
     @Environment(\.openSettings) private var openSettings
+    @State private var isMoreViewsHovered: Bool = false
 
-    private static let primaryTabs: [SidebarActivityTab] = [
+    public static let primaryTabs: [SidebarActivityTab] = [
         .explorer,
         .search,
-        .tasks,
-        .graph
+        .study,
+        .workspace,
+        .mindmap,
+        .graph,
+        .drawio
     ]
 
     public init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._studyStore = ObservedObject(wrappedValue: appState.studyStore)
     }
 
     private var isSecondaryTabActive: Bool {
@@ -31,6 +39,7 @@ public struct ActivityRailView: View {
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
         let activeTab = sidebarStore.activeSidebarTab
+        let effectivePrimaryTab: SidebarActivityTab = activeTab
         let isExpanded = sidebarStore.isSidebarPanelExpanded
         let trashCount = sidebarStore.snapshot.trashNotes.count
         let hasActiveTagFilter = !sidebarStore.selectedTags.isEmpty
@@ -41,13 +50,13 @@ public struct ActivityRailView: View {
         let iconSize = 18 * scale
 
         VStack(spacing: 0) {
-            // 4 crisp, well-proportioned primary workspace icons
-            VStack(spacing: 10 * scale) {
+            // 7 crisp, well-proportioned primary workspace icons
+            VStack(spacing: 6 * scale) {
                 ForEach(Self.primaryTabs) { tab in
                     ActivityRailTabButton(
                         tab: tab,
-                        isActive: activeTab == tab && isExpanded,
-                        isCollapsedSelection: activeTab == tab && !isExpanded,
+                        isActive: effectivePrimaryTab == tab && isExpanded,
+                        isCollapsedSelection: effectivePrimaryTab == tab && !isExpanded,
                         showDotBadge: shouldShowDotBadge(for: tab),
                         accentColor: accentColor,
                         accentHex: accentHex,
@@ -62,51 +71,28 @@ public struct ActivityRailView: View {
 
             Spacer(minLength: 14)
 
-            // 2 calm bottom utilities: More Views menu + Settings
+            // 2 calm bottom utilities: More Views custom popover + Settings
             VStack(spacing: 8 * scale) {
-                Menu {
-                    Button {
-                        appState.selectSidebarTab(.tagsAndSmart)
-                    } label: {
-                        Label("Tags & Smart Folders", systemImage: "tag")
-                    }
-
-                    Button {
-                        appState.selectSidebarTab(.attachments)
-                    } label: {
-                        Label("Attachments", systemImage: "paperclip")
-                    }
-
-                    Button {
-                        appState.selectSidebarTab(.trash)
-                    } label: {
-                        if trashCount > 0 {
-                            Label("Recently Deleted (\(trashCount))", systemImage: "trash")
-                        } else {
-                            Label("Recently Deleted", systemImage: "trash")
-                        }
-                    }
-
-                    Divider()
-
-                    Button {
-                        appState.isTemplatePickerPresented = true
-                    } label: {
-                        Label("New Note from Template…", systemImage: "doc.badge.plus")
-                    }
-                } label: {
+                WorkspacePopoverDropdown(
+                    arrowEdge: .trailing,
+                    minMenuWidth: 220
+                ) { isOpen in
                     ZStack(alignment: .topTrailing) {
                         RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                             .fill(
-                                isSecondaryTabActive
+                                isSecondaryTabActive || isOpen
                                     ? AppleNotesTheme.railActivePillFill(accent: accentColor)
-                                    : Color.clear
+                                    : (isMoreViewsHovered ? AppleNotesTheme.hoverSurface : Color.clear)
                             )
                             .frame(width: pillSize, height: pillSize)
                             .overlay(
                                 Image(systemName: "ellipsis.circle")
-                                    .font(.system(size: iconSize, weight: .medium))
-                                    .foregroundStyle(isSecondaryTabActive ? accentColor : AppleNotesTheme.secondaryText)
+                                    .font(.system(size: iconSize, weight: (isSecondaryTabActive || isOpen) ? .semibold : .medium))
+                                    .foregroundStyle(
+                                        (isSecondaryTabActive || isOpen)
+                                            ? accentColor
+                                            : (isMoreViewsHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
+                                    )
                             )
 
                         if hasActiveTagFilter || trashCount > 0 {
@@ -117,12 +103,53 @@ public struct ActivityRailView: View {
                         }
                     }
                     .frame(width: railWidth, height: rowHeight)
+                    .animation(.easeOut(duration: 0.14), value: isMoreViewsHovered)
+                    .animation(.easeOut(duration: 0.14), value: isOpen)
                     .contentShape(Rectangle())
+                    .onHover { isMoreViewsHovered = $0 }
+                } content: { dismiss in
+                    WorkspaceDropdownRow(
+                        title: "Tags & Smart Folders",
+                        systemImage: "tag",
+                        isSelected: isExpanded && activeTab == .tagsAndSmart,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        appState.selectSidebarTab(.tagsAndSmart)
+                    }
+
+                    WorkspaceDropdownRow(
+                        title: "Attachments",
+                        systemImage: "paperclip",
+                        isSelected: isExpanded && activeTab == .attachments,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        appState.selectSidebarTab(.attachments)
+                    }
+
+                    WorkspaceDropdownRow(
+                        title: "Recently Deleted",
+                        systemImage: "trash",
+                        trailingBadge: trashCount > 0 ? "\(trashCount)" : nil,
+                        isSelected: isExpanded && activeTab == .trash,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        appState.selectSidebarTab(.trash)
+                    }
+
+                    WorkspaceDropdownDivider()
+
+                    WorkspaceDropdownRow(
+                        title: "New Note from Template…",
+                        systemImage: "doc.badge.plus",
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        appState.isTemplatePickerPresented = true
+                    }
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
                 .help("More Views (Tags, Attachments, Trash, Templates)")
                 .accessibilityLabel("More Views")
 
@@ -149,6 +176,8 @@ public struct ActivityRailView: View {
         switch tab {
         case .search:
             return sidebarStore.isSearchActive
+        case .study:
+            return studyStore.dueFlashcardCount > 0
         default:
             return false
         }
@@ -182,6 +211,8 @@ private struct ActivityRailTabButton: View, Equatable {
         switch tab {
         case .graph:
             return "rectangle.3.group"
+        case .drawio:
+            return "flowchart"
         default:
             return tab.systemImage
         }
@@ -205,6 +236,13 @@ private struct ActivityRailTabButton: View, Equatable {
             return AppleNotesTheme.hoverSurface
         }
         return Color.clear
+    }
+
+    private var resolvedTooltip: String {
+        if tab == .explorer {
+            return "Files (⌃1)"
+        }
+        return "\(tab.title) (\(tab.shortcutHint))"
     }
 
     var body: some View {
@@ -256,12 +294,14 @@ private struct ActivityRailTabButton: View, Equatable {
                 }
             }
             .frame(width: railWidth, height: rowHeight)
+            .animation(.easeOut(duration: 0.14), value: isHovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .workspacePointingHand()
         .onHover { isHovered = $0 }
-        .help("\(tab.title) (\(tab.shortcutHint))")
-        .accessibilityLabel("\(tab.title) (\(tab.shortcutHint))")
+        .help(resolvedTooltip)
+        .accessibilityLabel(resolvedTooltip)
     }
 }
 
@@ -317,9 +357,11 @@ private struct ActivityRailUtilityButton: View, Equatable {
                     .foregroundStyle(iconForeground)
             }
             .frame(width: railWidth, height: rowHeight)
+            .animation(.easeOut(duration: 0.14), value: isHovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .workspacePointingHand()
         .onHover { isHovered = $0 }
         .help(tooltip)
         .accessibilityLabel(tooltip)

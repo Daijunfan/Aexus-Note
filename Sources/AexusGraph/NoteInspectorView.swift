@@ -14,6 +14,8 @@ public struct NoteInspectorView: View {
     public let allNotes: [Note]
     public let allFolders: [Folder]
     public let versions: [NoteVersion]
+    public let drawioBacklinks: [DrawioNoteBacklink]
+    public let crossLinks: [ResolvedCrossLinkSummary]
     public let onSelectNote: (UUID) -> Void
     public let onSelectHeading: (UUID) -> Void
     public let onAddTag: (String) -> Void
@@ -21,6 +23,12 @@ public struct NoteInspectorView: View {
     public let onSaveVersionSnapshot: () -> Void
     public let onRestoreVersion: (NoteVersion) -> Void
     public let onOpenFullGraph: () -> Void
+    public let onLocateInDrawio: ((DrawioNoteBacklink) -> Void)?
+    public let onCompileNoteToDrawio: (() -> Void)?
+    public let onOpenCrossLink: ((ResolvedCrossLinkSummary) -> Void)?
+    public let onSendToStudyStudio: (() -> Void)?
+    public let onConvertToBlockPage: (() -> Void)?
+    public let onGenerateMindMap: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -29,6 +37,8 @@ public struct NoteInspectorView: View {
     @State private var isStatsExpanded: Bool = true
     @State private var isTagsExpanded: Bool = true
     @State private var isLinksExpanded: Bool = true
+    @State private var isConnectedStudiosExpanded: Bool = true
+    @State private var isDrawioExpanded: Bool = true
     @State private var isMiniGraphExpanded: Bool = true
     @State private var isHistoryExpanded: Bool = true
 
@@ -37,6 +47,8 @@ public struct NoteInspectorView: View {
     @State private var isAddingTag: Bool = false
     @State private var newTagDraft: String = ""
     @State private var expandedDiffVersionIds: Set<UUID> = []
+    @State private var hoveredDrawioBacklinkId: String? = nil
+    @State private var isCompileToDrawioHovered: Bool = false
     @FocusState private var isTagInputFocused: Bool
 
     public init(
@@ -46,13 +58,21 @@ public struct NoteInspectorView: View {
         allNotes: [Note],
         allFolders: [Folder],
         versions: [NoteVersion],
+        drawioBacklinks: [DrawioNoteBacklink] = [],
+        crossLinks: [ResolvedCrossLinkSummary] = [],
         onSelectNote: @escaping (UUID) -> Void,
         onSelectHeading: @escaping (UUID) -> Void,
         onAddTag: @escaping (String) -> Void,
         onRemoveTag: @escaping (String) -> Void,
         onSaveVersionSnapshot: @escaping () -> Void,
         onRestoreVersion: @escaping (NoteVersion) -> Void,
-        onOpenFullGraph: @escaping () -> Void
+        onOpenFullGraph: @escaping () -> Void,
+        onLocateInDrawio: ((DrawioNoteBacklink) -> Void)? = nil,
+        onCompileNoteToDrawio: (() -> Void)? = nil,
+        onOpenCrossLink: ((ResolvedCrossLinkSummary) -> Void)? = nil,
+        onSendToStudyStudio: (() -> Void)? = nil,
+        onConvertToBlockPage: (() -> Void)? = nil,
+        onGenerateMindMap: (() -> Void)? = nil
     ) {
         self.note = note
         self.backlinks = backlinks
@@ -60,6 +80,8 @@ public struct NoteInspectorView: View {
         self.allNotes = allNotes
         self.allFolders = allFolders
         self.versions = versions
+        self.drawioBacklinks = drawioBacklinks
+        self.crossLinks = crossLinks
         self.onSelectNote = onSelectNote
         self.onSelectHeading = onSelectHeading
         self.onAddTag = onAddTag
@@ -67,6 +89,12 @@ public struct NoteInspectorView: View {
         self.onSaveVersionSnapshot = onSaveVersionSnapshot
         self.onRestoreVersion = onRestoreVersion
         self.onOpenFullGraph = onOpenFullGraph
+        self.onLocateInDrawio = onLocateInDrawio
+        self.onCompileNoteToDrawio = onCompileNoteToDrawio
+        self.onOpenCrossLink = onOpenCrossLink
+        self.onSendToStudyStudio = onSendToStudyStudio
+        self.onConvertToBlockPage = onConvertToBlockPage
+        self.onGenerateMindMap = onGenerateMindMap
     }
 
     // MARK: - Derived Data
@@ -177,6 +205,26 @@ public struct NoteInspectorView: View {
                     isExpanded: $isLinksExpanded
                 ) {
                     linksContent
+                }
+
+                // 4.2 Connected Studios (Study · Block Pages · Mind Maps)
+                InspectorSection(
+                    title: "Connected Studios",
+                    systemImage: "sparkles.rectangle.stack",
+                    badge: crossLinks.isEmpty ? nil : "\(crossLinks.count)",
+                    isExpanded: $isConnectedStudiosExpanded
+                ) {
+                    connectedStudiosContent
+                }
+
+                // 4.5 Draw.io Diagrams Backlinks & Spotlight Jump
+                InspectorSection(
+                    title: "Draw.io Diagrams",
+                    systemImage: "flowchart",
+                    badge: drawioBacklinks.isEmpty ? nil : "\(drawioBacklinks.count)",
+                    isExpanded: $isDrawioExpanded
+                ) {
+                    drawioBacklinksContent
                 }
 
                 // 5. Mini Local Graph
@@ -294,6 +342,7 @@ public struct NoteInspectorView: View {
                                 .frame(width: 14, height: 14)
                         }
                         .buttonStyle(.plain)
+                        .drawioPointingHand()
                     } else {
                         Circle()
                             .fill(item.level == 0 ? GraphTheme.accentYellow : Color.secondary.opacity(0.45))
@@ -323,6 +372,7 @@ public struct NoteInspectorView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(InspectorHoverRowButtonStyle())
+                    .drawioPointingHand()
                 }
                 .padding(.leading, CGFloat(visualDepth) * 12)
 
@@ -463,6 +513,7 @@ public struct NoteInspectorView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .drawioPointingHand()
                             .help("Remove #\(tag)")
                         }
                         .padding(.horizontal, 8)
@@ -496,6 +547,7 @@ public struct NoteInspectorView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .drawioPointingHand()
                     }
                 }
 
@@ -524,6 +576,7 @@ public struct NoteInspectorView: View {
                                 .foregroundStyle(GraphTheme.accentYellow)
                         }
                         .buttonStyle(.plain)
+                        .drawioPointingHand(!sanitizedDraftTag.isEmpty)
                         .disabled(sanitizedDraftTag.isEmpty)
 
                         Button {
@@ -535,6 +588,7 @@ public struct NoteInspectorView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .drawioPointingHand()
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
@@ -693,6 +747,7 @@ public struct NoteInspectorView: View {
             )
         }
         .buttonStyle(.plain)
+        .drawioPointingHand()
     }
 
     // MARK: - 5. Mini Local Graph
@@ -738,6 +793,7 @@ public struct NoteInspectorView: View {
                 )
             }
             .buttonStyle(.plain)
+            .drawioPointingHand()
         }
     }
 
@@ -769,6 +825,7 @@ public struct NoteInspectorView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .drawioPointingHand()
 
                 if sortedVersions.isEmpty {
                     emptyHint(icon: "clock", text: "No snapshots saved yet. Save a snapshot before major edits.")
@@ -853,6 +910,7 @@ public struct NoteInspectorView: View {
                     .background(Capsule().fill(Color.primary.opacity(0.06)))
                 }
                 .buttonStyle(.plain)
+                .drawioPointingHand()
                 .help("Compare snapshot against current note")
 
                 // 1-click Restore button
@@ -867,6 +925,7 @@ public struct NoteInspectorView: View {
                         .background(Capsule().fill(GraphTheme.accentYellow.opacity(0.16)))
                 }
                 .buttonStyle(.plain)
+                .drawioPointingHand()
                 .help("Restore note to this snapshot")
             }
 
@@ -985,6 +1044,216 @@ public struct NoteInspectorView: View {
             ? Color.white.opacity(0.08)
             : Color.black.opacity(0.07)
     }
+
+    // MARK: - Connected Studios (MarginNote Study / Notion Block Pages / XMind Mind Maps)
+
+    @ViewBuilder
+    private var connectedStudiosContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !crossLinks.isEmpty {
+                ForEach(crossLinks) { item in
+                    Button {
+                        onOpenCrossLink?(item)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: item.iconName)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(GraphTheme.accentYellow)
+                                .frame(width: 16)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.title)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if !item.subtitle.isEmpty {
+                                    Text(item.subtitle)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "arrow.up.forward.app")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.035))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .drawioPointingHand()
+                }
+            } else {
+                emptyHint(icon: "sparkles.rectangle.stack", text: "Transform or link this note across Study Studio, Block Pages, or Mind Maps.")
+            }
+
+            if !isLockedRedacted {
+                VStack(spacing: 5) {
+                    if let onGenerateMindMap {
+                        studioActionButton(title: "Generate Mind Map (⌘8)", icon: "arrow.triangle.branch", action: onGenerateMindMap)
+                    }
+                    if let onConvertToBlockPage {
+                        studioActionButton(title: "Open in Block Pages (⌘7)", icon: "square.grid.2x2", action: onConvertToBlockPage)
+                    }
+                    if let onSendToStudyStudio {
+                        studioActionButton(title: "Open in Study Studio (⌘6)", icon: "book.pages", action: onSendToStudyStudio)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private func studioActionButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(GraphTheme.accentYellow)
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(GraphTheme.accentYellow.opacity(colorScheme == .dark ? 0.12 : 0.09))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(GraphTheme.accentYellow.opacity(0.28), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .drawioPointingHand()
+    }
+
+    // MARK: - Draw.io Reverse Backlinks & Vector Preview Cards
+
+    @ViewBuilder
+    private var drawioBacklinksContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if drawioBacklinks.isEmpty {
+                emptyHint(icon: "flowchart", text: "This note is not yet bound to any Draw.io node.")
+            } else {
+                ForEach(drawioBacklinks) { item in
+                    let isHovered = (hoveredDrawioBacklinkId == item.id)
+                    let accent = GraphTheme.swiftUIColor(hex: item.diagramAccentHex)
+                    Button {
+                        onLocateInDrawio?(item)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let svg = item.svgPreview, !svg.isEmpty {
+                                DrawioSVGThumbnailView(
+                                    svgMarkup: svg,
+                                    fallbackIcon: item.diagramIcon,
+                                    accentColor: accent
+                                )
+                                .frame(height: 82)
+                            }
+                            HStack(spacing: 6) {
+                                Image(systemName: item.diagramIcon)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(accent)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.diagramTitle)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text("\(item.pageName) · \(item.cellLabel.isEmpty ? "Node" : item.cellLabel)")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 2)
+                                Image(systemName: "scope")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(accent)
+                                    .scaleEffect(isHovered ? 1.08 : 1.0)
+                            }
+                        }
+                        .padding(7.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(
+                                    isHovered
+                                        ? accent.opacity(colorScheme == .dark ? 0.14 : 0.09)
+                                        : Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    isHovered
+                                        ? accent.opacity(colorScheme == .dark ? 0.45 : 0.35)
+                                        : Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06),
+                                    lineWidth: 1
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .drawioPointingHand()
+                    .onHover { hovering in
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            if hovering {
+                                hoveredDrawioBacklinkId = item.id
+                            } else if hoveredDrawioBacklinkId == item.id {
+                                hoveredDrawioBacklinkId = nil
+                            }
+                        }
+                    }
+                    .help("跳转至 Draw.io 画布并聚光灯聚焦此节点")
+                }
+            }
+
+            if let onCompileNoteToDrawio, !isLockedRedacted {
+                Button(action: onCompileNoteToDrawio) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("将此笔记大纲生成 Draw.io 架构图")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(colorScheme == .dark ? Color(red: 0.98, green: 0.64, blue: 0.22) : Color(red: 0.82, green: 0.42, blue: 0.02))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.orange.opacity(isCompileToDrawioHovered ? (colorScheme == .dark ? 0.24 : 0.20) : (colorScheme == .dark ? 0.16 : 0.13)))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(isCompileToDrawioHovered ? 0.45 : 0.28), lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .drawioPointingHand()
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        isCompileToDrawioHovered = hovering
+                    }
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Reusable Inspector Section Card
@@ -1031,6 +1300,7 @@ private struct InspectorSection<Content: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .drawioPointingHand()
 
             if isExpanded {
                 Divider()

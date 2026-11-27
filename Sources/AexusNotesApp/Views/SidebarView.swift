@@ -74,18 +74,20 @@ public struct SidebarView: View {
             ExplorerSidebarPanel(appState: appState)
         case .search:
             SearchSidebarPanel(appState: appState)
-        case .tasks:
-            WorkspaceSidebarPanel(
-                appState: appState,
-                sidebarStore: sidebarStore,
-                workspaceStore: appState.workspaceStore
-            )
+        case .study:
+            StudySidebarHostView(appState: appState)
+        case .workspace:
+            BlockWorkspaceSidebarHostView(appState: appState)
+        case .mindmap:
+            MindMapSidebarHostView(appState: appState)
         case .tagsAndSmart:
             TagsAndSmartSidebarPanel(appState: appState)
         case .attachments:
             AttachmentsSidebarPanel(appState: appState)
         case .graph:
             GraphSidebarPanel(appState: appState)
+        case .drawio:
+            DrawioSidebarPanel(appState: appState)
         case .trash:
             TrashSidebarPanel(appState: appState)
         }

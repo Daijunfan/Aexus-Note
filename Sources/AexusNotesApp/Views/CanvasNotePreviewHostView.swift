@@ -9,19 +9,27 @@ import AexusWorkspace
 public struct CanvasNotePreviewHostView: View {
     @ObservedObject public var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @StateObject private var fallbackCommandController = EditorCommandController()
+    private let externalCommandController: EditorCommandController?
     public let noteId: UUID
     public let onSwitchPreviewNote: (UUID) -> Void
     public let onClosePreview: () -> Void
 
+    private var activeCommandController: EditorCommandController {
+        externalCommandController ?? fallbackCommandController
+    }
+
     public init(
         appState: AppState,
         noteId: UUID,
+        externalCommandController: EditorCommandController? = nil,
         onSwitchPreviewNote: @escaping (UUID) -> Void,
         onClosePreview: @escaping () -> Void
     ) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
         self.noteId = noteId
+        self.externalCommandController = externalCommandController
         self.onSwitchPreviewNote = onSwitchPreviewNote
         self.onClosePreview = onClosePreview
     }
@@ -49,7 +57,7 @@ public struct CanvasNotePreviewHostView: View {
                         document: appState.documentBinding(for: note.id),
                         noteId: note.id,
                         settings: appState.settings,
-                        commandController: appState.editorCommandController,
+                        commandController: activeCommandController,
                         attachmentStore: appState.attachmentStore,
                         availableNotes: appState.availableNoteSummaries,
                         availableTags: appState.availableTagNames,
@@ -75,20 +83,9 @@ public struct CanvasNotePreviewHostView: View {
                         onAttachmentDeleted: { attachmentId in
                             appState.deleteAttachment(id: attachmentId)
                         },
-                        onChecklistToggled: { checklistId, checked in
-                            appState.handleEditorChecklistToggled(
-                                noteId: note.id,
-                                checklistItemId: checklistId,
-                                isCompleted: checked
-                            )
-                        },
-                        onSendChecklistToReminders: { checklistId, title, checked in
-                            appState.handleSendChecklistToReminders(
-                                noteId: note.id,
-                                checklistItemId: checklistId,
-                                title: title,
-                                isCompleted: checked
-                            )
+                        taskCategories: appState.taskCategories,
+                        onCreateTaskCategory: { name, icon, colorHex in
+                            appState.createTaskCategory(name: name, icon: icon, colorHex: colorHex)
                         },
                         databaseBlockBuilder: { dbId, preferredView, onDelete, onUpdate in
                             AnyView(
@@ -104,12 +101,39 @@ public struct CanvasNotePreviewHostView: View {
                                         appState.openWorkspaceStudio(databaseId: targetDbId, viewType: viewType)
                                     },
                                     onDeleteBlock: onDelete,
-                                    onUpdateBlock: onUpdate
+                                    onUpdateBlock: onUpdate,
+                                    contextNoteId: note.id
                                 )
                             )
                         },
                         onRequestInsertDatabase: { viewType in
-                            appState.insertInlineDatabaseBlock(into: note.id, preferredViewType: viewType)
+                            appState.insertInlineDatabaseBlock(
+                                into: note.id,
+                                preferredViewType: viewType,
+                                commandController: activeCommandController
+                            )
+                        },
+                        drawioBlockBuilder: { diagId, caption, onDelete, onUpdate in
+                            AnyView(
+                                InlineDrawioDiagramBlockView(
+                                    drawioStore: appState.drawioStore,
+                                    diagramId: diagId,
+                                    caption: caption,
+                                    onOpenInStudio: { targetDiagId in
+                                        onClosePreview()
+                                        appState.openDrawioStudio(diagramId: targetDiagId, spotlightNoteId: note.id)
+                                    },
+                                    onDeleteBlock: onDelete,
+                                    onUpdateBlock: onUpdate
+                                )
+                            )
+                        },
+                        onRequestInsertDrawio: { explicitDiagId in
+                            appState.insertInlineDrawioBlock(
+                                into: note.id,
+                                diagramId: explicitDiagId,
+                                commandController: activeCommandController
+                            )
                         }
                     )
                     .id(note.id)
