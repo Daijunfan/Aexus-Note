@@ -32,6 +32,15 @@ public struct Attachment: Codable, Identifiable, Hashable, Sendable {
     public var ocrText: String?
     public var createdAt: Date
 
+    public func matchesSearch(_ query: String, noteTitle: String?) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return needle.isEmpty
+            || filename.localizedCaseInsensitiveContains(needle)
+            || mimeType.localizedCaseInsensitiveContains(needle)
+            || ocrText?.localizedCaseInsensitiveContains(needle) == true
+            || noteTitle?.localizedCaseInsensitiveContains(needle) == true
+    }
+
     public init(
         id: UUID = UUID(),
         noteId: UUID,

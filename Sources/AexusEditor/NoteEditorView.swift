@@ -9,38 +9,49 @@ import AexusCore
 public struct SlashCommandItem: Identifiable, Equatable, Sendable {
     public let id: String
     public let slashKey: String
-    public let title: String
-    public let subtitle: String
+    private let titleZh: String
+    private let titleEn: String
+    private let subtitleZh: String
+    private let subtitleEn: String
+    private let searchKeywords: [String]
     public let icon: String
     public let command: EditorCommand
 
+    public var title: String { L10n.t(titleZh, titleEn) }
+    public var subtitle: String { L10n.t(subtitleZh, subtitleEn) }
+
     public static let all: [SlashCommandItem] = [
-        SlashCommandItem(id: "heading", slashKey: "heading", title: "Heading", subtitle: "Large section heading", icon: "textformat.size.larger", command: .heading),
-        SlashCommandItem(id: "subheading", slashKey: "subheading", title: "Subheading", subtitle: "Medium subsection heading", icon: "textformat.size", command: .subheading),
-        SlashCommandItem(id: "title", slashKey: "title", title: "Title", subtitle: "Top-level note title", icon: "text.alignleft", command: .title),
-        SlashCommandItem(id: "checklist", slashKey: "checklist", title: "Checklist", subtitle: "Interactive to-do list with categories & due dates", icon: "checklist", command: .checklist),
-        SlashCommandItem(id: "todo", slashKey: "todo", title: "Todo / Task", subtitle: "Native in-page task with category, due date & priority", icon: "checkmark.circle", command: .checklist),
-        SlashCommandItem(id: "bullet", slashKey: "bullet", title: "Bulleted List", subtitle: "Simple bullet points", icon: "list.bullet", command: .bulletList),
-        SlashCommandItem(id: "dashed", slashKey: "dashed", title: "Dashed List", subtitle: "Dashed list items", icon: "minus", command: .dashedList),
-        SlashCommandItem(id: "numbered", slashKey: "numbered", title: "Numbered List", subtitle: "Ordered numbered steps", icon: "list.number", command: .numberedList),
-        SlashCommandItem(id: "table", slashKey: "table", title: "Table", subtitle: "Structured editable grid", icon: "tablecells", command: .insertTable),
-        SlashCommandItem(id: "sketch", slashKey: "sketch", title: "Sketch", subtitle: "Inline drawing canvas", icon: "scribble.variable", command: .insertSketch),
-        SlashCommandItem(id: "audio", slashKey: "audio", title: "Audio", subtitle: "Voice recording & transcript", icon: "waveform", command: .insertAudio),
-        SlashCommandItem(id: "code", slashKey: "code", title: "Code Block", subtitle: "Monostyled syntax-highlighted code", icon: "chevron.left.forwardslash.chevron.right", command: .monostyled),
-        SlashCommandItem(id: "latex", slashKey: "latex", title: "LaTeX Equation", subtitle: "Display math formula block ($$...$$)", icon: "function", command: .insertLaTeX(nil)),
-        SlashCommandItem(id: "drawio", slashKey: "drawio", title: "Draw.io Diagram", subtitle: "Embed a live synced Draw.io diagram block", icon: "flowchart", command: .insertDrawioDiagram(nil)),
-        SlashCommandItem(id: "quote", slashKey: "quote", title: "Block Quote", subtitle: "Indented accented quote", icon: "text.quote", command: .blockQuote),
-        SlashCommandItem(id: "divider", slashKey: "divider", title: "Divider", subtitle: "Horizontal visual separator", icon: "minus.rectangle", command: .insertDivider),
-        SlashCommandItem(id: "database", slashKey: "database", title: "Database", subtitle: "Embed a structured database block", icon: "square.grid.2x2", command: .insertDatabase(nil)),
-        SlashCommandItem(id: "board", slashKey: "board", title: "Kanban Board", subtitle: "Embed a board view of tasks", icon: "rectangle.split.3x1", command: .insertDatabase(.board)),
-        SlashCommandItem(id: "link", slashKey: "link", title: "Link", subtitle: "Link to a note or webpage", icon: "link", command: .insertLink(targetTitle: ""))
+        SlashCommandItem(id: "heading", slashKey: "heading", titleZh: "标题", titleEn: "Heading", subtitleZh: "大号章节标题", subtitleEn: "Large section heading", searchKeywords: ["h2"], icon: "list.dash.header.rectangle", command: .heading),
+        SlashCommandItem(id: "subheading", slashKey: "subheading", titleZh: "副标题", titleEn: "Subheading", subtitleZh: "中号小节标题", subtitleEn: "Medium subsection heading", searchKeywords: ["h3"], icon: "text.justify.left", command: .subheading),
+        SlashCommandItem(id: "title", slashKey: "title", titleZh: "大标题", titleEn: "Title", subtitleZh: "笔记顶级大标题", subtitleEn: "Top-level note title", searchKeywords: ["h1"], icon: "text.alignleft", command: .title),
+        SlashCommandItem(id: "checklist", slashKey: "checklist", titleZh: "清单", titleEn: "Checklist", subtitleZh: "支持分类与截止日期的交互式待办清单", subtitleEn: "Interactive to-do list with categories & due dates", searchKeywords: ["check"], icon: "checklist", command: .checklist),
+        SlashCommandItem(id: "todo", slashKey: "todo", titleZh: "待办 / 任务", titleEn: "Todo / Task", subtitleZh: "页内原生任务，支持分类、截止日期与优先级", subtitleEn: "Native in-page task with category, due date & priority", searchKeywords: ["task"], icon: "checkmark.circle", command: .checklist),
+        SlashCommandItem(id: "bullet", slashKey: "bullet", titleZh: "项目符号列表", titleEn: "Bulleted List", subtitleZh: "简洁的无序项目符号列表", subtitleEn: "Simple bullet points", searchKeywords: ["ul", "list"], icon: "list.bullet", command: .bulletList),
+        SlashCommandItem(id: "dashed", slashKey: "dashed", titleZh: "短划线列表", titleEn: "Dashed List", subtitleZh: "短划线列表项", subtitleEn: "Dashed list items", searchKeywords: ["dash"], icon: "minus", command: .dashedList),
+        SlashCommandItem(id: "numbered", slashKey: "numbered", titleZh: "编号列表", titleEn: "Numbered List", subtitleZh: "有序编号步骤列表", subtitleEn: "Ordered numbered steps", searchKeywords: ["ol", "order"], icon: "list.number", command: .numberedList),
+        SlashCommandItem(id: "table", slashKey: "table", titleZh: "表格", titleEn: "Table", subtitleZh: "结构化可编辑表格", subtitleEn: "Structured editable grid", searchKeywords: ["grid"], icon: "tablecells", command: .insertTable),
+        SlashCommandItem(id: "sketch", slashKey: "sketch", titleZh: "手绘涂鸦", titleEn: "Sketch", subtitleZh: "页内手绘涂鸦画布", subtitleEn: "Inline drawing canvas", searchKeywords: ["draw", "canvas"], icon: "scribble.variable", command: .insertSketch),
+        SlashCommandItem(id: "audio", slashKey: "audio", titleZh: "语音录音", titleEn: "Audio", subtitleZh: "语音录制与自动转写", subtitleEn: "Voice recording & transcript", searchKeywords: ["voice", "record"], icon: "waveform", command: .insertAudio),
+        SlashCommandItem(id: "code", slashKey: "code", titleZh: "代码块", titleEn: "Code Block", subtitleZh: "等宽语法高亮代码块", subtitleEn: "Monostyled syntax-highlighted code", searchKeywords: ["mono"], icon: "chevron.left.forwardslash.chevron.right", command: .monostyled),
+        SlashCommandItem(id: "latex", slashKey: "latex", titleZh: "LaTeX 公式", titleEn: "LaTeX Equation", subtitleZh: "独立展示数学公式块 ($$...$$)", subtitleEn: "Display math formula block ($$...$$)", searchKeywords: ["tex", "math", "formula"], icon: "function", command: .insertLaTeX(nil)),
+        SlashCommandItem(id: "drawio", slashKey: "drawio", titleZh: "节点流图", titleEn: "Node Flow", subtitleZh: "嵌入实时同步的节点流图块", subtitleEn: "Embed a live synced Node Flow diagram block", searchKeywords: ["diagram", "flow", "flowchart", "流程图"], icon: "flowchart", command: .insertDrawioDiagram(nil)),
+        SlashCommandItem(id: "quote", slashKey: "quote", titleZh: "引用块", titleEn: "Block Quote", subtitleZh: "带强调竖线的缩进引用", subtitleEn: "Indented accented quote", searchKeywords: ["blockquote"], icon: "text.quote", command: .blockQuote),
+        SlashCommandItem(id: "divider", slashKey: "divider", titleZh: "分割线", titleEn: "Divider", subtitleZh: "水平视觉分割线", subtitleEn: "Horizontal visual separator", searchKeywords: ["hr", "line"], icon: "minus.rectangle", command: .insertDivider),
+        SlashCommandItem(id: "database", slashKey: "database", titleZh: "数据库", titleEn: "Database", subtitleZh: "嵌入结构化数据库视图块", subtitleEn: "Embed a structured database block", searchKeywords: ["db"], icon: "square.grid.2x2", command: .insertDatabase(nil)),
+        SlashCommandItem(id: "board", slashKey: "board", titleZh: "看板", titleEn: "Kanban Board", subtitleZh: "嵌入任务看板视图", subtitleEn: "Embed a board view of tasks", searchKeywords: ["kanban"], icon: "rectangle.split.3x1", command: .insertDatabase(.board)),
+        SlashCommandItem(id: "link", slashKey: "link", titleZh: "链接", titleEn: "Link", subtitleZh: "链接到笔记或网页", subtitleEn: "Link to a note or webpage", searchKeywords: ["url", "wiki"], icon: "link", command: .insertLink(targetTitle: ""))
     ]
 
     public static func matching(query: String) -> [SlashCommandItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return all }
         return all.filter {
-            $0.slashKey.contains(q) || $0.title.lowercased().contains(q) || $0.subtitle.lowercased().contains(q)
+            $0.slashKey.contains(q)
+                || $0.titleZh.lowercased().contains(q)
+                || $0.titleEn.lowercased().contains(q)
+                || $0.subtitleZh.lowercased().contains(q)
+                || $0.subtitleEn.lowercased().contains(q)
+                || $0.searchKeywords.contains(where: { $0.contains(q) })
         }
     }
 }
@@ -83,6 +94,7 @@ public struct NoteEditorView: View {
         let anchorRectInTextView: CGRect
     }
 
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var registry = SegmentTextViewRegistry()
     @State private var handlerToken = UUID()
     @State private var segmentHeights: [UUID: CGFloat] = [:]
@@ -161,18 +173,28 @@ public struct NoteEditorView: View {
         document.segments.enumerated().map { IndexedSegmentItem(index: $0.offset, segment: $0.element) }
     }
 
+    private var segmentToScrollTo: NoteSegmentScrollTarget? {
+        guard let target = commandController.segmentScrollTarget, target.noteId == noteId,
+              document.segments.contains(where: { $0.id == target.segmentId }) else { return nil }
+        return target
+    }
+
     public var body: some View {
+        let _ = l10n.language
         VStack(spacing: 0) {
             if showFindBar {
                 findAndReplaceBar
-                Divider()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(height: 0.8)
             }
 
             GeometryReader { canvasGeo in
                 ScrollViewReader { scrollProxy in
                     ZStack(alignment: .topLeading) {
                         ScrollView(.vertical) {
-                            VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 11) {
                                 ForEach(indexedSegments) { item in
                                     VStack(spacing: 0) {
                                         Color.clear
@@ -180,49 +202,69 @@ public struct NoteEditorView: View {
                                             .id(item.segment.id)
                                         segmentView(segment: item.segment, index: item.index)
                                     }
-                                    .background(
-                                        GeometryReader { segGeo in
-                                            Color.clear.preference(
-                                                key: SegmentFramePreferenceKey.self,
-                                                value: [item.segment.id: segGeo.frame(in: .named("AexusEditorCanvas"))]
-                                            )
+                                    .background {
+                                        if smartTrigger?.segmentId == item.segment.id || activeTaskInspector?.segmentId == item.segment.id {
+                                            GeometryReader { segGeo in
+                                                Color.clear.preference(
+                                                    key: SegmentFramePreferenceKey.self,
+                                                    value: [item.segment.id: segGeo.frame(in: .named("AexusEditorCanvas"))]
+                                                )
+                                            }
                                         }
-                                    )
+                                    }
                                 }
 
                                 // Tappable breathing space below last block to continue writing
                                 Color.clear
-                                    .frame(minHeight: 180)
+                                    .frame(minHeight: 196)
                                     .contentShape(Rectangle())
                                     .onTapGesture {
                                         guard !isReadOnly else { return }
                                         focusOrAppendTrailingRichText()
                                     }
                             }
-                            .padding(.leading, 6)
-                            .padding(.trailing, 18)
-                            .padding(.vertical, 10)
+                            .padding(.leading, 8)
+                            .padding(.trailing, 20)
+                            .padding(.vertical, 12)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .coordinateSpace(name: "AexusEditorCanvas")
                         .onPreferenceChange(SegmentFramePreferenceKey.self) { frames in
-                            segmentFrames = frames
+                            if segmentFrames != frames {
+                                segmentFrames = frames
+                            }
+                        }
+                        .onChange(of: smartTrigger == nil && activeTaskInspector == nil) { _, neitherActive in
+                            if neitherActive && !segmentFrames.isEmpty {
+                                segmentFrames.removeAll()
+                            }
                         }
 
                         if let trigger = smartTrigger, !isReadOnly {
                             smartTriggerOverlay(for: trigger, canvasSize: canvasGeo.size)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
                                 .zIndex(50)
                         }
 
                         taskInspectorPopoverAnchor(canvasSize: canvasGeo.size)
                     }
+                    .animation(AexusMotion.snappySpring, value: smartTrigger != nil)
                     .onChange(of: commandController.scrollToParagraphId) { _, targetId in
                         guard let targetId else { return }
                         scrollToParagraph(targetId, proxy: scrollProxy)
                     }
+                    .onChange(of: segmentToScrollTo, initial: true) { _, target in
+                        guard let target else { return }
+                        DispatchQueue.main.async {
+                            guard segmentToScrollTo == target else { return }
+                            scrollProxy.scrollTo(target.segmentId, anchor: .top)
+                            commandController.segmentScrollTarget = nil
+                        }
+                    }
                 }
             }
         }
+        .animation(AexusMotion.snappySpring, value: showFindBar)
         .onAppear {
             ensureAtLeastOneSegment()
             wireCommandHandler()
@@ -235,6 +277,9 @@ public struct NoteEditorView: View {
             clearFindHighlights()
         }
         .onChange(of: noteId) { _, newNoteId in
+            if let target = commandController.segmentScrollTarget, target.noteId != newNoteId {
+                commandController.segmentScrollTarget = nil
+            }
             let validSegmentIds = Set(document.segments.map(\.id))
             clearFindHighlights()
             segmentHeights = segmentHeights.filter { validSegmentIds.contains($0.key) }
@@ -261,19 +306,6 @@ public struct NoteEditorView: View {
                 tv.undoManager?.removeAllActions()
                 if shouldResetSelection && tv.noteId == newNoteId {
                     tv.setSelectedRange(NSRange(location: 0, length: 0))
-                }
-            }
-
-            DispatchQueue.main.async {
-                guard noteId == newNoteId else { return }
-                for segment in document.segments {
-                    if case .richText(let segId, _) = segment,
-                       let tv = registry.textView(for: segId) {
-                        let measured = tv.computeContentHeight()
-                        if abs((segmentHeights[segId] ?? 0) - measured) > 0.5 {
-                            segmentHeights[segId] = measured
-                        }
-                    }
                 }
             }
         }
@@ -577,10 +609,11 @@ public struct NoteEditorView: View {
                         }
                     )
                 } else {
+                    let fallbackCaption = (caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? L10n.t("嵌入的节点流图", "Embedded Node Flow")
                     HStack(spacing: 10) {
                         Image(systemName: "flowchart.fill")
                             .foregroundStyle(.orange)
-                        Text((caption?.isEmpty == false) ? caption! : "Embedded Draw.io Diagram")
+                        Text(fallbackCaption)
                             .font(.system(size: 13, weight: .semibold))
                         Spacer()
                         if !isReadOnly {
@@ -588,12 +621,18 @@ public struct NoteEditorView: View {
                                 deleteSegment(id: segId)
                             } label: {
                                 Image(systemName: "trash")
+                                    .frame(width: 24, height: 24)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                            .aexusPointingHand()
                         }
                     }
                     .padding(12)
-                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(AexusTokens.elevatedCard, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(AexusTokens.hairline, lineWidth: 0.85)
+                    )
                 }
             }
             .padding(.leading, 26)
@@ -670,13 +709,47 @@ public struct NoteEditorView: View {
             }
         }
         .frame(width: popoverWidth)
-        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(AexusTokens.glassBorder, lineWidth: 0.85)
         )
-        .shadow(color: Color.black.opacity(0.16), radius: 14, y: 6)
+        .shadow(color: Color.black.opacity(0.14), radius: 16, x: 0, y: 8)
+        .shadow(color: Color.black.opacity(0.04), radius: 2, x: 0, y: 1)
         .offset(x: clampedX, y: clampedY)
+    }
+
+    @ViewBuilder
+    private func smartTriggerRowButton<LabelContent: View>(
+        index: Int,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> LabelContent
+    ) -> some View {
+        let isSelected = index == triggerSelectedIndex
+        let rowBody = label()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                    .fill(isSelected ? accentColor.opacity(0.16) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                    .strokeBorder(isSelected ? accentColor.opacity(0.32) : Color.clear, lineWidth: 0.7)
+            )
+            .contentShape(Rectangle())
+
+        Button(action: action) {
+            rowBody
+        }
+        .buttonStyle(.plain)
+        .aexusPointingHand()
+        .onHover { hovering in
+            if hovering && triggerSelectedIndex != index {
+                triggerSelectedIndex = index
+            }
+        }
+        .id(index)
     }
 
     private func filteredNotes(for query: String) -> [NoteSummary] {
@@ -701,22 +774,20 @@ public struct NoteEditorView: View {
 
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Label("Link to Note", systemImage: "link")
+                Label(L10n.t("链接到笔记", "Link to Note"), systemImage: "link")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                 Spacer()
-                Text("↵ to insert")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                AexusKbdBadge("↵", fontSize: 9.5)
             }
             .padding(.horizontal, 10)
             .padding(.top, 8)
             .padding(.bottom, 4)
 
             if matches.isEmpty && !offerCreate {
-                Text("Type a note title…")
+                Text(L10n.t("输入笔记标题…", "Type a note title…"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
@@ -724,9 +795,9 @@ public struct NoteEditorView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(matches.enumerated()), id: \.element.id) { idx, summary in
-                                Button {
+                                smartTriggerRowButton(index: idx, action: {
                                     applyNoteLinkSelection(summary, trigger: trigger)
-                                } label: {
+                                }) {
                                     HStack(spacing: 8) {
                                         Image(systemName: "doc.text")
                                             .foregroundStyle(accentColor)
@@ -737,45 +808,30 @@ public struct NoteEditorView: View {
                                                 .lineLimit(1)
                                             Text(summary.folderName)
                                                 .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(AexusTokens.secondaryInk)
                                                 .lineLimit(1)
                                         }
                                         Spacer()
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .id(idx)
                             }
 
                             if offerCreate {
                                 let createIdx = matches.count
-                                Button {
-                                    createAndInsertNoteLink(title: query.trimmingCharacters(in: .whitespacesAndNewlines), trigger: trigger)
-                                } label: {
+                                let trimmedTitle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                                smartTriggerRowButton(index: createIdx, action: {
+                                    createAndInsertNoteLink(title: trimmedTitle, trigger: trigger)
+                                }) {
                                     HStack(spacing: 8) {
                                         Image(systemName: "plus.circle.fill")
                                             .foregroundStyle(accentColor)
                                             .frame(width: 16)
-                                        Text("Create new note \"\(query.trimmingCharacters(in: .whitespacesAndNewlines))\"")
+                                        Text(L10n.t("新建笔记“\(trimmedTitle)”", "Create new note \"\(trimmedTitle)\""))
                                             .font(.subheadline.weight(.medium))
                                             .lineLimit(1)
                                         Spacer()
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(createIdx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .id(createIdx)
                             }
                         }
                         .padding(.horizontal, 6)
@@ -812,22 +868,20 @@ public struct NoteEditorView: View {
 
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Label("Tags", systemImage: "number")
+                Label(L10n.t("标签", "Tags"), systemImage: "number")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                 Spacer()
-                Text("↵ to tag")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                AexusKbdBadge("↵", fontSize: 9.5)
             }
             .padding(.horizontal, 10)
             .padding(.top, 8)
             .padding(.bottom, 4)
 
             if tags.isEmpty {
-                Text("Type a tag name…")
+                Text(L10n.t("输入标签名称…", "Type a tag name…"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
@@ -836,29 +890,21 @@ public struct NoteEditorView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(tags.enumerated()), id: \.element) { idx, tag in
                                 let isNew = !availableTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame })
-                                Button {
+                                smartTriggerRowButton(index: idx, action: {
                                     applyTagSelection(tag, trigger: trigger)
-                                } label: {
+                                }) {
                                     HStack(spacing: 8) {
                                         Text("#\(tag)")
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(accentColor)
                                         Spacer()
                                         if isNew {
-                                            Text("New tag")
+                                            Text(L10n.t("新标签", "New tag"))
                                                 .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(AexusTokens.secondaryInk)
                                         }
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .id(idx)
                             }
                         }
                         .padding(.horizontal, 6)
@@ -884,22 +930,20 @@ public struct NoteEditorView: View {
 
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Label("Commands", systemImage: "command")
+                Label(L10n.t("快捷命令", "Commands"), systemImage: "command")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                 Spacer()
-                Text("↑↓ · ↵")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                AexusKbdBadge("↑↓ · ↵", fontSize: 9.5)
             }
             .padding(.horizontal, 10)
             .padding(.top, 8)
             .padding(.bottom, 4)
 
             if items.isEmpty {
-                Text("No matching command")
+                Text(L10n.t("没有匹配的命令", "No matching command"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
@@ -907,43 +951,37 @@ public struct NoteEditorView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                                Button {
+                                smartTriggerRowButton(index: idx, action: {
                                     applySlashCommand(item, trigger: trigger)
-                                } label: {
+                                }) {
                                     HStack(spacing: 10) {
                                         Image(systemName: item.icon)
+                                            .font(.system(size: 12.5, weight: .semibold))
                                             .foregroundStyle(accentColor)
-                                            .frame(width: 18)
+                                            .frame(width: 24, height: 24)
+                                            .background(accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous))
                                         VStack(alignment: .leading, spacing: 1) {
                                             HStack(spacing: 4) {
                                                 Text(item.title)
                                                     .font(.subheadline.weight(.medium))
                                                 Text("/\(item.slashKey)")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.tertiary)
+                                                    .font(.caption2.monospaced())
+                                                    .foregroundStyle(AexusTokens.tertiaryInk)
                                             }
                                             Text(item.subtitle)
                                                 .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(AexusTokens.secondaryInk)
                                                 .lineLimit(1)
                                         }
                                         Spacer()
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .id(idx)
                             }
                         }
                         .padding(.horizontal, 6)
                         .padding(.bottom, 6)
                     }
-                    .frame(maxHeight: 240)
+                    .frame(maxHeight: 248)
                     .onChange(of: triggerSelectedIndex) { _, newIdx in
                         withAnimation(.easeOut(duration: 0.1)) {
                             scrollProxy.scrollTo(newIdx, anchor: nil)
@@ -978,22 +1016,20 @@ public struct NoteEditorView: View {
 
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Label("Task Category", systemImage: "folder.badge.gearshape")
+                Label(L10n.t("任务分类", "Task Category"), systemImage: "folder.badge.gearshape")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                 Spacer()
-                Text("↵ to set")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                AexusKbdBadge("↵", fontSize: 9.5)
             }
             .padding(.horizontal, 10)
             .padding(.top, 8)
             .padding(.bottom, 4)
 
             if matches.isEmpty && !offerCreate {
-                Text("Type a category name…")
+                Text(L10n.t("输入分类名称…", "Type a category name…"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             } else {
@@ -1002,9 +1038,9 @@ public struct NoteEditorView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(matches.enumerated()), id: \.element.id) { idx, category in
                                 let tint = RichNoteConverter.nsColor(fromHex: category.colorHex).map(Color.init(nsColor:)) ?? accentColor
-                                Button {
+                                smartTriggerRowButton(index: idx, action: {
                                     applyTaskCategorySelection(category, trigger: trigger)
-                                } label: {
+                                }) {
                                     HStack(spacing: 8) {
                                         Circle()
                                             .fill(tint)
@@ -1018,40 +1054,24 @@ public struct NoteEditorView: View {
                                             .lineLimit(1)
                                         Spacer()
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(idx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .id(idx)
                             }
 
                             if offerCreate {
                                 let createIdx = matches.count
-                                Button {
+                                smartTriggerRowButton(index: createIdx, action: {
                                     createAndApplyTaskCategory(name: trimmed, trigger: trigger)
-                                } label: {
+                                }) {
                                     HStack(spacing: 8) {
                                         Image(systemName: "plus.circle.fill")
                                             .foregroundStyle(accentColor)
                                             .frame(width: 16)
-                                        Text("Create \"\(trimmed)\"")
+                                        Text(L10n.t("创建“\(trimmed)”", "Create \"\(trimmed)\""))
                                             .font(.subheadline.weight(.medium))
                                             .lineLimit(1)
                                         Spacer()
                                     }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .fill(createIdx == triggerSelectedIndex ? accentColor.opacity(0.18) : Color.clear)
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .id(createIdx)
                             }
                         }
                         .padding(.horizontal, 6)
@@ -1199,93 +1219,146 @@ public struct NoteEditorView: View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                    withAnimation(AexusMotion.snappySpring) {
                         showReplaceRow.toggle()
                     }
                 } label: {
-                    Image(systemName: showReplaceRow ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .rotationEffect(.degrees(showReplaceRow ? 90 : 0))
+                        .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.plain)
-                .help("Toggle Replace")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("展开/收起替换", "Toggle Replace"))
 
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                         .font(.caption)
-                    TextField("Find in note…", text: $findQuery)
+                    TextField(L10n.t("在笔记中查找…", "Find in note…"), text: $findQuery)
                         .textFieldStyle(.plain)
                         .focused($isFindFieldFocused)
                         .onSubmit {
                             stepFindMatch(delta: 1)
                         }
                     if !findQuery.isEmpty {
-                        Text(findMatches.isEmpty ? "0 matches" : "\(activeMatchIndex + 1) of \(findMatches.count)")
+                        Text(findMatches.isEmpty
+                             ? L10n.t("0 项匹配", "0 matches")
+                             : L10n.t("第 \(activeMatchIndex + 1) / \(findMatches.count) 项", "\(activeMatchIndex + 1) of \(findMatches.count)"))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                             .monospacedDigit()
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5.5)
+                .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                        .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                )
 
-                HStack(spacing: 2) {
+                HStack(spacing: 3) {
                     Button { stepFindMatch(delta: -1) } label: {
                         Image(systemName: "chevron.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 24)
                     }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !findMatches.isEmpty))
                     .disabled(findMatches.isEmpty)
+                    .foregroundStyle(findMatches.isEmpty ? AexusTokens.tertiaryInk : AexusTokens.primaryInk)
+                    .aexusPointingHand(!findMatches.isEmpty)
+                    .help(L10n.t("上一个匹配项", "Previous Match"))
+
                     Button { stepFindMatch(delta: 1) } label: {
                         Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 24)
                     }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !findMatches.isEmpty))
                     .disabled(findMatches.isEmpty)
+                    .foregroundStyle(findMatches.isEmpty ? AexusTokens.tertiaryInk : AexusTokens.primaryInk)
+                    .aexusPointingHand(!findMatches.isEmpty)
+                    .help(L10n.t("下一个匹配项", "Next Match"))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .padding(2)
+                .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
 
-                Button("Done") {
-                    showFindBar = false
+                Button {
+                    withAnimation(AexusMotion.snappySpring) {
+                        showFindBar = false
+                    }
+                } label: {
+                    Text(L10n.t("完成", "Done"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                        )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm, showHoverBackground: true))
+                .aexusPointingHand()
                 .keyboardShortcut(.escape, modifiers: [])
             }
 
             if showReplaceRow && !isReadOnly {
                 HStack(spacing: 8) {
-                    Spacer().frame(width: 16)
+                    Spacer().frame(width: 22)
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.triangle.2.circlepath")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                             .font(.caption)
-                        TextField("Replace with…", text: $replaceQuery)
+                        TextField(L10n.t("替换为…", "Replace with…"), text: $replaceQuery)
                             .textFieldStyle(.plain)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5.5)
+                    .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                            .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                    )
 
-                    Button("Replace") {
+                    Button {
                         replaceCurrentMatch()
+                    } label: {
+                        Text(L10n.t("替换", "Replace"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(findMatches.isEmpty ? AexusTokens.tertiaryInk : AexusTokens.primaryInk)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm, showHoverBackground: !findMatches.isEmpty))
                     .disabled(findMatches.isEmpty)
+                    .aexusPointingHand(!findMatches.isEmpty)
 
-                    Button("All") {
+                    Button {
                         replaceAllMatches()
+                    } label: {
+                        Text(L10n.t("全部替换", "All"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(findMatches.isEmpty ? AexusTokens.tertiaryInk : AexusTokens.primaryInk)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm, showHoverBackground: !findMatches.isEmpty))
                     .disabled(findMatches.isEmpty)
+                    .aexusPointingHand(!findMatches.isEmpty)
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(.bar)
+        .background(AexusTokens.sidebarSurface)
     }
 
     private func recomputeFindMatches() {
@@ -1463,7 +1536,7 @@ public struct NoteEditorView: View {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.prompt = "Attach"
+        panel.prompt = L10n.t("附加", "Attach")
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {
             if let attachment = try? attachmentStore.importFile(from: url, noteId: noteId) {
@@ -1794,10 +1867,14 @@ public struct NoteEditorView: View {
         for segment in document.segments {
             if case .richText(let segId, let paragraphs) = segment,
                paragraphs.contains(where: { $0.id == paragraphId }) {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                // Mount the text view without an animation that could overwrite its paragraph scroll.
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
                     proxy.scrollTo(segId, anchor: .top)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    guard commandController.scrollToParagraphId == paragraphId else { return }
                     if let tv = registry.textView(for: segId) {
                         _ = tv.focusParagraph(id: paragraphId)
                         tv.scrollToParagraph(paragraphId)
@@ -1936,25 +2013,31 @@ public struct NoteEditorView: View {
 private struct DividerBlockView: View {
     let isReadOnly: Bool
     let onDelete: () -> Void
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering = false
 
     var body: some View {
+        let _ = l10n.language
         HStack(spacing: 8) {
             Rectangle()
-                .fill(Color.primary.opacity(0.14))
+                .fill(isHovering ? AexusTokens.glassBorder : AexusTokens.hairline)
                 .frame(height: 1)
-            if isHovering && !isReadOnly {
+            if !isReadOnly {
                 Button(role: .destructive, action: onDelete) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
-                .buttonStyle(.plain)
-                .help("Remove Divider")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.9, cornerRadius: 8))
+                .aexusPointingHand()
+                .help(L10n.t("移除分割线", "Remove Divider"))
+                .opacity(isHovering ? 1 : 0)
+                .allowsHitTesting(isHovering)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
+        .animation(AexusMotion.microHover, value: isHovering)
         .onHover { isHovering = $0 }
     }
 }
@@ -1966,17 +2049,11 @@ private struct DatabasePlaceholderBlockView: View {
     let preferredViewType: DatabaseViewType?
     let isReadOnly: Bool
     let onDelete: () -> Void
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering = false
 
     private var viewLabel: String {
-        switch preferredViewType {
-        case .list: return "List View"
-        case .board: return "Kanban Board"
-        case .table: return "Table Database"
-        case .calendar: return "Calendar View"
-        case .gallery: return "Gallery View"
-        case nil: return "Embedded Database"
-        }
+        preferredViewType?.localizedBlockLabel ?? L10n.t("嵌入数据库", "Embedded Database")
     }
 
     private var iconName: String {
@@ -1991,35 +2068,38 @@ private struct DatabasePlaceholderBlockView: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         HStack(spacing: 10) {
             Image(systemName: iconName)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(AexusTokens.secondaryInk)
             VStack(alignment: .leading, spacing: 2) {
                 Text(viewLabel)
                     .font(.subheadline.weight(.medium))
                 Text(databaseId.uuidString.prefix(8))
                     .font(.caption2.monospaced())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(AexusTokens.tertiaryInk)
             }
             Spacer()
             if isHovering && !isReadOnly {
                 Button(role: .destructive, action: onDelete) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
-                .buttonStyle(.plain)
-                .help("Remove Database Block")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.9, cornerRadius: 8))
+                .aexusPointingHand()
+                .help(L10n.t("移除数据库块", "Remove Database Block"))
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(AexusTokens.elevatedCard, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
+            RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
+                .strokeBorder(isHovering ? AexusTokens.glassBorder : AexusTokens.hairline, lineWidth: 0.85)
         )
+        .animation(AexusMotion.microHover, value: isHovering)
         .onHover { isHovering = $0 }
     }
 }
@@ -2053,6 +2133,7 @@ private struct SegmentFramePreferenceKey: PreferenceKey {
 
 public struct FormattingPopoverView: View {
     @ObservedObject public var controller: EditorCommandController
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(controller: EditorCommandController) {
         self.controller = controller
@@ -2063,30 +2144,31 @@ public struct FormattingPopoverView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 12) {
             // 1. Paragraph Styles
             HStack(spacing: 6) {
-                stylePill("Title", style: .title, font: .system(size: 16, weight: .bold))
-                stylePill("Heading", style: .heading, font: .system(size: 14, weight: .bold))
-                stylePill("Subheading", style: .subheading, font: .system(size: 13, weight: .semibold))
-                stylePill("Body", style: .body, font: .system(size: 13, weight: .regular))
-                stylePill("Mono", style: .monostyled, font: .system(size: 12, weight: .regular, design: .monospaced))
+                stylePill(ParagraphStyle.title.localizedShortLabel, style: .title, font: .system(size: 16, weight: .bold))
+                stylePill(ParagraphStyle.heading.localizedShortLabel, style: .heading, font: .system(size: 14, weight: .bold))
+                stylePill(ParagraphStyle.subheading.localizedShortLabel, style: .subheading, font: .system(size: 13, weight: .semibold))
+                stylePill(ParagraphStyle.body.localizedShortLabel, style: .body, font: .system(size: 13, weight: .regular))
+                stylePill(ParagraphStyle.monostyled.localizedShortLabel, style: .monostyled, font: .system(size: 12, weight: .regular, design: .monospaced))
             }
 
             Divider()
 
             // 2. Inline Text Formatting (B / I / U / S / Code) + Alignment
             HStack(spacing: 6) {
-                inlineButton(label: "B", active: state.isBold, font: .system(size: 13, weight: .bold)) {
+                inlineButton(label: "B", active: state.isBold, font: .system(size: 13, weight: .bold), help: L10n.t("粗体 (⌘B)", "Bold (⌘B)")) {
                     controller.send(.bold)
                 }
-                inlineButton(label: "I", active: state.isItalic, font: .system(size: 13).italic()) {
+                inlineButton(label: "I", active: state.isItalic, font: .system(size: 13).italic(), help: L10n.t("斜体 (⌘I)", "Italic (⌘I)")) {
                     controller.send(.italic)
                 }
-                inlineButton(label: "U", active: state.isUnderline, font: .system(size: 13), underline: true) {
+                inlineButton(label: "U", active: state.isUnderline, font: .system(size: 13), underline: true, help: L10n.t("下划线 (⌘U)", "Underline (⌘U)")) {
                     controller.send(.underline)
                 }
-                inlineButton(label: "S", active: state.isStrikethrough, font: .system(size: 13), strikethrough: true) {
+                inlineButton(label: "S", active: state.isStrikethrough, font: .system(size: 13), strikethrough: true, help: L10n.t("删除线", "Strikethrough")) {
                     controller.send(.strikethrough)
                 }
                 Button {
@@ -2097,11 +2179,12 @@ public struct FormattingPopoverView: View {
                         .frame(width: 32, height: 28)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(state.isInlineCode ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                                .fill(state.isInlineCode ? Color.accentColor.opacity(0.22) : AexusTokens.subtleControlFill)
                         )
                 }
-                .buttonStyle(.plain)
-                .help("Inline Code")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 7, showHoverBackground: !state.isInlineCode))
+                .aexusPointingHand()
+                .help(L10n.t("行内代码", "Inline Code"))
 
                 Spacer()
 
@@ -2115,11 +2198,11 @@ public struct FormattingPopoverView: View {
 
             // 3. Lists & Block Quote & Indent
             HStack(spacing: 6) {
-                listStyleButton(.checklist, icon: "checklist", help: "Checklist (⇧⌘L)")
-                listStyleButton(.bulletList, icon: "list.bullet", help: "Bulleted List")
-                listStyleButton(.dashedList, icon: "minus", help: "Dashed List")
-                listStyleButton(.numberedList, icon: "list.number", help: "Numbered List")
-                listStyleButton(.blockQuote, icon: "text.quote", help: "Block Quote (⌘')")
+                listStyleButton(.checklist, icon: "checklist", help: L10n.t("清单 (⇧⌘L)", "Checklist (⇧⌘L)"))
+                listStyleButton(.bulletList, icon: "list.bullet", help: L10n.t("项目符号列表", "Bulleted List"))
+                listStyleButton(.dashedList, icon: "minus", help: L10n.t("短划线列表", "Dashed List"))
+                listStyleButton(.numberedList, icon: "list.number", help: L10n.t("编号列表", "Numbered List"))
+                listStyleButton(.blockQuote, icon: "text.quote", help: L10n.t("引用块 (⌘')", "Block Quote (⌘')"))
 
                 Spacer()
 
@@ -2127,19 +2210,21 @@ public struct FormattingPopoverView: View {
                     Image(systemName: "decrease.indent")
                         .font(.system(size: 12, weight: .medium))
                         .frame(width: 30, height: 28)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .help("Decrease Indent (⌘[)")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 7, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("减少缩进 (⌘[)", "Decrease Indent (⌘[)"))
 
                 Button { controller.send(.indent) } label: {
                     Image(systemName: "increase.indent")
                         .font(.system(size: 12, weight: .medium))
                         .frame(width: 30, height: 28)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .help("Increase Indent (⌘])")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 7, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("增加缩进 (⌘])", "Increase Indent (⌘])"))
             }
 
             Divider()
@@ -2147,30 +2232,37 @@ public struct FormattingPopoverView: View {
             // 4. Text Color Swatches + Reset + Custom Color Picker
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Text("Text Color")
+                    Text(L10n.t("文字颜色", "Text Color"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
 
                     Spacer()
 
-                    Button("Reset") {
+                    Button {
                         controller.send(.setTextColor(nil))
+                    } label: {
+                        Text(L10n.t("重置", "Reset"))
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
                     }
-                    .buttonStyle(.plain)
-                    .font(.caption)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: state.textColorHex != nil))
                     .foregroundStyle(state.textColorHex == nil ? .tertiary : .secondary)
                     .disabled(state.textColorHex == nil)
-                    .help("Reset to Default Text Color")
+                    .aexusPointingHand(state.textColorHex != nil)
+                    .help(L10n.t("恢复默认文字颜色", "Reset to Default Text Color"))
 
                     Button {
                         controller.send(.showCustomColorPanel)
                     } label: {
                         Image(systemName: "paintpalette")
                             .font(.caption)
+                            .frame(width: 24, height: 22)
+                            .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .help("Custom Text Color…")
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                    .aexusPointingHand()
+                    .help(L10n.t("自定义文字颜色…", "Custom Text Color…"))
                 }
 
                 HStack(spacing: 8) {
@@ -2184,7 +2276,7 @@ public struct FormattingPopoverView: View {
                                 .frame(width: 18, height: 18)
                             Text("A")
                                 .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(Color(nsColor: .windowBackgroundColor))
+                                .foregroundStyle(AexusTokens.canvasPaper)
                         }
                         .overlay(
                             Circle()
@@ -2192,8 +2284,9 @@ public struct FormattingPopoverView: View {
                                 .padding(-2.5)
                         )
                     }
-                    .buttonStyle(.plain)
-                    .help("Default (Reset)")
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.9, cornerRadius: 10))
+                    .aexusPointingHand()
+                    .help(L10n.t("默认（重置）", "Default (Reset)"))
 
                     let activePresetId = state.textColorHex.flatMap { TextColorPreset.preset(matchingHex: $0)?.id }
                     ForEach(TextColorPreset.colorPresets) { preset in
@@ -2216,8 +2309,9 @@ public struct FormattingPopoverView: View {
                                         .padding(-2.5)
                                 )
                         }
-                        .buttonStyle(.plain)
-                        .help(preset.name)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.9, cornerRadius: 10))
+                        .aexusPointingHand()
+                        .help(preset.localizedName)
                     }
                 }
             }
@@ -2226,7 +2320,7 @@ public struct FormattingPopoverView: View {
 
             // 5. Five Apple Notes Sequoia Highlight Colors + Clear
             HStack(spacing: 10) {
-                Text("Highlight")
+                Text(L10n.t("高亮", "Highlight"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
 
@@ -2244,8 +2338,9 @@ public struct FormattingPopoverView: View {
                                     .padding(-2)
                             )
                     }
-                    .buttonStyle(.plain)
-                    .help(color.displayName)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.9, cornerRadius: 10))
+                    .aexusPointingHand()
+                    .help(color.localizedDisplayName)
                 }
 
                 Spacer()
@@ -2255,10 +2350,12 @@ public struct FormattingPopoverView: View {
                 } label: {
                     Image(systemName: "eraser")
                         .font(.caption)
+                        .frame(width: 26, height: 24)
+                        .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Clear Formatting")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("清除格式", "Clear Formatting"))
             }
         }
         .padding(16)
@@ -2278,14 +2375,15 @@ public struct FormattingPopoverView: View {
                 .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.05))
+                        .fill(active ? Color.accentColor.opacity(0.22) : AexusTokens.subtleControlFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(active ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
+                        .strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 7, showHoverBackground: !active))
+        .aexusPointingHand()
     }
 
     @ViewBuilder
@@ -2295,6 +2393,7 @@ public struct FormattingPopoverView: View {
         font: Font,
         underline: Bool = false,
         strikethrough: Bool = false,
+        help: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -2305,14 +2404,16 @@ public struct FormattingPopoverView: View {
                 .frame(width: 32, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                        .fill(active ? Color.accentColor.opacity(0.22) : AexusTokens.subtleControlFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(active ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
+                        .strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 7, showHoverBackground: !active))
+        .aexusPointingHand()
+        .help(help)
     }
 
     @ViewBuilder
@@ -2326,10 +2427,11 @@ public struct FormattingPopoverView: View {
                 .frame(width: 32, height: 28)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                        .fill(active ? Color.accentColor.opacity(0.22) : AexusTokens.subtleControlFill)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 7, showHoverBackground: !active))
+        .aexusPointingHand()
         .help(help)
     }
 
@@ -2343,11 +2445,13 @@ public struct FormattingPopoverView: View {
                 .font(.system(size: 11))
                 .frame(width: 26, height: 26)
                 .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(active ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(active ? Color.accentColor.opacity(0.22) : AexusTokens.subtleControlFill)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: !active))
+        .aexusPointingHand()
+        .help(alignment.localizedDisplayName)
     }
 }
 
@@ -2358,12 +2462,20 @@ public struct AddLinkSheet: View {
     public let onInsertLink: (InlineLink) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var query: String = ""
     @State private var selectedTab: LinkTargetTab = .note
 
     private enum LinkTargetTab: String, CaseIterable {
         case note = "Note"
         case url = "Web URL"
+
+        var localizedTitle: String {
+            switch self {
+            case .note: return L10n.t("笔记", "Note")
+            case .url: return L10n.t("网页链接", "Web URL")
+            }
+        }
     }
 
     public init(availableNotes: [NoteSummary], onInsertLink: @escaping (InlineLink) -> Void) {
@@ -2392,14 +2504,15 @@ public struct AddLinkSheet: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Add Link")
+                Text(L10n.t("添加链接", "Add Link"))
                     .font(.headline)
                 Spacer()
                 Picker("", selection: $selectedTab) {
                     ForEach(LinkTargetTab.allCases, id: \.self) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        Text(tab.localizedTitle).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -2408,9 +2521,9 @@ public struct AddLinkSheet: View {
 
             HStack(spacing: 8) {
                 Image(systemName: selectedTab == .note ? "doc.text.magnifyingglass" : "globe")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                 TextField(
-                    selectedTab == .note ? "Search notes by title…" : "https://example.com",
+                    selectedTab == .note ? L10n.t("按标题搜索笔记…", "Search notes by title…") : "https://example.com",
                     text: $query
                 )
                 .textFieldStyle(.plain)
@@ -2418,8 +2531,12 @@ public struct AddLinkSheet: View {
                     submitPrimaryAction()
                 }
             }
-            .padding(8)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            .padding(9)
+            .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                    .strokeBorder(AexusTokens.hairline, lineWidth: 0.75)
+            )
 
             if selectedTab == .note {
                 if matchingNotes.isEmpty {
@@ -2427,7 +2544,7 @@ public struct AddLinkSheet: View {
                         Image(systemName: "doc.text")
                             .font(.title2)
                             .foregroundStyle(.tertiary)
-                        Text("No matching notes")
+                        Text(L10n.t("没有匹配的笔记", "No matching notes"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -2453,13 +2570,17 @@ public struct AddLinkSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .aexusPointingHand()
                     }
                     .listStyle(.inset)
                     .frame(minHeight: 180)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Enter a web address (e.g. https://apple.com) to insert a clickable link.")
+                    Text(L10n.t(
+                        "输入网址（例如 https://apple.com）以插入可点击链接。",
+                        "Enter a web address (e.g. https://apple.com) to insert a clickable link."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let url = normalizedURLString {
@@ -2471,19 +2592,45 @@ public struct AddLinkSheet: View {
                 .frame(maxWidth: .infinity, minHeight: 80, alignment: .topLeading)
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
-                Button("Cancel") {
+                Button {
                     dismiss()
+                } label: {
+                    Text(L10n.t("取消", "Cancel"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                        )
                 }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm, showHoverBackground: true))
+                .aexusPointingHand()
                 .keyboardShortcut(.cancelAction)
 
                 if selectedTab == .url {
-                    Button("Insert Link") {
+                    let canInsert = normalizedURLString != nil
+                    Button {
                         submitPrimaryAction()
+                    } label: {
+                        Text(L10n.t("插入链接", "Insert Link"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(canInsert ? Color.white : AexusTokens.tertiaryInk)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                    .fill(canInsert ? Color.accentColor : AexusTokens.subtleControlFill)
+                            )
                     }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm))
+                    .disabled(!canInsert)
+                    .aexusPointingHand(canInsert)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(normalizedURLString == nil)
                 }
             }
         }

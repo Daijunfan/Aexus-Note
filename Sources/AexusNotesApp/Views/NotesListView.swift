@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AppKit
 import AexusCore
 import AexusWorkspace
@@ -9,13 +10,13 @@ import AexusWorkspace
 public struct NotesListView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var l10n = AexusLocalization.shared
     public let isEmbeddedInSidebar: Bool
     @Environment(\.openWindow) private var openWindow
 
     @FocusState private var isSearchFieldFocused: Bool
     @State private var isSortPopoverPresented: Bool = false
     @State private var isPinnedSectionExpanded: Bool = true
-    @State private var isCategoryTasksExpanded: Bool = true
 
     public init(appState: AppState, isEmbeddedInSidebar: Bool = false) {
         self.appState = appState
@@ -27,8 +28,8 @@ public struct NotesListView: View {
         isEmbeddedInSidebar ? AppleNotesTheme.sidebarBackground : AppleNotesTheme.notesListBackground
     }
 
-    private var notes: [Note] {
-        sidebarStore.snapshot.displayedFullNotes
+    private var notes: [NoteRowModel] {
+        sidebarStore.snapshot.displayedNotes
     }
 
     private var isInFolderDestination: Bool {
@@ -43,27 +44,8 @@ public struct NotesListView: View {
         return nil
     }
 
-    private var activeTaskCategory: TaskCategory? {
-        if case .taskCategory(let id) = sidebarStore.selectedDestination {
-            return sidebarStore.snapshot.taskCategories.first(where: { $0.id == id })
-        }
-        return nil
-    }
-
-    private var activeCategoryTasks: [IndexedNoteTask] {
-        guard case .taskCategory(let id) = sidebarStore.selectedDestination else { return [] }
-        return appState.indexedTasks
-            .filter { $0.categoryId == id }
-            .sorted { lhs, rhs in
-                if lhs.isChecked != rhs.isChecked { return !lhs.isChecked && rhs.isChecked }
-                if let ld = lhs.dueDate, let rd = rhs.dueDate, ld != rd { return ld < rd }
-                if (lhs.dueDate != nil) != (rhs.dueDate != nil) { return lhs.dueDate != nil }
-                if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
-                return lhs.sortOrder < rhs.sortOrder
-            }
-    }
-
     public var body: some View {
+        let _ = l10n.language
         VStack(spacing: 0) {
             listHeader
             if !isEmbeddedInSidebar {
@@ -74,16 +56,11 @@ public struct NotesListView: View {
             if sidebarStore.selectedNoteIds.count > 1 {
                 multiSelectBatchBar
             }
-            if let category = activeTaskCategory {
-                HairlineDivider(axis: .horizontal)
-                categoryTasksQuickViewStrip(category: category, tasks: activeCategoryTasks)
-            }
             HairlineDivider(axis: .horizontal)
             notesScrollContent
         }
         .background(surfaceBackground)
         .onChange(of: sidebarStore.searchFocusToken) { _, _ in
-            guard !(sidebarStore.activeSidebarTab == .search && sidebarStore.isSidebarPanelExpanded) else { return }
             if !isEmbeddedInSidebar && sidebarStore.shouldFocusSearchField {
                 isSearchFieldFocused = true
                 sidebarStore.shouldFocusSearchField = false
@@ -113,7 +90,7 @@ public struct NotesListView: View {
                 Spacer(minLength: 4)
 
                 if sidebarStore.isSearchActive {
-                    Button("Clear") {
+                    Button(L10n.t("清除", "Clear")) {
                         appState.clearSearch()
                     }
                     .font(.system(size: 13 * z, weight: .semibold))
@@ -131,7 +108,7 @@ public struct NotesListView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Sort & Grouping Options")
+                .help(L10n.t("排序与分组选项", "Sort & Grouping Options"))
                 .popover(isPresented: $isSortPopoverPresented, arrowEdge: .bottom) {
                     SortOptionsPopover(appState: appState, folder: activeFolder)
                 }
@@ -141,7 +118,7 @@ public struct NotesListView: View {
                         .font(.system(size: 16.5 * z, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
-                    Text("\(notes.count) \(notes.count == 1 ? "Note" : "Notes")")
+                    Text(L10n.t("\(notes.count) 篇笔记", "\(notes.count) \(notes.count == 1 ? "Note" : "Notes")"))
                         .font(.system(size: 13 * z))
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                 }
@@ -156,7 +133,7 @@ public struct NotesListView: View {
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                 }
                 .buttonStyle(.plain)
-                .help("Sort & Grouping Options")
+                .help(L10n.t("排序与分组选项", "Sort & Grouping Options"))
                 .popover(isPresented: $isSortPopoverPresented, arrowEdge: .bottom) {
                     SortOptionsPopover(appState: appState, folder: activeFolder)
                 }
@@ -204,7 +181,7 @@ public struct NotesListView: View {
                     .font(.system(size: 14.5 * z))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
 
-                TextField("Search", text: $sidebarStore.searchQuery)
+                TextField(L10n.t("搜索", "Search"), text: $sidebarStore.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 14.5 * z))
                     .focused($isSearchFieldFocused)
@@ -234,7 +211,7 @@ public struct NotesListView: View {
             // Search scope selector when searching inside a folder
             if sidebarStore.isSearchActive && isInFolderDestination, let folder = activeFolder {
                 HStack(spacing: 6) {
-                    scopePill(title: "All Notes", selected: !sidebarStore.searchInCurrentFolderOnly, z: z) {
+                    scopePill(title: L10n.t("全部笔记", "All Notes"), selected: !sidebarStore.searchInCurrentFolderOnly, z: z) {
                         sidebarStore.searchInCurrentFolderOnly = false
                     }
                     scopePill(title: folder.name, selected: sidebarStore.searchInCurrentFolderOnly, z: z) {
@@ -317,7 +294,7 @@ public struct NotesListView: View {
     private var multiSelectBatchBar: some View {
         let z = sidebarStore.uiZoomScale
         return HStack(spacing: 10) {
-            Text("\(sidebarStore.selectedNoteIds.count) Selected")
+            Text(L10n.t("已选 \(sidebarStore.selectedNoteIds.count) 项", "\(sidebarStore.selectedNoteIds.count) Selected"))
                 .font(.system(size: 13.5 * z, weight: .semibold))
                 .foregroundStyle(sidebarStore.accessibleAccentColor)
 
@@ -332,7 +309,7 @@ public struct NotesListView: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
-                .help("Restore Selected Notes")
+                .help(L10n.t("恢复所选笔记", "Restore Selected Notes"))
             } else {
                 Button {
                     appState.batchTogglePinSelected()
@@ -342,7 +319,7 @@ public struct NotesListView: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
-                .help("Pin / Unpin Selected")
+                .help(L10n.t("置顶 / 取消置顶所选", "Pin / Unpin Selected"))
 
                 WorkspacePopoverDropdown(
                     arrowEdge: .bottom,
@@ -358,7 +335,7 @@ public struct NotesListView: View {
                         )
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 } content: { dismiss in
-                    WorkspaceDropdownSectionHeader("Move Selected To")
+                    WorkspaceDropdownSectionHeader(L10n.t("将所选移动到", "Move Selected To"))
                     ForEach(sidebarStore.snapshot.folders) { folder in
                         WorkspaceDropdownRow(
                             title: folder.name,
@@ -370,7 +347,7 @@ public struct NotesListView: View {
                         }
                     }
                 }
-                .help("Move Selected to Folder")
+                .help(L10n.t("将所选移动到文件夹", "Move Selected to Folder"))
             }
 
             Button(role: .destructive) {
@@ -382,9 +359,9 @@ public struct NotesListView: View {
             }
             .buttonStyle(.plain)
             .workspacePointingHand()
-            .help(sidebarStore.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Delete Selected")
+            .help(sidebarStore.selectedDestination == .recentlyDeleted ? L10n.t("永久删除", "Delete Permanently") : L10n.t("删除所选", "Delete Selected"))
 
-            Button("Done") {
+            Button(L10n.t("完成", "Done")) {
                 if let active = sidebarStore.selectedNoteId {
                     sidebarStore.selectedNoteIds = [active]
                 } else {
@@ -398,179 +375,6 @@ public struct NotesListView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(sidebarStore.accentColor.opacity(0.10))
-    }
-
-    // MARK: - Category Tasks Quick-View Strip
-
-    private func categoryTasksQuickViewStrip(category: TaskCategory, tasks: [IndexedNoteTask]) -> some View {
-        let z = sidebarStore.uiZoomScale
-        let catColor = Color(hex: category.colorHex)
-        let incompleteCount = tasks.filter { !$0.isChecked }.count
-
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.snappy(duration: 0.2)) {
-                    isCategoryTasksExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10 * z, weight: .bold))
-                        .rotationEffect(.degrees(isCategoryTasksExpanded ? 90 : 0))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        .frame(width: 12)
-
-                    Image(systemName: category.icon.isEmpty ? "folder.badge.gearshape" : category.icon)
-                        .font(.system(size: 11.5 * z, weight: .semibold))
-                        .foregroundStyle(catColor)
-
-                    Text("Category Tasks")
-                        .font(.system(size: 12 * z, weight: .semibold))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-
-                    Spacer(minLength: 4)
-
-                    Text("\(incompleteCount)/\(tasks.count)")
-                        .font(.system(size: 11 * z, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(catColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(catColor.opacity(0.14), in: Capsule(style: .continuous))
-                }
-                .padding(.horizontal, isEmbeddedInSidebar ? 12 : 14)
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .workspacePointingHand()
-
-            if isCategoryTasksExpanded {
-                if tasks.isEmpty {
-                    Text("No tasks in \"\(category.name)\" yet.")
-                        .font(.system(size: 12 * z))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 10)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(tasks) { task in
-                                categoryTaskRow(task: task, categoryColor: catColor, z: z)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 8)
-                    }
-                    .frame(maxHeight: 220)
-                }
-            }
-        }
-        .background(AppleNotesTheme.secondarySurface.opacity(0.45))
-    }
-
-    private func categoryTaskRow(task: IndexedNoteTask, categoryColor: Color, z: CGFloat) -> some View {
-        let now = Date()
-        let startOfToday = Calendar.current.startOfDay(for: now)
-        let isOverdue: Bool = {
-            guard !task.isChecked, let due = task.dueDate else { return false }
-            return task.hasTime ? (due < now) : (due < startOfToday)
-        }()
-
-        return HStack(alignment: .top, spacing: 8) {
-            Button {
-                appState.toggleIndexedTask(task)
-            } label: {
-                Image(systemName: task.isChecked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 14 * z, weight: .medium))
-                    .foregroundStyle(
-                        task.isChecked
-                            ? categoryColor
-                            : (task.priority != .none ? Color(hex: task.priority.colorHex) : categoryColor.opacity(0.75))
-                    )
-                    .padding(.top, 1.5)
-            }
-            .buttonStyle(.plain)
-            .workspacePointingHand()
-
-            Button {
-                appState.openTaskInNote(task)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(task.title.isEmpty ? "Untitled Task" : task.title)
-                            .font(.system(size: 12.5 * z, weight: .medium))
-                            .foregroundStyle(task.isChecked ? AppleNotesTheme.tertiaryText : AppleNotesTheme.primaryText)
-                            .strikethrough(task.isChecked)
-                            .lineLimit(2)
-
-                        if let badge = task.priority.badgeSymbol {
-                            Text(badge)
-                                .font(.system(size: 10.5 * z, weight: .bold))
-                                .foregroundStyle(Color(hex: task.priority.colorHex))
-                        }
-                        if task.isFlagged {
-                            Image(systemName: "flag.fill")
-                                .font(.system(size: 9.5 * z))
-                                .foregroundStyle(.orange)
-                        }
-                    }
-
-                    HStack(spacing: 6) {
-                        Text(task.noteTitle.isEmpty ? "New Note" : task.noteTitle)
-                            .font(.system(size: 11 * z))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                            .lineLimit(1)
-
-                        if let due = task.dueDate {
-                            Text(Self.formatTaskDueDate(due, hasTime: task.hasTime))
-                                .font(.system(size: 10.5 * z, weight: .medium))
-                                .foregroundStyle(isOverdue ? Color.red : AppleNotesTheme.secondaryText)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .workspacePointingHand()
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                .fill(AppleNotesTheme.notesListBackground.opacity(0.65))
-        )
-    }
-
-    private static let taskDueDateFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateStyle = .short
-        df.timeStyle = .none
-        return df
-    }()
-
-    private static let taskDueDateTimeFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateStyle = .short
-        df.timeStyle = .short
-        return df
-    }()
-
-    private static func formatTaskDueDate(_ date: Date, hasTime: Bool) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(date) {
-            if hasTime {
-                let tf = DateFormatter()
-                tf.dateFormat = "HH:mm"
-                return "Today \(tf.string(from: date))"
-            }
-            return "Today"
-        }
-        if cal.isDateInTomorrow(date) {
-            return "Tomorrow"
-        }
-        return hasTime ? taskDueDateTimeFormatter.string(from: date) : taskDueDateFormatter.string(from: date)
     }
 
     // MARK: - Notes Scroll Content (Pinned + Date-Grouped Sections)
@@ -622,25 +426,29 @@ public struct NotesListView: View {
         return HStack(spacing: 6) {
             if section.isPinnedSection {
                 Button {
-                    isPinnedSectionExpanded.toggle()
+                    withAnimation(AexusMotion.snappySpring) {
+                        isPinnedSectionExpanded.toggle()
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 11.5 * z))
+                            .font(.system(size: 11 * z))
                             .foregroundStyle(sidebarStore.accentColor)
                         Text(section.title)
-                            .font(.system(size: 13 * z, weight: .bold))
+                            .font(.system(size: 12.5 * z, weight: .bold))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5 * z, weight: .bold))
+                            .font(.system(size: 10 * z, weight: .bold))
                             .rotationEffect(.degrees(isPinnedSectionExpanded ? 90 : 0))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .workspacePointingHand()
             } else {
                 Text(section.title)
-                    .font(.system(size: 13 * z, weight: .bold))
+                    .font(.system(size: 12.5 * z, weight: .bold))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
             }
             Spacer()
@@ -651,7 +459,7 @@ public struct NotesListView: View {
     }
 
     private func noteRow(
-        for note: Note,
+        for note: NoteRowModel,
         searchHit: SearchResult?,
         attachmentsById: [UUID: Attachment]
     ) -> some View {
@@ -682,7 +490,8 @@ public struct NotesListView: View {
             thumbnailURL: thumbnailURL,
             sortOption: sidebarStore.activeSortOption,
             isCompact: isEmbeddedInSidebar,
-            uiZoomScale: sidebarStore.uiZoomScale
+            uiZoomScale: sidebarStore.uiZoomScale,
+            isEnglish: l10n.isEnglish
         )
         .equatable()
         .padding(.horizontal, isEmbeddedInSidebar ? 6 : 8)
@@ -699,24 +508,24 @@ public struct NotesListView: View {
     }
 
     @ViewBuilder
-    private func contextMenuItems(for note: Note) -> some View {
+    private func contextMenuItems(for note: NoteRowModel) -> some View {
         if note.isDeleted {
             Button {
                 appState.restoreNote(noteId: note.id)
             } label: {
-                Label("Restore Note", systemImage: "arrow.uturn.backward")
+                Label(L10n.t("恢复笔记", "Restore Note"), systemImage: "arrow.uturn.backward")
             }
             Divider()
             Button(role: .destructive) {
                 appState.deleteNote(noteId: note.id)
             } label: {
-                Label("Delete Permanently", systemImage: "trash.fill")
+                Label(L10n.t("永久删除", "Delete Permanently"), systemImage: "trash.fill")
             }
         } else {
             Button {
                 openWindow(id: "detached-note", value: note.id)
             } label: {
-                Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                Label(L10n.t("在新窗口中打开", "Open in New Window"), systemImage: "macwindow.badge.plus")
             }
 
             Divider()
@@ -724,19 +533,19 @@ public struct NotesListView: View {
             Button {
                 appState.togglePin(noteId: note.id)
             } label: {
-                Label(note.isPinned ? "Unpin Note" : "Pin Note", systemImage: note.isPinned ? "pin.slash" : "pin")
+                Label(note.isPinned ? L10n.t("取消置顶", "Unpin Note") : L10n.t("置顶笔记", "Pin Note"), systemImage: note.isPinned ? "pin.slash" : "pin")
             }
 
             Button {
                 appState.toggleLock(noteId: note.id)
             } label: {
-                Label(note.isLocked ? "Remove Lock" : "Lock Note", systemImage: note.isLocked ? "lock.open" : "lock")
+                Label(note.isLocked ? L10n.t("移除锁定", "Remove Lock") : L10n.t("锁定笔记", "Lock Note"), systemImage: note.isLocked ? "lock.open" : "lock")
             }
 
             Button {
                 appState.duplicateNote(noteId: note.id)
             } label: {
-                Label("Duplicate Note", systemImage: "doc.on.doc")
+                Label(L10n.t("创建副本", "Duplicate Note"), systemImage: "doc.on.doc")
             }
             .disabled(note.isLocked)
 
@@ -750,26 +559,30 @@ public struct NotesListView: View {
                     .disabled(folder.id == note.folderId)
                 }
             } label: {
-                Label("Move to", systemImage: "folder")
+                Label(L10n.t("移动到", "Move to"), systemImage: "folder")
             }
 
             Menu {
                 ForEach(NoteExportFormat.allCases) { format in
                     Button(format.displayName) {
-                        if let resolved = appState.note(for: note.id) {
-                            appState.exportNote(resolved, format: format)
+                        do {
+                            if let resolved = try appState.hydrateNoteForAction(id: note.id) {
+                                appState.exportNote(resolved, format: format)
+                            }
+                        } catch {
+                            appState.showToast(L10n.t("导出失败：\(error.localizedDescription)", "Export failed: \(error.localizedDescription)"), icon: "exclamationmark.triangle.fill", isError: true)
                         }
                     }
                 }
             } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
+                Label(L10n.t("导出", "Export"), systemImage: "square.and.arrow.up")
             }
             .disabled(note.isLocked && !appState.isNoteUnlocked(note.id))
 
             Button {
                 appState.copyDeepLink(for: note.id)
             } label: {
-                Label("Copy Deep Link", systemImage: "link")
+                Label(L10n.t("复制深度链接", "Copy Deep Link"), systemImage: "link")
             }
 
             Divider()
@@ -777,14 +590,14 @@ public struct NotesListView: View {
             Button(role: .destructive) {
                 appState.deleteNote(noteId: note.id)
             } label: {
-                Label("Delete", systemImage: "trash")
+                Label(L10n.t("删除", "Delete"), systemImage: "trash")
             }
         }
     }
 
     // MARK: - Selection & Multi-Select Logic
 
-    private func selectNote(_ note: Note, handleModifiers: Bool) {
+    private func selectNote(_ note: NoteRowModel, handleModifiers: Bool) {
         let flags = handleModifiers ? NSEvent.modifierFlags : []
         if flags.contains(.command) {
             if sidebarStore.selectedNoteIds.contains(note.id) {
@@ -817,8 +630,9 @@ public struct NotesListView: View {
     // MARK: - Grouping Computation
 
     private var groupedSections: [NoteListSection] {
+        let isEnglish = l10n.isEnglish
         if sidebarStore.isSearchActive {
-            return [NoteListSection(id: "search", title: "Top Hits", notes: notes, isPinnedSection: false)]
+            return [NoteListSection(id: "search", title: isEnglish ? "Top Hits" : "最佳匹配", notes: notes, isPinnedSection: false)]
         }
 
         let isDeleted = sidebarStore.selectedDestination == .recentlyDeleted
@@ -827,7 +641,7 @@ public struct NotesListView: View {
 
         var sections: [NoteListSection] = []
         if !pinned.isEmpty {
-            sections.append(NoteListSection(id: "pinned", title: "Pinned", notes: pinned, isPinnedSection: true))
+            sections.append(NoteListSection(id: "pinned", title: isEnglish ? "Pinned" : "置顶", notes: pinned, isPinnedSection: true))
         }
 
         guard !unpinned.isEmpty else { return sections }
@@ -836,7 +650,7 @@ public struct NotesListView: View {
         if !shouldGroupByDate {
             sections.append(NoteListSection(
                 id: "notes",
-                title: isDeleted ? "Deleted Notes" : "Notes",
+                title: isDeleted ? (isEnglish ? "Deleted Notes" : "已删除笔记") : (isEnglish ? "Notes" : "笔记"),
                 notes: unpinned,
                 isPinnedSection: false
             ))
@@ -845,12 +659,12 @@ public struct NotesListView: View {
 
         let calendar = Calendar.current
         let now = Date()
-        var buckets: [(id: String, title: String, notes: [Note])] = []
+        var buckets: [(id: String, title: String, notes: [NoteRowModel])] = []
         var bucketIndexById: [String: Int] = [:]
 
         for note in unpinned {
             let refDate = sidebarStore.activeSortOption == .dateCreated ? note.createdAt : note.updatedAt
-            let (bucketId, bucketTitle) = dateBucket(for: refDate, calendar: calendar, now: now)
+            let (bucketId, bucketTitle) = dateBucket(for: refDate, calendar: calendar, now: now, isEnglish: isEnglish)
             if let idx = bucketIndexById[bucketId] {
                 buckets[idx].notes.append(note)
             } else {
@@ -865,49 +679,89 @@ public struct NotesListView: View {
         return sections
     }
 
-    private func dateBucket(for date: Date, calendar: Calendar, now: Date) -> (String, String) {
+    private func dateBucket(for date: Date, calendar: Calendar, now: Date, isEnglish: Bool) -> (String, String) {
         if calendar.isDateInToday(date) {
-            return ("today", "Today")
+            return ("today", isEnglish ? "Today" : "今天")
         }
         if calendar.isDateInYesterday(date) {
-            return ("yesterday", "Yesterday")
+            return ("yesterday", isEnglish ? "Yesterday" : "昨天")
         }
         if let sevenDaysAgo = calendar.date(byAdding: .day, value: -7, to: now), date >= sevenDaysAgo {
-            return ("prev7", "Previous 7 Days")
+            return ("prev7", isEnglish ? "Previous 7 Days" : "过去 7 天")
         }
         if let thirtyDaysAgo = calendar.date(byAdding: .day, value: -30, to: now), date >= thirtyDaysAgo {
-            return ("prev30", "Previous 30 Days")
+            return ("prev30", isEnglish ? "Previous 30 Days" : "过去 30 天")
         }
-        let monthTitle = Self.monthYearFormatter.string(from: date)
-        return ("month-\(monthTitle)", monthTitle)
+        let formatter = isEnglish ? Self.enMonthYearFormatter : Self.zhMonthYearFormatter
+        let monthTitle = formatter.string(from: date)
+        let comps = calendar.dateComponents([.year, .month], from: date)
+        return ("month-\(comps.year ?? 0)-\(comps.month ?? 0)", monthTitle)
     }
 
     // MARK: - Empty State
 
     private var emptyStateView: some View {
         let z = sidebarStore.uiZoomScale
-        return VStack(spacing: 12) {
+        let primaryInk = AppleNotesTheme.contrastingForeground(forAccentHex: sidebarStore.snapshot.accentHex)
+        return VStack(spacing: 14) {
             Spacer()
-            Image(systemName: sidebarStore.isSearchActive ? "magnifyingglass" : "note.text")
-                .font(.system(size: 38 * z, weight: .light))
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
-            Text(sidebarStore.isSearchActive ? "No Matching Notes" : "No Notes")
-                .font(.system(size: 16 * z, weight: .semibold))
+            ZStack {
+                Circle()
+                    .fill(sidebarStore.accentColor.opacity(0.11))
+                    .frame(width: 58 * z, height: 58 * z)
+                Image(systemName: sidebarStore.isSearchActive ? "magnifyingglass" : "note.text")
+                    .font(.system(size: 24 * z, weight: .light))
+                    .foregroundStyle(sidebarStore.accentColor)
+            }
+            VStack(spacing: 4) {
+                Text(sidebarStore.isSearchActive ? L10n.t("没有匹配的笔记", "No Matching Notes") : L10n.t("暂无笔记", "No Notes Yet"))
+                    .font(.system(size: 15.5 * z, weight: .semibold, design: .rounded))
+                    .foregroundStyle(AppleNotesTheme.primaryText)
+                Text(
+                    sidebarStore.isSearchActive
+                        ? L10n.t("尝试放宽搜索关键词或清除当前筛选条件。", "Try broadening your search terms or clearing active filters.")
+                        : L10n.t("记录想法、公式、表格与互联灵感。", "Capture thoughts, formulas, tables, and linked ideas.")
+                )
+                .font(.system(size: 12 * z))
                 .foregroundStyle(AppleNotesTheme.secondaryText)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 230)
+            }
             if sidebarStore.isSearchActive || !sidebarStore.selectedTags.isEmpty {
-                Button("Clear Search & Filters") {
+                Button {
                     appState.clearSearch()
                     appState.clearTagFilters()
+                } label: {
+                    Text(L10n.t("清除搜索与筛选", "Clear Search & Filters"))
+                        .font(.system(size: 12 * z, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.primaryText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .strokeBorder(AexusTokens.hairline, lineWidth: 0.75)
+                        )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm, showHoverBackground: true))
+                .workspacePointingHand()
             } else if sidebarStore.selectedDestination != .recentlyDeleted {
-                Button("New Note") {
+                Button {
                     _ = appState.createNewNote()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 11.5 * z, weight: .semibold))
+                        Text(L10n.t("新建笔记", "New Note"))
+                            .font(.system(size: 12.5 * z, weight: .semibold))
+                    }
+                    .foregroundStyle(primaryInk)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(sidebarStore.accentColor, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(sidebarStore.accentColor)
-                .controlSize(.regular)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.md))
+                .workspacePointingHand()
             }
             Spacer()
         }
@@ -915,19 +769,29 @@ public struct NotesListView: View {
         .padding()
     }
 
-    private static let quickFilterChips: [(filter: SearchFilter, label: String, icon: String)] = [
-        (.locked, "Locked", "lock.fill"),
-        (.checklists, "Checklists", "checklist"),
-        (.attachments, "Attachments", "paperclip"),
-        (.tables, "Tables", "tablecells"),
-        (.drawings, "Drawings", "scribble"),
-        (.links, "Links", "link"),
-        (.math, "Math", "function"),
-        (.pinned, "Pinned", "pin.fill")
-    ]
+    private static var quickFilterChips: [(filter: SearchFilter, label: String, icon: String)] {
+        [
+            (.locked, L10n.t("已锁定", "Locked"), "lock.fill"),
+            (.checklists, L10n.t("待办清单", "Checklists"), "checklist"),
+            (.attachments, L10n.t("附件", "Attachments"), "paperclip"),
+            (.tables, L10n.t("表格", "Tables"), "tablecells"),
+            (.drawings, L10n.t("手绘", "Drawings"), "scribble"),
+            (.links, L10n.t("链接", "Links"), "link"),
+            (.math, L10n.t("公式", "Math"), "function"),
+            (.pinned, L10n.t("已置顶", "Pinned"), "pin.fill")
+        ]
+    }
 
-    private static let monthYearFormatter: DateFormatter = {
+    private static let zhMonthYearFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "zh-Hans")
+        df.dateFormat = "yyyy年M月"
+        return df
+    }()
+
+    private static let enMonthYearFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en")
         df.dateFormat = "MMMM yyyy"
         return df
     }()
@@ -938,14 +802,14 @@ public struct NotesListView: View {
 private struct NoteListSection: Identifiable {
     let id: String
     let title: String
-    let notes: [Note]
+    let notes: [NoteRowModel]
     let isPinnedSection: Bool
 }
 
 // MARK: - Note List Row Card
 
 private struct NoteListRowCard: View, Equatable {
-    let note: Note
+    let note: NoteRowModel
     let isSelected: Bool
     let accentColor: Color
     let accessibleAccentColor: Color
@@ -956,6 +820,7 @@ private struct NoteListRowCard: View, Equatable {
     let sortOption: NoteSortOption
     var isCompact: Bool = false
     var uiZoomScale: CGFloat = 1.0
+    let isEnglish: Bool
 
     @State private var isHovered: Bool = false
 
@@ -985,18 +850,19 @@ private struct NoteListRowCard: View, Equatable {
             && lhs.sortOption == rhs.sortOption
             && lhs.isCompact == rhs.isCompact
             && lhs.uiZoomScale == rhs.uiZoomScale
+            && lhs.isEnglish == rhs.isEnglish
     }
 
     private var titleFontSize: CGFloat {
-        (isCompact ? 16.5 : 17.0) * uiZoomScale
-    }
-
-    private var metaFontSize: CGFloat {
         (isCompact ? 14.0 : 14.5) * uiZoomScale
     }
 
+    private var metaFontSize: CGFloat {
+        (isCompact ? 12.0 : 12.5) * uiZoomScale
+    }
+
     private var badgeFontSize: CGFloat {
-        (isCompact ? 13.0 : 13.5) * uiZoomScale
+        (isCompact ? 11.0 : 11.5) * uiZoomScale
     }
 
     var body: some View {
@@ -1009,7 +875,7 @@ private struct NoteListRowCard: View, Equatable {
                             .font(.system(size: (isCompact ? 12 : 12.5) * uiZoomScale, weight: .semibold))
                             .foregroundStyle(accentColor)
                     }
-                    Text(note.title.isEmpty ? "New Note" : note.title)
+                    Text(note.title.isEmpty ? (isEnglish ? "New Note" : "新建笔记") : note.title)
                         .font(.system(size: titleFontSize, weight: .semibold))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
@@ -1031,7 +897,7 @@ private struct NoteListRowCard: View, Equatable {
                         .fixedSize()
 
                     if note.isLocked {
-                        Text("Locked")
+                        Text(isEnglish ? "Locked" : "已锁定")
                             .font(.system(size: metaFontSize, weight: .regular).italic())
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
@@ -1041,7 +907,7 @@ private struct NoteListRowCard: View, Equatable {
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
                     } else {
-                        Text(note.snippet.isEmpty ? "No additional text" : note.snippet)
+                        Text(note.snippet.isEmpty ? (isEnglish ? "No additional text" : "无其他文本") : note.snippet)
                             .font(.system(size: metaFontSize, weight: .regular))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(1)
@@ -1065,7 +931,7 @@ private struct NoteListRowCard: View, Equatable {
                         if note.isDeleted, let deletedAt = note.deletedAt {
                             let elapsed = Calendar.current.dateComponents([.day], from: deletedAt, to: Date()).day ?? 0
                             let remaining = max(0, 30 - elapsed)
-                            Text("\(remaining)d left")
+                            Text(isEnglish ? "\(remaining)d left" : "剩余 \(remaining) 天")
                                 .font(.system(size: badgeFontSize, weight: .semibold))
                                 .foregroundStyle(.orange)
                         }
@@ -1144,15 +1010,15 @@ private struct NoteListRowCard: View, Equatable {
     private func compactDateString(for date: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(date) {
-            return Self.timeFormatter.string(from: date)
+            return (isEnglish ? Self.enTimeFormatter : Self.zhTimeFormatter).string(from: date)
         }
         if cal.isDateInYesterday(date) {
-            return "Yesterday"
+            return isEnglish ? "Yesterday" : "昨天"
         }
         if let weekAgo = cal.date(byAdding: .day, value: -7, to: Date()), date >= weekAgo {
-            return Self.weekdayFormatter.string(from: date)
+            return (isEnglish ? Self.enWeekdayFormatter : Self.zhWeekdayFormatter).string(from: date)
         }
-        return Self.shortDateFormatter.string(from: date)
+        return (isEnglish ? Self.enShortDateFormatter : Self.zhShortDateFormatter).string(from: date)
     }
 
     private func attributedHighlight(_ raw: String, accent: Color) -> AttributedString {
@@ -1178,21 +1044,47 @@ private struct NoteListRowCard: View, Equatable {
         return result
     }
 
-    private static let timeFormatter: DateFormatter = {
+    private static let zhTimeFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "zh-Hans")
         df.timeStyle = .short
         df.dateStyle = .none
         return df
     }()
 
-    private static let weekdayFormatter: DateFormatter = {
+    private static let enTimeFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en")
+        df.timeStyle = .short
+        df.dateStyle = .none
+        return df
+    }()
+
+    private static let zhWeekdayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh-Hans")
         df.dateFormat = "EEEE"
         return df
     }()
 
-    private static let shortDateFormatter: DateFormatter = {
+    private static let enWeekdayFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en")
+        df.dateFormat = "EEEE"
+        return df
+    }()
+
+    private static let zhShortDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh-Hans")
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return df
+    }()
+
+    private static let enShortDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en")
         df.dateStyle = .short
         df.timeStyle = .none
         return df
@@ -1201,15 +1093,23 @@ private struct NoteListRowCard: View, Equatable {
 
 // MARK: - Thumbnail Loader
 
+private struct NoteRowThumbnailTaskKey: Equatable {
+    let url: URL
+    let revision: UInt64
+}
+
 private struct NoteRowThumbnail: View {
     let url: URL
     var size: CGFloat = 44
-    @State private var image: NSImage?
+    @State private var asyncImage: NSImage?
+    @State private var thumbnailRevision: UInt64 = 0
 
     var body: some View {
+        let request = NoteRowThumbnailTaskKey(url: url, revision: thumbnailRevision)
+        let resolvedImage = asyncImage ?? AexusRenderCache.shared.peekThumbnail(for: url, maxPixelSize: 120)
         Group {
-            if let image {
-                Image(nsImage: image)
+            if let resolvedImage {
+                Image(nsImage: resolvedImage)
                     .resizable()
                     .scaledToFill()
             } else {
@@ -1227,12 +1127,22 @@ private struct NoteRowThumbnail: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.5)
         )
-        .task(id: url) {
-            let loaded = await Task.detached(priority: .utility) { () -> NSImage? in
-                guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-                return NSImage(contentsOf: url)
-            }.value
-            image = loaded
+        .onReceive(NotificationCenter.default.publisher(
+            for: AexusRenderCache.didInvalidateNotification, object: AexusRenderCache.shared
+        )) { notification in
+            guard let invalidation = notification.userInfo?[AexusRenderCache.invalidationUserInfoKey] as? AexusRenderCache.Invalidation,
+                  invalidation.affects(url) else { return }
+            thumbnailRevision &+= 1
+        }
+        .task(id: request) {
+            guard !Task.isCancelled, thumbnailRevision == request.revision else { return }
+            if let warm = AexusRenderCache.shared.cachedThumbnail(for: request.url, maxPixelSize: 120) {
+                asyncImage = warm
+                return
+            }
+            let loaded = await AexusRenderCache.shared.thumbnailAsync(for: request.url, maxPixelSize: 120)
+            guard !Task.isCancelled, thumbnailRevision == request.revision else { return }
+            asyncImage = loaded
         }
     }
 }
@@ -1241,17 +1151,36 @@ private struct NoteRowThumbnail: View {
 
 private struct SortOptionsPopover: View {
     @ObservedObject var appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
     let folder: Folder?
+    @ObservedObject private var l10n = AexusLocalization.shared
+
+    init(appState: AppState, folder: Folder?) {
+        self.appState = appState
+        self.folder = folder
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+    }
+
+    private func localizedSortName(_ option: NoteSortOption) -> String {
+        switch option {
+        case .manual: return L10n.t("手动排序", "Manual Order")
+        case .dateEdited: return L10n.t("修改日期", "Date Edited")
+        case .dateCreated: return L10n.t("创建日期", "Date Created")
+        case .title: return L10n.t("标题", "Title")
+        }
+    }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 12) {
-            Text(folder.map { "Sort \"\($0.name)\"" } ?? "Sort Notes")
+            Text(folder.map { L10n.t("排序“\($0.name)”", "Sort \"\($0.name)\"") } ?? L10n.t("笔记排序", "Sort Notes"))
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 4) {
                 if let folder {
+                    let defaultName = localizedSortName(appState.settings.defaultSort)
                     sortRow(
-                        title: "Default (\(appState.settings.defaultSort.displayName))",
+                        title: L10n.t("默认（\(defaultName)）", "Default (\(defaultName))"),
                         isSelected: folder.sortPreference == nil
                     ) {
                         appState.setFolderSortPreference(folderId: folder.id, sort: nil)
@@ -1266,7 +1195,7 @@ private struct SortOptionsPopover: View {
                         }
                         return appState.settings.defaultSort == option
                     }()
-                    sortRow(title: option.displayName, isSelected: isSelected) {
+                    sortRow(title: localizedSortName(option), isSelected: isSelected) {
                         if let folder {
                             appState.setFolderSortPreference(folderId: folder.id, sort: option)
                         } else {
@@ -1280,7 +1209,7 @@ private struct SortOptionsPopover: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Order")
+                    Text(L10n.t("顺序", "Order"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     HStack(spacing: 3) {
@@ -1288,12 +1217,12 @@ private struct SortOptionsPopover: View {
                             let isChosen = appState.settings.sortDirection == direction
                             let label: String = {
                                 if direction == .ascending {
-                                    return appState.activeSortOption == .title ? "A → Z" : "Oldest First"
+                                    return appState.activeSortOption == .title ? "A → Z" : L10n.t("最早优先", "Oldest First")
                                 }
-                                return appState.activeSortOption == .title ? "Z → A" : "Newest First"
+                                return appState.activeSortOption == .title ? "Z → A" : L10n.t("最新优先", "Newest First")
                             }()
                             Button {
-                                withAnimation(.snappy(duration: 0.18)) {
+                                withAnimation(AexusMotion.snappySpring) {
                                     appState.settings.sortDirection = direction
                                 }
                             } label: {
@@ -1308,22 +1237,23 @@ private struct SortOptionsPopover: View {
                                     )
                                     .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 5.5, showHoverBackground: !isChosen))
                             .workspacePointingHand()
                         }
                     }
                     .padding(2.5)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(AppleNotesTheme.secondarySurface)
+                            .fill(AexusTokens.subtleControlFill)
                     )
                 }
             }
 
             Divider()
 
-            Toggle("Group by Date", isOn: $appState.settings.groupByDate)
+            Toggle(L10n.t("按日期分组", "Group by Date"), isOn: $appState.settings.groupByDate)
                 .font(.system(size: 12.5))
+                .workspacePointingHand()
         }
         .padding(14)
         .frame(width: 240)
@@ -1333,7 +1263,7 @@ private struct SortOptionsPopover: View {
         Button(action: action) {
             HStack {
                 Text(title)
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                 Spacer()
                 if isSelected {
@@ -1342,15 +1272,15 @@ private struct SortOptionsPopover: View {
                         .foregroundStyle(appState.accentColor)
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4.5)
             .background(
-                RoundedRectangle(cornerRadius: 5)
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
                     .fill(isSelected ? appState.accentColor.opacity(0.14) : Color.clear)
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !isSelected))
         .workspacePointingHand()
     }
 }

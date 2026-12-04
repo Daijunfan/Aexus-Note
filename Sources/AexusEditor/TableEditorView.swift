@@ -277,6 +277,7 @@ public struct TableEditorView: View {
     public let onConvertToText: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var focusedCell: TableCellCoordinate?
     @State private var isHoveringTable = false
@@ -316,35 +317,37 @@ public struct TableEditorView: View {
     }
 
     private var borderColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.16)
-            : Color.black.opacity(0.14)
+        isHoveringTable ? AexusTokens.glassBorder : AexusTokens.hairline
     }
 
     private var headerBackgroundColor: Color {
         colorScheme == .dark
-            ? accentGold.opacity(0.16)
-            : accentGold.opacity(0.11)
+            ? accentGold.opacity(0.15)
+            : accentGold.opacity(0.09)
     }
 
     private var cellBackgroundColor: Color {
+        AexusTokens.elevatedCard
+    }
+
+    private var rowHoverBackgroundColor: Color {
         colorScheme == .dark
-            ? Color(nsColor: .controlBackgroundColor).opacity(0.55)
-            : Color(nsColor: .textBackgroundColor)
+            ? Color.white.opacity(0.045)
+            : accentGold.opacity(0.045)
     }
 
     private var handleBackgroundColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.08)
-            : Color.black.opacity(0.05)
+        AexusTokens.subtleControlFill
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 6) {
             if !isReadOnly || feedbackMessage != nil {
                 topActionBar
                     .opacity(shouldShowControls ? 1.0 : 0.0)
-                    .animation(.easeInOut(duration: 0.15), value: shouldShowControls)
+                    .offset(y: shouldShowControls ? 0 : 2)
+                    .animation(AexusMotion.microHover, value: shouldShowControls)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -364,7 +367,7 @@ public struct TableEditorView: View {
                             }
                             .frame(height: columnHandleHeight)
                             .opacity(shouldShowControls ? 1.0 : 0.0)
-                            .animation(.easeInOut(duration: 0.15), value: shouldShowControls)
+                            .animation(AexusMotion.microHover, value: shouldShowControls)
                         }
 
                         HStack(alignment: .top, spacing: 4) {
@@ -377,7 +380,7 @@ public struct TableEditorView: View {
                                     }
                                 }
                                 .opacity(shouldShowControls ? 1.0 : 0.0)
-                                .animation(.easeInOut(duration: 0.15), value: shouldShowControls)
+                                .animation(AexusMotion.microHover, value: shouldShowControls)
                             }
 
                             tableGridView
@@ -387,21 +390,31 @@ public struct TableEditorView: View {
                             HStack(spacing: 0) {
                                 Spacer().frame(width: rowHandleWidth + 4)
                                 Button {
-                                    addRowAtEnd(focusFirstCell: true)
+                                    withAnimation(AexusMotion.snappySpring) {
+                                        addRowAtEnd(focusFirstCell: true)
+                                    }
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "plus")
                                             .font(.system(size: 10, weight: .semibold))
-                                        Text("Add Row")
+                                        Text(L10n.t("添加行", "Add Row"))
                                             .font(.system(size: 11, weight: .medium))
                                     }
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(AexusTokens.secondaryInk)
                                     .frame(maxWidth: .infinity)
-                                    .frame(height: 22)
-                                    .background(handleBackgroundColor, in: RoundedRectangle(cornerRadius: 6))
+                                    .frame(height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                            .fill(handleBackgroundColor)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                            .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .help("Insert a new row at the bottom")
+                                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                                .aexusPointingHand()
+                                .help(L10n.t("在底部插入新行", "Insert a new row at the bottom"))
                             }
                             .transition(.opacity)
                         }
@@ -409,25 +422,36 @@ public struct TableEditorView: View {
 
                     if !isReadOnly && shouldShowControls {
                         Button {
-                            addColumnAtEnd(focusTopCell: true)
+                            withAnimation(AexusMotion.snappySpring) {
+                                addColumnAtEnd(focusTopCell: true)
+                            }
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22)
+                                .foregroundStyle(AexusTokens.secondaryInk)
+                                .frame(width: 24)
                                 .frame(maxHeight: .infinity)
-                                .background(handleBackgroundColor, in: RoundedRectangle(cornerRadius: 6))
+                                .background(
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .fill(handleBackgroundColor)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                                )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                        .aexusPointingHand()
                         .padding(.top, columnHandleHeight + 4)
-                        .padding(.bottom, 26)
-                        .help("Insert a new column on the right")
+                        .padding(.bottom, 28)
+                        .help(L10n.t("在右侧插入新列", "Insert a new column on the right"))
                         .transition(.opacity)
                     }
                 }
             }
         }
         .padding(.vertical, 6)
+        .animation(AexusMotion.microHover, value: isHoveringTable)
         .onHover { hovering in
             isHoveringTable = hovering
             if !hovering {
@@ -462,73 +486,121 @@ public struct TableEditorView: View {
     // MARK: - Subviews
 
     private var topActionBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             HStack(spacing: 4) {
                 Image(systemName: "tablecells")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(accentGold)
                 Text("\(rowCount) × \(columnCount)")
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(AexusTokens.secondaryInk)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .padding(.vertical, 3.5)
             .background(handleBackgroundColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(AexusTokens.hairline, lineWidth: 0.65))
 
             if !isReadOnly {
                 Button {
-                    addRowAtEnd(focusFirstCell: true)
+                    withAnimation(AexusMotion.snappySpring) {
+                        addRowAtEnd(focusFirstCell: true)
+                    }
                 } label: {
-                    Label("Row", systemImage: "plus")
+                    Label(L10n.t("行", "Row"), systemImage: "plus")
                         .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                .fill(handleBackgroundColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                        )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("在末尾添加行", "Append row"))
 
                 Button {
-                    addColumnAtEnd(focusTopCell: true)
+                    withAnimation(AexusMotion.snappySpring) {
+                        addColumnAtEnd(focusTopCell: true)
+                    }
                 } label: {
-                    Label("Col", systemImage: "plus")
+                    Label(L10n.t("列", "Col"), systemImage: "plus")
                         .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                .fill(handleBackgroundColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                        )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("在末尾添加列", "Append column"))
 
-                Toggle(isOn: Binding(
-                    get: { data.hasHeaderRow },
-                    set: { newValue in
+                Button {
+                    withAnimation(AexusMotion.snappySpring) {
                         var copy = data.normalized()
-                        copy.hasHeaderRow = newValue
+                        copy.hasHeaderRow.toggle()
                         data = copy
                     }
-                )) {
-                    Text("Header")
-                        .font(.system(size: 11, weight: .medium))
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: data.hasHeaderRow ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(data.hasHeaderRow ? accentGold : AexusTokens.secondaryInk)
+                        Text(L10n.t("表头", "Header"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(data.hasHeaderRow ? AexusTokens.primaryInk : AexusTokens.secondaryInk)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                            .fill(data.hasHeaderRow ? accentGold.opacity(0.12) : Color.clear)
+                    )
                 }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("切换标题行样式", "Toggle styled header row"))
             }
 
             Spacer()
 
             if let feedbackMessage {
-                Text(feedbackMessage)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(accentGold)
-                    .transition(.opacity)
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(feedbackMessage)
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(accentGold)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(accentGold.opacity(0.12), in: Capsule())
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
 
             Menu {
                 Button {
-                    copyToPasteboard(data.toMarkdown(), label: "Copied Markdown")
+                    copyToPasteboard(data.toMarkdown(), label: L10n.t("已拷贝 Markdown", "Copied Markdown"))
                 } label: {
-                    Label("Copy as Markdown", systemImage: "doc.on.doc")
+                    Label(L10n.t("拷贝为 Markdown", "Copy as Markdown"), systemImage: "doc.on.doc")
                 }
 
                 Button {
-                    copyToPasteboard(data.toCSV(), label: "Copied CSV")
+                    copyToPasteboard(data.toCSV(), label: L10n.t("已拷贝 CSV", "Copied CSV"))
                 } label: {
-                    Label("Copy as CSV", systemImage: "tablecells.badge.ellipsis")
+                    Label(L10n.t("拷贝为 CSV", "Copy as CSV"), systemImage: "tablecells.badge.ellipsis")
                 }
 
                 if !isReadOnly {
@@ -540,7 +612,7 @@ public struct TableEditorView: View {
                         data = copy
                     } label: {
                         Label(
-                            data.hasHeaderRow ? "Disable Header Row" : "Enable Header Row",
+                            data.hasHeaderRow ? L10n.t("关闭标题行", "Disable Header Row") : L10n.t("启用标题行", "Enable Header Row"),
                             systemImage: "rectangle.topthird.inset.filled"
                         )
                     }
@@ -549,7 +621,7 @@ public struct TableEditorView: View {
                         Button {
                             onConvertToText(data.toConvertibleText())
                         } label: {
-                            Label("Convert to Text", systemImage: "text.alignleft")
+                            Label(L10n.t("转换为文本", "Convert to Text"), systemImage: "text.alignleft")
                         }
                     }
 
@@ -558,18 +630,20 @@ public struct TableEditorView: View {
                         Button(role: .destructive) {
                             onDeleteBlock()
                         } label: {
-                            Label("Delete Table", systemImage: "trash")
+                            Label(L10n.t("删除表格", "Delete Table"), systemImage: "trash")
                         }
                     }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(AexusTokens.secondaryInk)
+                    .frame(width: 24, height: 24)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Table Actions")
+            .aexusPointingHand()
+            .help(L10n.t("表格操作", "Table Actions"))
         }
         .padding(.leading, isReadOnly ? 0 : rowHandleWidth + 4)
     }
@@ -580,48 +654,56 @@ public struct TableEditorView: View {
                 HStack(spacing: 0) {
                     ForEach(0..<columnCount, id: \.self) { col in
                         cellView(row: row, column: col)
-                            .frame(minWidth: columnMinWidth(col), maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
+                            .frame(minWidth: columnMinWidth(col), maxWidth: .infinity, minHeight: 35, alignment: .topLeading)
 
                         if col < columnCount - 1 {
                             Rectangle()
-                                .fill(borderColor)
-                                .frame(width: 1)
+                                .fill(AexusTokens.hairline)
+                                .frame(width: 0.85)
                         }
                     }
                 }
                 .background(rowBackground(for: row))
+                .animation(AexusMotion.microHover, value: hoveredRow == row)
                 .onHover { hovering in
                     if hovering { hoveredRow = row }
                 }
 
                 if row < rowCount - 1 {
                     Rectangle()
-                        .fill(borderColor)
-                        .frame(height: 1)
+                        .fill(row == 0 && data.hasHeaderRow ? AexusTokens.glassBorder : AexusTokens.hairline)
+                        .frame(height: row == 0 && data.hasHeaderRow ? 1.0 : 0.85)
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(cellBackgroundColor)
+        .clipShape(RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
+            RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: isHoveringTable ? 1.0 : 0.85)
+        )
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? (isHoveringTable ? 0.22 : 0.14) : (isHoveringTable ? 0.06 : 0.025)),
+            radius: isHoveringTable ? 8 : 4,
+            x: 0,
+            y: isHoveringTable ? 3 : 1
         )
         .contextMenu {
-            Button("Copy as Markdown") {
-                copyToPasteboard(data.toMarkdown(), label: "Copied Markdown")
+            Button(L10n.t("拷贝为 Markdown", "Copy as Markdown")) {
+                copyToPasteboard(data.toMarkdown(), label: L10n.t("已拷贝 Markdown", "Copied Markdown"))
             }
-            Button("Copy as CSV") {
-                copyToPasteboard(data.toCSV(), label: "Copied CSV")
+            Button(L10n.t("拷贝为 CSV", "Copy as CSV")) {
+                copyToPasteboard(data.toCSV(), label: L10n.t("已拷贝 CSV", "Copied CSV"))
             }
             if !isReadOnly, let onConvertToText {
                 Divider()
-                Button("Convert to Text") {
+                Button(L10n.t("转换为文本", "Convert to Text")) {
                     onConvertToText(data.toConvertibleText())
                 }
             }
             if !isReadOnly, let onDeleteBlock {
                 Divider()
-                Button("Delete Table", role: .destructive) {
+                Button(L10n.t("删除表格", "Delete Table"), role: .destructive) {
                     onDeleteBlock()
                 }
             }
@@ -633,7 +715,7 @@ public struct TableEditorView: View {
             return headerBackgroundColor
         }
         if hoveredRow == row && !isReadOnly {
-            return cellBackgroundColor.opacity(0.95)
+            return rowHoverBackgroundColor
         }
         return cellBackgroundColor
     }
@@ -715,7 +797,7 @@ public struct TableEditorView: View {
                 data = copy
                 focusedCell = TableCellCoordinate(row: row, column: 0)
             } label: {
-                Label("Insert Row Above", systemImage: "arrow.up.to.line")
+                Label(L10n.t("在上方插入行", "Insert Row Above"), systemImage: "arrow.up.to.line")
             }
 
             Button {
@@ -724,7 +806,7 @@ public struct TableEditorView: View {
                 data = copy
                 focusedCell = TableCellCoordinate(row: row + 1, column: 0)
             } label: {
-                Label("Insert Row Below", systemImage: "arrow.down.to.line")
+                Label(L10n.t("在下方插入行", "Insert Row Below"), systemImage: "arrow.down.to.line")
             }
 
             Button {
@@ -733,7 +815,7 @@ public struct TableEditorView: View {
                 data = copy
                 focusedCell = TableCellCoordinate(row: row + 1, column: 0)
             } label: {
-                Label("Duplicate Row", systemImage: "plus.square.on.square")
+                Label(L10n.t("复制该行", "Duplicate Row"), systemImage: "plus.square.on.square")
             }
 
             Divider()
@@ -745,7 +827,7 @@ public struct TableEditorView: View {
                     focusedCell = TableCellCoordinate(row: row - 1, column: focusedCell?.column ?? 0)
                 }
             } label: {
-                Label("Move Row Up", systemImage: "arrow.up")
+                Label(L10n.t("上移行", "Move Row Up"), systemImage: "arrow.up")
             }
             .disabled(row == 0)
 
@@ -756,7 +838,7 @@ public struct TableEditorView: View {
                     focusedCell = TableCellCoordinate(row: row + 1, column: focusedCell?.column ?? 0)
                 }
             } label: {
-                Label("Move Row Down", systemImage: "arrow.down")
+                Label(L10n.t("下移行", "Move Row Down"), systemImage: "arrow.down")
             }
             .disabled(row >= rowCount - 1)
 
@@ -769,7 +851,7 @@ public struct TableEditorView: View {
                     focusedCell = TableCellCoordinate(row: min(row, copy.rowCount - 1), column: 0)
                 }
             } label: {
-                Label("Delete Row", systemImage: "trash")
+                Label(L10n.t("删除行", "Delete Row"), systemImage: "trash")
             }
             .disabled(rowCount <= 1)
         } label: {
@@ -785,7 +867,8 @@ public struct TableEditorView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .help("Row \(row + 1) Options")
+        .aexusPointingHand()
+        .help(L10n.t("第 \(row + 1) 行选项", "Row \(row + 1) Options"))
     }
 
     private func columnHandle(for col: Int) -> some View {
@@ -797,7 +880,7 @@ public struct TableEditorView: View {
                 data = copy
                 focusedCell = TableCellCoordinate(row: 0, column: col)
             } label: {
-                Label("Insert Column Left", systemImage: "arrow.left.to.line")
+                Label(L10n.t("在左侧插入列", "Insert Column Left"), systemImage: "arrow.left.to.line")
             }
 
             Button {
@@ -806,7 +889,7 @@ public struct TableEditorView: View {
                 data = copy
                 focusedCell = TableCellCoordinate(row: 0, column: col + 1)
             } label: {
-                Label("Insert Column Right", systemImage: "arrow.right.to.line")
+                Label(L10n.t("在右侧插入列", "Insert Column Right"), systemImage: "arrow.right.to.line")
             }
 
             Divider()
@@ -818,7 +901,7 @@ public struct TableEditorView: View {
                     focusedCell = TableCellCoordinate(row: focusedCell?.row ?? 0, column: col - 1)
                 }
             } label: {
-                Label("Move Column Left", systemImage: "arrow.left")
+                Label(L10n.t("左移列", "Move Column Left"), systemImage: "arrow.left")
             }
             .disabled(col == 0)
 
@@ -829,7 +912,7 @@ public struct TableEditorView: View {
                     focusedCell = TableCellCoordinate(row: focusedCell?.row ?? 0, column: col + 1)
                 }
             } label: {
-                Label("Move Column Right", systemImage: "arrow.right")
+                Label(L10n.t("右移列", "Move Column Right"), systemImage: "arrow.right")
             }
             .disabled(col >= columnCount - 1)
 
@@ -840,7 +923,7 @@ public struct TableEditorView: View {
                 copy.sortByColumn(col, ascending: true)
                 data = copy
             } label: {
-                Label("Sort Ascending (A→Z)", systemImage: "arrow.up.arrow.down")
+                Label(L10n.t("升序排列 (A→Z)", "Sort Ascending (A→Z)"), systemImage: "arrow.up.arrow.down")
             }
 
             Button {
@@ -848,7 +931,7 @@ public struct TableEditorView: View {
                 copy.sortByColumn(col, ascending: false)
                 data = copy
             } label: {
-                Label("Sort Descending (Z→A)", systemImage: "arrow.up.arrow.down")
+                Label(L10n.t("降序排列 (Z→A)", "Sort Descending (Z→A)"), systemImage: "arrow.up.arrow.down")
             }
 
             Divider()
@@ -860,7 +943,7 @@ public struct TableEditorView: View {
                     focusedCell = TableCellCoordinate(row: 0, column: min(col, copy.columnCount - 1))
                 }
             } label: {
-                Label("Delete Column", systemImage: "trash")
+                Label(L10n.t("删除列", "Delete Column"), systemImage: "trash")
             }
             .disabled(columnCount <= 1)
         } label: {
@@ -876,7 +959,8 @@ public struct TableEditorView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(maxWidth: .infinity)
-        .help("Column \(col + 1) Options")
+        .aexusPointingHand()
+        .help(L10n.t("第 \(col + 1) 列选项", "Column \(col + 1) Options"))
     }
 
     // MARK: - Navigation & Mutations

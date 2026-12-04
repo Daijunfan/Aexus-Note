@@ -23,15 +23,15 @@ public enum BlockWorkspaceCoverPreset: String, CaseIterable, Identifiable, Codab
 
     public var displayName: String {
         switch self {
-        case .paper: return "Warm Paper"
-        case .dusk: return "Royal Dusk"
-        case .sage: return "Botanical Sage"
-        case .ocean: return "Deep Ocean"
-        case .sunset: return "Amber Sunset"
-        case .sand: return "Golden Sand"
-        case .rose: return "Velvet Rose"
-        case .midnight: return "Midnight Ink"
-        case .aurora: return "Nordic Aurora"
+        case .paper: return L10n.t("暖纸", "Warm Paper")
+        case .dusk: return L10n.t("暮色紫", "Royal Dusk")
+        case .sage: return L10n.t("鼠尾草绿", "Botanical Sage")
+        case .ocean: return L10n.t("深海蓝", "Deep Ocean")
+        case .sunset: return L10n.t("琥珀日落", "Amber Sunset")
+        case .sand: return L10n.t("流沙金", "Golden Sand")
+        case .rose: return L10n.t("丝绒玫瑰", "Velvet Rose")
+        case .midnight: return L10n.t("午夜墨蓝", "Midnight Ink")
+        case .aurora: return L10n.t("北境极光", "Nordic Aurora")
         }
     }
 
@@ -223,28 +223,54 @@ public struct BlockWorkspaceIconBadge: View {
 
     private var resolvedSymbol: String {
         let trimmed = icon.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return "doc.richtext" }
-        if trimmed.hasPrefix("icon:") {
+        let candidate: String
+        if trimmed.isEmpty {
+            candidate = "doc.richtext"
+        } else if trimmed.hasPrefix("icon:") {
             let parts = trimmed.split(separator: ":").map(String.init)
             if parts.count >= 2 {
                 switch parts[1].lowercased() {
-                case "sun", "cloudsun": return "sun.max.fill"
-                case "calendardays", "calendar": return "calendar"
-                case "target": return "target"
-                case "bookopen", "book": return "book.pages"
-                case "clipboardlist", "database": return "tablecells"
-                case "leaf", "sprout": return "leaf.fill"
-                case "microscope": return "sparkles.rectangle.stack"
-                case "graduationcap": return "graduationcap.fill"
-                case "compass": return "safari"
-                case "scale": return "scalemass.fill"
-                case "sparkles", "lightbulb": return "lightbulb.fill"
-                default: return "doc.richtext"
+                case "sun", "cloudsun": candidate = "sun.max.fill"
+                case "calendardays", "calendar": candidate = "calendar"
+                case "target": candidate = "target"
+                case "bookopen", "book": candidate = "book.pages"
+                case "clipboardlist", "database": candidate = "tablecells"
+                case "leaf", "sprout": candidate = "leaf.fill"
+                case "microscope": candidate = "sparkles.rectangle.stack"
+                case "graduationcap": candidate = "graduationcap.fill"
+                case "compass": candidate = "safari"
+                case "scale": candidate = "scalemass.fill"
+                case "sparkles", "lightbulb": candidate = "lightbulb.fill"
+                default: candidate = "doc.richtext"
                 }
+            } else {
+                candidate = "doc.richtext"
             }
+        } else {
+            candidate = trimmed
         }
-        return trimmed
+        #if canImport(AppKit)
+        if !Self.isValidSystemSymbol(candidate) {
+            return "doc.richtext"
+        }
+        #endif
+        return candidate
     }
+
+    #if canImport(AppKit)
+    @MainActor
+    private static var symbolValidityCache: [String: Bool] = [:]
+
+    @MainActor
+    private static func isValidSystemSymbol(_ name: String) -> Bool {
+        if let cached = symbolValidityCache[name] {
+            return cached
+        }
+        let valid = NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+        symbolValidityCache[name] = valid
+        return valid
+    }
+    #endif
 
     public var body: some View {
         let accent = tintHex.map { Color(wsHex: $0) } ?? WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)

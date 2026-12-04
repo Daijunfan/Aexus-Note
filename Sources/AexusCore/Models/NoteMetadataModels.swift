@@ -62,6 +62,7 @@ public struct NoteTemplate: Codable, Identifiable, Hashable, Sendable {
     public var description: String
     public var document: NoteDocument
     public var isBuiltIn: Bool
+    public var attachments: [Attachment]?
 
     public init(
         id: UUID = UUID(),
@@ -69,7 +70,8 @@ public struct NoteTemplate: Codable, Identifiable, Hashable, Sendable {
         icon: String = "doc.text",
         description: String = "",
         document: NoteDocument,
-        isBuiltIn: Bool = false
+        isBuiltIn: Bool = false,
+        attachments: [Attachment]? = nil
     ) {
         self.id = id
         self.name = name
@@ -77,6 +79,7 @@ public struct NoteTemplate: Codable, Identifiable, Hashable, Sendable {
         self.description = description
         self.document = document
         self.isBuiltIn = isBuiltIn
+        self.attachments = attachments
     }
 }
 
@@ -91,6 +94,14 @@ public enum AppAppearance: String, Codable, CaseIterable, Hashable, Sendable {
         case .system: return "System"
         case .light: return "Light"
         case .dark: return "Dark"
+        }
+    }
+
+    public var localizedDisplayName: String {
+        switch self {
+        case .system: return L10n.t("跟随系统", "System")
+        case .light: return L10n.t("浅色", "Light")
+        case .dark: return L10n.t("深色", "Dark")
         }
     }
 }
@@ -116,6 +127,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
     public var useBiometricsForLockedNotes: Bool
     public var autoLockMinutes: Int
     public var taskCompletionGraceDelay: Double
+    public var language: AppLanguage
 
     public init(
         appearance: AppAppearance = .light,
@@ -132,7 +144,8 @@ public struct AppSettings: Codable, Hashable, Sendable {
         showWordCountBar: Bool = true,
         useBiometricsForLockedNotes: Bool = true,
         autoLockMinutes: Int = 5,
-        taskCompletionGraceDelay: Double = 0.0
+        taskCompletionGraceDelay: Double = 0.0,
+        language: AppLanguage = .system
     ) {
         self.appearance = appearance
         self.accentColorHex = accentColorHex
@@ -149,6 +162,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.useBiometricsForLockedNotes = useBiometricsForLockedNotes
         self.autoLockMinutes = autoLockMinutes
         self.taskCompletionGraceDelay = taskCompletionGraceDelay
+        self.language = language
     }
 
     public static func clampedZoomScale(_ raw: CGFloat) -> CGFloat {
@@ -181,6 +195,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         case useBiometricsForLockedNotes
         case autoLockMinutes
         case taskCompletionGraceDelay
+        case language
     }
 
     public init(from decoder: Decoder) throws {
@@ -201,5 +216,6 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.useBiometricsForLockedNotes = try container.decodeIfPresent(Bool.self, forKey: .useBiometricsForLockedNotes) ?? true
         self.autoLockMinutes = try container.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 5
         self.taskCompletionGraceDelay = try container.decodeIfPresent(Double.self, forKey: .taskCompletionGraceDelay) ?? 0.0
+        self.language = try container.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
     }
 }

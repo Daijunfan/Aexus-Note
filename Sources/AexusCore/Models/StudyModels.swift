@@ -3,12 +3,19 @@ import CoreGraphics
 
 // MARK: - 1. Document Formats & Paper Tones
 
-/// Supported literature formats in MarginNote-style Study Studio.
+/// Supported literature formats in Super Reader / Study Studio.
 public enum StudyDocumentFormat: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
     case pdf
     case epub
+    case html
+    case web
     case markdown
-    case text
+    case plainText
+    case richText
+    case image
+
+    /// Backward-compatible alias for legacy `.text` callers and unit tests.
+    public static let text: StudyDocumentFormat = .plainText
 
     public var id: String { rawValue }
 
@@ -16,8 +23,12 @@ public enum StudyDocumentFormat: String, Codable, CaseIterable, Hashable, Sendab
         switch self {
         case .pdf: return "PDF"
         case .epub: return "EPUB"
+        case .html: return "HTML"
+        case .web: return L10n.t("网页", "Web")
         case .markdown: return "Markdown"
-        case .text: return "Plain Text"
+        case .plainText: return L10n.t("纯文本", "Plain Text")
+        case .richText: return L10n.t("富文本", "Rich Text")
+        case .image: return L10n.t("图片", "Image")
         }
     }
 
@@ -25,8 +36,12 @@ public enum StudyDocumentFormat: String, Codable, CaseIterable, Hashable, Sendab
         switch self {
         case .pdf: return "PDF"
         case .epub: return "EPUB"
+        case .html: return "HTML"
+        case .web: return "WEB"
         case .markdown: return "MD"
-        case .text: return "TXT"
+        case .plainText: return "TXT"
+        case .richText: return "DOC"
+        case .image: return "IMG"
         }
     }
 
@@ -34,18 +49,49 @@ public enum StudyDocumentFormat: String, Codable, CaseIterable, Hashable, Sendab
         switch self {
         case .pdf: return "doc.richtext.fill"
         case .epub: return "book.closed.fill"
+        case .html: return "safari"
+        case .web: return "globe"
         case .markdown: return "doc.plaintext.fill"
-        case .text: return "doc.text.fill"
+        case .plainText: return "doc.text.fill"
+        case .richText: return "doc.richtext"
+        case .image: return "photo.fill"
         }
     }
 
     public var fileExtensions: [String] {
         switch self {
-        case .pdf: return ["pdf"]
-        case .epub: return ["epub"]
-        case .markdown: return ["md", "markdown", "mdown"]
-        case .text: return ["txt", "text", "log"]
+        case .pdf:
+            return ["pdf"]
+        case .epub:
+            return ["epub"]
+        case .html:
+            return ["html", "htm", "xhtml", "mhtml", "webarchive"]
+        case .web:
+            return ["webloc", "url"]
+        case .markdown:
+            return ["md", "markdown", "mdown", "mkd", "mdx"]
+        case .plainText:
+            return [
+                "txt", "text", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml",
+                "ini", "conf", "cfg", "env", "swift", "py", "js", "ts", "tsx", "jsx",
+                "c", "cc", "cpp", "h", "hpp", "m", "mm", "java", "kt", "go", "rs",
+                "rb", "php", "sh", "zsh", "bash", "sql", "css", "scss", "less", "tex", "rst", "org"
+            ]
+        case .richText:
+            return ["rtf", "rtfd", "docx", "doc", "odt"]
+        case .image:
+            return ["png", "jpg", "jpeg", "webp", "heic", "heif", "tiff", "tif", "gif", "bmp", "svg"]
         }
+    }
+
+    /// All file extensions supported by Super Reader local file import and drag-and-drop.
+    public static var allSupportedFileExtensions: [String] {
+        allCases.flatMap(\.fileExtensions)
+    }
+
+    /// Whether this document renders as HTML / Web content (local HTML snapshot or saved Web URL).
+    public var isWebBased: Bool {
+        self == .html || self == .web
     }
 
     public init(from decoder: Decoder) throws {
@@ -56,27 +102,114 @@ public enum StudyDocumentFormat: String, Codable, CaseIterable, Hashable, Sendab
 
     public static func fromStorageString(_ raw: String) -> StudyDocumentFormat {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "pdf": return .pdf
-        case "epub": return .epub
-        case "markdown", "md", "mdown": return .markdown
-        case "text", "txt", "plain": return .text
-        default: return .pdf
+        case "pdf":
+            return .pdf
+        case "epub":
+            return .epub
+        case "html", "htm", "xhtml", "mhtml", "webarchive":
+            return .html
+        case "web", "url", "webpage", "webloc":
+            return .web
+        case "markdown", "md", "mdown", "mkd", "mdx":
+            return .markdown
+        case "plaintext", "plain_text", "text", "txt", "plain", "code":
+            return .plainText
+        case "richtext", "rich_text", "rtf", "rtfd", "docx", "doc", "odt":
+            return .richText
+        case "image", "img", "png", "jpg", "jpeg", "webp", "heic", "heif", "tiff", "tif", "gif", "bmp", "svg":
+            return .image
+        default:
+            return .pdf
+        }
+    }
+
+    /// Classifies a local file URL or remote `http`/`https` URL into a `StudyDocumentFormat`.
+    public static func from(url: URL) -> StudyDocumentFormat {
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            return .web
+        }
+        return from(fileExtension: url.pathExtension)
+    }
+
+    /// Classifies a file extension (with or without leading dot) into a `StudyDocumentFormat`.
+    public static func from(fileExtension rawExt: String) -> StudyDocumentFormat {
+        let ext = rawExt
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        switch ext {
+        case "pdf":
+            return .pdf
+        case "epub":
+            return .epub
+        case "html", "htm", "xhtml", "mhtml", "webarchive":
+            return .html
+        case "webloc", "url":
+            return .web
+        case "md", "markdown", "mdown", "mkd", "mdx":
+            return .markdown
+        case "rtf", "rtfd", "docx", "doc", "odt":
+            return .richText
+        case "png", "jpg", "jpeg", "webp", "heic", "heif", "tiff", "tif", "gif", "bmp", "svg":
+            return .image
+        case "txt", "text", "log", "csv", "tsv", "json", "yaml", "yml", "toml", "xml",
+             "ini", "conf", "cfg", "env", "swift", "py", "js", "ts", "tsx", "jsx",
+             "c", "cc", "cpp", "h", "hpp", "m", "mm", "java", "kt", "go", "rs",
+             "rb", "php", "sh", "zsh", "bash", "sql", "css", "scss", "less", "tex", "rst", "org":
+            return .plainText
+        default:
+            return .pdf
+        }
+    }
+
+    /// Classifies a MIME content type (e.g. `"text/html; charset=utf-8"`, `"application/pdf"`) into a `StudyDocumentFormat`.
+    public static func from(mimeType rawMime: String) -> StudyDocumentFormat {
+        let primary = rawMime
+            .split(separator: ";", maxSplits: 1)
+            .first
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+
+        switch primary {
+        case "application/pdf", "application/x-pdf":
+            return .pdf
+        case "application/epub+zip", "application/epub":
+            return .epub
+        case "text/html", "application/xhtml+xml", "application/x-webarchive", "multipart/related":
+            return .html
+        case "text/markdown", "text/x-markdown", "application/markdown":
+            return .markdown
+        case "application/rtf", "text/rtf", "application/msword",
+             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "application/vnd.oasis.opendocument.text":
+            return .richText
+        case "application/json", "application/xml", "application/javascript",
+             "application/x-javascript", "application/typescript", "application/yaml",
+             "application/x-yaml", "application/toml", "application/x-sh", "application/sql":
+            return .plainText
+        default:
+            if primary.hasPrefix("image/") {
+                return .image
+            }
+            if primary.hasPrefix("text/") {
+                return .plainText
+            }
+            return .plainText
         }
     }
 
     public static func infer(from url: URL) -> StudyDocumentFormat {
-        infer(fromPath: url.path)
+        from(url: url)
     }
 
     public static func infer(fromPath path: String) -> StudyDocumentFormat {
-        let ext = (path as NSString).pathExtension.lowercased()
-        switch ext {
-        case "pdf": return .pdf
-        case "epub": return .epub
-        case "md", "markdown", "mdown": return .markdown
-        case "txt", "text", "log": return .text
-        default: return .pdf
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            return .web
         }
+        return from(fileExtension: (trimmed as NSString).pathExtension)
     }
 }
 
@@ -90,17 +223,17 @@ public enum StudyPaperTone: String, Codable, CaseIterable, Hashable, Sendable, I
 
     public var displayName: String {
         switch self {
-        case .paper: return "Light Paper"
-        case .sepia: return "Warm Sepia"
-        case .dark: return "Night Dark"
+        case .paper: return L10n.t("纯净纸白", "Light Paper")
+        case .sepia: return L10n.t("护眼暖黄", "Warm Sepia")
+        case .dark: return L10n.t("深色护眼", "Night Dark")
         }
     }
 
     public var shortName: String {
         switch self {
-        case .paper: return "Paper"
-        case .sepia: return "Sepia"
-        case .dark: return "Dark"
+        case .paper: return L10n.t("纸白", "Paper")
+        case .sepia: return L10n.t("暖纸", "Sepia")
+        case .dark: return L10n.t("深色", "Dark")
         }
     }
 
@@ -279,6 +412,18 @@ public enum StudyHighlightPalette {
         swatches.map(\.hex)
     }
 
+    public static func normalizedOutlineHex(_ raw: String?) -> String {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return defaultHex }
+        if raw.caseInsensitiveCompare("teal") == .orderedSame { return "#00C7BE" }
+        if let named = swatches.first(where: {
+            $0.name != "Mint" && $0.name.caseInsensitiveCompare(raw) == .orderedSame
+        }) { return named.hex }
+        let withHash = raw.hasPrefix("#") ? raw.uppercased() : "#\(raw.uppercased())"
+        let bits = withHash.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        var value: UInt64 = 0
+        return [3, 6, 8].contains(bits.count) && Scanner(string: bits).scanHexInt64(&value) ? withHash : defaultHex
+    }
+
     public static func normalizedHex(_ raw: String?) -> String {
         guard let raw else { return defaultHex }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -331,6 +476,8 @@ public struct StudyDocumentMetadata: Codable, Equatable, Hashable, Sendable {
     public var bookmarks: [StudyBookmark]
     public var tags: [String]
     public var customValues: [String: String]
+    public var sourceURL: String?
+    public var fileExtension: String?
 
     public init(
         author: String? = nil,
@@ -338,7 +485,9 @@ public struct StudyDocumentMetadata: Codable, Equatable, Hashable, Sendable {
         summary: String? = nil,
         bookmarks: [StudyBookmark] = [],
         tags: [String] = [],
-        customValues: [String: String] = [:]
+        customValues: [String: String] = [:],
+        sourceURL: String? = nil,
+        fileExtension: String? = nil
     ) {
         self.author = author
         self.publisher = publisher
@@ -346,10 +495,12 @@ public struct StudyDocumentMetadata: Codable, Equatable, Hashable, Sendable {
         self.bookmarks = bookmarks
         self.tags = tags
         self.customValues = customValues
+        self.sourceURL = sourceURL
+        self.fileExtension = fileExtension
     }
 
     private enum CodingKeys: String, CodingKey {
-        case author, publisher, summary, bookmarks, tags, customValues
+        case author, publisher, summary, bookmarks, tags, customValues, sourceURL, fileExtension
     }
 
     public init(from decoder: Decoder) throws {
@@ -360,6 +511,8 @@ public struct StudyDocumentMetadata: Codable, Equatable, Hashable, Sendable {
         self.bookmarks = try c.decodeIfPresent([StudyBookmark].self, forKey: .bookmarks) ?? []
         self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         self.customValues = try c.decodeIfPresent([String: String].self, forKey: .customValues) ?? [:]
+        self.sourceURL = try c.decodeIfPresent(String.self, forKey: .sourceURL)
+        self.fileExtension = try c.decodeIfPresent(String.self, forKey: .fileExtension)
     }
 }
 
@@ -377,6 +530,8 @@ public struct StudyDocument: Identifiable, Codable, Equatable, Hashable, Sendabl
     public var linkedMindmapId: UUID?
     public var linkedNoteId: UUID?
     public var metadataJSON: String
+    public var sourceURL: String?
+    public var fileExtension: String?
     public var createdAt: Date
     public var updatedAt: Date
 
@@ -394,7 +549,9 @@ public struct StudyDocument: Identifiable, Codable, Equatable, Hashable, Sendabl
         linkedNoteId: UUID? = nil,
         metadataJSON: String = "{}",
         createdAt: Date = Date(),
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        sourceURL: String? = nil,
+        fileExtension: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -408,12 +565,93 @@ public struct StudyDocument: Identifiable, Codable, Equatable, Hashable, Sendabl
         self.linkedMindmapId = linkedMindmapId
         self.linkedNoteId = linkedNoteId
         self.metadataJSON = metadataJSON.isEmpty ? "{}" : metadataJSON
+        let normalizedSource = sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sourceURL = (normalizedSource?.isEmpty == false) ? normalizedSource : nil
+        let rawExt = fileExtension?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        if let rawExt, !rawExt.isEmpty {
+            self.fileExtension = rawExt
+        } else {
+            let inferredExt = (filePath as NSString).pathExtension.lowercased()
+            self.fileExtension = inferredExt.isEmpty ? nil : inferredExt
+        }
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, title, filePath, format, pageCount, currentPage, readingProgress
+        case paperTone, folderId, linkedMindmapId, linkedNoteId, metadataJSON
+        case sourceURL, fileExtension, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let path = try c.decode(String.self, forKey: .filePath)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.filePath = path
+        self.format = try c.decodeIfPresent(StudyDocumentFormat.self, forKey: .format) ?? StudyDocumentFormat.infer(fromPath: path)
+        self.pageCount = max(1, try c.decodeIfPresent(Int.self, forKey: .pageCount) ?? 1)
+        self.currentPage = max(0, try c.decodeIfPresent(Int.self, forKey: .currentPage) ?? 0)
+        let rawProgress = try c.decodeIfPresent(Double.self, forKey: .readingProgress) ?? 0.0
+        self.readingProgress = min(1.0, max(0.0, rawProgress.isFinite ? rawProgress : 0.0))
+        self.paperTone = try c.decodeIfPresent(StudyPaperTone.self, forKey: .paperTone) ?? .paper
+        self.folderId = try c.decodeIfPresent(UUID.self, forKey: .folderId)
+        self.linkedMindmapId = try c.decodeIfPresent(UUID.self, forKey: .linkedMindmapId)
+        self.linkedNoteId = try c.decodeIfPresent(UUID.self, forKey: .linkedNoteId)
+        let rawMetaJSON = try c.decodeIfPresent(String.self, forKey: .metadataJSON) ?? "{}"
+        self.metadataJSON = rawMetaJSON.isEmpty ? "{}" : rawMetaJSON
+        let decodedMeta: StudyDocumentMetadata = {
+            guard let data = rawMetaJSON.data(using: .utf8),
+                  let parsed = try? Self.makeJSONDecoder().decode(StudyDocumentMetadata.self, from: data) else {
+                return StudyDocumentMetadata()
+            }
+            return parsed
+        }()
+        let decodedSource = try c.decodeIfPresent(String.self, forKey: .sourceURL)
+        self.sourceURL = decodedSource ?? decodedMeta.sourceURL
+        let decodedExt = try c.decodeIfPresent(String.self, forKey: .fileExtension)
+        if let decodedExt, !decodedExt.isEmpty {
+            self.fileExtension = decodedExt
+        } else if let metaExt = decodedMeta.fileExtension, !metaExt.isEmpty {
+            self.fileExtension = metaExt
+        } else {
+            let inferred = (path as NSString).pathExtension.lowercased()
+            self.fileExtension = inferred.isEmpty ? nil : inferred
+        }
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
     public var fileURL: URL {
         URL(fileURLWithPath: filePath)
+    }
+
+    /// Clean origin host (e.g. `"arxiv.org"`) extracted from `sourceURL` for Web imports.
+    public var sourceDomain: String? {
+        guard let raw = (sourceURL ?? metadata.sourceURL)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let host = URL(string: raw)?.host?.lowercased(),
+              !host.isEmpty else {
+            return nil
+        }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    /// Normalized lowercase file extension (without leading dot), preferring explicit `fileExtension` then `filePath`.
+    public var resolvedFileExtension: String? {
+        if let ext = fileExtension?.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(),
+           !ext.isEmpty {
+            return ext
+        }
+        if let ext = metadata.fileExtension?.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased(),
+           !ext.isEmpty {
+            return ext
+        }
+        let pathExt = (filePath as NSString).pathExtension.lowercased()
+        return pathExt.isEmpty ? nil : pathExt
     }
 
     public var clampedProgress: Double {
@@ -463,6 +701,9 @@ public struct StudyDocument: Identifiable, Codable, Equatable, Hashable, Sendabl
 /// Kind of study card / annotation stored in `study_excerpts`.
 public enum StudyExcerptKind: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
     case text
+    case underline
+    case strikethrough
+    case box
     case rectSnapshot
     case noteCard
 
@@ -471,6 +712,9 @@ public enum StudyExcerptKind: String, Codable, CaseIterable, Hashable, Sendable,
     public var displayName: String {
         switch self {
         case .text: return "Text Excerpt"
+        case .underline: return "Underlined Excerpt"
+        case .strikethrough: return "Struck Excerpt"
+        case .box: return "Boxed Excerpt"
         case .rectSnapshot: return "Area Snapshot"
         case .noteCard: return "Note Card"
         }
@@ -479,6 +723,9 @@ public enum StudyExcerptKind: String, Codable, CaseIterable, Hashable, Sendable,
     public var systemImage: String {
         switch self {
         case .text: return "highlighter"
+        case .underline: return "underline"
+        case .strikethrough: return "strikethrough"
+        case .box: return "rectangle.dashed"
         case .rectSnapshot: return "viewfinder.rectangular"
         case .noteCard: return "note.text"
         }
@@ -492,7 +739,9 @@ public enum StudyExcerptKind: String, Codable, CaseIterable, Hashable, Sendable,
 
     public static func fromStorageString(_ raw: String) -> StudyExcerptKind {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "text": return .text
+        case "underline": return .underline
+        case "strikethrough": return .strikethrough
+        case "box": return .box
         case "rectSnapshot", "rect_snapshot", "image", "snapshot": return .rectSnapshot
         case "noteCard", "note_card", "note": return .noteCard
         default: return .text

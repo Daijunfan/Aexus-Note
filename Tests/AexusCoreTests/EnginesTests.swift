@@ -54,6 +54,46 @@ final class EnginesTests: XCTestCase {
         XCTAssertEqual(outgoingA.map(\.targetNoteId), [target.id])
     }
 
+    func testSearchHydratesFreshDocumentsAfterExternalCommits() throws {
+        let original = try repo.createNote(
+            document: .fromPlainText("Shared Note\nBeforeSyncTokenOnly")
+        )
+        let engine = SearchEngine(repository: repo, database: db)
+
+        XCTAssertEqual(
+            try engine.search(query: "BeforeSyncTokenOnly").map(\.id),
+            [original.id]
+        )
+
+        let externalDatabase = try DatabaseManager(databaseURL: db.databaseURL)
+        let externalRepository = NoteRepository(
+            database: externalDatabase,
+            attachmentStore: store
+        )
+        var edited = try XCTUnwrap(
+            try externalRepository.fetchNote(id: original.id)
+        )
+        edited.document = .fromPlainText("Shared Note\nAfterSyncTokenOnly")
+        let saved = try externalRepository.saveNote(edited)
+
+        XCTAssertTrue(try engine.search(query: "BeforeSyncTokenOnly").isEmpty)
+        let refreshed = try engine.search(query: "AfterSyncTokenOnly")
+        XCTAssertEqual(refreshed.map(\.id), [original.id])
+        let refreshedNote = try XCTUnwrap(refreshed.first?.note)
+        XCTAssertEqual(refreshedNote.document, saved.document)
+        XCTAssertEqual(refreshedNote.plainText, saved.plainText)
+
+        try externalRepository.softDeleteNote(id: original.id)
+        XCTAssertTrue(try engine.search(query: "AfterSyncTokenOnly").isEmpty)
+
+        try externalRepository.restoreNote(id: original.id)
+        let restored = try engine.search(query: "AfterSyncTokenOnly")
+        XCTAssertEqual(restored.map(\.id), [original.id])
+        let restoredNote = try XCTUnwrap(restored.first?.note)
+        XCTAssertEqual(restoredNote.document, saved.document)
+        XCTAssertEqual(restoredNote.plainText, saved.plainText)
+    }
+
     func testSmartFolderEvaluatorAllRules() throws {
         let folderA = try repo.createFolder(name: "Projects")
         let folderB = try repo.createFolder(name: "Archive")

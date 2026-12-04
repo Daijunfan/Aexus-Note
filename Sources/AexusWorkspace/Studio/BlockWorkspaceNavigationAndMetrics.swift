@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AexusCore
 
 // MARK: - Active Surface & Deterministic Back/Forward History
 
@@ -118,39 +119,6 @@ public struct BlockWorkspaceNavigationHistory: Equatable, Sendable {
 
 // MARK: - Template Categories & Time-Aware Command Deck Formatting
 
-public enum BlockWorkspaceTemplateCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case all = "all"
-    case essentials = "essentials"
-    case engineering = "engineering"
-    case research = "research"
-    case reflection = "reflection"
-    case databases = "databases"
-
-    public var id: String { rawValue }
-
-    public var title: String {
-        switch self {
-        case .all: return "全部"
-        case .essentials: return "每日效率"
-        case .engineering: return "研发与项目"
-        case .research: return "学术精读"
-        case .reflection: return "复盘手记"
-        case .databases: return "多视图数据库"
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .all: return "square.grid.2x2"
-        case .essentials: return "sun.max"
-        case .engineering: return "hammer"
-        case .research: return "sparkles.rectangle.stack"
-        case .reflection: return "leaf"
-        case .databases: return "tablecells"
-        }
-    }
-}
-
 /// Pure formatting helpers for the Home Command Deck, Daily Brief naming, and relative timestamps.
 public enum BlockWorkspaceTimeFormatter {
     private static let dateKeyFormatter: DateFormatter = {
@@ -161,14 +129,30 @@ public enum BlockWorkspaceTimeFormatter {
         return df
     }()
 
-    private static let shortDateFormatter: DateFormatter = {
+    private static let zhShortDateFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_Hans")
+        df.dateFormat = "M月d日"
+        return df
+    }()
+
+    private static let enShortDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "MMM d"
+        return df
+    }()
+
+    private static let enSubtitleDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "EEE, MMM d, yyyy"
         return df
     }()
 
     private static let timeFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "HH:mm"
         return df
     }()
@@ -178,42 +162,46 @@ public enum BlockWorkspaceTimeFormatter {
     }
 
     public static func dailyBriefTitle(now: Date = Date()) -> String {
-        "\(todayDateKey(now: now)) · 今日情报与行动手记"
+        "\(todayDateKey(now: now)) · \(L10n.t("今日情报与行动手记", "Daily Brief & Action Log"))"
     }
 
     public static func greeting(now: Date = Date(), calendar: Calendar = .current) -> String {
         let hour = calendar.component(.hour, from: now)
-        if hour < 6 { return "深夜专注" }
-        if hour < 12 { return "早安" }
-        if hour < 18 { return "下午好" }
-        return "晚上好"
+        if hour < 6 { return L10n.t("深夜专注", "Late Night Focus") }
+        if hour < 12 { return L10n.t("早安", "Good Morning") }
+        if hour < 18 { return L10n.t("下午好", "Good Afternoon") }
+        return L10n.t("晚上好", "Good Evening")
     }
 
     public static func subtitle(now: Date = Date(), calendar: Calendar = .current) -> String {
+        let weekOfYear = calendar.component(.weekOfYear, from: now)
+        if L10n.isEnglish {
+            return "\(enSubtitleDateFormatter.string(from: now)) · Week \(weekOfYear)"
+        }
         let year = calendar.component(.year, from: now)
         let month = calendar.component(.month, from: now)
         let day = calendar.component(.day, from: now)
         let weekdayIdx = calendar.component(.weekday, from: now) // 1 = Sun ... 7 = Sat
         let weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
         let weekday = weekdays[max(0, min(6, weekdayIdx - 1))]
-        let weekOfYear = calendar.component(.weekOfYear, from: now)
         return "\(year)年\(month)月\(day)日 · \(weekday) · 第 \(weekOfYear) 周"
     }
 
     public static func relativeUpdatedString(for date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let seconds = max(0, now.timeIntervalSince(date))
         if seconds < 60 {
-            return "刚刚"
+            return L10n.t("刚刚", "Just now")
         }
         if seconds < 3600 {
-            return "\(Int(seconds / 60)) 分钟前"
+            let mins = max(1, Int(seconds / 60))
+            return L10n.t("\(mins) 分钟前", "\(mins)m ago")
         }
         if calendar.isDateInToday(date) {
-            return "今天 \(timeFormatter.string(from: date))"
+            return L10n.t("今天 \(timeFormatter.string(from: date))", "Today \(timeFormatter.string(from: date))")
         }
         if calendar.isDateInYesterday(date) {
-            return "昨天 \(timeFormatter.string(from: date))"
+            return L10n.t("昨天 \(timeFormatter.string(from: date))", "Yesterday \(timeFormatter.string(from: date))")
         }
-        return shortDateFormatter.string(from: date)
+        return L10n.isEnglish ? enShortDateFormatter.string(from: date) : zhShortDateFormatter.string(from: date)
     }
 }

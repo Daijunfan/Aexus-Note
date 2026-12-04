@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
@@ -13,29 +14,54 @@ public enum AttachmentStoreError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Manages binary attachment files on disk under `baseURL/Attachments/<noteId>/`.
+/// Manages binary attachment files on disk under `attachmentsRootURL/<noteId>/` (defaulting to `baseURL/Attachments/<noteId>/`).
 public final class AttachmentStore: Sendable {
     public let baseURL: URL
+    public let attachmentsRootURL: URL
+    private let standardizedBaseURL: URL
+    private let standardizedAttachmentsRootURL: URL
+    private let hasCustomAttachmentsRoot: Bool
 
     public static func defaultBaseURL() -> URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return appSupport.appendingPathComponent("AexusNotes", isDirectory: true)
+        if let rawDB = ProcessInfo.processInfo.environment["AEXUS_DB_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawDB.isEmpty {
+            let dbURL = DatabaseManager.resolveEnvironmentPath(rawDB, isDirectory: false)
+            return dbURL.deletingLastPathComponent()
+        }
+        return DatabaseManager.defaultAppSupportURL()
     }
 
-    public init(baseURL: URL = AttachmentStore.defaultBaseURL()) {
+    public static func defaultAttachmentsRootURL() -> URL? {
+        guard let raw = ProcessInfo.processInfo.environment["AEXUS_ATTACHMENTS_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return DatabaseManager.resolveEnvironmentPath(raw, isDirectory: true)
+    }
+
+    public init(
+        baseURL: URL = AttachmentStore.defaultBaseURL(),
+        attachmentsRootURL: URL? = AttachmentStore.defaultAttachmentsRootURL()
+    ) {
         self.baseURL = baseURL
-    }
-
-    public var attachmentsRootURL: URL {
-        baseURL.appendingPathComponent("Attachments", isDirectory: true)
+        self.standardizedBaseURL = baseURL.standardizedFileURL
+        if let explicitRoot = attachmentsRootURL {
+            self.attachmentsRootURL = explicitRoot
+            self.standardizedAttachmentsRootURL = explicitRoot.standardizedFileURL
+            self.hasCustomAttachmentsRoot = true
+        } else {
+            let defaultRoot = baseURL.appendingPathComponent("Attachments", isDirectory: true)
+            self.attachmentsRootURL = defaultRoot
+            self.standardizedAttachmentsRootURL = defaultRoot.standardizedFileURL
+            self.hasCustomAttachmentsRoot = false
+        }
     }
 
     public func directoryURL(for noteId: UUID) -> URL {
         attachmentsRootURL.appendingPathComponent(noteId.uuidString, isDirectory: true)
     }
 
-    /// Validates that `relativePath` cannot traverse or escape `baseURL` via `..`, absolute paths, or symlinks.
+    /// Validates that `relativePath` cannot traverse or escape the sandboxed attachments root via `..`, absolute paths, or symlinks.
     public func validatedFileURL(relativePath: String) throws -> URL {
         let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -46,23 +72,40 @@ public final class AttachmentStore: Sendable {
             throw AttachmentStoreError.invalidRelativePath(relativePath)
         }
 
-        let normalizedSeparators = trimmed.replacingOccurrences(of: "\\", with: "/")
+        let normalizedSeparators = trimmed.contains("\\")
+            ? trimmed.replacingOccurrences(of: "\\", with: "/")
+            : trimmed
         let rawComponents = normalizedSeparators.split(separator: "/", omittingEmptySubsequences: false)
         if rawComponents.contains(where: { $0 == ".." || $0 == "." || $0.isEmpty }) {
             throw AttachmentStoreError.invalidRelativePath(relativePath)
         }
 
-        let canonicalBase = baseURL.standardizedFileURL.resolvingSymlinksInPath()
-        let basePrefix = canonicalBase.path.hasSuffix("/") ? canonicalBase.path : canonicalBase.path + "/"
-        let candidate = canonicalBase.appendingPathComponent(normalizedSeparators).standardizedFileURL
-        guard candidate.path.hasPrefix(basePrefix) else {
+        let canonicalRoot: URL
+        let effectiveRelative: String
+        if hasCustomAttachmentsRoot {
+            canonicalRoot = standardizedAttachmentsRootURL.resolvingSymlinksInPath()
+            if normalizedSeparators == "Attachments" {
+                throw AttachmentStoreError.invalidRelativePath(relativePath)
+            } else if normalizedSeparators.hasPrefix("Attachments/") {
+                effectiveRelative = String(normalizedSeparators.dropFirst("Attachments/".count))
+            } else {
+                effectiveRelative = normalizedSeparators
+            }
+        } else {
+            canonicalRoot = standardizedBaseURL.resolvingSymlinksInPath()
+            effectiveRelative = normalizedSeparators
+        }
+
+        let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
+        let candidate = canonicalRoot.appendingPathComponent(effectiveRelative).standardizedFileURL
+        guard candidate.path.hasPrefix(rootPrefix) else {
             throw AttachmentStoreError.invalidRelativePath(relativePath)
         }
 
-        // If the path already exists on disk, verify symlink resolution also stays inside baseURL.
+        // If the path already exists on disk, verify symlink resolution also stays inside the allowed root.
         if FileManager.default.fileExists(atPath: candidate.path) {
             let resolved = candidate.resolvingSymlinksInPath()
-            guard resolved.path.hasPrefix(basePrefix) else {
+            guard resolved.path.hasPrefix(rootPrefix) else {
                 throw AttachmentStoreError.invalidRelativePath(relativePath)
             }
         }
@@ -81,6 +124,20 @@ public final class AttachmentStore: Sendable {
         fileURL(relativePath: attachment.relativePath)
     }
 
+    /// Returns a hardware-downsampled, LRU-cached thumbnail image for `attachment` (image, sketch, or PDF).
+    public func cachedOrDecodedThumbnail(
+        for attachment: Attachment,
+        maxPixelSize: CGFloat = 360,
+        scale: CGFloat = 2.0
+    ) -> NSImage? {
+        AexusRenderCache.shared.thumbnail(
+            for: attachment,
+            store: self,
+            maxPixelSize: maxPixelSize,
+            scale: scale
+        )
+    }
+
     /// Writes raw attachment bytes to disk and returns a populated `Attachment` model.
     public func saveData(
         _ data: Data,
@@ -92,13 +149,10 @@ public final class AttachmentStore: Sendable {
         utTypeIdentifier: String? = nil
     ) throws -> Attachment {
         let sanitizedName = Self.sanitizeFilename(filename)
-        let noteDir = directoryURL(for: noteId)
-        try FileManager.default.createDirectory(at: noteDir, withIntermediateDirectories: true)
-
-        let storedFilename = "\(attachmentId.uuidString)-\(sanitizedName)"
-        let relativePath = "Attachments/\(noteId.uuidString)/\(storedFilename)"
-        let destinationURL = try validatedFileURL(relativePath: relativePath)
+        let (relativePath, destinationURL) = try newAttachmentLocation(directory: noteId.uuidString, attachmentId: attachmentId, filename: sanitizedName)
+        let invalidationURLs = cacheInvalidationURLs(relativePath: relativePath, resolvedURL: destinationURL)
         try data.write(to: destinationURL, options: .atomic)
+        for url in invalidationURLs { AexusRenderCache.shared.invalidate(url: url) }
 
         let inferred = Self.inferMetadata(forFilename: sanitizedName, explicitKind: kind)
         return Attachment(
@@ -111,6 +165,55 @@ public final class AttachmentStore: Sendable {
             byteSize: Int64(data.count),
             relativePath: relativePath
         )
+    }
+
+    func copyAttachment(_ attachment: Attachment, toNote noteId: UUID) throws -> Attachment {
+        try copyAttachment(attachment, ownerId: noteId, directory: noteId.uuidString)
+    }
+
+    func copyAttachment(_ attachment: Attachment, toTemplate templateId: UUID) throws -> Attachment {
+        try copyAttachment(attachment, ownerId: templateId, directory: "Templates/\(templateId.uuidString)")
+    }
+
+    private func copyAttachment(_ attachment: Attachment, ownerId: UUID, directory: String) throws -> Attachment {
+        var copy = attachment
+        copy.id = UUID()
+        copy.noteId = ownerId
+        let sourceURL = try validatedFileURL(relativePath: attachment.relativePath).resolvingSymlinksInPath()
+        let (relativePath, destinationURL) = try newAttachmentLocation(
+            directory: directory,
+            attachmentId: copy.id,
+            filename: Self.sanitizeFilename(copy.filename)
+        )
+        try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+        copy.relativePath = relativePath
+        return copy
+    }
+
+    private func newAttachmentLocation(directory: String, attachmentId: UUID, filename: String) throws -> (String, URL) {
+        let relativePath = "Attachments/\(directory)/\(attachmentId.uuidString)-\(filename)"
+        let url = try validatedFileURL(relativePath: relativePath)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return (relativePath, url)
+    }
+
+    /// Prepares both existing cache identities without changing the filesystem operation URL.
+    private func cacheInvalidationURLs(relativePath: String, resolvedURL: URL? = nil) -> [URL] {
+        let normalized = relativePath
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+        let root = hasCustomAttachmentsRoot ? standardizedAttachmentsRootURL : standardizedBaseURL
+        let effectiveRelative: String
+        if hasCustomAttachmentsRoot, normalized.hasPrefix("Attachments/") {
+            effectiveRelative = String(normalized.dropFirst("Attachments/".count))
+        } else {
+            effectiveRelative = normalized
+        }
+        let lexical = root.appendingPathComponent(effectiveRelative).standardizedFileURL
+        // Match validatedFileURL: resolve the root, not descendant file/directory symlinks.
+        let resolved = (resolvedURL ?? root.resolvingSymlinksInPath()
+            .appendingPathComponent(effectiveRelative)).standardizedFileURL
+        return lexical.path == resolved.path ? [resolved] : [resolved, lexical]
     }
 
     /// Copies an existing file URL into the managed attachment store.
@@ -136,17 +239,27 @@ public final class AttachmentStore: Sendable {
         return try Data(contentsOf: url)
     }
 
-    /// Deletes a single attachment file from disk if present.
+    /// Deletes a single attachment file from disk if present and evicts cached thumbnails.
     public func deleteAttachmentFile(_ attachment: Attachment) throws {
         let url = try validatedFileURL(relativePath: attachment.relativePath)
+        let invalidationURLs = cacheInvalidationURLs(relativePath: attachment.relativePath, resolvedURL: url)
+        defer {
+            for invalidationURL in invalidationURLs { AexusRenderCache.shared.invalidate(url: invalidationURL) }
+        }
+        for invalidationURL in invalidationURLs { AexusRenderCache.shared.invalidate(url: invalidationURL) }
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
         }
     }
 
-    /// Deletes the entire attachment directory for a permanently deleted note.
+    /// Deletes the entire attachment directory for a permanently deleted note and evicts cached thumbnails.
     public func deleteNoteDirectory(noteId: UUID) throws {
         let dir = directoryURL(for: noteId)
+        let invalidationURLs = cacheInvalidationURLs(relativePath: "Attachments/\(noteId.uuidString)")
+        defer {
+            for url in invalidationURLs { AexusRenderCache.shared.invalidatePrefix(directoryURL: url) }
+        }
+        for url in invalidationURLs { AexusRenderCache.shared.invalidatePrefix(directoryURL: url) }
         if FileManager.default.fileExists(atPath: dir.path) {
             try FileManager.default.removeItem(at: dir)
         }
@@ -158,6 +271,7 @@ public final class AttachmentStore: Sendable {
             return 0
         }
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        let keySet = Set(keys)
         guard let enumerator = FileManager.default.enumerator(
             at: attachmentsRootURL,
             includingPropertiesForKeys: keys,
@@ -167,7 +281,7 @@ public final class AttachmentStore: Sendable {
         }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
-            let values = try fileURL.resourceValues(forKeys: Set(keys))
+            let values = try fileURL.resourceValues(forKeys: keySet)
             if values.isRegularFile == true, let size = values.fileSize {
                 total += Int64(size)
             }

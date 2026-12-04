@@ -26,12 +26,13 @@ public final class StudyRepository: @unchecked Sendable {
     // MARK: - 1. Study Documents CRUD (`study_documents`)
 
     public func fetchAllDocuments() throws -> [StudyDocument] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT id, title, file_path, format, page_count, current_page,
                        reading_progress, paper_tone, folder_id, linked_mindmap_id,
-                       linked_note_id, metadata_json, created_at, updated_at
+                       linked_note_id, metadata_json, created_at, updated_at,
+                       source_url, file_extension
                 FROM study_documents
                 ORDER BY updated_at DESC, created_at DESC;
                 """,
@@ -41,12 +42,13 @@ public final class StudyRepository: @unchecked Sendable {
     }
 
     public func fetchDocument(id: UUID) throws -> StudyDocument? {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.queryOne(
                 """
                 SELECT id, title, file_path, format, page_count, current_page,
                        reading_progress, paper_tone, folder_id, linked_mindmap_id,
-                       linked_note_id, metadata_json, created_at, updated_at
+                       linked_note_id, metadata_json, created_at, updated_at,
+                       source_url, file_extension
                 FROM study_documents
                 WHERE id = ?;
                 """,
@@ -66,12 +68,17 @@ public final class StudyRepository: @unchecked Sendable {
         folderId: UUID? = nil,
         linkedMindmapId: UUID? = nil,
         linkedNoteId: UUID? = nil,
-        metadata: StudyDocumentMetadata? = nil
+        metadata: StudyDocumentMetadata? = nil,
+        sourceURL: String? = nil,
+        fileExtension: String? = nil
     ) throws -> StudyDocument {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackTitle = URL(fileURLWithPath: filePath).deletingPathExtension().lastPathComponent
         let effectiveTitle = trimmedTitle.isEmpty ? (fallbackTitle.isEmpty ? "Untitled Document" : fallbackTitle) : trimmedTitle
         let now = Date()
+
+        let resolvedSourceURL = sourceURL ?? metadata?.sourceURL
+        let resolvedExt = fileExtension ?? metadata?.fileExtension
 
         var doc = StudyDocument(
             id: UUID(),
@@ -86,9 +93,13 @@ public final class StudyRepository: @unchecked Sendable {
             linkedMindmapId: linkedMindmapId,
             linkedNoteId: linkedNoteId,
             createdAt: now,
-            updatedAt: now
+            updatedAt: now,
+            sourceURL: resolvedSourceURL,
+            fileExtension: resolvedExt
         )
-        if let metadata {
+        if var metadata {
+            if metadata.sourceURL == nil { metadata.sourceURL = doc.sourceURL }
+            if metadata.fileExtension == nil { metadata.fileExtension = doc.fileExtension }
             doc.metadata = metadata
         }
         return try saveDocument(doc, preserveUpdatedAt: true)
@@ -158,17 +169,135 @@ public final class StudyRepository: @unchecked Sendable {
         }
     }
 
+    public func updatePaperTone(documentId: UUID, to tone: StudyPaperTone) throws {
+        _ = try database.perform { conn in
+            try conn.run("UPDATE study_documents SET paper_tone = ?, updated_at = ? WHERE id = ?;",
+                         params: [.text(tone.rawValue), .date(Date()), .uuid(documentId)])
+        }
+    }
+
+    public func updateSourceURL(documentId: UUID, sourceURL: String?) throws {
+        let normalized = sourceURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = (normalized?.isEmpty == false) ? normalized : nil
+        _ = try database.perform { conn in
+            try conn.run(
+                "UPDATE study_documents SET source_url = ?, updated_at = ? WHERE id = ?;",
+                params: [.optionalText(clean), .date(Date()), .uuid(documentId)]
+            )
+        }
+    }
+
     public func deleteDocument(id: UUID) throws {
         try database.inTransaction { conn in
+            try conn.run(
+                """
+                WITH removed(kind, entity_id) AS (
+                    SELECT 'studyDocument', ?
+                    UNION ALL SELECT 'studyExcerpt', id FROM study_excerpts WHERE document_id = ?
+                    UNION ALL SELECT 'studyFlashcard', id FROM study_flashcards WHERE document_id = ?
+                )
+                DELETE FROM entity_cross_links WHERE EXISTS (
+                    SELECT 1 FROM removed
+                    WHERE (entity_cross_links.source_kind = removed.kind AND entity_cross_links.source_id = removed.entity_id)
+                       OR (entity_cross_links.target_kind = removed.kind AND entity_cross_links.target_id = removed.entity_id)
+                );
+                """,
+                params: [.uuid(id), .uuid(id), .uuid(id)]
+            )
+            try conn.run(
+                "DELETE FROM metadata WHERE key IN (SELECT ? || id FROM study_flashcards WHERE document_id = ?);",
+                params: [.text(Self.lastReviewPrefix), .uuid(id)]
+            )
             try conn.run("DELETE FROM study_documents WHERE id = ?;", params: [.uuid(id)])
+        }
+    }
+
+    public func renameDocument(id: UUID, title: String) throws -> StudyDocument? {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        _ = try database.perform { conn in
+            try conn.run("UPDATE study_documents SET title = ?, updated_at = ? WHERE id = ?;",
+                         params: [.text(clean), .date(Date()), .uuid(id)])
+        }
+        return try fetchDocument(id: id)
+    }
+
+    func bindMindMap(_ mapId: UUID, to documentId: UUID, topics: [UUID: UUID]) throws {
+        try database.inTransaction { conn in
+            try conn.run("UPDATE study_documents SET linked_mindmap_id = ? WHERE id = ?;",
+                         params: [.uuid(mapId), .uuid(documentId)])
+            for (excerptId, topicId) in topics {
+                try conn.run("UPDATE study_excerpts SET linked_mindmap_node_id = ? WHERE id = ? AND document_id = ?;",
+                             params: [.uuid(topicId), .uuid(excerptId), .uuid(documentId)])
+            }
+        }
+    }
+
+    public func bookmarks(documentId: UUID) throws -> [StudyBookmark] {
+        try editBookmarks(documentId: documentId) { _ in }
+    }
+
+    @discardableResult
+    public func addBookmark(_ bookmark: StudyBookmark, documentId: UUID) throws -> StudyBookmark {
+        let bookmarks = try editBookmarks(documentId: documentId) { bookmarks in
+            if let index = bookmarks.firstIndex(where: { $0.pageIndex == bookmark.pageIndex }) {
+                bookmarks[index].label = bookmark.label
+                if let chapterId = bookmark.chapterId { bookmarks[index].chapterId = chapterId }
+            } else {
+                bookmarks.append(bookmark)
+            }
+        }
+        return bookmarks.first(where: { $0.pageIndex == bookmark.pageIndex }) ?? bookmark
+    }
+
+    @discardableResult
+    public func removeBookmark(id: UUID, documentId: UUID) throws -> Bool {
+        var removed = false
+        _ = try editBookmarks(documentId: documentId) { bookmarks in
+            if let index = bookmarks.firstIndex(where: { $0.id == id }) {
+                bookmarks.remove(at: index)
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    private func editBookmarks(documentId: UUID, _ edit: (inout [StudyBookmark]) -> Void) throws -> [StudyBookmark] {
+        let key = "aexus.study.reader.bookmarks.\(documentId.uuidString)"
+        let legacyData = UserDefaults.standard.data(forKey: key)
+            ?? UserDefaults(suiteName: "com.aexus.notes")?.data(forKey: key)
+        let legacy = legacyData.flatMap { try? JSONDecoder().decode([StudyBookmark].self, from: $0) }
+        let migratedKey = "readerBookmarksMigrated"
+        return try database.inTransaction { conn in
+            guard let raw = try conn.queryOne("SELECT metadata_json FROM study_documents WHERE id = ?;",
+                                             params: [.uuid(documentId)], map: { $0.string(0) }) else {
+                throw DatabaseError.invalidData("Study document not found: \(documentId.uuidString)")
+            }
+            var metadata = (try? Self.makeDecoder().decode(StudyDocumentMetadata.self, from: Data(raw.utf8))) ?? StudyDocumentMetadata()
+            let original = metadata
+            if metadata.customValues[migratedKey] == nil, let legacy {
+                var byPage = Dictionary(metadata.bookmarks.map { ($0.pageIndex, $0) }, uniquingKeysWith: { first, _ in first })
+                for bookmark in legacy { byPage[bookmark.pageIndex] = bookmark }
+                metadata.bookmarks = Array(byPage.values)
+                metadata.customValues[migratedKey] = "1"
+            }
+            edit(&metadata.bookmarks)
+            metadata.bookmarks.sort { $0.pageIndex < $1.pageIndex }
+            if metadata != original {
+                let raw = String(decoding: try Self.makeEncoder().encode(metadata), as: UTF8.self)
+                try conn.run("UPDATE study_documents SET metadata_json = ? WHERE id = ?;",
+                             params: [.text(raw), .uuid(documentId)])
+            }
+            return metadata.bookmarks
         }
     }
 
     // MARK: - 2. Excerpts & Hierarchical Outline Tree (`study_excerpts`)
 
     public func fetchExcerpts(documentId: UUID) throws -> [StudyExcerpt] {
-        try database.perform { conn in
-            try conn.query(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 """
                 SELECT id, document_id, parent_id, kind, page_index, rect_json, chapter_id,
                        quote_text, card_title, comment_text, color_hex, tags_json,
@@ -178,15 +307,15 @@ public final class StudyRepository: @unchecked Sendable {
                 WHERE document_id = ?
                 ORDER BY sort_order ASC, created_at ASC;
                 """,
-                params: [.uuid(documentId)],
-                map: Self.mapExcerpt
-            )
+                params: [.uuid(documentId)]
+            ) { try Self.mapExcerpt($0, decoder: decoder) }
         }
     }
 
     public func fetchExcerpts(documentId: UUID, pageIndex: Int) throws -> [StudyExcerpt] {
-        try database.perform { conn in
-            try conn.query(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 """
                 SELECT id, document_id, parent_id, kind, page_index, rect_json, chapter_id,
                        quote_text, card_title, comment_text, color_hex, tags_json,
@@ -196,15 +325,15 @@ public final class StudyRepository: @unchecked Sendable {
                 WHERE document_id = ? AND page_index = ?
                 ORDER BY sort_order ASC, created_at ASC;
                 """,
-                params: [.uuid(documentId), .int(Int64(max(0, pageIndex)))],
-                map: Self.mapExcerpt
-            )
+                params: [.uuid(documentId), .int(Int64(max(0, pageIndex)))]
+            ) { try Self.mapExcerpt($0, decoder: decoder) }
         }
     }
 
     public func fetchAllExcerpts() throws -> [StudyExcerpt] {
-        try database.perform { conn in
-            try conn.query(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 """
                 SELECT id, document_id, parent_id, kind, page_index, rect_json, chapter_id,
                        quote_text, card_title, comment_text, color_hex, tags_json,
@@ -212,15 +341,15 @@ public final class StudyRepository: @unchecked Sendable {
                        linked_mindmap_node_id, created_at, updated_at
                 FROM study_excerpts
                 ORDER BY document_id ASC, sort_order ASC, created_at ASC;
-                """,
-                map: Self.mapExcerpt
-            )
+                """
+            ) { try Self.mapExcerpt($0, decoder: decoder) }
         }
     }
 
     public func fetchExcerpt(id: UUID) throws -> StudyExcerpt? {
-        try database.perform { conn in
-            try conn.queryOne(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.queryOne(
                 """
                 SELECT id, document_id, parent_id, kind, page_index, rect_json, chapter_id,
                        quote_text, card_title, comment_text, color_hex, tags_json,
@@ -229,9 +358,8 @@ public final class StudyRepository: @unchecked Sendable {
                 FROM study_excerpts
                 WHERE id = ?;
                 """,
-                params: [.uuid(id)],
-                map: Self.mapExcerpt
-            )
+                params: [.uuid(id)]
+            ) { try Self.mapExcerpt($0, decoder: decoder) }
         }
     }
 
@@ -295,6 +423,7 @@ public final class StudyRepository: @unchecked Sendable {
         guard !excerpts.isEmpty else { return }
         let now = Date()
         try database.inTransaction { conn in
+            var validatedNotes: [UUID: Bool] = [:]
             for raw in excerpts {
                 var item = raw
                 item.tags = StudyExcerpt.normalizeTags(item.tags)
@@ -302,7 +431,16 @@ public final class StudyRepository: @unchecked Sendable {
                 if !preserveUpdatedAt {
                     item.updatedAt = now
                 }
-                item.linkedNoteId = try Self.validatedNoteId(item.linkedNoteId, on: conn)
+                if let noteId = item.linkedNoteId {
+                    let exists: Bool
+                    if let cached = validatedNotes[noteId] {
+                        exists = cached
+                    } else {
+                        exists = try Self.validatedNoteId(noteId, on: conn) != nil
+                        validatedNotes[noteId] = exists
+                    }
+                    item.linkedNoteId = exists ? noteId : nil
+                }
                 var firstPass = item
                 firstPass.parentId = nil
                 try Self.upsertExcerpt(firstPass, on: conn)
@@ -431,7 +569,8 @@ public final class StudyRepository: @unchecked Sendable {
         secondaryIds: [UUID],
         separator: String = "\n\n"
     ) throws -> StudyExcerpt {
-        let uniqueSecondaries = secondaryIds.filter { $0 != primaryId }
+        var seen = Set([primaryId])
+        let uniqueSecondaries = secondaryIds.filter { seen.insert($0).inserted }
         guard !uniqueSecondaries.isEmpty else {
             guard let existing = try fetchExcerpt(id: primaryId) else {
                 throw DatabaseError.invalidData("Primary excerpt not found: \(primaryId)")
@@ -458,6 +597,17 @@ public final class StudyRepository: @unchecked Sendable {
             var comments: [String] = primary.commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? [] : [primary.commentText]
             var mergedTags: [String] = primary.tags
             let now = Date()
+            let parents = try conn.query(
+                "SELECT id, parent_id FROM study_excerpts WHERE document_id = ? AND parent_id IS NOT NULL;",
+                params: [.uuid(primary.documentId)]
+            ) { (try $0.uuid(0), try $0.uuid(1)) }
+            let parentById = Dictionary(uniqueKeysWithValues: parents)
+            let removedIds = Set(uniqueSecondaries)
+            var ancestor = primary.parentId
+            while let id = ancestor {
+                ancestor = parentById[id]
+                if removedIds.contains(id) { primary.parentId = ancestor }
+            }
 
             for secId in uniqueSecondaries {
                 guard let sec = try conn.queryOne(
@@ -470,8 +620,8 @@ public final class StudyRepository: @unchecked Sendable {
                     """,
                     params: [.uuid(secId)],
                     map: Self.mapExcerpt
-                ) else {
-                    continue
+                ), sec.documentId == primary.documentId else {
+                    throw DatabaseError.invalidData("Excerpts must belong to the same study document.")
                 }
                 let q = sec.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !q.isEmpty && !quotes.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == q }) {
@@ -513,43 +663,67 @@ public final class StudyRepository: @unchecked Sendable {
         colorHex: String? = nil,
         tag: String? = nil
     ) throws -> [StudyExcerpt] {
-        let candidates: [StudyExcerpt]
-        if let documentId {
-            candidates = try fetchExcerpts(documentId: documentId)
-        } else {
-            candidates = try fetchAllExcerpts()
-        }
+        try AexusPerfMetrics.shared.measure(.studyQuery) {
+            let normalizedColor: String? = {
+                guard let colorHex, !colorHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return StudyHighlightPalette.normalizedHex(colorHex).lowercased()
+            }()
+            let normalizedTag = tag?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                .lowercased()
+            let tokens = rawQuery
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: { $0.isWhitespace })
+                .map(String.init)
 
-        let normalizedColor: String? = {
-            guard let colorHex, !colorHex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return StudyHighlightPalette.normalizedHex(colorHex).lowercased()
-        }()
-        let normalizedTag = tag?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-            .lowercased()
-        let tokens = rawQuery
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .split(whereSeparator: { $0.isWhitespace })
-            .map(String.init)
+            let candidates: [StudyExcerpt] = try database.read { conn in
+                let decoder = Self.makeDecoder()
+                var clauses: [String] = []
+                var params: [SQLiteValue] = []
+                if let documentId {
+                    clauses.append("document_id = ?")
+                    params.append(.uuid(documentId))
+                }
+                if let normalizedColor {
+                    clauses.append("LOWER(color_hex) = ?")
+                    params.append(.text(normalizedColor))
+                }
+                if let normalizedTag, !normalizedTag.isEmpty {
+                    clauses.append("tags_json != '[]'")
+                }
+                let whereSQL = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
+                let orderSQL = documentId != nil
+                    ? "ORDER BY sort_order ASC, created_at ASC"
+                    : "ORDER BY document_id ASC, sort_order ASC, created_at ASC"
+                return try conn.query(
+                    """
+                    SELECT id, document_id, parent_id, kind, page_index, rect_json, chapter_id,
+                           quote_text, card_title, comment_text, color_hex, tags_json,
+                           snapshot_image_path, sort_order, is_collapsed, linked_note_id,
+                           linked_mindmap_node_id, created_at, updated_at
+                    FROM study_excerpts
+                    \(whereSQL)
+                    \(orderSQL);
+                    """,
+                    params: params
+                ) { try Self.mapExcerpt($0, decoder: decoder) }
+            }
 
-        return candidates.filter { item in
-            if let normalizedColor, item.colorHex.lowercased() != normalizedColor {
-                return false
+            return candidates.filter { item in
+                if let normalizedTag, !normalizedTag.isEmpty {
+                    let hasTag = item.tags.contains { $0.lowercased() == normalizedTag }
+                    if !hasTag { return false }
+                }
+                guard !tokens.isEmpty else { return true }
+                let tagsJoined = item.tags.isEmpty ? "" : item.tags.joined(separator: " ")
+                return tokens.allSatisfy { token in
+                    item.cardTitle.localizedCaseInsensitiveContains(token)
+                        || item.quoteText.localizedCaseInsensitiveContains(token)
+                        || item.commentText.localizedCaseInsensitiveContains(token)
+                        || (!tagsJoined.isEmpty && tagsJoined.localizedCaseInsensitiveContains(token))
+                }
             }
-            if let normalizedTag, !normalizedTag.isEmpty {
-                let hasTag = item.tags.contains { $0.lowercased() == normalizedTag }
-                if !hasTag { return false }
-            }
-            guard !tokens.isEmpty else { return true }
-            let haystack = [
-                item.cardTitle,
-                item.quoteText,
-                item.commentText,
-                item.tags.joined(separator: " ")
-            ].joined(separator: "\n").lowercased()
-            return tokens.allSatisfy { haystack.contains($0) }
         }
     }
 
@@ -574,9 +748,18 @@ public final class StudyRepository: @unchecked Sendable {
                         "SELECT id, parent_id FROM study_excerpts WHERE document_id = ?;",
                         params: [.uuid(docId)]
                     ) { (try $0.uuid(0), $0.optionalUUID(1)) }
-                    let subtreeIds = Self.collectSubtreeIdsFromPairs(rootId: id, pairs: pairs)
-                    for subId in subtreeIds {
-                        try conn.run("DELETE FROM study_excerpts WHERE id = ?;", params: [.uuid(subId)])
+                    let subtreeIds = Array(Self.collectSubtreeIdsFromPairs(rootId: id, pairs: pairs))
+                    let chunkSize = 450
+                    var start = 0
+                    while start < subtreeIds.count {
+                        let end = min(start + chunkSize, subtreeIds.count)
+                        let slice = subtreeIds[start..<end]
+                        let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                        try conn.run(
+                            "DELETE FROM study_excerpts WHERE id IN (\(placeholders));",
+                            params: slice.map { .uuid($0) }
+                        )
+                        start = end
                     }
                     return
                 }
@@ -593,29 +776,28 @@ public final class StudyRepository: @unchecked Sendable {
     // MARK: - 3. Pressure-Sensitive Ink Strokes (`study_ink_strokes`)
 
     public func fetchInkStrokes(documentId: UUID, pageIndex: Int? = nil) throws -> [StudyInkStroke] {
-        try database.perform { conn in
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
             if let pageIndex {
                 return try conn.query(
                     """
                     SELECT id, document_id, page_index, tool, color_hex, line_width, opacity, points_json, created_at
                     FROM study_ink_strokes
                     WHERE document_id = ? AND page_index = ?
-                    ORDER BY created_at ASC;
+                    ORDER BY created_at ASC, rowid ASC;
                     """,
-                    params: [.uuid(documentId), .int(Int64(max(0, pageIndex)))],
-                    map: Self.mapInkStroke
-                )
+                    params: [.uuid(documentId), .int(Int64(max(0, pageIndex)))]
+                ) { try Self.mapInkStroke($0, decoder: decoder) }
             } else {
                 return try conn.query(
                     """
                     SELECT id, document_id, page_index, tool, color_hex, line_width, opacity, points_json, created_at
                     FROM study_ink_strokes
                     WHERE document_id = ?
-                    ORDER BY page_index ASC, created_at ASC;
+                    ORDER BY page_index ASC, created_at ASC, rowid ASC;
                     """,
-                    params: [.uuid(documentId)],
-                    map: Self.mapInkStroke
-                )
+                    params: [.uuid(documentId)]
+                ) { try Self.mapInkStroke($0, decoder: decoder) }
             }
         }
     }
@@ -662,15 +844,37 @@ public final class StudyRepository: @unchecked Sendable {
         }
     }
 
-    public func clearInkStrokes(documentId: UUID, pageIndex: Int? = nil) throws {
+    @discardableResult
+    public func undoLastInkStroke(documentId: UUID, pageIndex: Int) throws -> StudyInkStroke? {
+        try database.inTransaction { conn in
+            let decoder = Self.makeDecoder()
+            let stroke = try conn.queryOne(
+                """
+                SELECT id, document_id, page_index, tool, color_hex, line_width, opacity, points_json, created_at
+                FROM study_ink_strokes
+                WHERE document_id = ? AND page_index = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1;
+                """,
+                params: [.uuid(documentId), .int(Int64(max(0, pageIndex)))]
+            ) { try Self.mapInkStroke($0, decoder: decoder) }
+            if let stroke {
+                try conn.run("DELETE FROM study_ink_strokes WHERE id = ?;", params: [.uuid(stroke.id)])
+            }
+            return stroke
+        }
+    }
+
+    @discardableResult
+    public func clearInkStrokes(documentId: UUID, pageIndex: Int? = nil) throws -> Int {
         try database.inTransaction { conn in
             if let pageIndex {
-                try conn.run(
+                return try conn.run(
                     "DELETE FROM study_ink_strokes WHERE document_id = ? AND page_index = ?;",
                     params: [.uuid(documentId), .int(Int64(max(0, pageIndex)))]
                 )
             } else {
-                try conn.run(
+                return try conn.run(
                     "DELETE FROM study_ink_strokes WHERE document_id = ?;",
                     params: [.uuid(documentId)]
                 )
@@ -684,7 +888,7 @@ public final class StudyRepository: @unchecked Sendable {
         documentId: UUID? = nil,
         deckName: String? = nil
     ) throws -> [StudyFlashcard] {
-        try database.perform { conn in
+        try database.read { conn in
             var clauses: [String] = []
             var params: [SQLiteValue] = []
             if let documentId {
@@ -712,23 +916,88 @@ public final class StudyRepository: @unchecked Sendable {
     }
 
     public func fetchFlashcard(id: UUID) throws -> StudyFlashcard? {
-        try database.perform { conn in
-            try conn.queryOne(
-                """
-                SELECT id, document_id, excerpt_id, front, back, cloze_source, deck_name,
-                       state, stability, difficulty, elapsed_days, scheduled_days,
-                       reps, lapses, due_at, last_review_at, created_at, updated_at
-                FROM study_flashcards
-                WHERE id = ?;
-                """,
-                params: [.uuid(id)],
-                map: Self.mapFlashcard
+        try database.read { try Self.fetchFlashcard(id: id, on: $0) }
+    }
+
+    private static func fetchFlashcard(id: UUID, on conn: DatabaseConnection) throws -> StudyFlashcard? {
+        try conn.queryOne(
+            """
+            SELECT id, document_id, excerpt_id, front, back, cloze_source, deck_name,
+                   state, stability, difficulty, elapsed_days, scheduled_days,
+                   reps, lapses, due_at, last_review_at, created_at, updated_at
+            FROM study_flashcards WHERE id = ?;
+            """,
+            params: [.uuid(id)],
+            map: Self.mapFlashcard
+        )
+    }
+
+    static let lastReviewPrefix = "study.last_review."
+
+    private struct UndoableReview: Codable {
+        let priorCard: StudyFlashcard
+        let reviewedAt: Date
+    }
+
+    @discardableResult
+    public func recordFlashcardReview(
+        card: StudyFlashcard,
+        rating: FlashcardRating,
+        scheduler: FSRSScheduler = .standard,
+        now: Date = Date()
+    ) throws -> (card: StudyFlashcard, log: FSRSReviewLogEntry) {
+        try database.inTransaction { conn in
+            guard let current = try Self.fetchFlashcard(id: card.id, on: conn) else {
+                throw DatabaseError.invalidData("Flashcard not found: \(card.id.uuidString)")
+            }
+            let outcome = scheduler.scheduleWithLog(card: current, rating: rating, now: now)
+            let undo = try Self.makeEncoder().encode(UndoableReview(priorCard: current, reviewedAt: outcome.log.reviewedAt))
+            try Self.upsertFlashcard(outcome.card, on: conn)
+            try conn.run(
+                "INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                params: [.text(Self.lastReviewPrefix + card.id.uuidString), .blob(undo)]
             )
+            return (outcome.card, outcome.log)
+        }
+    }
+
+    public func undoLastFlashcardReview(
+        id: UUID, sessionReview: (reviewed: StudyFlashcard, previous: StudyFlashcard)? = nil
+    ) throws -> StudyFlashcard? {
+        try database.inTransaction { conn in
+            let key = SQLiteValue.text(Self.lastReviewPrefix + id.uuidString)
+            guard var current = try Self.fetchFlashcard(id: id, on: conn),
+                  let reviewedAt = current.lastReviewAt else { return nil }
+            if let sessionReview {
+                guard let expectedDate = sessionReview.reviewed.lastReviewAt,
+                      abs(reviewedAt.timeIntervalSince(expectedDate)) < 0.001,
+                      current.reps == sessionReview.reviewed.reps else { return nil }
+            }
+            let record = try conn.queryOne("SELECT value FROM metadata WHERE key = ?;", params: [key], map: { $0.blob(0) }) ?? nil
+            let savedUndo = record.flatMap { try? Self.makeDecoder().decode(UndoableReview.self, from: $0) }
+            // The review session can still undo an earlier grade after consuming the stored undo record.
+            let prior = savedUndo.flatMap { undo in
+                abs(reviewedAt.timeIntervalSince(undo.reviewedAt)) < 0.001 ? undo.priorCard : nil
+            } ?? sessionReview?.previous
+            guard let prior, current.reps == prior.reps + 1 else { return nil }
+            current.state = prior.state
+            current.stability = prior.stability
+            current.difficulty = prior.difficulty
+            current.elapsedDays = prior.elapsedDays
+            current.scheduledDays = prior.scheduledDays
+            current.reps = prior.reps
+            current.lapses = prior.lapses
+            current.dueAt = prior.dueAt
+            current.lastReviewAt = prior.lastReviewAt
+            current.updatedAt = Date()
+            try Self.upsertFlashcard(current, on: conn)
+            try conn.run("DELETE FROM metadata WHERE key = ?;", params: [key])
+            return current
         }
     }
 
     public func fetchFlashcards(excerptId: UUID) throws -> [StudyFlashcard] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT id, document_id, excerpt_id, front, back, cloze_source, deck_name,
@@ -750,7 +1019,7 @@ public final class StudyRepository: @unchecked Sendable {
         deckName: String? = nil,
         limit: Int? = nil
     ) throws -> [StudyFlashcard] {
-        try database.perform { conn in
+        try database.read { conn in
             var clauses: [String] = ["due_at <= ?"]
             var params: [SQLiteValue] = [.date(date)]
             if let documentId {
@@ -788,7 +1057,7 @@ public final class StudyRepository: @unchecked Sendable {
         documentId: UUID? = nil,
         deckName: String? = nil
     ) throws -> Int {
-        try database.perform { conn in
+        try database.read { conn in
             var clauses: [String] = ["due_at <= ?"]
             var params: [SQLiteValue] = [.date(date)]
             if let documentId {
@@ -816,30 +1085,36 @@ public final class StudyRepository: @unchecked Sendable {
     }
 
     public func fetchDeckSummaries(asOf date: Date = Date()) throws -> [StudyDeckSummary] {
-        let all = try fetchAllFlashcards()
-        let grouped = Dictionary(grouping: all, by: \.deckName)
-        return grouped.keys.sorted().map { deck in
-            let cards = grouped[deck] ?? []
-            var due = 0
-            var newC = 0
-            var learnC = 0
-            var revC = 0
-            for c in cards {
-                if c.dueAt <= date { due += 1 }
-                switch c.state {
-                case .new: newC += 1
-                case .learning, .relearning: learnC += 1
-                case .review: revC += 1
+        try AexusPerfMetrics.shared.measure(.studyQuery) {
+            try database.read { conn in
+                try conn.query(
+                    """
+                    SELECT deck_name,
+                           COUNT(*),
+                           COALESCE(SUM(CASE WHEN due_at <= ? THEN 1 ELSE 0 END), 0),
+                           COALESCE(SUM(CASE WHEN state IN ('learning', 'relearning') THEN 1 ELSE 0 END), 0),
+                           COALESCE(SUM(CASE WHEN state = 'review' THEN 1 ELSE 0 END), 0)
+                    FROM study_flashcards
+                    GROUP BY deck_name
+                    ORDER BY deck_name ASC;
+                    """,
+                    params: [.date(date)]
+                ) { row in
+                    let total = row.int(1)
+                    let due = row.int(2)
+                    let learning = row.int(3)
+                    let review = row.int(4)
+                    let newCount = max(0, total - learning - review)
+                    return StudyDeckSummary(
+                        deckName: row.string(0),
+                        totalCount: total,
+                        dueCount: due,
+                        newCount: newCount,
+                        learningCount: learning,
+                        reviewCount: review
+                    )
                 }
             }
-            return StudyDeckSummary(
-                deckName: deck,
-                totalCount: cards.count,
-                dueCount: due,
-                newCount: newC,
-                learningCount: learnC,
-                reviewCount: revC
-            )
         }
     }
 
@@ -860,9 +1135,17 @@ public final class StudyRepository: @unchecked Sendable {
     }
 
     public func saveFlashcardsBatch(_ cards: [StudyFlashcard], preserveUpdatedAt: Bool = false) throws {
+        try saveFlashcardsBatch(cards, preserveUpdatedAt: preserveUpdatedAt, restoringReviewUndos: [:])
+    }
+
+    func saveFlashcardsBatch(
+        _ cards: [StudyFlashcard], preserveUpdatedAt: Bool, restoringReviewUndos: [UUID: Data]
+    ) throws {
         guard !cards.isEmpty else { return }
         let now = Date()
         try database.inTransaction { conn in
+            var validatedDocs: [UUID: Bool] = [:]
+            var validatedExcerpts: [UUID: Bool] = [:]
             for raw in cards {
                 var card = raw
                 let cleanDeck = card.deckName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -870,16 +1153,61 @@ public final class StudyRepository: @unchecked Sendable {
                 if !preserveUpdatedAt {
                     card.updatedAt = now
                 }
-                card.documentId = try Self.validatedDocumentId(card.documentId, on: conn)
-                card.excerptId = try Self.validatedExcerptId(card.excerptId, on: conn)
+                if let docId = card.documentId {
+                    let exists: Bool
+                    if let cached = validatedDocs[docId] {
+                        exists = cached
+                    } else {
+                        exists = try Self.validatedDocumentId(docId, on: conn) != nil
+                        validatedDocs[docId] = exists
+                    }
+                    card.documentId = exists ? docId : nil
+                }
+                if let exId = card.excerptId {
+                    let exists: Bool
+                    if let cached = validatedExcerpts[exId] {
+                        exists = cached
+                    } else {
+                        exists = try Self.validatedExcerptId(exId, on: conn) != nil
+                        validatedExcerpts[exId] = exists
+                    }
+                    card.excerptId = exists ? exId : nil
+                }
                 try Self.upsertFlashcard(card, on: conn)
+                if let undo = restoringReviewUndos[card.id] {
+                    try conn.run(
+                        "INSERT INTO metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+                        params: [.text(Self.lastReviewPrefix + card.id.uuidString), .blob(undo)]
+                    )
+                }
             }
         }
     }
 
+    public func updateFlashcardContent(_ card: StudyFlashcard) throws -> StudyFlashcard? {
+        let deckName = card.deckName.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try database.perform { conn in
+            try conn.run(
+                "UPDATE study_flashcards SET front = ?, back = ?, cloze_source = ?, deck_name = ?, updated_at = ? WHERE id = ?;",
+                params: [.text(card.front), .text(card.back), .optionalText(card.clozeSource),
+                         .text(deckName.isEmpty ? "Default" : deckName), .date(Date()), .uuid(card.id)]
+            )
+        }
+        return try fetchFlashcard(id: card.id)
+    }
+
     public func deleteFlashcard(id: UUID) throws {
-        try database.perform { conn in
+        try database.inTransaction { conn in
             _ = try conn.run("DELETE FROM study_flashcards WHERE id = ?;", params: [.uuid(id)])
+            _ = try conn.run("DELETE FROM metadata WHERE key = ?;", params: [.text(Self.lastReviewPrefix + id.uuidString)])
+            _ = try conn.run(
+                """
+                DELETE FROM entity_cross_links
+                WHERE (source_kind = 'studyFlashcard' AND source_id = ?)
+                   OR (target_kind = 'studyFlashcard' AND target_id = ?);
+                """,
+                params: [.uuid(id), .uuid(id)]
+            )
         }
     }
 
@@ -981,13 +1309,16 @@ public final class StudyRepository: @unchecked Sendable {
     }
 
     private static func upsertDocument(_ doc: StudyDocument, on conn: DatabaseConnection) throws {
+        let effectiveSourceURL = doc.sourceURL ?? doc.metadata.sourceURL
+        let effectiveExtension = doc.resolvedFileExtension
         try conn.run(
             """
             INSERT INTO study_documents (
                 id, title, file_path, format, page_count, current_page,
                 reading_progress, paper_tone, folder_id, linked_mindmap_id,
-                linked_note_id, metadata_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                linked_note_id, metadata_json, created_at, updated_at,
+                source_url, file_extension
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 file_path = excluded.file_path,
@@ -1000,7 +1331,9 @@ public final class StudyRepository: @unchecked Sendable {
                 linked_mindmap_id = excluded.linked_mindmap_id,
                 linked_note_id = excluded.linked_note_id,
                 metadata_json = excluded.metadata_json,
-                updated_at = excluded.updated_at;
+                updated_at = excluded.updated_at,
+                source_url = excluded.source_url,
+                file_extension = excluded.file_extension;
             """,
             params: [
                 .uuid(doc.id),
@@ -1016,13 +1349,18 @@ public final class StudyRepository: @unchecked Sendable {
                 .optionalUUID(doc.linkedNoteId),
                 .text(doc.metadataJSON),
                 .date(doc.createdAt),
-                .date(doc.updatedAt)
+                .date(doc.updatedAt),
+                .optionalText(effectiveSourceURL),
+                .optionalText(effectiveExtension)
             ]
         )
     }
 
     private static func mapDocument(_ row: SQLiteRow) throws -> StudyDocument {
-        StudyDocument(
+        let metadataJSON = row.string(11)
+        let colSourceURL = row.optionalString(14)
+        let colFileExtension = row.optionalString(15)
+        var doc = StudyDocument(
             id: try row.uuid(0),
             title: row.string(1),
             filePath: row.string(2),
@@ -1034,10 +1372,16 @@ public final class StudyRepository: @unchecked Sendable {
             folderId: row.optionalUUID(8),
             linkedMindmapId: row.optionalUUID(9),
             linkedNoteId: row.optionalUUID(10),
-            metadataJSON: row.string(11),
+            metadataJSON: metadataJSON,
             createdAt: row.date(12),
-            updatedAt: row.date(13)
+            updatedAt: row.date(13),
+            sourceURL: colSourceURL,
+            fileExtension: colFileExtension
         )
+        if doc.sourceURL == nil, let metaSource = doc.metadata.sourceURL {
+            doc.sourceURL = metaSource
+        }
+        return doc
     }
 
     private static func upsertExcerpt(_ excerpt: StudyExcerpt, on conn: DatabaseConnection) throws {
@@ -1101,7 +1445,10 @@ public final class StudyRepository: @unchecked Sendable {
     }
 
     private static func mapExcerpt(_ row: SQLiteRow) throws -> StudyExcerpt {
-        let decoder = makeDecoder()
+        try mapExcerpt(row, decoder: makeDecoder())
+    }
+
+    private static func mapExcerpt(_ row: SQLiteRow, decoder: JSONDecoder) throws -> StudyExcerpt {
         let rect: StudyNormalizedRect? = row.optionalString(5).flatMap { raw in
             guard let data = raw.data(using: .utf8) else { return nil }
             if let single = try? decoder.decode(StudyNormalizedRect.self, from: data) {
@@ -1177,10 +1524,15 @@ public final class StudyRepository: @unchecked Sendable {
     }
 
     private static func mapInkStroke(_ row: SQLiteRow) throws -> StudyInkStroke {
+        try mapInkStroke(row, decoder: makeDecoder())
+    }
+
+    private static func mapInkStroke(_ row: SQLiteRow, decoder: JSONDecoder) throws -> StudyInkStroke {
         let pointsRaw = row.string(7)
         let points: [StudyInkPoint] = {
-            guard let data = pointsRaw.data(using: .utf8),
-                  let decoded = try? makeDecoder().decode([StudyInkPoint].self, from: data) else {
+            guard !pointsRaw.isEmpty, pointsRaw != "[]",
+                  let data = pointsRaw.data(using: .utf8),
+                  let decoded = try? decoder.decode([StudyInkPoint].self, from: data) else {
                 return []
             }
             return decoded

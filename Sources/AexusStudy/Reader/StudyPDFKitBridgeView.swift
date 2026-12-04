@@ -52,6 +52,8 @@ public struct StudyPDFKitBridgeView: View {
     public let onDeleteInkStroke: (UUID) -> Void
     public let onUpdateReadingPosition: (_ pageIndex: Int, _ progress: Double) -> Void
 
+    @ObservedObject private var i18n = AexusLocalization.shared
+
     @State private var visiblePages: [VisiblePDFPageGeometry] = []
     @State private var overlaySize: CGSize = .zero
     @State private var pendingTextSelection: PendingPDFSelectionState? = nil
@@ -60,6 +62,9 @@ public struct StudyPDFKitBridgeView: View {
     @State private var pendingSnapshot: PendingRectSnapshotState? = nil
     @State private var commentDraft: String = ""
     @State private var isCommentInputVisible: Bool = false
+    @State private var cachedExcerptsByPage: [Int: [StudyExcerpt]] = [:]
+    @State private var cachedInkByPage: [Int: [StudyInkStroke]] = [:]
+    @State private var hasGroupedOverlays: Bool = false
 
     public init(
         document: StudyDocument,
@@ -99,16 +104,17 @@ public struct StudyPDFKitBridgeView: View {
         self.onUpdateReadingPosition = onUpdateReadingPosition
     }
 
-    private var excerptsByPage: [Int: [StudyExcerpt]] {
-        Dictionary(grouping: excerpts, by: \.pageIndex)
-    }
-
-    private var inkByPage: [Int: [StudyInkStroke]] {
-        Dictionary(grouping: inkStrokes, by: \.pageIndex)
+    private func rebuildOverlayPageCaches() {
+        cachedExcerptsByPage = Dictionary(grouping: excerpts, by: \.pageIndex)
+        cachedInkByPage = Dictionary(grouping: inkStrokes, by: \.pageIndex)
+        hasGroupedOverlays = true
     }
 
     public var body: some View {
+        let _ = i18n.isEnglish
         let tonePalette = StudyPaperTonePalette.palette(for: paperTone)
+        let groupedExcerpts = hasGroupedOverlays ? cachedExcerptsByPage : Dictionary(grouping: excerpts, by: \.pageIndex)
+        let groupedInk = hasGroupedOverlays ? cachedInkByPage : Dictionary(grouping: inkStrokes, by: \.pageIndex)
 
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
@@ -144,7 +150,12 @@ public struct StudyPDFKitBridgeView: View {
 
                 // Per-visible-page synchronized vector & interactive overlays
                 ForEach(visiblePages) { vp in
-                    pageOverlayLayer(for: vp, tonePalette: tonePalette)
+                    pageOverlayLayer(
+                        for: vp,
+                        pageExcerpts: groupedExcerpts[vp.pageIndex] ?? [],
+                        pageStrokes: groupedInk[vp.pageIndex] ?? [],
+                        tonePalette: tonePalette
+                    )
                 }
 
                 // Dedicated full-viewport rectangle snapshot drag host when `.rectSnapshot` is active
@@ -195,15 +206,27 @@ public struct StudyPDFKitBridgeView: View {
             }
             .background(tonePalette.backgroundColor)
         }
+        .onAppear { rebuildOverlayPageCaches() }
+        .onChange(of: excerpts) { _, _ in
+            cachedExcerptsByPage = Dictionary(grouping: excerpts, by: \.pageIndex)
+            hasGroupedOverlays = true
+        }
+        .onChange(of: inkStrokes) { _, _ in
+            cachedInkByPage = Dictionary(grouping: inkStrokes, by: \.pageIndex)
+            hasGroupedOverlays = true
+        }
     }
 
     // MARK: - Synchronized Per-Page Overlay Layer
 
     @ViewBuilder
-    private func pageOverlayLayer(for vp: VisiblePDFPageGeometry, tonePalette: StudyPaperTonePalette) -> some View {
+    private func pageOverlayLayer(
+        for vp: VisiblePDFPageGeometry,
+        pageExcerpts: [StudyExcerpt],
+        pageStrokes: [StudyInkStroke],
+        tonePalette: StudyPaperTonePalette
+    ) -> some View {
         let pageFrame = vp.frameInOverlay
-        let pageExcerpts = excerptsByPage[vp.pageIndex] ?? []
-        let pageStrokes = inkByPage[vp.pageIndex] ?? []
 
         ZStack(alignment: .topLeading) {
             // 1. Existing Excerpt Highlights & Rect Snapshot Anchors (120Hz Vector Canvas — never blocks scroll or selection)
@@ -213,9 +236,9 @@ public struct StudyPDFKitBridgeView: View {
                     .allowsHitTesting(false)
             }
 
-            // 2. Greedy Anti-Collision Margin Note Pills along the right margin (ported from PdfCanvasViewport.tsx)
+            // 2. Non-Overlapping Margin Note Indicators (sleek margin pins in narrow/split panes, harmonized with active paper tone)
             if showMarginNotes {
-                marginNotePillsColumn(excerpts: pageExcerpts, pageSize: pageFrame.size)
+                marginNotePillsColumn(excerpts: pageExcerpts, pageSize: pageFrame.size, tonePalette: tonePalette)
             }
 
             // 3. Smooth Pressure-Sensitive Ink Layer (Normalized [0, 1] per page)
@@ -236,15 +259,19 @@ public struct StudyPDFKitBridgeView: View {
 
             // 4. External Jump Pulse Spotlight Ring (`scrollToPageAndHighlight`)
             if let pulse = controller.pulseTarget, pulse.pageIndex == vp.pageIndex {
-                let resolvedPulseRect: StudyNormalizedRect? = pulse.rect ?? resolveQuoteRectOnPage(
-                    pageIndex: vp.pageIndex,
-                    quoteText: pulse.quoteText
-                )
-                StudyPulseLocatorOverlay(
-                    rect: resolvedPulseRect,
-                    pageSize: pageFrame.size,
-                    accentColor: accentColor
-                )
+                Group {
+                    if pulse.isSearchMatch {
+                        if let rect = pulse.rect, rect.isValid {
+                            searchMatchOutline(rect, pageSize: pageFrame.size)
+                        }
+                    } else {
+                        StudyPulseLocatorOverlay(
+                            rect: pulse.rect ?? resolveQuoteRectOnPage(pageIndex: vp.pageIndex, quoteText: pulse.quoteText),
+                            pageSize: pageFrame.size,
+                            accentColor: accentColor
+                        )
+                    }
+                }
                 .id(pulse.id)
                 .allowsHitTesting(false)
             }
@@ -253,23 +280,24 @@ public struct StudyPDFKitBridgeView: View {
         .offset(x: pageFrame.minX, y: pageFrame.minY)
     }
 
+    private func searchMatchOutline(_ rect: StudyNormalizedRect, pageSize: CGSize) -> some View {
+        let box = CGRect(
+            x: CGFloat(rect.x) * pageSize.width,
+            y: CGFloat(rect.y) * pageSize.height,
+            width: CGFloat(rect.width) * pageSize.width,
+            height: CGFloat(rect.height) * pageSize.height
+        ).insetBy(dx: -1.5, dy: -1.5)
+        let shape = RoundedRectangle(cornerRadius: 2.5)
+        return shape.fill(accentColor.opacity(0.16))
+            .overlay(shape.strokeBorder(accentColor, lineWidth: 1.2))
+            .frame(width: box.width, height: box.height)
+            .position(x: box.midX, y: box.midY)
+    }
+
     private func resolveQuoteRectOnPage(pageIndex: Int, quoteText: String?) -> StudyNormalizedRect? {
-        guard let quote = quoteText?.trimmingCharacters(in: .whitespacesAndNewlines),
-              quote.count >= 2,
-              pageIndex >= 0,
-              pageIndex < pdfDocument.pageCount,
-              let page = pdfDocument.page(at: pageIndex) else {
-            return nil
-        }
-        let needle = String(quote.prefix(48))
-        let matches = pdfDocument.findString(needle, withOptions: [.caseInsensitive, .diacriticInsensitive])
-        if let onThisPage = matches.first(where: { $0.pages.contains(page) }) {
-            let b = onThisPage.bounds(for: page)
-            if b.width > 1, b.height > 1 {
-                return StudyPDFCoordinateMapper.normalizedRect(from: b, on: page)
-            }
-        }
-        return nil
+        guard let page = pdfDocument.page(at: pageIndex),
+              let bounds = StudyPDFSourceGeometry.quoteBounds(quoteText, on: page) else { return nil }
+        return StudyPDFCoordinateMapper.normalizedRect(from: bounds, on: page)
     }
 
     private func excerptHighlightsCanvas(excerpts pageExcerpts: [StudyExcerpt]) -> some View {
@@ -300,18 +328,35 @@ public struct StudyPDFKitBridgeView: View {
                         context.draw(resolvedIcon, at: CGPoint(x: badgeRect.midX, y: badgeRect.midY))
                     }
                 } else {
-                    let highlightPath = Path(roundedRect: localRect, cornerRadius: 3)
-                    var fillCtx = context
-                    fillCtx.blendMode = paperTone == .dark ? .plusLighter : .multiply
-                    fillCtx.fill(highlightPath, with: .color(color.opacity(isSelected ? 0.44 : 0.30)))
-                    if isSelected {
-                        context.stroke(highlightPath, with: .color(color), lineWidth: 1.5)
-                    } else {
-                        let underline = Path { p in
-                            p.move(to: CGPoint(x: localRect.minX + 1, y: localRect.maxY - 0.5))
-                            p.addLine(to: CGPoint(x: localRect.maxX - 1, y: localRect.maxY - 0.5))
+                    let outline = Path(roundedRect: localRect, cornerRadius: 3)
+                    switch excerpt.kind {
+                    case .underline, .strikethrough:
+                        let y = excerpt.kind == .underline ? localRect.maxY - 1 : localRect.midY
+                        let line = Path { path in
+                            path.move(to: CGPoint(x: localRect.minX, y: y))
+                            path.addLine(to: CGPoint(x: localRect.maxX, y: y))
                         }
-                        context.stroke(underline, with: .color(color.opacity(0.65)), lineWidth: 1.0)
+                        context.stroke(line, with: .color(color), lineWidth: isSelected ? 2.5 : 1.5)
+                    case .box:
+                        context.stroke(outline, with: .color(color), lineWidth: isSelected ? 2.5 : 1.5)
+                    default:
+                        var fillContext = context
+                        if paperTone == .dark {
+                            // Normal-blended translucent tint preserves >= 6.5:1 WCAG text legibility on deep charcoal paper
+                            fillContext.blendMode = .normal
+                            fillContext.fill(outline, with: .color(color.opacity(isSelected ? 0.24 : 0.19)))
+                            context.stroke(
+                                outline,
+                                with: .color(color.opacity(isSelected ? 0.85 : 0.34)),
+                                lineWidth: isSelected ? 1.5 : 0.75
+                            )
+                        } else {
+                            fillContext.blendMode = .multiply
+                            fillContext.fill(outline, with: .color(color.opacity(isSelected ? 0.44 : 0.30)))
+                            if isSelected {
+                                context.stroke(outline, with: .color(color), lineWidth: 1.5)
+                            }
+                        }
                     }
                 }
             }
@@ -324,59 +369,106 @@ public struct StudyPDFKitBridgeView: View {
     }
 
     @ViewBuilder
-    private func marginNotePillsColumn(excerpts pageExcerpts: [StudyExcerpt], pageSize: CGSize) -> some View {
+    private func marginNotePillsColumn(
+        excerpts pageExcerpts: [StudyExcerpt],
+        pageSize: CGSize,
+        tonePalette: StudyPaperTonePalette
+    ) -> some View {
         let annotated = pageExcerpts
-            .filter { !$0.commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter { !plainMarginPreview(from: $0.commentText).isEmpty }
             .sorted { ($0.rect?.y ?? 0) < ($1.rect?.y ?? 0) }
 
-        if !annotated.isEmpty && pageSize.width > 220 {
+        if !annotated.isEmpty && pageSize.width > 200 {
             let placed = computeGreedyNonOverlappingOffsets(for: annotated, pageHeight: pageSize.height)
+            let showCompactPin = pageSize.width < 700
+
             ForEach(placed, id: \.excerpt.id) { entry in
                 let color = Color(studyHex: entry.excerpt.colorHex)
                 let isSelected = entry.excerpt.id == selectedExcerptId
-                let pillWidth: CGFloat = 126
-                let pillCenterX = max(pillWidth * 0.5 + 4, pageSize.width - pillWidth * 0.5 - 6)
+                let cleanPreview = plainMarginPreview(from: entry.excerpt.commentText)
+
                 Button {
                     onSelectExcerpt(entry.excerpt)
                 } label: {
-                    HStack(spacing: 4) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(color)
-                            .frame(width: 3, height: 14)
-                        Text(entry.excerpt.commentText.replacingOccurrences(of: "\n", with: " "))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .lineLimit(1)
-                            .foregroundStyle(StudyDesignTokens.primaryText)
+                    if showCompactPin {
+                        // Sleek non-overlapping right-gutter pin (never covers PDF sentences or clips at split divider)
+                        ZStack {
+                            Circle()
+                                .fill(tonePalette.surfaceColor.opacity(0.96))
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Circle()
+                                        .stroke(isSelected ? color : tonePalette.borderColor, lineWidth: isSelected ? 1.5 : 0.75)
+                                )
+                            Image(systemName: "text.bubble.fill")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(color)
+                        }
+                        .shadow(color: Color.black.opacity(paperTone == .dark ? 0.25 : 0.08), radius: 2.5, x: 0, y: 1)
+                    } else {
+                        let pillWidth: CGFloat = 108
+                        HStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(color)
+                                .frame(width: 2.5, height: 12)
+                            Text(cleanPreview)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1)
+                                .foregroundStyle(tonePalette.foregroundColor)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .frame(width: pillWidth, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(tonePalette.surfaceColor.opacity(0.95))
+                                .shadow(color: Color.black.opacity(paperTone == .dark ? 0.24 : 0.07), radius: 3, x: 0, y: 1)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(isSelected ? color : tonePalette.borderColor, lineWidth: isSelected ? 1.3 : 0.65)
+                        )
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .frame(width: pillWidth, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(StudyDesignTokens.cardBackground.opacity(0.95))
-                            .shadow(color: Color.black.opacity(0.10), radius: 4, x: 0, y: 1)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(isSelected ? color : StudyDesignTokens.subtleBorder, lineWidth: isSelected ? 1.4 : 0.6)
-                    )
                 }
                 .buttonStyle(.plain)
+                .help(cleanPreview)
                 .studyPointingHand()
                 .contextMenu {
-                    Button("查看卡片详情") {
+                    Button(L10n.t("查看卡片详情", "Card Details")) {
                         onSelectExcerpt(entry.excerpt)
                     }
                     if let onDeleteExcerpt {
                         Divider()
-                        Button("删除此摘录", role: .destructive) {
+                        Button(L10n.t("删除此摘录", "Delete Excerpt"), role: .destructive) {
                             onDeleteExcerpt(entry.excerpt.id)
                         }
                     }
                 }
-                .position(x: pillCenterX, y: entry.yOffset + 11)
+                .position(
+                    x: showCompactPin ? max(14, pageSize.width - 15) : max(60, pageSize.width - 60),
+                    y: entry.yOffset + 11
+                )
             }
         }
+    }
+
+    private func plainMarginPreview(from raw: String) -> String {
+        let lines = raw.components(separatedBy: .newlines)
+        var cleanedParts: [String] = []
+        for line in lines {
+            var s = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty, s != "---", s != "----" else { continue }
+            // Strip heading hashes, list/task bullets, blockquote markers, and inline markdown punctuation
+            s = s.replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
+            s = s.replacingOccurrences(of: #"^[-*+]\s+\[[xX\s]\]\s*"#, with: "", options: .regularExpression)
+            s = s.replacingOccurrences(of: #"^[-*+]\s+"#, with: "", options: .regularExpression)
+            s = s.replacingOccurrences(of: #"^>\s*(?:💡\s*)?"#, with: "", options: .regularExpression)
+            s = s.replacingOccurrences(of: #"\*\*([^*]+)\*\*"#, with: "$1", options: .regularExpression)
+            s = s.replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { cleanedParts.append(trimmed) }
+        }
+        return cleanedParts.joined(separator: " · ")
     }
 
     private func computeGreedyNonOverlappingOffsets(
@@ -398,15 +490,16 @@ public struct StudyPDFKitBridgeView: View {
     // MARK: - Selection & Snapshot Popovers
 
     private func textSelectionPopover(for sel: PendingPDFSelectionState, containerSize: CGSize) -> some View {
+        let safeBottomMaxY = max(56, containerSize.height - 96)
         let placeBelow = sel.anchorOverlayRect.minY < 76
-        let clampedX = min(max(185, sel.anchorOverlayRect.midX), max(185, containerSize.width - 185))
+        let clampedX = min(max(190, sel.anchorOverlayRect.midX), max(190, containerSize.width - 190))
         let targetY = placeBelow
-            ? min(containerSize.height - 48, sel.anchorOverlayRect.maxY + 34)
-            : max(42, sel.anchorOverlayRect.minY - (isCommentInputVisible ? 54 : 30))
+            ? min(safeBottomMaxY, sel.anchorOverlayRect.maxY + 34)
+            : min(safeBottomMaxY, max(44, sel.anchorOverlayRect.minY - (isCommentInputVisible ? 56 : 32)))
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                ForEach(Array(StudyDesignTokens.highlightSwatches.enumerated()), id: \.element.id) { idx, swatch in
+                ForEach(Array(StudyDesignTokens.highlightSwatches.prefix(6).enumerated()), id: \.element.id) { idx, swatch in
                     let isCurrent = swatch.hex.caseInsensitiveCompare(controller.activeHighlightColorHex) == .orderedSame
                     Button {
                         controller.activeHighlightColorHex = swatch.hex
@@ -419,19 +512,19 @@ public struct StudyPDFKitBridgeView: View {
                     } label: {
                         Circle()
                             .fill(swatch.color)
-                            .frame(width: 17, height: 17)
+                            .frame(width: 16, height: 16)
                             .overlay(
                                 Circle()
-                                    .stroke(isCurrent ? StudyDesignTokens.primaryText : Color.black.opacity(0.16), lineWidth: isCurrent ? 2 : 0.75)
+                                    .stroke(isCurrent ? StudyDesignTokens.primaryText : Color.black.opacity(0.16), lineWidth: isCurrent ? 1.8 : 0.75)
                             )
                     }
                     .buttonStyle(.plain)
-                    .help("\(swatch.label)高亮摘录 (快捷键 \(idx + 1))")
+                    .help(L10n.t("\(swatch.localizedLabel)高亮摘录 (快捷键 \(idx + 1))", "Highlight in \(swatch.localizedLabel) (\(idx + 1))"))
                     .studyPointingHand()
                 }
 
                 StudyHairlineDivider(axis: .vertical)
-                    .frame(height: 18)
+                    .frame(height: 16)
 
                 Button {
                     commitTextSelectionExcerpt(
@@ -441,34 +534,15 @@ public struct StudyPDFKitBridgeView: View {
                         comment: commentDraft
                     )
                 } label: {
-                    Label("摘录卡", systemImage: "plus.rectangle.on.rectangle")
+                    Label(L10n.t("摘录到思维导图", "Add to Mind Map"), systemImage: "plus.rectangle.on.rectangle")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 8.5)
                         .padding(.vertical, 4)
                         .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .foregroundStyle(accentColor)
                 }
                 .buttonStyle(.plain)
-                .help("创建摘录卡片 (E)")
-                .studyPointingHand()
-
-                Button {
-                    commitTextSelectionExcerpt(
-                        sel,
-                        colorHex: controller.activeHighlightColorHex,
-                        createCloze: true,
-                        comment: commentDraft
-                    )
-                } label: {
-                    Label("挖空 Cloze", systemImage: "rectangle.dashed")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .foregroundStyle(StudyDesignTokens.primaryText)
-                }
-                .buttonStyle(.plain)
-                .help("一键生成 {{c1::...}} 闪卡 (C)")
+                .help(L10n.t("创建导图摘录卡片 (E)", "Send excerpt to Mind Map (E)"))
                 .studyPointingHand()
 
                 Button {
@@ -482,7 +556,7 @@ public struct StudyPDFKitBridgeView: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .help("添加读书批注")
+                .help(L10n.t("添加批注", "Add Note"))
                 .studyPointingHand()
 
                 Button {
@@ -496,13 +570,13 @@ public struct StudyPDFKitBridgeView: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .help("复制文本")
+                .help(L10n.t("复制文本", "Copy Text"))
                 .studyPointingHand()
             }
 
             if isCommentInputVisible {
                 HStack(spacing: 6) {
-                    TextField("输入批注并回车制卡…", text: $commentDraft)
+                    TextField(L10n.t("输入批注并回车摘录到思维导图…", "Add a note and press Return…"), text: $commentDraft)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .padding(.horizontal, 8)
@@ -520,22 +594,27 @@ public struct StudyPDFKitBridgeView: View {
             }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .padding(.vertical, 7.5)
         .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(StudyDesignTokens.cardBackground)
-                .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 5)
+            RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 5)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)
+                .stroke(AexusTokens.glassBorder, lineWidth: 0.75)
         )
         .position(x: clampedX, y: targetY)
+        .transition(.scale(scale: 0.95).combined(with: .opacity))
     }
 
     private func rectSnapshotPopover(for snap: PendingRectSnapshotState, containerSize: CGSize) -> some View {
-        let clampedX = min(max(170, snap.overlayRect.midX), max(170, containerSize.width - 170))
-        let targetY = min(containerSize.height - 46, snap.overlayRect.maxY + 32)
+        let safeBottomMaxY = max(56, containerSize.height - 96)
+        let clampedX = min(max(176, snap.overlayRect.midX), max(176, containerSize.width - 176))
+        let preferredBelowY = snap.overlayRect.maxY + 32
+        let targetY = preferredBelowY <= safeBottomMaxY
+            ? preferredBelowY
+            : max(44, snap.overlayRect.minY - 30)
 
         return HStack(spacing: 8) {
             if let nsImg = NSImage(data: snap.pngData) {
@@ -563,7 +642,7 @@ public struct StudyPDFKitBridgeView: View {
             Button {
                 commitRectSnapshot(snap, colorHex: controller.activeHighlightColorHex, createCloze: false)
             } label: {
-                Label("保存截图摘录卡", systemImage: "camera.viewfinder")
+                Label(L10n.t("摘录截图到思维导图", "Add Crop to Mind Map"), systemImage: "camera.viewfinder")
                     .font(.system(size: 12, weight: .semibold))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4.5)
@@ -585,17 +664,18 @@ public struct StudyPDFKitBridgeView: View {
             .studyPointingHand()
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 7.5)
         .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(StudyDesignTokens.cardBackground)
-                .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 5)
+            RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 5)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)
+                .stroke(AexusTokens.glassBorder, lineWidth: 0.75)
         )
         .position(x: clampedX, y: targetY)
+        .transition(.scale(scale: 0.95).combined(with: .opacity))
     }
 
     // MARK: - Selection & Snapshot Handlers
@@ -634,8 +714,6 @@ public struct StudyPDFKitBridgeView: View {
             commitTextSelectionExcerpt(sel, colorHex: hex, createCloze: false, comment: commentDraft)
         case .excerptInstant:
             commitTextSelectionExcerpt(sel, colorHex: controller.activeHighlightColorHex, createCloze: false, comment: commentDraft)
-        case .clozeInstant:
-            commitTextSelectionExcerpt(sel, colorHex: controller.activeHighlightColorHex, createCloze: true, comment: commentDraft)
         }
     }
 
@@ -724,7 +802,7 @@ public struct StudyPDFKitBridgeView: View {
             in: snapshotDirectoryURL
         )
         let autoTitle = snap.extractedText.isEmpty
-            ? "图表摘录 · P.\(snap.pageIndex + 1)"
+            ? L10n.t("图表摘录 · P.\(snap.pageIndex + 1)", "Figure Excerpt · P.\(snap.pageIndex + 1)")
             : StudyReaderClozeHelper.conciseCardTitle(from: snap.extractedText)
 
         let draft = StudyExcerptDraft(
@@ -900,7 +978,6 @@ private final class StudyFlippedMarqueeNSView: NSView {
 private enum PDFReaderQuickShortcut {
     case colorIndex(Int)
     case excerptInstant
-    case clozeInstant
 }
 
 private enum OptionMarqueePhase {
@@ -935,6 +1012,9 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
         pdfView.document = pdfDocument
         pdfView.coordinator = context.coordinator
         context.coordinator.attach(to: pdfView)
+        controller.captureViewportBeforeDrawerResize = { [weak pdfView] width in
+            pdfView?.captureDrawerViewport(for: width)
+        }
 
         let startPage = min(max(0, controller.currentPageIndex), max(0, pdfDocument.pageCount - 1))
         if startPage > 0, let target = pdfDocument.page(at: startPage) {
@@ -950,13 +1030,13 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
         if pdfView.document !== pdfDocument {
             pdfView.document = pdfDocument
             context.coordinator.lastHandledNavToken = -1
-            context.coordinator.publishGeometryAndPage()
+            context.coordinator.scheduleViewportUpdate()
         }
 
         let desiredDisplay: PDFDisplayMode = controller.pageLayout == .twoPageSpread ? .twoUpContinuous : .singlePageContinuous
         if pdfView.displayMode != desiredDisplay {
             pdfView.displayMode = desiredDisplay
-            context.coordinator.publishGeometryAndPage()
+            context.coordinator.scheduleViewportUpdate()
         }
 
         if context.coordinator.appliedRotation != controller.pageRotationDegrees {
@@ -965,7 +1045,7 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
                 pdfDocument.page(at: idx)?.rotation = controller.pageRotationDegrees
             }
             pdfView.layoutDocumentView()
-            context.coordinator.publishGeometryAndPage()
+            context.coordinator.scheduleViewportUpdate()
         }
 
         if context.coordinator.lastZoomResetToken != controller.zoomResetToken {
@@ -985,58 +1065,74 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
                reqPage < pdfDocument.pageCount,
                let targetPage = pdfDocument.page(at: reqPage) {
                 if let pulseRect = controller.pulseTarget?.rect, pulseRect.width > 0.002 {
+                    if controller.pulseTarget?.excerptId != nil, pdfView.currentPage !== targetPage {
+                        pdfView.go(to: targetPage)
+                        pdfView.centerViewport(on: targetPage)
+                    }
                     let pdfRect = StudyPDFCoordinateMapper.pdfRect(from: pulseRect, on: targetPage)
                     pdfView.go(to: pdfRect, on: targetPage)
-                } else if let quote = controller.pulseTarget?.quoteText?.trimmingCharacters(in: .whitespacesAndNewlines),
-                          quote.count >= 2,
-                          let hitSel = pdfDocument.findString(String(quote.prefix(48)), withOptions: [.caseInsensitive, .diacriticInsensitive])
-                            .first(where: { $0.pages.contains(targetPage) }) {
-                    let pdfRect = hitSel.bounds(for: targetPage)
-                    if pdfRect.width > 1, pdfRect.height > 1 {
-                        pdfView.go(to: pdfRect, on: targetPage)
-                    } else {
-                        pdfView.go(to: targetPage)
-                    }
+                } else if controller.pulseTarget?.isSearchMatch != true,
+                          let bounds = StudyPDFSourceGeometry.quoteBounds(controller.pulseTarget?.quoteText, on: targetPage) {
+                    pdfView.go(to: bounds, on: targetPage)
                 } else {
                     pdfView.go(to: targetPage)
+                    pdfView.centerViewport(on: targetPage)
                 }
             }
-            DispatchQueue.main.async {
-                context.coordinator.publishGeometryAndPage()
-            }
+            context.coordinator.scheduleViewportUpdate()
         }
 
         if context.coordinator.appliedPaperTone != paperTone {
             context.coordinator.appliedPaperTone = paperTone
             applyPaperToneFilter(to: pdfView, tone: paperTone)
         }
+        pdfView.restoreDrawerViewportAfterLayout()
     }
 
     private func applyPaperToneFilter(to pdfView: PDFView, tone: StudyPaperTone) {
         let palette = StudyPaperTonePalette.palette(for: tone)
-        pdfView.backgroundColor = palette.nsBackgroundColor
         pdfView.wantsLayer = true
 
         switch tone {
         case .paper:
+            pdfView.backgroundColor = palette.nsBackgroundColor
             pdfView.contentFilters = []
+            (pdfView as? StudyInteractivePDFView)?.setWarmTintOverlay(enabled: false)
         case .sepia:
-            if let sepia = CIFilter(name: "CISepiaTone") {
-                sepia.setValue(0.26, forKey: kCIInputIntensityKey)
-                pdfView.contentFilters = [sepia]
-            }
+            // Hardware-composited translucent parchment tint (zero CoreImage scroll lag!)
+            pdfView.backgroundColor = palette.nsBackgroundColor
+            pdfView.contentFilters = []
+            (pdfView as? StudyInteractivePDFView)?.setWarmTintOverlay(enabled: true)
         case .dark:
+            (pdfView as? StudyInteractivePDFView)?.setWarmTintOverlay(enabled: false)
+            // Pure white backdrop inverts cleanly to calm deep charcoal (#1D1E22) matching adjacent dark Mind Map
+            pdfView.backgroundColor = NSColor.white
             var filters: [CIFilter] = []
+            // Convert linear CA working space -> sRGB perceptual space before inverting & compressing tone range
+            if let toSRGB = CIFilter(name: "CILinearToSRGBToneCurve") {
+                filters.append(toSRGB)
+            }
             if let invert = CIFilter(name: "CIColorInvert") {
                 filters.append(invert)
             }
-            if let controls = CIFilter(name: "CIColorControls") {
-                controls.setValue(0.88, forKey: kCIInputContrastKey)
-                controls.setValue(-0.03, forKey: kCIInputBrightnessKey)
-                filters.append(controls)
+            if let hue = CIFilter(name: "CIHueAdjust") {
+                hue.setValue(Float.pi, forKey: kCIInputAngleKey)
+                filters.append(hue)
+            }
+            if let matrix = CIFilter(name: "CIColorMatrix") {
+                matrix.setValue(CIVector(x: 0.84, y: 0, z: 0, w: 0), forKey: "inputRVector")
+                matrix.setValue(CIVector(x: 0, y: 0.85, z: 0, w: 0), forKey: "inputGVector")
+                matrix.setValue(CIVector(x: 0, y: 0, z: 0.87, w: 0), forKey: "inputBVector")
+                matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+                matrix.setValue(CIVector(x: 0.112, y: 0.118, z: 0.135, w: 0), forKey: "inputBiasVector")
+                filters.append(matrix)
+            }
+            if let toLinear = CIFilter(name: "CISRGBToneCurveToLinear") {
+                filters.append(toLinear)
             }
             pdfView.contentFilters = filters
         }
+        pdfView.needsDisplay = true
     }
 
     @MainActor
@@ -1048,6 +1144,11 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
         var lastZoomCommandToken: Int = 0
         var appliedRotation: Int = 0
         var appliedPaperTone: StudyPaperTone?
+        var lastPublishedGeometries: [VisiblePDFPageGeometry] = []
+        var lastPublishedContainerSize: CGSize = .zero
+        var lastReportedPageIndex: Int = -1
+        var lastReportedProgress: Double = -1.0
+        private var viewportUpdateScheduled = false
 
         init(parent: StudyPDFViewRepresentable) {
             self.parent = parent
@@ -1056,43 +1157,46 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
         func attach(to view: StudyInteractivePDFView) {
             self.pdfView = view
             let nc = NotificationCenter.default
-            nc.addObserver(self, selector: #selector(handleViewChanged(_:)), name: .PDFViewPageChanged, object: view)
-            nc.addObserver(self, selector: #selector(handleViewChanged(_:)), name: .PDFViewScaleChanged, object: view)
-            nc.addObserver(self, selector: #selector(handleViewChanged(_:)), name: .PDFViewVisiblePagesChanged, object: view)
-            nc.addObserver(self, selector: #selector(handleFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
+            nc.addObserver(self, selector: #selector(handleViewportChanged(_:)), name: .PDFViewPageChanged, object: view)
+            nc.addObserver(self, selector: #selector(handleViewportChanged(_:)), name: .PDFViewScaleChanged, object: view)
+            nc.addObserver(self, selector: #selector(handleViewportChanged(_:)), name: .PDFViewVisiblePagesChanged, object: view)
+            nc.addObserver(self, selector: #selector(handleViewportChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
 
-            if let scrollView = view.enclosingScrollView ?? view.subviews.compactMap({ $0 as? NSScrollView }).first {
+            if let scrollView = view.documentView?.enclosingScrollView {
+                scrollView.automaticallyAdjustsContentInsets = false
+                scrollView.contentInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
                 scrollView.contentView.postsBoundsChangedNotifications = true
                 nc.addObserver(
                     self,
-                    selector: #selector(handleScrollBoundsChanged(_:)),
+                    selector: #selector(handleViewportChanged(_:)),
                     name: NSView.boundsDidChangeNotification,
                     object: scrollView.contentView
                 )
             }
 
-            DispatchQueue.main.async { [weak self] in
-                self?.publishGeometryAndPage()
-            }
+            scheduleViewportUpdate()
         }
 
         deinit {
             NotificationCenter.default.removeObserver(self)
         }
 
-        @objc private func handleViewChanged(_ note: Notification) {
-            publishGeometryAndPage()
+        @objc private func handleViewportChanged(_ note: Notification) {
+            scheduleViewportUpdate()
         }
 
-        @objc private func handleFrameChanged(_ note: Notification) {
-            publishGeometryAndPage()
+        func scheduleViewportUpdate() {
+            guard !viewportUpdateScheduled else { return }
+            viewportUpdateScheduled = true
+            // PDFKit sends viewport notifications synchronously during updateNSView.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                viewportUpdateScheduled = false
+                publishGeometryAndPage()
+            }
         }
 
-        @objc private func handleScrollBoundsChanged(_ note: Notification) {
-            publishGeometryAndPage()
-        }
-
-        func publishGeometryAndPage() {
+        private func publishGeometryAndPage() {
             guard let pdfView, let doc = pdfView.document, doc.pageCount > 0 else { return }
             let viewBounds = pdfView.bounds
             guard viewBounds.width > 1, viewBounds.height > 1 else { return }
@@ -1106,18 +1210,23 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
                 guard idx != NSNotFound else { continue }
                 let pageBounds = page.bounds(for: .cropBox)
                 let rectInPDFView = pdfView.convert(pageBounds, from: page)
-                // Flip from AppKit bottom-left (`PDFView`) to SwiftUI top-left!
+                // Flip from AppKit bottom-left (`PDFView`) to SwiftUI top-left, quantized to 0.5pt to avoid subpixel layout churn
                 let flippedRect = CGRect(
-                    x: rectInPDFView.minX,
-                    y: viewBounds.height - rectInPDFView.maxY,
-                    width: rectInPDFView.width,
-                    height: rectInPDFView.height
+                    x: (rectInPDFView.minX * 2).rounded() / 2,
+                    y: ((viewBounds.height - rectInPDFView.maxY) * 2).rounded() / 2,
+                    width: (rectInPDFView.width * 2).rounded() / 2,
+                    height: (rectInPDFView.height * 2).rounded() / 2
                 )
                 geometries.append(VisiblePDFPageGeometry(pageIndex: idx, frameInOverlay: flippedRect))
             }
             geometries.sort { $0.pageIndex < $1.pageIndex }
-            parent.onVisibleGeometryChanged(geometries, viewBounds.size)
+            if geometries != lastPublishedGeometries || viewBounds.size != lastPublishedContainerSize {
+                lastPublishedGeometries = geometries
+                lastPublishedContainerSize = viewBounds.size
+                parent.onVisibleGeometryChanged(geometries, viewBounds.size)
+            }
 
+            guard !pdfView.isResizingViewport else { return }
             let fit = pdfView.scaleFactorForSizeToFit
             if fit > 0.05 && pdfView.scaleFactor > 0.05 {
                 let liveZoom = min(3.0, max(0.35, (pdfView.scaleFactor / fit * 100).rounded() / 100))
@@ -1126,8 +1235,10 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
                 }
             }
 
-            if let current = pdfView.currentPage {
-                let pageIdx = doc.index(for: current)
+            if let visibleIndex = geometries.first(where: {
+                $0.frameInOverlay.minY <= viewBounds.midY && $0.frameInOverlay.maxY >= viewBounds.midY
+            })?.pageIndex ?? pdfView.currentPage.map({ doc.index(for: $0) }) {
+                let pageIdx = visibleIndex
                 if pageIdx != NSNotFound {
                     let progress = doc.pageCount > 1
                         ? Double(pageIdx + 1) / Double(doc.pageCount)
@@ -1138,7 +1249,11 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
                     if abs(parent.controller.readingProgress - progress) > 0.002 {
                         parent.controller.readingProgress = progress
                     }
-                    parent.onPageAndProgressChanged(pageIdx, progress)
+                    if lastReportedPageIndex != pageIdx || abs(lastReportedProgress - progress) > 0.005 {
+                        lastReportedPageIndex = pageIdx
+                        lastReportedProgress = progress
+                        parent.onPageAndProgressChanged(pageIdx, progress)
+                    }
                 }
             }
         }
@@ -1191,6 +1306,122 @@ private struct StudyPDFViewRepresentable: NSViewRepresentable {
 
 private final class StudyInteractivePDFView: PDFView {
     weak var coordinator: StudyPDFViewRepresentable.Coordinator?
+    private var isChangingFrame = false
+    private var drawerViewport: DrawerViewport?
+    private var warmTintLayer: CALayer?
+    var isResizingViewport: Bool { isChangingFrame || drawerViewport != nil }
+
+    func setWarmTintOverlay(enabled: Bool) {
+        wantsLayer = true
+        if enabled {
+            let tint = warmTintLayer ?? {
+                let layer = CALayer()
+                layer.backgroundColor = NSColor(srgbRed: 0.94, green: 0.85, blue: 0.67, alpha: 0.20).cgColor
+                layer.zPosition = 999
+                warmTintLayer = layer
+                return layer
+            }()
+            tint.frame = bounds
+            if tint.superlayer == nil {
+                layer?.addSublayer(tint)
+            }
+        } else {
+            warmTintLayer?.removeFromSuperlayer()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if let tint = warmTintLayer, tint.superlayer != nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            tint.frame = bounds
+            CATransaction.commit()
+        }
+    }
+
+    private struct DrawerViewport {
+        let page: PDFPage
+        let centerFraction: CGFloat
+        let width: CGFloat
+        let navigationToken: Int
+    }
+
+    func captureDrawerViewport(for width: CGFloat) {
+        guard let controller = coordinator?.parent.controller,
+              let page = document?.page(at: controller.currentPageIndex),
+              let view = documentView, let scroll = view.enclosingScrollView,
+              view.bounds.height > 1 else { return }
+        drawerViewport = DrawerViewport(
+            page: page,
+            centerFraction: (scroll.documentVisibleRect.midY - view.bounds.minY) / view.bounds.height,
+            width: width,
+            navigationToken: controller.navigationRequestToken
+        )
+    }
+
+    func restoreDrawerViewportAfterLayout() {
+        guard drawerViewport != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let anchor = self.drawerViewport, let coordinator = self.coordinator else { return }
+            guard coordinator.parent.controller.navigationRequestToken == anchor.navigationToken,
+                  let index = self.document?.index(for: anchor.page), index != NSNotFound else {
+                self.drawerViewport = nil
+                return
+            }
+            // PDFKit can report an intermediate width before the drawer finishes laying out.
+            guard abs(self.bounds.width - anchor.width) < 1,
+                  let view = self.documentView, let scroll = view.enclosingScrollView else { return }
+            self.isChangingFrame = true
+            self.layoutDocumentView()
+            let center = view.bounds.minY + anchor.centerFraction * view.bounds.height
+            self.centerViewport(atDocumentY: center, in: scroll)
+            if self.currentPage !== anchor.page {
+                self.go(to: anchor.page)
+                self.centerViewport(on: anchor.page)
+            }
+            self.drawerViewport = nil
+            self.isChangingFrame = false
+            coordinator.scheduleViewportUpdate()
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size, frame.width > 1, frame.height > 1,
+              let view = documentView, let scroll = view.enclosingScrollView,
+              view.bounds.height > 1 else {
+            super.setFrameSize(newSize)
+            return
+        }
+        if drawerViewport != nil {
+            super.setFrameSize(newSize)
+            restoreDrawerViewportAfterLayout()
+            return
+        }
+        let centerFraction = (scroll.documentVisibleRect.midY - view.bounds.minY) / view.bounds.height
+        isChangingFrame = true
+        super.setFrameSize(newSize)
+        if let updatedView = documentView, let updatedScroll = updatedView.enclosingScrollView {
+            let center = updatedView.bounds.minY + centerFraction * updatedView.bounds.height
+            centerViewport(atDocumentY: center, in: updatedScroll)
+        }
+        isChangingFrame = false
+        coordinator?.scheduleViewportUpdate()
+    }
+
+    func centerViewport(on page: PDFPage) {
+        guard let view = documentView, let scroll = view.enclosingScrollView else { return }
+        let pageRect = convert(page.bounds(for: .cropBox), from: page)
+        centerViewport(atDocumentY: view.convert(pageRect, from: self).midY, in: scroll)
+    }
+
+    private func centerViewport(atDocumentY center: CGFloat, in scroll: NSScrollView) {
+        let clip = scroll.contentView
+        let rect = clip.bounds.offsetBy(dx: 0, dy: center - scroll.documentVisibleRect.midY)
+        clip.scroll(to: clip.constrainBoundsRect(rect).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
     private var optionDragPage: PDFPage?
     private var optionDragPageIndex: Int?
     private var optionDragStartFlipped: CGPoint = .zero
@@ -1264,19 +1495,19 @@ private final class StudyInteractivePDFView: PDFView {
         if let hit = hitTestExcerpt(atViewPoint: ptInView) {
             contextTargetExcerpt = hit
             let menu = NSMenu(title: "Excerpt")
-            let inspectItem = NSMenuItem(title: "查看卡片详情", action: #selector(handleInspectContextExcerpt), keyEquivalent: "")
+            let inspectItem = NSMenuItem(title: L10n.t("查看卡片详情", "Card Details"), action: #selector(handleInspectContextExcerpt), keyEquivalent: "")
             inspectItem.target = self
             menu.addItem(inspectItem)
 
             if !hit.quoteText.isEmpty {
-                let copyItem = NSMenuItem(title: "复制摘录内容", action: #selector(handleCopyContextExcerpt), keyEquivalent: "")
+                let copyItem = NSMenuItem(title: L10n.t("复制摘录内容", "Copy Excerpt"), action: #selector(handleCopyContextExcerpt), keyEquivalent: "")
                 copyItem.target = self
                 menu.addItem(copyItem)
             }
 
             if coordinator?.parent.onDeleteExcerpt != nil {
                 menu.addItem(.separator())
-                let deleteItem = NSMenuItem(title: "删除此摘录", action: #selector(handleDeleteContextExcerpt), keyEquivalent: "")
+                let deleteItem = NSMenuItem(title: L10n.t("删除此摘录", "Delete Excerpt"), action: #selector(handleDeleteContextExcerpt), keyEquivalent: "")
                 deleteItem.target = self
                 menu.addItem(deleteItem)
             }
@@ -1336,11 +1567,6 @@ private final class StudyInteractivePDFView: PDFView {
             }
             if chars == "e" {
                 coordinator?.parent.onQuickShortcutKey(.excerptInstant)
-                clearSelection()
-                return
-            }
-            if chars == "c" {
-                coordinator?.parent.onQuickShortcutKey(.clozeInstant)
                 clearSelection()
                 return
             }

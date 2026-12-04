@@ -1,8 +1,9 @@
 import Foundation
 import SwiftUI
 import AppKit
+import AexusCore
 
-// MARK: - MarginNote Hierarchical Outline Notebook Tree View
+// MARK: - MarginNote Hierarchical Outline Notebook Tree View (Slim 38pt Chrome + High-Breathing Cards)
 
 public struct StudyOutlineTreeView: View {
     public let documentTitle: String
@@ -10,6 +11,7 @@ public struct StudyOutlineTreeView: View {
     @Binding public var selectedNodeId: UUID?
     @Binding public var multiSelectedIds: Set<UUID>
     public let accentColor: Color
+    public let accentHex: String
     public let externalColorFilter: String?
     public let externalTagFilter: String?
 
@@ -33,6 +35,8 @@ public struct StudyOutlineTreeView: View {
 
     @State private var searchQuery: String = ""
     @State private var localColorFilter: String? = nil
+    @State private var isColorFilterPopoverPresented: Bool = false
+    @State private var isOverflowPopoverPresented: Bool = false
     @State private var isImportDrawerVisible: Bool = false
     @State private var importDraft: String = ""
     @State private var editingNodeId: UUID? = nil
@@ -40,6 +44,9 @@ public struct StudyOutlineTreeView: View {
     @State private var hoveredRowId: UUID? = nil
     @State private var dropTargetRowId: UUID? = nil
     @State private var isRootDropTargeted: Bool = false
+    @State private var cachedFlatRows: [StudyFlatOutlineRow] = []
+    @State private var cachedParsedComments: [UUID: ParsedStudyComment] = [:]
+    @State private var hasComputedOutline: Bool = false
 
     public init(
         documentTitle: String,
@@ -47,6 +54,7 @@ public struct StudyOutlineTreeView: View {
         selectedNodeId: Binding<UUID?>,
         multiSelectedIds: Binding<Set<UUID>>,
         accentColor: Color = Color(studyHex: StudyDesignTokens.defaultAccentHex),
+        accentHex: String = StudyDesignTokens.defaultAccentHex,
         externalColorFilter: String? = nil,
         externalTagFilter: String? = nil,
         onSelectNode: @escaping (UUID) -> Void = { _ in },
@@ -72,6 +80,7 @@ public struct StudyOutlineTreeView: View {
         self._selectedNodeId = selectedNodeId
         self._multiSelectedIds = multiSelectedIds
         self.accentColor = accentColor
+        self.accentHex = accentHex
         self.externalColorFilter = externalColorFilter
         self.externalTagFilter = externalTagFilter
         self.onSelectNode = onSelectNode
@@ -98,7 +107,10 @@ public struct StudyOutlineTreeView: View {
     }
 
     private var flatRows: [StudyFlatOutlineRow] {
-        StudyOutlineTreeEngine.buildFlatOutline(
+        if hasComputedOutline {
+            return cachedFlatRows
+        }
+        return StudyOutlineTreeEngine.buildFlatOutline(
             nodes: nodes,
             searchQuery: searchQuery,
             colorHexFilter: effectiveColorFilter,
@@ -106,18 +118,37 @@ public struct StudyOutlineTreeView: View {
         )
     }
 
+    private func recomputeOutlineCache() {
+        let rows = StudyOutlineTreeEngine.buildFlatOutline(
+            nodes: nodes,
+            searchQuery: searchQuery,
+            colorHexFilter: effectiveColorFilter,
+            tagFilter: externalTagFilter
+        )
+        var parsed: [UUID: ParsedStudyComment] = [:]
+        parsed.reserveCapacity(rows.count)
+        for row in rows where !row.node.commentText.isEmpty {
+            parsed[row.id] = StudyCommentNoteHelper.parse(row.node.commentText)
+        }
+        cachedFlatRows = rows
+        cachedParsedComments = parsed
+        hasComputedOutline = true
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            outlineToolbar
+            outlineSingleRowToolbar
             StudyHairlineDivider(axis: .horizontal)
 
             if isImportDrawerVisible {
                 markdownImportDrawer
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 StudyHairlineDivider(axis: .horizontal)
             }
 
             if multiSelectedIds.count >= 2 {
                 multiSelectActionBar
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 StudyHairlineDivider(axis: .horizontal)
             }
 
@@ -126,18 +157,23 @@ public struct StudyOutlineTreeView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 4) {
+                        LazyVStack(alignment: .leading, spacing: 6) {
                             ForEach(flatRows) { row in
                                 outlineRowView(row)
                                     .id(row.id)
+                                    .transition(.asymmetric(
+                                        insertion: .scale(scale: 0.97, anchor: .leading).combined(with: .opacity),
+                                        removal: .opacity
+                                    ))
                             }
 
-                            rootDropFooterZone
+                            rootDropSensorZone
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
+                        .animation(StudyDesignTokens.cardFlySpring, value: flatRows.map(\.id))
                     }
-                    .onChange(of: selectedNodeId) { _, nextId in
+                    .onChange(of: selectedNodeId, initial: true) { _, nextId in
                         if let nextId {
                             withAnimation(StudyDesignTokens.microSpring) {
                                 proxy.scrollTo(nextId, anchor: .center)
@@ -149,126 +185,246 @@ public struct StudyOutlineTreeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(StudyDesignTokens.listBackground)
+        .onAppear { recomputeOutlineCache() }
+        .onChange(of: nodes) { _, _ in recomputeOutlineCache() }
+        .onChange(of: searchQuery) { _, _ in recomputeOutlineCache() }
+        .onChange(of: localColorFilter) { _, _ in recomputeOutlineCache() }
+        .onChange(of: externalColorFilter) { _, _ in recomputeOutlineCache() }
+        .onChange(of: externalTagFilter) { _, _ in recomputeOutlineCache() }
     }
 
-    // MARK: - Toolbar
+    // MARK: - Single 38pt Clean Toolbar (Search + Color Filter Dot + `+ 新建` + `⋯`)
 
-    private var outlineToolbar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(StudyDesignTokens.secondaryText)
-                    TextField("筛选大纲节点、摘录或批注…", text: $searchQuery)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                    if !searchQuery.isEmpty {
-                        Button {
-                            searchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(StudyDesignTokens.tertiaryText)
-                        }
-                        .buttonStyle(.plain)
-                        .studyPointingHand()
+    private var outlineSingleRowToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            outlineToolbarContent(compact: false)
+            outlineToolbarContent(compact: true)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(StudyDesignTokens.listBackground)
+    }
+
+    private func outlineToolbarContent(compact: Bool) -> some View {
+        HStack(spacing: compact ? 5 : 7) {
+            // 1. Compact Search Field
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(StudyDesignTokens.secondaryText)
+                TextField(compact ? "搜索…" : "搜索大纲或批注…", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !searchQuery.isEmpty {
+                    Button(action: { searchQuery = "" }) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(StudyDesignTokens.tertiaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .studyPointingHand()
+                }
+            }
+            .padding(.horizontal, 8.5)
+            .frame(minWidth: compact ? 72 : 120)
+            .frame(height: 26)
+            .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+            // 2. Highlight Color Filter Dot Popover
+            Button(action: { isColorFilterPopoverPresented.toggle() }) {
+                outlineColorFilterButtonLabel
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 7, showHoverBackground: false))
+            .studyPointingHand()
+            .help("按语义高亮颜色筛选卡片")
+            .popover(isPresented: $isColorFilterPopoverPresented, arrowEdge: .bottom) {
+                colorFilterPopoverContent
+            }
+
+            // 3. `+ 新建` Card Pill
+            Button(action: {
+                withAnimation(StudyDesignTokens.cardFlySpring) {
+                    onAddCard(selectedNodeId)
+                }
+            }) {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11.5, weight: .bold))
+                    if !compact {
+                        Text("新建")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .fixedSize()
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5.5)
-                .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .padding(.horizontal, compact ? 7 : 9)
+                .frame(height: 26)
+                .background(accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .foregroundStyle(accentColor)
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 7, showHoverBackground: false))
+            .studyPointingHand()
+            .help(selectedNodeId != nil ? "在当前选中节点下新建子卡片" : "新建根级精读卡片")
 
-                Button {
-                    withAnimation(StudyDesignTokens.microSpring) {
-                        isImportDrawerVisible.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "text.badge.plus")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("大纲导入")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
+            // 4. `⋯` Overflow Actions Popover (Markdown Import, MindMap Sync, Multi-Merge)
+            Button(action: { isOverflowPopoverPresented.toggle() }) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isImportDrawerVisible ? accentColor : StudyDesignTokens.secondaryText)
+                    .frame(width: 26, height: 26)
                     .background(
                         isImportDrawerVisible ? StudyDesignTokens.selectedFill(accent: accentColor) : StudyDesignTokens.secondarySurface,
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
-                    .foregroundStyle(isImportDrawerVisible ? accentColor : StudyDesignTokens.primaryText)
-                }
-                .buttonStyle(.plain)
-                .studyPointingHand()
-                .help("粘贴 Markdown 标题 (# / ##) 或缩进列表批量生成层级卡片")
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 7, showHoverBackground: false))
+            .studyPointingHand()
+            .help("批量导入 Markdown 大纲与同步选项")
+            .popover(isPresented: $isOverflowPopoverPresented, arrowEdge: .bottom) {
+                overflowActionsPopoverContent
+            }
+        }
+    }
 
-                Button {
-                    onAddCard(selectedNodeId)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("新建卡片")
-                            .font(.system(size: 12, weight: .semibold))
+    private var outlineColorFilterButtonLabel: some View {
+        HStack(spacing: 4) {
+            if let activeHex = effectiveColorFilter {
+                Circle()
+                    .fill(Color(studyHex: activeHex))
+                    .frame(width: 11, height: 11)
+                    .overlay(Circle().stroke(Color.black.opacity(0.18), lineWidth: 0.7))
+            } else {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(StudyDesignTokens.secondaryText)
+            }
+            if !nodes.isEmpty {
+                Text("\(flatRows.count)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(effectiveColorFilter != nil ? accentColor : StudyDesignTokens.tertiaryText)
+            }
+        }
+        .padding(.horizontal, 7.5)
+        .frame(height: 26)
+        .background(
+            effectiveColorFilter != nil ? StudyDesignTokens.selectedFill(accent: accentColor) : StudyDesignTokens.secondarySurface,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+    }
+
+    private var colorFilterPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("高亮色彩筛选")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(StudyDesignTokens.secondaryText)
+                Spacer()
+                if localColorFilter != nil {
+                    Button(action: { localColorFilter = nil }) {
+                        Text("显示全部")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(accentColor)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .foregroundStyle(accentColor)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 5, showHoverBackground: false))
+                    .studyPointingHand()
                 }
-                .buttonStyle(.plain)
-                .studyPointingHand()
-                .help(selectedNodeId != nil ? "在当前选中节点下新建子卡片" : "新建根级笔记卡片")
             }
 
-            HStack(spacing: 6) {
-                Text("高亮筛选")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(StudyDesignTokens.tertiaryText)
-
+            HStack(spacing: 8) {
                 ForEach(StudyDesignTokens.highlightSwatches) { swatch in
                     let isSelected = effectiveColorFilter?.caseInsensitiveCompare(swatch.hex) == .orderedSame
-                    Button {
+                    Button(action: {
                         if localColorFilter?.caseInsensitiveCompare(swatch.hex) == .orderedSame {
                             localColorFilter = nil
                         } else {
                             localColorFilter = swatch.hex
                         }
-                    } label: {
-                        Circle()
-                            .fill(swatch.color)
-                            .frame(width: 13, height: 13)
-                            .overlay(
-                                Circle()
-                                    .stroke(isSelected ? StudyDesignTokens.primaryText : Color.black.opacity(0.12), lineWidth: isSelected ? 1.8 : 0.6)
-                            )
-                            .scaleEffect(isSelected ? 1.15 : 1.0)
+                    }) {
+                        VStack(spacing: 3) {
+                            Circle()
+                                .fill(swatch.color)
+                                .frame(width: 19, height: 19)
+                                .overlay(
+                                    Circle()
+                                        .stroke(isSelected ? StudyDesignTokens.primaryText : Color.black.opacity(0.14), lineWidth: isSelected ? 2 : 0.7)
+                                )
+                            Text(swatch.label)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(isSelected ? StudyDesignTokens.primaryText : StudyDesignTokens.secondaryText)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .studyPointingHand()
-                    .help("按\(swatch.label)筛选")
-                }
-
-                if localColorFilter != nil {
-                    Button("清除") {
-                        localColorFilter = nil
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(StudyDesignTokens.secondaryText)
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 7, showHoverBackground: false))
                     .studyPointingHand()
                 }
+            }
 
-                Spacer()
+            Text("共显示 \(flatRows.count) / \(nodes.count) 张精读卡（按住 ⌘ 点击可多选合并）")
+                .font(.system(size: 10.5))
+                .foregroundStyle(StudyDesignTokens.tertiaryText)
+        }
+        .padding(12)
+    }
 
-                Text("\(flatRows.count)/\(nodes.count) 卡片")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(StudyDesignTokens.tertiaryText)
+    private var overflowActionsPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            overflowMenuItem(
+                title: isImportDrawerVisible ? "收起 Markdown 批量导入栏" : "粘贴 Markdown 批量生成大纲…",
+                icon: "text.badge.plus"
+            ) {
+                isOverflowPopoverPresented = false
+                withAnimation(StudyDesignTokens.panelSpring) {
+                    isImportDrawerVisible.toggle()
+                }
+            }
+
+            if let onSendToMindMap, let rootOrSelected = selectedNodeId ?? nodes.first?.id {
+                overflowMenuItem(
+                    title: selectedNodeId != nil ? "推送当前子树至 XMind 导图" : "推送整棵大纲至 XMind 导图",
+                    icon: "arrow.triangle.branch"
+                ) {
+                    isOverflowPopoverPresented = false
+                    onSendToMindMap(rootOrSelected)
+                }
+            }
+
+            if multiSelectedIds.count >= 2 {
+                StudyHairlineDivider(axis: .horizontal)
+                    .padding(.vertical, 2)
+                overflowMenuItem(
+                    title: "合并已选中的 \(multiSelectedIds.count) 张卡片",
+                    icon: "arrow.triangle.merge"
+                ) {
+                    isOverflowPopoverPresented = false
+                    let ordered = flatRows.map(\.id).filter { multiSelectedIds.contains($0) }
+                    if ordered.count >= 2 {
+                        onMergeNodes(ordered)
+                        multiSelectedIds.removeAll()
+                    }
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(7)
+        .frame(width: 236)
+    }
+
+    private func overflowMenuItem(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(StudyDesignTokens.primaryText)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 7, showHoverBackground: true))
+        .studyPointingHand()
     }
 
     // MARK: - Markdown Batch Import Drawer
@@ -277,65 +433,73 @@ public struct StudyOutlineTreeView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(accentColor)
-                Text(
-                    selectedNodeId != nil
-                        ? "粘贴 Markdown 标题 (# / ## / ###) 或两空格缩进列表，批量生成子分支卡片"
-                        : "粘贴 Markdown 标题 (# / ## / ###) 或两空格缩进列表，批量生成根级大纲树"
-                )
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(StudyDesignTokens.primaryText)
+                Text(selectedNodeId != nil ? "批量导入 Markdown 子分支" : "批量导入 Markdown 根级大纲")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(StudyDesignTokens.primaryText)
                 Spacer()
-                Button {
-                    isImportDrawerVisible = false
-                } label: {
+                Button(action: {
+                    withAnimation(StudyDesignTokens.panelSpring) {
+                        isImportDrawerVisible = false
+                    }
+                }) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(StudyDesignTokens.secondaryText)
+                        .frame(width: 20, height: 20)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 5))
                 .studyPointingHand()
             }
 
             TextEditor(text: $importDraft)
-                .font(.system(size: 12.5, design: .monospaced))
-                .frame(height: 92)
+                .scrollContentBackground(.hidden)
+                .font(.system(size: 12, design: .monospaced))
+                .frame(height: 84)
                 .padding(6)
-                .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.8)
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.75)
                 )
 
             HStack {
-                Text("示例：# 第一章 核心概念 \\n ## 1.1 关键机制 #重点 \\n > 原文核心句")
+                Text("支持 # / ## 标题、两空格缩进列表与 #标签")
                     .font(.system(size: 11))
                     .foregroundStyle(StudyDesignTokens.tertiaryText)
                 Spacer()
-                Button("取消") {
-                    isImportDrawerVisible = false
+                Button(action: {
+                    withAnimation(StudyDesignTokens.panelSpring) {
+                        isImportDrawerVisible = false
+                    }
+                }) {
+                    Text("取消")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(StudyDesignTokens.secondaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(StudyDesignTokens.secondaryText)
-                .padding(.horizontal, 8)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                .studyPointingHand()
 
-                Button {
+                Button(action: {
                     let trimmed = importDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
-                    onImportMarkdownOutline(trimmed, selectedNodeId)
-                    importDraft = ""
-                    isImportDrawerVisible = false
-                } label: {
-                    Text("生成大纲分支")
+                    withAnimation(StudyDesignTokens.cardFlySpring) {
+                        onImportMarkdownOutline(trimmed, selectedNodeId)
+                        importDraft = ""
+                        isImportDrawerVisible = false
+                    }
+                }) {
+                    Text("生成卡片树")
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
                         .background(accentColor, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                        .foregroundStyle(StudyDesignTokens.contrastingForeground(forHex: StudyDesignTokens.defaultAccentHex))
+                        .foregroundStyle(StudyDesignTokens.contrastingForeground(forHex: accentHex))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6.5, showHoverBackground: false))
                 .disabled(importDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .studyPointingHand()
             }
@@ -348,43 +512,45 @@ public struct StudyOutlineTreeView: View {
 
     private var multiSelectActionBar: some View {
         HStack(spacing: 10) {
-            Text("已多选 \(multiSelectedIds.count) 张卡片")
+            Text("已选择 \(multiSelectedIds.count) 张卡片")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(StudyDesignTokens.primaryText)
 
             Spacer()
 
-            Button {
+            Button(action: {
                 let ordered = flatRows.map(\.id).filter { multiSelectedIds.contains($0) }
                 if ordered.count >= 2 {
                     onMergeNodes(ordered)
                     multiSelectedIds.removeAll()
                 }
-            } label: {
+            }) {
                 Label("合并卡片", systemImage: "arrow.triangle.merge")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 4.5)
-                    .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                    .padding(.vertical, 4)
+                    .background(accentColor.opacity(0.16), in: Capsule())
                     .foregroundStyle(accentColor)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 10, showHoverBackground: false))
             .studyPointingHand()
 
-            Button("取消多选") {
-                multiSelectedIds.removeAll()
+            Button(action: { multiSelectedIds.removeAll() }) {
+                Text("取消")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(StudyDesignTokens.secondaryText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
             }
-            .font(.system(size: 12))
-            .foregroundStyle(StudyDesignTokens.secondaryText)
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
             .studyPointingHand()
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6.5)
         .background(StudyDesignTokens.sidebarBackground)
     }
 
-    // MARK: - Individual Outline Row
+    // MARK: - High-Breathing-Room Excerpt Card Row
 
     private func outlineRowView(_ row: StudyFlatOutlineRow) -> some View {
         let item = row.node
@@ -398,7 +564,7 @@ public struct StudyOutlineTreeView: View {
             : item.title
 
         return HStack(alignment: .top, spacing: 0) {
-            // Vertical depth guide lines
+            // Subtle vertical tree indentation guides
             if row.depth > 0 {
                 HStack(spacing: 0) {
                     ForEach(0..<row.depth, id: \.self) { _ in
@@ -411,46 +577,59 @@ public struct StudyOutlineTreeView: View {
                 }
             }
 
-            // Expand / Collapse chevron
+            // Expand / Collapse chevron or calm semantic dot
             Group {
                 if row.hasChildren {
-                    Button {
+                    Button(action: {
                         withAnimation(StudyDesignTokens.microSpring) {
                             onToggleCollapse(row.id)
                         }
-                    } label: {
+                    }) {
                         Image(systemName: item.isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 10.5, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(StudyDesignTokens.secondaryText)
-                            .frame(width: 18, height: 22)
+                            .frame(width: 18, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .studyPointingHand()
                 } else {
                     Circle()
-                        .fill(barColor.opacity(0.65))
-                        .frame(width: 5, height: 5)
-                        .frame(width: 18, height: 22)
+                        .fill(barColor.opacity(0.55))
+                        .frame(width: 4.5, height: 4.5)
+                        .frame(width: 18, height: 24)
                 }
             }
 
-            // Card Content Surface
-            HStack(alignment: .top, spacing: 9) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
+            // Breathable Card Body with Left 3pt Semantic Highlight Color Bar
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(barColor)
-                    .frame(width: 3.5)
+                    .frame(width: 3)
                     .padding(.vertical, 2)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
+                    // Header Line: Title + Collapsed Badge + Resting Subtle Page Label / Hover Locator Capsule
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if editingNodeId == row.id {
-                            TextField("卡片标题", text: $editingTitleDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .onSubmit {
+                            AexusStyledInlineRenameField(
+                                initialText: editingTitleDraft.isEmpty ? displayTitle : editingTitleDraft,
+                                placeholder: L10n.t("卡片标题", "Card Title"),
+                                fontSize: 13.5,
+                                fontWeight: .semibold,
+                                accentColor: barColor,
+                                fillColor: StudyDesignTokens.cardBackground,
+                                height: 22,
+                                onCommit: { newTitle, _ in
+                                    editingTitleDraft = newTitle
                                     commitInlineRename(for: row.id)
+                                },
+                                onCancel: { _ in
+                                    if editingNodeId == row.id {
+                                        editingNodeId = nil
+                                    }
                                 }
+                            )
                         } else {
                             Text(displayTitle)
                                 .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
@@ -464,68 +643,59 @@ public struct StudyOutlineTreeView: View {
 
                         if item.isCollapsed && row.totalDescendantCount > 0 {
                             Text("+\(row.totalDescendantCount)")
-                                .font(.system(size: 10.5, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                                 .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(barColor.opacity(0.18), in: Capsule())
+                                .padding(.vertical, 1)
+                                .background(barColor.opacity(0.16), in: Capsule())
                                 .foregroundStyle(barColor)
                         }
 
                         if item.hasSnapshot {
                             Image(systemName: "photo")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(StudyDesignTokens.secondaryText)
-                                .help("包含框选图表快照")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(StudyDesignTokens.tertiaryText)
+                                .help("包含图表框选快照")
                         }
 
                         if let cloze = item.clozeSource, !cloze.isEmpty {
                             Image(systemName: "rectangle.dashed")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(accentColor)
-                                .help("已关联 Cloze 挖空闪卡")
+                                .help("已绑定 Cloze 挖空闪卡")
                         }
 
                         Spacer(minLength: 4)
 
-                        // Source Page Jump Pill
-                        Button {
-                            onSelectNode(row.id)
-                            onJumpToSource(row.id)
-                        } label: {
-                            HStack(spacing: 2.5) {
-                                Image(systemName: "arrow.up.backward.circle.fill")
-                                    .font(.system(size: 10))
-                                Text("P.\(item.pageIndex + 1)")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .monospacedDigit()
+                        if isHovered || isSelected {
+                            StudyMicroActionCapsule(
+                                title: "定位 P.\(item.pageIndex + 1)",
+                                systemImage: "arrow.up.backward.circle.fill",
+                                tintColor: barColor,
+                                tooltip: "回跳至文献第 \(item.pageIndex + 1) 页并脉冲高亮定位"
+                            ) {
+                                onSelectNode(row.id)
+                                onJumpToSource(row.id)
                             }
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 2)
-                            .background(barColor.opacity(0.16), in: Capsule())
-                            .foregroundStyle(StudyDesignTokens.primaryText.opacity(0.85))
+                        } else {
+                            Text("P.\(item.pageIndex + 1)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(StudyDesignTokens.tertiaryText)
                         }
-                        .buttonStyle(.plain)
-                        .studyPointingHand()
-                        .help("回跳至文献第 \(item.pageIndex + 1) 页并高亮定位")
                     }
 
-                    // Quote excerpt preview
+                    // Clean Quote Excerpt Preview
                     let cleanQuote = item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !cleanQuote.isEmpty && cleanQuote != displayTitle {
                         Text(cleanQuote)
                             .font(.system(size: 12))
                             .foregroundStyle(StudyDesignTokens.secondaryText)
+                            .lineSpacing(2)
                             .lineLimit(2)
-                            .padding(.leading, 6)
-                            .overlay(alignment: .leading) {
-                                Rectangle()
-                                    .fill(StudyDesignTokens.subtleBorder)
-                                    .frame(width: 2)
-                            }
                     }
 
-                    // Comment preview
-                    let parsedComment = StudyCommentNoteHelper.parse(item.commentText)
+                    // Rich Comment Preview
+                    let parsedComment = cachedParsedComments[row.id] ?? StudyCommentNoteHelper.parse(item.commentText)
                     if !parsedComment.blocks.isEmpty {
                         HStack(spacing: 6) {
                             if parsedComment.totalTodos > 0 {
@@ -533,88 +703,123 @@ public struct StudyOutlineTreeView: View {
                                     "\(parsedComment.completedTodos)/\(parsedComment.totalTodos)",
                                     systemImage: parsedComment.completedTodos == parsedComment.totalTodos ? "checkmark.circle.fill" : "circle.dotted"
                                 )
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(parsedComment.completedTodos == parsedComment.totalTodos ? Color.green : StudyDesignTokens.secondaryText)
                             }
                             if !parsedComment.firstCallout.isEmpty {
                                 Text(parsedComment.firstCallout)
                                     .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(StudyDesignTokens.primaryText.opacity(0.86))
+                                    .foregroundStyle(StudyDesignTokens.primaryText.opacity(0.84))
                                     .lineLimit(1)
                             } else if !parsedComment.plainPreview.isEmpty {
                                 Text(parsedComment.plainPreview)
                                     .font(.system(size: 11.5))
-                                    .foregroundStyle(StudyDesignTokens.secondaryText)
+                                    .foregroundStyle(StudyDesignTokens.tertiaryText)
                                     .lineLimit(1)
                             }
                         }
                     }
 
-                    // Tags & Hover Quick Actions
+                    // Tags + Hover-Only Micro-Action Capsules
                     if !item.tags.isEmpty || isHovered || isSelected {
                         HStack(spacing: 5) {
-                            ForEach(item.tags.prefix(4), id: \.self) { tag in
+                            ForEach(item.tags.prefix(3), id: \.self) { tag in
                                 Text("#\(tag)")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .padding(.horizontal, 5.5)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .padding(.horizontal, 6)
                                     .padding(.vertical, 1.5)
-                                    .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                                    .background(StudyDesignTokens.secondarySurface, in: Capsule())
                                     .foregroundStyle(StudyDesignTokens.secondaryText)
                             }
 
                             Spacer(minLength: 4)
 
                             if isHovered || isSelected {
-                                HStack(spacing: 3) {
-                                    rowIconButton("decrease.indent", help: "升级 (Outdent)", enabled: row.canOutdent) {
+                                HStack(spacing: 4) {
+                                    StudyMicroActionCapsule(
+                                        title: "闪卡",
+                                        systemImage: "sparkles.rectangle.stack",
+                                        tintColor: accentColor,
+                                        tooltip: "一键生成 FSRS 记忆闪卡"
+                                    ) {
+                                        onCreateFlashcard(row.id)
+                                    }
+
+                                    StudyMicroActionCapsule(
+                                        systemImage: "decrease.indent",
+                                        isEnabled: row.canOutdent,
+                                        tooltip: "提升层级 (Outdent)"
+                                    ) {
                                         onOutdent(row.id)
                                     }
-                                    rowIconButton("increase.indent", help: "降级为上一项子节点 (Indent)", enabled: row.canIndent) {
+
+                                    StudyMicroActionCapsule(
+                                        systemImage: "increase.indent",
+                                        isEnabled: row.canIndent,
+                                        tooltip: "缩进为子卡片 (Indent)"
+                                    ) {
                                         onIndent(row.id)
                                     }
-                                    rowIconButton("arrow.up", help: "同级上移", enabled: row.canMoveUp) {
-                                        onMoveSibling(row.id, -1)
-                                    }
-                                    rowIconButton("arrow.down", help: "同级下移", enabled: row.canMoveDown) {
-                                        onMoveSibling(row.id, 1)
-                                    }
-                                    rowIconButton("plus", help: "新建子卡片") {
+
+                                    StudyMicroActionCapsule(
+                                        systemImage: "plus",
+                                        tooltip: "添加子卡片"
+                                    ) {
                                         onAddCard(row.id)
                                     }
-                                    rowIconButton("slider.horizontal.3", help: "打开卡片详情与批注抽屉") {
+
+                                    StudyMicroActionCapsule(
+                                        title: "详情",
+                                        systemImage: "slider.horizontal.3",
+                                        tooltip: "打开卡片批注与属性抽屉"
+                                    ) {
                                         onSelectNode(row.id)
                                         onOpenInspector(row.id)
                                     }
                                 }
+                                .transition(.opacity)
                             }
                         }
+                        .padding(.top, 2)
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
                     .fill(
                         isDropTarget
-                            ? accentColor.opacity(0.22)
+                            ? accentColor.opacity(0.20)
                             : (isSelected || isMultiSelected
                                 ? StudyDesignTokens.selectedFill(accent: accentColor)
-                                : (isHovered ? StudyDesignTokens.hoverSurface : StudyDesignTokens.cardBackground))
+                                : StudyDesignTokens.cardBackground)
+                    )
+                    .shadow(
+                        color: Color.black.opacity(isHovered || isSelected ? 0.06 : 0.02),
+                        radius: isHovered || isSelected ? 6 : 2,
+                        x: 0,
+                        y: isHovered || isSelected ? 2 : 1
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
                     .stroke(
                         isDropTarget
                             ? accentColor
                             : (isSelected || isMultiSelected
                                 ? StudyDesignTokens.selectedBorder(accent: accentColor)
-                                : StudyDesignTokens.subtleBorder),
-                        lineWidth: isDropTarget ? 1.6 : (isSelected ? 1.1 : 0.6)
+                                : (isHovered ? barColor.opacity(0.45) : StudyDesignTokens.subtleBorder)),
+                        lineWidth: isDropTarget ? 1.6 : (isSelected ? 1.15 : 0.7)
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous))
+            .onHover { hovered in
+                withAnimation(StudyDesignTokens.hoverAnimation) {
+                    hoveredRowId = hovered ? row.id : (hoveredRowId == row.id ? nil : hoveredRowId)
+                }
+            }
+            .studyPointingHand()
             .onTapGesture {
                 if NSEvent.modifierFlags.contains(.command) {
                     if multiSelectedIds.contains(row.id) {
@@ -631,9 +836,6 @@ public struct StudyOutlineTreeView: View {
                     onSelectNode(row.id)
                 }
             }
-            .onHover { hovered in
-                hoveredRowId = hovered ? row.id : (hoveredRowId == row.id ? nil : hoveredRowId)
-            }
             .draggable(row.id.uuidString)
             .dropDestination(for: String.self) { items, _ in
                 dropTargetRowId = nil
@@ -643,7 +845,9 @@ public struct StudyOutlineTreeView: View {
                 onReparent(draggedId, row.id)
                 return true
             } isTargeted: { targeted in
-                dropTargetRowId = targeted ? row.id : (dropTargetRowId == row.id ? nil : dropTargetRowId)
+                withAnimation(StudyDesignTokens.microSpring) {
+                    dropTargetRowId = targeted ? row.id : (dropTargetRowId == row.id ? nil : dropTargetRowId)
+                }
             }
             .contextMenu {
                 Button {
@@ -710,6 +914,10 @@ public struct StudyOutlineTreeView: View {
                     .disabled(!row.canOutdent)
                 Button("降级为子节点 (Indent)") { onIndent(row.id) }
                     .disabled(!row.canIndent)
+                Button("同级上移") { onMoveSibling(row.id, -1) }
+                    .disabled(!row.canMoveUp)
+                Button("同级下移") { onMoveSibling(row.id, 1) }
+                    .disabled(!row.canMoveDown)
 
                 Divider()
 
@@ -722,86 +930,128 @@ public struct StudyOutlineTreeView: View {
         }
     }
 
-    private func rowIconButton(
-        _ systemImage: String,
-        help: String,
-        enabled: Bool = true,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(enabled ? StudyDesignTokens.secondaryText : StudyDesignTokens.tertiaryText.opacity(0.45))
-                .frame(width: 22, height: 20)
-                .background(StudyDesignTokens.secondarySurface.opacity(0.8), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .studyPointingHand(enabled)
-        .help(help)
-    }
+    // MARK: - Hidden-Until-Targeted Root Drop Zone
 
-    private var rootDropFooterZone: some View {
-        HStack {
-            Spacer()
-            Text(isRootDropTargeted ? "松开以提升为顶层根卡片" : "拖拽卡片到其他卡片上可挂载为子分支，拖至此处提升为根节点（⌘+点击可多选合并）")
-                .font(.system(size: 11))
-                .foregroundStyle(isRootDropTargeted ? accentColor : StudyDesignTokens.tertiaryText)
-            Spacer()
+    private var rootDropSensorZone: some View {
+        ZStack {
+            if isRootDropTargeted {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.to.line.compact")
+                        .font(.system(size: 11.5, weight: .bold))
+                    Text("松手提升为顶层根卡片")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(accentColor)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
+                        .fill(accentColor.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
+                        .strokeBorder(style: StrokeStyle(lineWidth: 1.4, dash: [5, 4]))
+                        .foregroundStyle(accentColor)
+                )
+                .transition(.scale(scale: 0.96).combined(with: .opacity))
+            } else {
+                Color.clear
+                    .frame(height: 28)
+            }
         }
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                .foregroundStyle(isRootDropTargeted ? accentColor : Color.clear)
-        )
+        .contentShape(Rectangle())
         .dropDestination(for: String.self) { items, _ in
             isRootDropTargeted = false
             guard let raw = items.first, let draggedId = UUID(uuidString: raw) else { return false }
             onReparent(draggedId, nil)
             return true
         } isTargeted: { targeted in
-            isRootDropTargeted = targeted
+            withAnimation(StudyDesignTokens.microSpring) {
+                isRootDropTargeted = targeted
+            }
         }
     }
 
+    // MARK: - Inviting Empty State
+
     private var emptyOutlinePlaceholder: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "list.bullet.indent")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(StudyDesignTokens.tertiaryText)
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(accentColor.opacity(0.12))
+                    .frame(width: 54, height: 54)
+                Image(systemName: nodes.isEmpty ? "text.quote" : "magnifyingglass")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(accentColor)
+            }
+
             Text(nodes.isEmpty ? "尚无精读摘录卡片" : "没有匹配当前筛选条件的卡片")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(StudyDesignTokens.primaryText)
-            Text(nodes.isEmpty ? "在左侧文献中划词高亮、框选图表，或点击上方「新建卡片 / 大纲导入」构建结构化精读树。" : "尝试清除搜索词或颜色过滤条件。")
-                .font(.system(size: 12))
-                .foregroundStyle(StudyDesignTokens.secondaryText)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
+
+            Text(
+                nodes.isEmpty
+                    ? "在左屏文献中划词高亮、按住 ⌥ 框选图表，或直接新建卡片，即可在此沉淀结构化精读大纲。"
+                    : "尝试清空搜索关键词或重置高亮色彩筛选。"
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(StudyDesignTokens.secondaryText)
+            .multilineTextAlignment(.center)
+            .lineSpacing(2.5)
+            .frame(maxWidth: 310)
+
             if nodes.isEmpty {
-                Button {
-                    onAddCard(nil)
-                } label: {
-                    Label("新建首张精读卡片", systemImage: "plus")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6.5)
-                        .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                HStack(spacing: 8) {
+                    Button(action: { onAddCard(nil) }) {
+                        Label("新建首张卡片", systemImage: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 6.5)
+                            .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .foregroundStyle(accentColor)
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 8, showHoverBackground: false))
+                    .studyPointingHand()
+
+                    Button(action: {
+                        withAnimation(StudyDesignTokens.panelSpring) {
+                            isImportDrawerVisible = true
+                        }
+                    }) {
+                        Label("导入大纲", systemImage: "text.badge.plus")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6.5)
+                            .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .foregroundStyle(StudyDesignTokens.primaryText)
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 8, showHoverBackground: false))
+                    .studyPointingHand()
+                }
+            } else if localColorFilter != nil || !searchQuery.isEmpty {
+                Button(action: {
+                    localColorFilter = nil
+                    searchQuery = ""
+                }) {
+                    Text("重置筛选条件")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(StudyDesignTokens.secondarySurface, in: Capsule())
                         .foregroundStyle(accentColor)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 10, showHoverBackground: false))
                 .studyPointingHand()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        .padding(28)
     }
 
     private func commitInlineRename(for id: UUID) {
         let trimmed = editingTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         editingNodeId = nil
-        if !trimmed.isEmpty {
-            onRenameNode(id, trimmed)
-        }
+        guard !trimmed.isEmpty else { return }
+        onRenameNode(id, trimmed)
     }
 }

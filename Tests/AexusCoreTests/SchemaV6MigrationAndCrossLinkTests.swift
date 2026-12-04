@@ -24,7 +24,7 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         let dbURL = tempDir.appendingPathComponent("fresh_v6.sqlite")
         let db = try DatabaseManager(databaseURL: dbURL)
 
-        XCTAssertEqual(try db.currentSchemaVersion(), 6)
+        XCTAssertEqual(try db.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
         XCTAssertEqual(try db.currentJournalMode().lowercased(), "wal")
 
         let tables = try fetchTableNames(in: db)
@@ -275,9 +275,9 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
             now: now
         )
 
-        // Trigger v4 -> v5 -> v6 migration!
+        // Trigger v4 -> v5 -> v6+ migration!
         let migratedDB = try DatabaseManager(databaseURL: dbURL)
-        XCTAssertEqual(try migratedDB.currentSchemaVersion(), 6)
+        XCTAssertEqual(try migratedDB.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
 
         let store = AttachmentStore(baseURL: tempDir)
         let noteRepo = NoteRepository(database: migratedDB, attachmentStore: store)
@@ -342,9 +342,9 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         }
         XCTAssertEqual(migratedTasks, 1)
 
-        // 7. Reopen a second time to verify v6 idempotency
+        // 7. Reopen a second time to verify migration idempotency
         let reopenedDB = try DatabaseManager(databaseURL: dbURL)
-        XCTAssertEqual(try reopenedDB.currentSchemaVersion(), 6)
+        XCTAssertEqual(try reopenedDB.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
     }
 
     // MARK: - 3. Legacy v5 -> v6 Lossless Migration & Foreign-Key Cascade Verification
@@ -464,7 +464,7 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         }
 
         let db = try DatabaseManager(databaseURL: dbURL)
-        XCTAssertEqual(try db.currentSchemaVersion(), 6)
+        XCTAssertEqual(try db.currentSchemaVersion(), DatabaseManager.currentSchemaVersion)
 
         // Verify v5 rows survived untouched
         try db.perform { conn in

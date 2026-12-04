@@ -23,6 +23,17 @@ public enum ImportExportError: Error, LocalizedError, Sendable {
 
 /// Imports and exports notes in Markdown, HTML, RTF, Plain Text, and vector PDF formats.
 public final class ImportExportService: Sendable {
+    // Pre-compiled static regular expressions avoiding repeated ICU regex compilation on every ⌘V paste or Markdown import
+    private static let headingDetectRegex = try? NSRegularExpression(pattern: #"^#{1,6}\s+\S"#)
+    private static let checklistDetectRegex = try? NSRegularExpression(pattern: #"^[-*+]\s+\[[ xX]\]\s+"#)
+    private static let numberedDetectRegex = try? NSRegularExpression(pattern: #"^\d+\.\s+\S"#)
+    private static let inlineBoldRegex = try? NSRegularExpression(pattern: #"\*\*[^*\n]+\*\*"#)
+    private static let inlineStrikeRegex = try? NSRegularExpression(pattern: #"~~[^~\n]+~~"#)
+    private static let inlineCodeRegex = try? NSRegularExpression(pattern: #"`[^`\n]+`"#)
+    private static let inlineLinkRegex = try? NSRegularExpression(pattern: #"\[[^\]\n]+\]\(https?://[^\s)\n]+\)"#)
+    private static let inlineParenMathRegex = try? NSRegularExpression(pattern: #"\\\([^\n]+\\\)"#)
+    private static let inlineItalicRegex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9_*])\*[^\s*\n](?:[^*\n]*[^\s*\n])?\*(?![A-Za-z0-9_*])"#)
+
     public init() {}
 
     // MARK: - Exports
@@ -109,7 +120,7 @@ public final class ImportExportService: Sendable {
                 let viewLabel = preferredViewType?.displayName ?? "Default"
                 lines.append("_[Embedded Database (\(viewLabel)): \(databaseId.uuidString)]_")
             case .drawioDiagram(_, let diagramId, let caption):
-                let label = (caption?.isEmpty == false) ? caption! : "Draw.io Diagram"
+                let label = caption.flatMap { $0.isEmpty ? nil : $0 } ?? "Draw.io Diagram"
                 lines.append("_[Embedded Draw.io Diagram (\(label)): \(diagramId.uuidString)]_")
             case .latex(_, let expression):
                 lines.append("$$\n\(expression)\n$$")
@@ -178,7 +189,7 @@ public final class ImportExportService: Sendable {
                 let viewLabel = preferredViewType?.displayName ?? "Default"
                 bodyParts.append("<div class=\"embedded-database\" data-database-id=\"\(escapeHTML(databaseId.uuidString))\">[Embedded Database: \(escapeHTML(viewLabel))]</div>")
             case .drawioDiagram(_, let diagramId, let caption):
-                let label = (caption?.isEmpty == false) ? caption! : "Draw.io Diagram"
+                let label = caption.flatMap { $0.isEmpty ? nil : $0 } ?? "Draw.io Diagram"
                 bodyParts.append("<div class=\"embedded-drawio\" data-diagram-id=\"\(escapeHTML(diagramId.uuidString))\">[Embedded Draw.io: \(escapeHTML(label))]</div>")
             case .latex(_, let expression):
                 bodyParts.append("<div class=\"math-block\">$$\(escapeHTML(expression))$$</div>")
@@ -262,27 +273,73 @@ public final class ImportExportService: Sendable {
         return pdfData as Data
     }
 
-    /// Bulk-exports all notes in a folder as Markdown files inside `directoryURL/<FolderName>/`.
+    /// Exports Markdown into `directoryURL/<FolderName>/`, disambiguating duplicate filenames.
     @discardableResult
     public func exportFolder(_ folder: Folder, notes: [Note], to directoryURL: URL) throws -> [URL] {
         let folderName = sanitizeFilename(folder.name)
         let targetDir = directoryURL.appendingPathComponent(folderName, isDirectory: true)
         try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        return try writeMarkdownNotes(notes, in: targetDir)
+    }
+
+    /// Exports active, unlocked notes while keeping their folder ancestry and existing output files.
+    public func exportLibraryMarkdown(notes: [Note], folders: [Folder], to directoryURL: URL) throws -> [URL] {
+        let notesByFolder = Dictionary(grouping: notes.filter { !$0.isDeleted && !$0.isLocked }, by: \.folderId)
+        let foldersById = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        var included = Set<UUID>()
+        for id in notesByFolder.keys {
+            var cursor: UUID? = id
+            while let current = cursor, let folder = foldersById[current], included.insert(current).inserted {
+                cursor = folder.parentId
+            }
+        }
+        let children = Dictionary(grouping: folders.filter { included.contains($0.id) }, by: \.parentId)
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
 
         var exportedURLs: [URL] = []
-        var usedNames: [String: Int] = [:]
+        func exportChildren(of parent: UUID?, in destination: URL) throws {
+            guard let subfolders = children[parent] else { return }
+            var usedNames = Set(try fileManager.contentsOfDirectory(atPath: destination.path).map { $0.lowercased() })
+            for folder in subfolders.sorted(by: {
+                ($0.sortOrder, $0.createdAt, $0.id.uuidString) < ($1.sortOrder, $1.createdAt, $1.id.uuidString)
+            }) {
+                let name = reserveExportName(sanitizeFilename(folder.name), usedNames: &usedNames)
+                let target = destination.appendingPathComponent(name, isDirectory: true)
+                try fileManager.createDirectory(at: target, withIntermediateDirectories: false)
+                if let notes = notesByFolder[folder.id] {
+                    exportedURLs += try writeMarkdownNotes(notes, in: target)
+                }
+                try exportChildren(of: folder.id, in: target)
+            }
+        }
+        try exportChildren(of: nil, in: directoryURL)
+        return exportedURLs
+    }
 
+    private func writeMarkdownNotes(_ notes: [Note], in directoryURL: URL) throws -> [URL] {
+        var exportedURLs: [URL] = []
+        var usedNames = Set<String>()
         for note in notes where !note.isDeleted {
             let baseName = sanitizeFilename(note.title.isEmpty ? "Untitled" : note.title)
-            let count = usedNames[baseName, default: 0]
-            usedNames[baseName] = count + 1
-            let fileName = count == 0 ? "\(baseName).md" : "\(baseName)-\(count).md"
-            let fileURL = targetDir.appendingPathComponent(fileName)
+            let fileName = reserveExportName(baseName, fileExtension: ".md", usedNames: &usedNames)
+            let fileURL = directoryURL.appendingPathComponent(fileName)
             let markdown = exportMarkdown(note)
             try markdown.write(to: fileURL, atomically: true, encoding: .utf8)
             exportedURLs.append(fileURL)
         }
         return exportedURLs
+    }
+
+    private func reserveExportName(_ name: String, fileExtension: String = "", usedNames: inout Set<String>) -> String {
+        let base = fileExtension.isEmpty && (name == "." || name == "..") ? "Untitled" : name
+        var result = base + fileExtension
+        var suffix = 0
+        while !usedNames.insert(result.lowercased()).inserted {
+            suffix += 1
+            result = "\(base)-\(suffix)\(fileExtension)"
+        }
+        return result
     }
 
     // MARK: - Imports
@@ -300,7 +357,7 @@ public final class ImportExportService: Sendable {
 
         case "txt", "text":
             let content = try String(contentsOf: url, encoding: .utf8)
-            let doc = NoteDocument.fromPlainText(content)
+            let doc = importedPlainText(content)
             let title = LinkAndTagParser.analyze(document: doc).title
             return (title == "New Note" ? fallbackTitle : title, doc)
 
@@ -312,7 +369,7 @@ public final class ImportExportService: Sendable {
                 options: [.documentType: NSAttributedString.DocumentType.rtf],
                 documentAttributes: nil
             )
-            let doc = NoteDocument.fromPlainText(attributed.string)
+            let doc = importedPlainText(attributed.string)
             let title = LinkAndTagParser.analyze(document: doc).title
             return (title == "New Note" ? fallbackTitle : title, doc)
             #else
@@ -328,7 +385,7 @@ public final class ImportExportService: Sendable {
             ) else {
                 throw ImportExportError.fileReadFailed("Unable to decode RTFD document.")
             }
-            let doc = NoteDocument.fromPlainText(attributed.string)
+            let doc = importedPlainText(attributed.string)
             let title = LinkAndTagParser.analyze(document: doc).title
             return (title == "New Note" ? fallbackTitle : title, doc)
             #else
@@ -346,7 +403,7 @@ public final class ImportExportService: Sendable {
                 ],
                 documentAttributes: nil
             )
-            let doc = NoteDocument.fromPlainText(attributed.string)
+            let doc = importedPlainText(attributed.string)
             let title = LinkAndTagParser.analyze(document: doc).title
             return (title == "New Note" ? fallbackTitle : title, doc)
             #else
@@ -356,6 +413,18 @@ public final class ImportExportService: Sendable {
         default:
             throw ImportExportError.unsupportedFormat(ext)
         }
+    }
+
+    private func importedPlainText(_ content: String) -> NoteDocument {
+        var document = NoteDocument.fromPlainText(content)
+        if case .richText(let id, var paragraphs)? = document.segments.first,
+           let titleIndex = paragraphs.firstIndex(where: {
+               !$0.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+           }) {
+            paragraphs[titleIndex].style = .title
+            document.segments[0] = .richText(id: id, paragraphs: paragraphs)
+        }
+        return document
     }
 
     /// Recursively imports a directory of `.md`/`.txt`/`.rtf`/`.rtfd`/`.html` files into folders & notes.
@@ -396,6 +465,12 @@ public final class ImportExportService: Sendable {
         return (foldersCount, notesCount)
     }
 
+    private static func matches(_ regex: NSRegularExpression?, in text: String) -> Bool {
+        guard let regex else { return false }
+        let ns = text as NSString
+        return regex.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
     /// Heuristic check deciding whether pasted clipboard text contains Markdown structure or LaTeX math
     /// that should be parsed and rendered into rich blocks/runs on standard `⌘V` paste.
     public static func looksLikeMarkdownOrLaTeX(_ text: String) -> Bool {
@@ -410,14 +485,15 @@ public final class ImportExportService: Sendable {
         var inTableCandidate = false
         for (idx, line) in lines.enumerated() {
             let t = line.trimmingCharacters(in: .whitespaces)
+            guard !t.isEmpty else { continue }
             if t.hasPrefix("```") || t.hasPrefix("~~~") { return true }
             if t == "$$" || (t.hasPrefix("$$") && t.hasSuffix("$$") && t.count > 4) { return true }
             if t.hasPrefix(#"\["#) || t.hasPrefix(#"\]"#) { return true }
             if t == "---" || t == "***" || t == "___" { return true }
-            if t.range(of: #"^#{1,6}\s+\S"#, options: .regularExpression) != nil { return true }
-            if t.range(of: #"^[-*+]\s+\[[ xX]\]\s+"#, options: .regularExpression) != nil { return true }
+            if t.hasPrefix("#") && matches(headingDetectRegex, in: t) { return true }
+            if (t.hasPrefix("-") || t.hasPrefix("*") || t.hasPrefix("+")) && matches(checklistDetectRegex, in: t) { return true }
             if t.hasPrefix("> ") { return true }
-            if lines.count >= 2 && (t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") || t.range(of: #"^\d+\.\s+\S"#, options: .regularExpression) != nil) {
+            if lines.count >= 2 && (t.hasPrefix("- ") || t.hasPrefix("* ") || t.hasPrefix("+ ") || (t.first?.isNumber == true && matches(numberedDetectRegex, in: t))) {
                 return true
             }
             if t.contains("|") && idx + 1 < lines.count {
@@ -429,15 +505,15 @@ public final class ImportExportService: Sendable {
         }
         if inTableCandidate { return true }
 
-        // Inline Markdown / LaTeX markers
-        if text.range(of: #"\*\*[^*\n]+\*\*"#, options: .regularExpression) != nil { return true }
-        if text.range(of: #"~~[^~\n]+~~"#, options: .regularExpression) != nil { return true }
-        if text.range(of: #"`[^`\n]+`"#, options: .regularExpression) != nil { return true }
-        if text.range(of: #"\[[^\]\n]+\]\(https?://[^\s)\n]+\)"#, options: .regularExpression) != nil { return true }
-        if text.range(of: #"\\\([^\n]+\\\)"#, options: .regularExpression) != nil { return true }
-        if Self.containsInlineLaTeX(text) { return true }
+        // Inline Markdown / LaTeX markers with fast character short-circuits
+        if text.contains("**") && matches(inlineBoldRegex, in: text) { return true }
+        if text.contains("~~") && matches(inlineStrikeRegex, in: text) { return true }
+        if text.contains("`") && matches(inlineCodeRegex, in: text) { return true }
+        if text.contains("](") && matches(inlineLinkRegex, in: text) { return true }
+        if text.contains(#"\("#) && matches(inlineParenMathRegex, in: text) { return true }
+        if text.contains("$") && Self.containsInlineLaTeX(text) { return true }
         // Require non-alphanumeric boundary around `*...*` so math like `2*x + 3*y` or `a*b*c` is never mangled into italic
-        if text.range(of: #"(?<![A-Za-z0-9_*])\*[^\s*\n](?:[^*\n]*[^\s*\n])?\*(?![A-Za-z0-9_*])"#, options: .regularExpression) != nil { return true }
+        if text.contains("*") && matches(inlineItalicRegex, in: text) { return true }
 
         return false
     }
@@ -994,7 +1070,7 @@ public final class ImportExportService: Sendable {
         return nil
     }
 
-    private func renderMarkdownRuns(_ runs: [TextRun]) -> String {
+    func renderMarkdownRuns(_ runs: [TextRun]) -> String {
         runs.map { run in
             if let latex = run.latexExpression, !latex.isEmpty {
                 return "$\(latex)$"

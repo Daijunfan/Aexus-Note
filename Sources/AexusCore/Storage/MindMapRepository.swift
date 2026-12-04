@@ -16,14 +16,21 @@ public final class MindMapRepository: @unchecked Sendable {
 
     private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
+        var lazyISOFormatter: ISO8601DateFormatter?
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             if let seconds = try? container.decode(Double.self) {
                 return Date(timeIntervalSince1970: seconds)
             }
-            if let isoString = try? container.decode(String.self),
-               let parsed = ISO8601DateFormatter().date(from: isoString) {
-                return parsed
+            if let isoString = try? container.decode(String.self) {
+                let formatter = lazyISOFormatter ?? {
+                    let f = ISO8601DateFormatter()
+                    lazyISOFormatter = f
+                    return f
+                }()
+                if let parsed = formatter.date(from: isoString) {
+                    return parsed
+                }
             }
             return Date()
         }
@@ -32,12 +39,12 @@ public final class MindMapRepository: @unchecked Sendable {
 
     public init(database: DatabaseManager) {
         self.database = database
-        try? ensureSchemaExists()
     }
 
     /// Idempotent table safety guard so isolated in-memory test harnesses always have `mindmap_documents`.
     public func ensureSchemaExists() throws {
         try database.perform { conn in
+            try CrossLinkRepository.ensureSchemaOnConnection(conn)
             try conn.execute("""
             CREATE TABLE IF NOT EXISTS mindmap_documents (
                 id TEXT PRIMARY KEY,
@@ -72,32 +79,35 @@ public final class MindMapRepository: @unchecked Sendable {
     """
 
     public func fetchAllDocuments() throws -> [MindMapDocument] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                \(Self.selectColumns)
-                ORDER BY is_favorite DESC, updated_at DESC, created_at DESC;
-                """,
-                map: Self.mapDocument
-            )
+        try AexusPerfMetrics.shared.measure(.mindMapQuery) {
+            try database.read { conn in
+                let decoder = Self.makeDecoder()
+                return try conn.query(
+                    """
+                    \(Self.selectColumns)
+                    ORDER BY is_favorite DESC, updated_at DESC, created_at DESC;
+                    """
+                ) { try Self.mapDocument(row: $0, decoder: decoder) }
+            }
         }
     }
 
     public func fetchFavoriteDocuments() throws -> [MindMapDocument] {
-        try database.perform { conn in
-            try conn.query(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 """
                 \(Self.selectColumns)
                 WHERE is_favorite = 1
                 ORDER BY updated_at DESC;
-                """,
-                map: Self.mapDocument
-            )
+                """
+            ) { try Self.mapDocument(row: $0, decoder: decoder) }
         }
     }
 
     public func fetchDocuments(folderId: UUID?) throws -> [MindMapDocument] {
-        try database.perform { conn in
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
             if let folderId {
                 return try conn.query(
                     """
@@ -105,84 +115,130 @@ public final class MindMapRepository: @unchecked Sendable {
                     WHERE folder_id = ?
                     ORDER BY is_favorite DESC, updated_at DESC;
                     """,
-                    params: [.uuid(folderId)],
-                    map: Self.mapDocument
-                )
+                    params: [.uuid(folderId)]
+                ) { try Self.mapDocument(row: $0, decoder: decoder) }
             } else {
                 return try conn.query(
                     """
                     \(Self.selectColumns)
                     WHERE folder_id IS NULL
                     ORDER BY is_favorite DESC, updated_at DESC;
-                    """,
-                    map: Self.mapDocument
-                )
+                    """
+                ) { try Self.mapDocument(row: $0, decoder: decoder) }
             }
         }
     }
 
     public func fetchDocuments(linkedStudyDocId: UUID) throws -> [MindMapDocument] {
-        try database.perform { conn in
-            try conn.query(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 """
                 \(Self.selectColumns)
                 WHERE linked_study_doc_id = ?
                 ORDER BY updated_at DESC;
                 """,
-                params: [.uuid(linkedStudyDocId)],
-                map: Self.mapDocument
-            )
+                params: [.uuid(linkedStudyDocId)]
+            ) { try Self.mapDocument(row: $0, decoder: decoder) }
         }
     }
 
     public func fetchDocuments(linkedNoteId: UUID) throws -> [MindMapDocument] {
-        try database.perform { conn in
-            let direct = try conn.query(
-                """
-                \(Self.selectColumns)
-                ORDER BY updated_at DESC;
-                """,
-                map: Self.mapDocument
-            )
-            return direct.filter { doc in
-                doc.linkedNoteId == linkedNoteId
-                    || doc.nodes.contains(where: { $0.linkedNoteId == linkedNoteId })
+        try AexusPerfMetrics.shared.measure(.mindMapQuery) {
+            try database.read { conn in
+                let decoder = Self.makeDecoder()
+                let needleLower = linkedNoteId.uuidString.lowercased()
+                let candidates = try conn.query(
+                    """
+                    \(Self.selectColumns)
+                    WHERE UPPER(linked_note_id) = UPPER(?)
+                       OR instr(LOWER(nodes_json), ?) > 0
+                    ORDER BY updated_at DESC;
+                    """,
+                    params: [.uuid(linkedNoteId), .text(needleLower)]
+                ) { try Self.mapDocument(row: $0, decoder: decoder) }
+                return candidates.filter { doc in
+                    doc.linkedNoteId == linkedNoteId
+                        || doc.nodes.contains(where: { $0.linkedNoteId == linkedNoteId })
+                }
             }
         }
     }
 
     public func fetchDocument(id: UUID) throws -> MindMapDocument? {
-        try database.perform { conn in
-            try conn.queryOne(
-                """
-                \(Self.selectColumns)
-                WHERE id = ?;
-                """,
-                params: [.uuid(id)],
-                map: Self.mapDocument
-            )
+        try database.read { conn in
+            try Self.fetchDocument(id: id, on: conn)
         }
     }
 
+    /// Resolves whole-map and topic addresses, including the legacy bare topic UUID form.
+    public func resolveLinkTarget(_ endpoint: CrossLinkEndpoint) throws -> (document: MindMapDocument, topic: MindMapNodeModel?)? {
+        try database.read { conn in
+            var documents: [UUID: MindMapDocument?] = [:]
+            return try Self.resolveLinkTarget(endpoint, on: conn, documents: &documents)
+        }
+    }
+
+    static func resolveLinkTarget(
+        _ endpoint: CrossLinkEndpoint, on conn: DatabaseConnection, documents: inout [UUID: MindMapDocument?]
+    ) throws -> (document: MindMapDocument, topic: MindMapNodeModel?)? {
+        func map(_ id: UUID) throws -> MindMapDocument? {
+            if let cached = documents[id] { return cached }
+            let document = try fetchDocument(id: id, on: conn)
+            documents.updateValue(document, forKey: id)
+            return document
+        }
+        if let subId = endpoint.subId {
+            guard let topicId = UUID(uuidString: subId),
+                  let document = try map(endpoint.entityId),
+                  let topic = document.node(id: topicId) else { return nil }
+            return (document, topic)
+        }
+        if endpoint.kind == .mindMap {
+            return try map(endpoint.entityId).map { ($0, nil) }
+        }
+        let candidates = try Self.documents(containingTopic: endpoint.entityId, on: conn)
+        guard candidates.count == 1, let document = candidates.first else { return nil }
+        documents[document.id] = document
+        return (document, document.node(id: endpoint.entityId))
+    }
+
+    private static func fetchDocument(id: UUID, on conn: DatabaseConnection) throws -> MindMapDocument? {
+        let decoder = makeDecoder()
+        return try conn.queryOne(selectColumns + " WHERE id = ?;", params: [.uuid(id)]) {
+            try mapDocument(row: $0, decoder: decoder)
+        }
+    }
+
+    private static func documents(containingTopic id: UUID, on conn: DatabaseConnection) throws -> [MindMapDocument] {
+        let decoder = makeDecoder()
+        return try conn.query(selectColumns + " WHERE instr(lower(nodes_json), ?) > 0;",
+                              params: [.text(id.uuidString.lowercased())]) {
+            try mapDocument(row: $0, decoder: decoder)
+        }.filter { $0.node(id: id) != nil }
+    }
+
     public func documentCount() throws -> Int {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.scalarInt("SELECT COUNT(*) FROM mindmap_documents;")
         }
     }
 
     public func searchDocuments(query: String) throws -> [MindMapDocument] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let all = try fetchAllDocuments()
-        guard !trimmed.isEmpty else { return all }
-        return all.filter { doc in
-            if doc.title.lowercased().contains(trimmed) { return true }
-            for node in doc.nodes {
-                if node.title.lowercased().contains(trimmed) { return true }
-                if node.noteText.lowercased().contains(trimmed) { return true }
-                if let quote = node.quoteText, quote.lowercased().contains(trimmed) { return true }
-                if node.labels.contains(where: { $0.lowercased().contains(trimmed) }) { return true }
+        try AexusPerfMetrics.shared.measure(.mindMapQuery) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let all = try fetchAllDocuments()
+            guard !trimmed.isEmpty else { return all }
+            return all.filter { doc in
+                if doc.title.localizedCaseInsensitiveContains(trimmed) { return true }
+                for node in doc.nodes {
+                    if node.title.localizedCaseInsensitiveContains(trimmed) { return true }
+                    if !node.noteText.isEmpty && node.noteText.localizedCaseInsensitiveContains(trimmed) { return true }
+                    if let quote = node.quoteText, !quote.isEmpty, quote.localizedCaseInsensitiveContains(trimmed) { return true }
+                    if node.labels.contains(where: { $0.localizedCaseInsensitiveContains(trimmed) }) { return true }
+                }
+                return false
             }
-            return false
         }
     }
 
@@ -261,7 +317,44 @@ public final class MindMapRepository: @unchecked Sendable {
                 let exists = try Self.rowExists(table: "notes", id: noteId, on: conn)
                 if !exists { normalized.linkedNoteId = nil }
             }
+            let uniqueNodeNoteIds = Array(Set(normalized.nodes.compactMap(\.linkedNoteId)))
+            if !uniqueNodeNoteIds.isEmpty {
+                var validNoteIds = Set<UUID>()
+                let chunkSize = 450
+                var start = 0
+                while start < uniqueNodeNoteIds.count {
+                    let end = min(start + chunkSize, uniqueNodeNoteIds.count)
+                    let slice = uniqueNodeNoteIds[start..<end]
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                    let found = try conn.query(
+                        "SELECT id FROM notes WHERE id IN (\(placeholders));",
+                        params: slice.map { .uuid($0) }
+                    ) { try $0.uuid(0) }
+                    validNoteIds.formUnion(found)
+                    start = end
+                }
+                for index in normalized.nodes.indices {
+                    if let noteId = normalized.nodes[index].linkedNoteId, !validNoteIds.contains(noteId) {
+                        normalized.nodes[index].linkedNoteId = nil
+                    }
+                }
+            }
+            let previousNodes: [MindMapNodeModel]? = try conn.queryOne(
+                "SELECT nodes_json FROM mindmap_documents WHERE id = ?;",
+                params: [.uuid(normalized.id)]
+            ) { row in
+                let raw = row.string(0)
+                guard !raw.isEmpty, let data = raw.data(using: .utf8) else { return [] }
+                return (try? Self.makeDecoder().decode([MindMapNodeModel].self, from: data)) ?? []
+            }
             try Self.upsertDocument(normalized, on: conn)
+            if let previousNodes {
+                let removedTopics = Set(previousNodes.map(\.id)).subtracting(normalized.nodes.map(\.id))
+                if !removedTopics.isEmpty {
+                    try Self.removeTopicLinks(removedTopics, documentId: normalized.id, on: conn)
+                }
+            }
+            try Self.syncTopicBacklinks(for: normalized, replacingNodes: previousNodes, on: conn)
         }
         return normalized
     }
@@ -354,35 +447,111 @@ public final class MindMapRepository: @unchecked Sendable {
         return try saveDocument(doc)
     }
 
+    public func createCompiledNote(from map: MindMapDocument, content: NoteDocument) throws -> Note {
+        let notes = NoteRepository(database: database)
+        let note = try notes.createNote(inFolder: map.folderId, title: map.title, document: content)
+        do {
+            try database.inTransaction { conn in
+                let now = Date()
+                let changed = try conn.run(
+                    "UPDATE mindmap_documents SET linked_note_id = ?, updated_at = ? WHERE id = ?;",
+                    params: [.uuid(note.id), .date(now), .uuid(map.id)]
+                )
+                guard changed != 0 else { throw DatabaseError.invalidData("Mind map not found: \(map.id)") }
+                try conn.run(
+                    """
+                    INSERT INTO entity_cross_links (id, source_kind, source_id, target_kind, target_id, relation_type, created_at)
+                    VALUES (?, 'mindMap', ?, 'note', ?, 'compiledTo', ?);
+                    """,
+                    params: [.uuid(UUID()), .uuid(map.id), .uuid(note.id), .date(now)]
+                )
+            }
+        } catch {
+            try? notes.permanentlyDeleteNote(id: note.id)
+            throw error
+        }
+        return note
+    }
+
     public func deleteDocument(id: UUID) throws {
         try database.inTransaction { conn in
             try conn.run("DELETE FROM mindmap_documents WHERE id = ?;", params: [.uuid(id)])
-            // Clean up cross-links referencing this mindmap document if entity_cross_links table exists
-            let hasCrossLinks = (try? conn.scalarInt(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'entity_cross_links';"
-            )) ?? 0
-            if hasCrossLinks > 0 {
-                _ = try? conn.run(
-                    """
-                    DELETE FROM entity_cross_links
-                    WHERE (source_kind IN ('mindMap', 'mindMapNode') AND source_id = ?)
-                       OR (target_kind IN ('mindMap', 'mindMapNode') AND target_id = ?);
-                    """,
-                    params: [.uuid(id), .uuid(id)]
-                )
-            }
+            _ = try? conn.run(
+                """
+                DELETE FROM entity_cross_links
+                WHERE (source_kind IN ('mindMap', 'mindMapNode') AND source_id = ?)
+                   OR (target_kind IN ('mindMap', 'mindMapNode') AND target_id = ?);
+                """,
+                params: [.uuid(id), .uuid(id)]
+            )
         }
     }
 
     // MARK: - Internal SQLite Mapping
 
+    private static func removeTopicLinks(_ topicIds: Set<UUID>, documentId: UUID, on conn: DatabaseConnection) throws {
+        for topicId in topicIds {
+            try conn.run(
+                """
+                DELETE FROM entity_cross_links
+                WHERE (source_kind IN ('mindMap','mindMapNode') AND UPPER(source_id) = ? AND UPPER(source_sub_id) = ?)
+                   OR (target_kind IN ('mindMap','mindMapNode') AND UPPER(target_id) = ? AND UPPER(target_sub_id) = ?);
+                """,
+                params: [.uuid(documentId), .uuid(topicId), .uuid(documentId), .uuid(topicId)]
+            )
+            if try documents(containingTopic: topicId, on: conn).isEmpty {
+                try conn.run(
+                    """
+                    DELETE FROM entity_cross_links
+                    WHERE (source_kind = 'mindMapNode' AND UPPER(source_id) = ? AND source_sub_id IS NULL)
+                       OR (target_kind = 'mindMapNode' AND UPPER(target_id) = ? AND target_sub_id IS NULL);
+                    """,
+                    params: [.uuid(topicId), .uuid(topicId)]
+                )
+            }
+        }
+    }
+
+    private static func syncTopicBacklinks(for doc: MindMapDocument, replacingNodes previousNodes: [MindMapNodeModel]?, on conn: DatabaseConnection) throws {
+        var pending = Dictionary(uniqueKeysWithValues: doc.nodes.compactMap { node in
+            node.linkedNoteId.map { (node.id, $0) }
+        })
+        let currentBindings = pending
+        let previousBindings = Dictionary(uniqueKeysWithValues: (previousNodes ?? []).compactMap { node in
+            node.linkedNoteId.map { (node.id, $0) }
+        })
+        let existing = try conn.query(
+            """
+            SELECT id, source_sub_id, target_id
+            FROM entity_cross_links
+            WHERE source_kind IN ('mindMap', 'mindMapNode') AND source_id = ?
+              AND source_sub_id IS NOT NULL AND target_kind = 'note'
+              AND target_sub_id IS NULL AND relation_type = 'reference';
+            """,
+            params: [.uuid(doc.id)]
+        ) { (try $0.uuid(0), $0.string(1), try $0.uuid(2)) }
+
+        for (linkId, subId, noteId) in existing {
+            guard let topicId = UUID(uuidString: subId) else { continue }
+            if currentBindings[topicId] == noteId {
+                pending.removeValue(forKey: topicId)
+            } else if previousBindings[topicId] == noteId {
+                try conn.run("DELETE FROM entity_cross_links WHERE id = ?;", params: [.uuid(linkId)])
+            }
+        }
+        for (topicId, noteId) in pending {
+            try conn.run(
+                """
+                INSERT INTO entity_cross_links (id, source_kind, source_id, source_sub_id, target_kind, target_id, relation_type, created_at)
+                VALUES (?, 'mindMap', ?, ?, 'note', ?, 'reference', ?);
+                """,
+                params: [.uuid(UUID()), .uuid(doc.id), .text(topicId.uuidString), .uuid(noteId), .date(Date())]
+            )
+        }
+    }
+
     private static func rowExists(table: String, id: UUID, on conn: DatabaseConnection) throws -> Bool {
-        let tableExists = try conn.scalarInt(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?;",
-            params: [.text(table)]
-        ) > 0
-        guard tableExists else { return false }
-        return try conn.scalarInt("SELECT COUNT(*) FROM \(table) WHERE id = ?;", params: [.uuid(id)]) > 0
+        try conn.scalarInt("SELECT COUNT(*) FROM \(table) WHERE id = ?;", params: [.uuid(id)]) > 0
     }
 
     private static func upsertDocument(_ doc: MindMapDocument, on conn: DatabaseConnection) throws {
@@ -435,6 +604,10 @@ public final class MindMapRepository: @unchecked Sendable {
     }
 
     private static func mapDocument(row: SQLiteRow) throws -> MindMapDocument {
+        try mapDocument(row: row, decoder: makeDecoder())
+    }
+
+    private static func mapDocument(row: SQLiteRow, decoder: JSONDecoder) throws -> MindMapDocument {
         let id = try row.uuid(0)
         let title = row.string(1)
         let icon = row.string(2)
@@ -451,7 +624,6 @@ public final class MindMapRepository: @unchecked Sendable {
         let createdAt = row.date(13)
         let updatedAt = row.date(14)
 
-        let decoder = makeDecoder()
         let decodedNodes: [MindMapNodeModel] = {
             guard let data = nodesJSON.data(using: .utf8),
                   let parsed = try? decoder.decode([MindMapNodeModel].self, from: data),
@@ -470,7 +642,8 @@ public final class MindMapRepository: @unchecked Sendable {
         }()
 
         let decodedAnnotations: MindMapAnnotationsPayload = {
-            guard let data = annotationsJSON.data(using: .utf8),
+            guard !annotationsJSON.isEmpty, annotationsJSON != "{}",
+                  let data = annotationsJSON.data(using: .utf8),
                   let parsed = try? decoder.decode(MindMapAnnotationsPayload.self, from: data) else {
                 return MindMapAnnotationsPayload()
             }

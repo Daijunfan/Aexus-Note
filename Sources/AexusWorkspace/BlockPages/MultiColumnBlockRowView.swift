@@ -12,6 +12,7 @@ internal struct BlockTreeEditingCallbacks {
     let pageId: UUID
     let fontDesign: Font.Design
     let isSmallText: Bool
+    let uiZoomScale: CGFloat
     let accentColor: Color
     let isReadOnly: Bool
     let allHeadings: [BlockHeadingOutlineItem]
@@ -19,6 +20,9 @@ internal struct BlockTreeEditingCallbacks {
     let workspaceStore: WorkspaceStore?
     let availablePages: [BlockPage]
     let availableNotes: [(id: UUID, title: String)]
+    let temporarilyExpandedToggleIds: Set<UUID>
+    let highlightedBlockId: UUID?
+    let onCloseTemporaryToggle: (UUID) -> Void
     let inlineDatabaseBuilder: ((UUID) -> AnyView)?
     let slashMenuBuilder: (UUID) -> AnyView
 
@@ -58,6 +62,7 @@ public struct MultiColumnBlockView: View {
     internal let activeSlashAnchorId: UUID?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovered: Bool = false
     @State private var hoveredDividerIndex: Int? = nil
     @State private var draggingDividerIndex: Int? = nil
@@ -66,6 +71,7 @@ public struct MultiColumnBlockView: View {
     @State private var didPushResizeCursor: Bool = false
 
     public var body: some View {
+        let _ = l10n.language
         let normalizedColumns = BlockTreeEngine.normalizeColumnRatios(
             block.columns.isEmpty ? [PageColumn(widthRatio: 0.5), PageColumn(widthRatio: 0.5)] : block.columns
         )
@@ -73,105 +79,106 @@ public struct MultiColumnBlockView: View {
         let dividerHandleWidth: CGFloat = 14
         let usableWidth = max(180, measuredWidth - CGFloat(dividerCount) * dividerHandleWidth)
 
-        VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(Array(normalizedColumns.enumerated()), id: \.element.id) { colIndex, column in
+                let colWidth = max(90, usableWidth * CGFloat(column.widthRatio))
+                columnPane(column: column, columnIndex: colIndex)
+                    .frame(width: colWidth, alignment: .topLeading)
+
+                if colIndex < dividerCount {
+                    columnResizeHandle(
+                        dividerIndex: colIndex,
+                        totalUsableWidth: usableWidth,
+                        currentColumns: normalizedColumns
+                    )
+                    .frame(width: dividerHandleWidth)
+                    .frame(maxHeight: .infinity)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        if geo.size.width > 80 {
+                            measuredWidth = geo.size.width
+                        }
+                    }
+                    .onChange(of: geo.size.width) { _, updatedWidth in
+                        if updatedWidth > 80 && abs(updatedWidth - measuredWidth) > 0.5 {
+                            measuredWidth = updatedWidth
+                        }
+                    }
+            }
+        )
+        .overlay(alignment: .topTrailing) {
             if isHovered && !callbacks.isReadOnly {
-                HStack(spacing: 6) {
-                    Image(systemName: normalizedColumns.count >= 3 ? "rectangle.split.3x1" : "rectangle.split.2x1")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text("\(normalizedColumns.count) Columns")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-
-                    Spacer()
-
+                HStack(spacing: 4) {
                     if normalizedColumns.count < 3 {
                         Button {
                             callbacks.onTurnIntoColumns(block.id, 3)
                         } label: {
-                            Label("3 Columns", systemImage: "plus.rectangle.portrait")
-                                .font(.system(size: 11, weight: .medium))
+                            Label(L10n.t("3 栏", "3 Cols"), systemImage: "plus.rectangle.portrait")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 5, showHoverBackground: true))
                         .foregroundStyle(.secondary)
+                        .aexusPointingHand()
                     } else {
                         Button {
                             callbacks.onTurnIntoColumns(block.id, 2)
                         } label: {
-                            Label("2 Columns", systemImage: "rectangle.split.2x1")
-                                .font(.system(size: 11, weight: .medium))
+                            Label(L10n.t("2 栏", "2 Cols"), systemImage: "rectangle.split.2x1")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 5, showHoverBackground: true))
                         .foregroundStyle(.secondary)
+                        .aexusPointingHand()
                     }
-
-                    Text("·").foregroundStyle(.tertiary)
 
                     Button {
                         callbacks.onTurnIntoColumns(block.id, normalizedColumns.count)
                     } label: {
-                        Text("Equalize")
-                            .font(.system(size: 11, weight: .medium))
+                        Text(L10n.t("均分", "Equalize"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 5, showHoverBackground: true))
                     .foregroundStyle(.secondary)
-                    .help("Reset column widths to equal proportions")
-
-                    Text("·").foregroundStyle(.tertiary)
+                    .aexusPointingHand()
+                    .help(L10n.t("重置为等宽分栏", "Reset to Equal Widths"))
 
                     Button {
                         callbacks.onUnwrapColumns(block.id)
                     } label: {
-                        Text("Unwrap")
-                            .font(.system(size: 11, weight: .medium))
+                        Text(L10n.t("合并单栏", "Unwrap"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 5, showHoverBackground: true))
                     .foregroundStyle(.secondary)
-                    .help("Merge columns back into single-column blocks")
+                    .aexusPointingHand()
+                    .help(L10n.t("合并回单栏块列表", "Merge Back to Single Column"))
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(
-                    BlockEditorTheme.hoverFill(colorScheme),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.65)
                 )
+                .shadow(color: Color.black.opacity(0.08), radius: 4, y: 1)
+                .offset(y: -14)
                 .transition(.opacity)
             }
-
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(Array(normalizedColumns.enumerated()), id: \.element.id) { colIndex, column in
-                    let colWidth = max(90, usableWidth * CGFloat(column.widthRatio))
-                    columnPane(column: column, columnIndex: colIndex)
-                        .frame(width: colWidth, alignment: .topLeading)
-
-                    if colIndex < dividerCount {
-                        columnResizeHandle(
-                            dividerIndex: colIndex,
-                            totalUsableWidth: usableWidth,
-                            currentColumns: normalizedColumns
-                        )
-                        .frame(width: dividerHandleWidth)
-                        .frame(maxHeight: .infinity)
-                    }
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear {
-                            if geo.size.width > 80 {
-                                measuredWidth = geo.size.width
-                            }
-                        }
-                        .onChange(of: geo.size.width) { _, updatedWidth in
-                            if updatedWidth > 80 && abs(updatedWidth - measuredWidth) > 0.5 {
-                                measuredWidth = updatedWidth
-                            }
-                        }
-                }
-            )
         }
         .padding(.vertical, 4)
         .onHover { isHovered = $0 }
@@ -220,19 +227,21 @@ public struct MultiColumnBlockView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "plus")
                             .font(.system(size: 10, weight: .semibold))
-                        Text("Add in col \(columnIndex + 1)")
+                        Text(L10n.t("在第 \(columnIndex + 1) 栏添加", "Add to Column \(columnIndex + 1)"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 5, showHoverBackground: true))
+                .aexusPointingHand()
                 .opacity(isHovered ? 1 : 0.01)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
+        .padding(.leading, columnIndex == 0 ? 0 : 4)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)

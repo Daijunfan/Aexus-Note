@@ -1,8 +1,6 @@
 import SwiftUI
 import AexusCore
-import AexusWorkspace
 
-/// Tabbed macOS Preferences / Settings window covering General, Editor, Security, and Backup & Import.
 public struct SettingsView: View {
     @Binding public var settings: AppSettings
     public let hasMasterPassword: Bool
@@ -14,31 +12,49 @@ public struct SettingsView: View {
     public let onCreateBackup: () -> Void
     public let onRestoreBackup: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var selectedTab: SettingsTab = .general
 
-    private static let accentSwatches: [(name: String, hex: String)] = [
-        ("Apple Notes Gold", "#E5A900"),
-        ("Amber", "#FF9500"),
-        ("Blue", "#007AFF"),
-        ("Purple", "#AF52DE"),
-        ("Pink", "#FF2D55"),
-        ("Mint", "#00C7BE"),
-        ("Graphite", "#636366")
-    ]
+    private enum SettingsTab: String, CaseIterable {
+        case general
+        case editor
+        case lock
+        case data
 
-    private static let newNoteStartStyles: [ParagraphStyle] = [
-        .body, .title, .heading, .subheading
-    ]
+        var title: String {
+            switch self {
+            case .general: return L10n.t("常规", "General")
+            case .editor: return L10n.t("编辑器", "Editor")
+            case .lock: return L10n.t("笔记锁定", "Note Lock")
+            case .data: return L10n.t("数据与备份", "Data & Backup")
+            }
+        }
 
-    private static let autoLockChoices: [(minutes: Int, label: String)] = [
-        (1, "1 minute"),
-        (5, "5 minutes"),
-        (15, "15 minutes"),
-        (30, "30 minutes"),
-        (60, "1 hour"),
-        (0, "Never (Manual Lock Only)")
-    ]
+        var shortTitle: String {
+            switch self {
+            case .general: return L10n.t("常规", "General")
+            case .editor: return L10n.t("编辑器", "Editor")
+            case .lock: return L10n.t("笔记锁定", "Lock")
+            case .data: return L10n.t("数据", "Data")
+            }
+        }
+    }
+
+    private static let accentOrder = ["#E5A900", "#FF9500", "#007AFF", "#AF52DE", "#FF2D55", "#00C7BE", "#34C759", "#636366"]
+
+    private static func accentName(for hex: String) -> String {
+        switch hex.uppercased() {
+        case "#E5A900": return L10n.t("金色", "Gold")
+        case "#FF9500": return L10n.t("琥珀", "Amber")
+        case "#007AFF": return L10n.t("蓝色", "Blue")
+        case "#AF52DE": return L10n.t("紫色", "Purple")
+        case "#FF2D55": return L10n.t("粉色", "Pink")
+        case "#00C7BE": return L10n.t("青色", "Teal")
+        case "#34C759": return L10n.t("绿色", "Green")
+        case "#636366": return L10n.t("石墨", "Graphite")
+        default: return hex
+        }
+    }
 
     public init(
         settings: Binding<AppSettings>,
@@ -62,538 +78,241 @@ public struct SettingsView: View {
         self.onRestoreBackup = onRestoreBackup
     }
 
-    public var body: some View {
-        TabView(selection: $selectedTab) {
-            generalTab
-                .tabItem {
-                    Label("General", systemImage: "gearshape")
-                }
-                .tag(SettingsTab.general)
+    private var accent: Color { Color(hex: settings.accentColorHex) }
 
-            editorTab
-                .tabItem {
-                    Label("Editor", systemImage: "textformat")
-                }
-                .tag(SettingsTab.editor)
-
-            securityTab
-                .tabItem {
-                    Label("Security", systemImage: "lock.shield")
-                }
-                .tag(SettingsTab.security)
-
-            backupAndImportTab
-                .tabItem {
-                    Label("Backup & Import", systemImage: "externaldrive")
-                }
-                .tag(SettingsTab.backupAndImport)
-        }
-        .frame(width: 550, height: 430)
+    private var languageBinding: Binding<AppLanguage> {
+        Binding(
+            get: { l10n.language },
+            set: { next in
+                settings.language = next
+                l10n.setLanguage(next)
+            }
+        )
     }
 
-    // MARK: - General Tab
+    public var body: some View {
+        let _ = l10n.language
 
-    private var generalTab: some View {
-        let dropdownAccent = WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
+        VStack(spacing: 0) {
+            AexusSegmentedControl(
+                selection: $selectedTab,
+                options: [
+                    AexusSegmentOption(value: .general, title: SettingsTab.general.shortTitle, systemImage: "gearshape"),
+                    AexusSegmentOption(value: .editor, title: SettingsTab.editor.shortTitle, systemImage: "doc.text"),
+                    AexusSegmentOption(value: .lock, title: SettingsTab.lock.shortTitle, systemImage: "lock"),
+                    AexusSegmentOption(value: .data, title: SettingsTab.data.shortTitle, systemImage: "externaldrive")
+                ],
+                accentColor: accent,
+                isCompact: true,
+                fillsWidth: true
+            )
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(AexusTokens.sidebarSurface)
+            HairlineDivider(axis: .horizontal)
 
-        return Form {
-            Section("Appearance") {
-                HStack {
-                    Text("Theme")
-                    Spacer()
-                    HStack(spacing: 3) {
-                        ForEach(AppAppearance.allCases, id: \.self) { appearance in
-                            let isChosen = settings.appearance == appearance
-                            Button {
-                                withAnimation(.snappy(duration: 0.18)) {
-                                    settings.appearance = appearance
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: appearanceIcon(appearance))
-                                        .font(.system(size: 11, weight: isChosen ? .semibold : .medium))
-                                    Text(appearance.displayName)
-                                        .font(.system(size: 12.5, weight: isChosen ? .semibold : .medium))
-                                }
-                                .foregroundStyle(isChosen ? Color.white : .primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(isChosen ? dropdownAccent : Color.clear)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .workspacePointingHand()
-                        }
-                    }
-                    .padding(3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(WorkspaceDesignTokens.subtleFill(colorScheme))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.75)
-                    )
+            Form {
+                switch selectedTab {
+                case .general: general
+                case .editor: editor
+                case .lock: lock
+                case .data: data
                 }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .id("\(selectedTab.rawValue)-\(l10n.language.rawValue)")
+        }
+        .observeAexusLanguage()
+        .frame(minWidth: 500, idealWidth: 620, maxWidth: 680, minHeight: 440, idealHeight: 560, maxHeight: 740)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(AexusTokens.warmCanvasBackdrop)
+        .background {
+            ZStack {
+                ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { index, tab in
+                    Button(tab.title) { selectedTab = tab }
+                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                }
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
 
-                HStack {
-                    Text("Accent Color")
-                    Spacer()
-                    HStack(spacing: 8) {
-                        ForEach(Self.accentSwatches, id: \.hex) { swatch in
-                            let isSelected = settings.accentColorHex.caseInsensitiveCompare(swatch.hex) == .orderedSame
-                            Button {
-                                settings.accentColorHex = swatch.hex
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(SettingsColorHelper.color(fromHex: swatch.hex))
-                                        .frame(width: 20, height: 20)
-                                    if isSelected {
-                                        Circle()
-                                            .strokeBorder(Color.primary, lineWidth: 2)
-                                            .frame(width: 26, height: 26)
+    @ViewBuilder private var general: some View {
+        Section(L10n.t("语言与地区", "Language")) {
+            Picker(L10n.t("界面语言", "Interface Language"), selection: languageBinding) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+
+        Section(L10n.t("外观", "Appearance")) {
+            Picker(L10n.t("主题", "Theme"), selection: $settings.appearance) {
+                ForEach(AppAppearance.allCases, id: \.self) { appearance in
+                    Text(appearance.localizedDisplayName).tag(appearance)
+                }
+            }
+            .pickerStyle(.segmented)
+            LabeledContent(L10n.t("强调色", "Accent Color")) {
+                HStack(spacing: 7) {
+                    ForEach(Self.accentOrder, id: \.self) { hex in
+                        let selected = settings.accentColorHex.caseInsensitiveCompare(hex) == .orderedSame
+                        let name = Self.accentName(for: hex)
+                        Button {
+                            settings.accentColorHex = hex
+                        } label: {
+                            Circle()
+                                .fill(Color(hex: hex))
+                                .frame(width: 20, height: 20)
+                                .overlay {
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(AppleNotesTheme.contrastingForeground(forAccentHex: hex))
                                     }
                                 }
-                                .frame(width: 26, height: 26)
-                            }
-                            .buttonStyle(.plain)
-                            .workspacePointingHand()
-                            .help(swatch.name)
+                                .frame(width: 23, height: 26)
                         }
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 6, showHoverBackground: true))
+                        .aexusPointingHand()
+                        .help(name)
+                        .accessibilityLabel(name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
-            }
-
-            Section("Note List & Sorting") {
-                HStack {
-                    Text("Sort Notes By")
-                    Spacer()
-                    WorkspaceSelectDropdown(
-                        selection: $settings.defaultSort,
-                        options: NoteSortOption.allCases.map { option in
-                            WorkspaceSelectOption(
-                                value: option,
-                                title: option.displayName,
-                                systemImage: sortOptionIcon(option)
-                            )
-                        },
-                        style: .field(height: 28),
-                        accentColor: dropdownAccent,
-                        minMenuWidth: 195
-                    )
-                }
-
-                HStack {
-                    Text("Sort Order")
-                    Spacer()
-                    WorkspaceSelectDropdown(
-                        selection: $settings.sortDirection,
-                        options: [
-                            WorkspaceSelectOption(
-                                value: SortDirection.descending,
-                                title: "Newest First (Descending)",
-                                systemImage: "arrow.down"
-                            ),
-                            WorkspaceSelectOption(
-                                value: SortDirection.ascending,
-                                title: "Oldest First (Ascending)",
-                                systemImage: "arrow.up"
-                            )
-                        ],
-                        style: .field(height: 28),
-                        accentColor: dropdownAccent,
-                        minMenuWidth: 220
-                    )
-                }
-
-                Toggle("Group Notes by Date", isOn: $settings.groupByDate)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
 
-    // MARK: - Editor Tab
-
-    private var editorTab: some View {
-        let dropdownAccent = WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
-        let startOptions: [ParagraphStyle] = Self.newNoteStartStyles.contains(settings.newNoteStartsWith)
-            ? Self.newNoteStartStyles
-            : (Self.newNoteStartStyles + [settings.newNoteStartsWith])
-
-        return Form {
-            Section("Typography & New Notes") {
-                HStack {
-                    Text("New Notes Start With")
-                    Spacer()
-                    WorkspaceSelectDropdown(
-                        selection: $settings.newNoteStartsWith,
-                        options: startOptions.map { style in
-                            WorkspaceSelectOption(
-                                value: style,
-                                title: style.displayName,
-                                systemImage: paragraphStyleIcon(style)
-                            )
-                        },
-                        style: .field(height: 28),
-                        accentColor: dropdownAccent,
-                        minMenuWidth: 185
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Default Body Font Size")
-                        Spacer()
-                        Text("\(Int(settings.defaultFontSize.rounded())) pt")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
+        Section(L10n.t("笔记列表", "Note List")) {
+            Picker(L10n.t("排序方式", "Sort By"), selection: $settings.defaultSort) {
+                ForEach(NoteSortOption.allCases, id: \.self) { option in
+                    let label: String = switch option {
+                    case .manual: L10n.t("手动", "Manual")
+                    case .dateEdited: L10n.t("编辑日期", "Date Edited")
+                    case .dateCreated: L10n.t("创建日期", "Date Created")
+                    case .title: L10n.t("标题", "Title")
                     }
-
-                    HStack(spacing: 10) {
-                        Text("A")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Slider(
-                            value: Binding<Double>(
-                                get: { Double(settings.defaultFontSize) },
-                                set: { settings.defaultFontSize = CGFloat($0.rounded()) }
-                            ),
-                            in: 12...28,
-                            step: 1
-                        )
-                        Text("A")
-                            .font(.system(size: 18))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Text("The quick brown fox jumps over the lazy dog.")
-                        .font(.system(size: settings.defaultFontSize * settings.clampedZoomScale))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Display Zoom (⌘+ / ⌘− / ⌘0)")
-                        Spacer()
-                        Text("\(settings.zoomPercentage)%")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        if settings.zoomPercentage != 100 {
-                            Button("Reset") {
-                                settings.zoomScale = 1.0
-                            }
-                            .buttonStyle(.borderless)
-                            .font(.caption.weight(.semibold))
-                        }
-                    }
-
-                    Slider(
-                        value: Binding<Double>(
-                            get: { Double(settings.clampedZoomScale) },
-                            set: { settings.zoomScale = AppSettings.clampedZoomScale(CGFloat($0)) }
-                        ),
-                        in: Double(AppSettings.minZoomScale)...Double(AppSettings.maxZoomScale),
-                        step: 0.05
-                    )
+                    Text(label).tag(option)
                 }
             }
-
-            Section("Smart Writing & Checklists") {
-                Toggle(isOn: $settings.sortCheckedItemsToBottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Automatically Sort Checked Items")
-                        Text("Move completed checklist items to the bottom of their list.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+            Picker(L10n.t("排序方向", "Sort Order"), selection: $settings.sortDirection) {
+                ForEach(SortDirection.allCases, id: \.self) { dir in
+                    Text(dir == .ascending ? L10n.t("升序", "Ascending") : L10n.t("降序", "Descending")).tag(dir)
                 }
-
-                Toggle(isOn: $settings.enableMarkdownShortcuts) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Enable Markdown Shortcuts")
-                        Text("Convert # headings, - lists, [] checklists, and **bold** as you type.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Toggle(isOn: $settings.enableMathNotes) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Enable Math Notes")
-                        Text("Evaluate inline equations, variables, percentages, and units ending with '='.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Toggle("Show Word & Character Count Bar", isOn: $settings.showWordCountBar)
             }
+            .disabled(settings.defaultSort == .manual)
+            Toggle(L10n.t("按日期分组", "Group Notes by Date"), isOn: $settings.groupByDate)
+                .toggleStyle(.switch)
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    // MARK: - Security Tab
-
-    private var securityTab: some View {
-        let accent = SettingsColorHelper.color(fromHex: settings.accentColorHex)
-
-        return Form {
-            Section("Locked Notes Password") {
-                HStack(spacing: 12) {
-                    ZStack {
-                        Circle()
-                            .fill((hasMasterPassword ? Color.green : Color.orange).opacity(0.15))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: hasMasterPassword ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(hasMasterPassword ? Color.green : Color.orange)
+    @ViewBuilder private var editor: some View {
+        Section(L10n.t("字体与缩放", "Typography & Zoom")) {
+            Picker(L10n.t("新笔记的起始样式", "New Notes Start With"), selection: $settings.newNoteStartsWith) {
+                ForEach(ParagraphStyle.allCases, id: \.self) { style in
+                    let label: String = switch style {
+                    case .title: L10n.t("标题", "Title")
+                    case .heading: L10n.t("一级标题", "Heading")
+                    case .subheading: L10n.t("二级标题", "Subheading")
+                    case .body: L10n.t("正文", "Body")
+                    case .monostyled: L10n.t("等宽文本", "Monostyled")
+                    case .blockQuote: L10n.t("引用", "Block Quote")
+                    case .checklist: L10n.t("清单", "Checklist")
+                    case .bulletList: L10n.t("项目符号", "Bulleted List")
+                    case .dashedList: L10n.t("短横线列表", "Dashed List")
+                    case .numberedList: L10n.t("编号列表", "Numbered List")
                     }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(hasMasterPassword ? "Master Password Configured" : "No Master Password Set")
-                            .font(.subheadline.weight(.semibold))
-                        Text("AES-256-GCM encryption with PBKDF2-HMAC-SHA256 (100,000 rounds).")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    if hasMasterPassword {
-                        Button("Change Password…") {
-                            onOpenChangePassword()
-                        }
-                    } else {
-                        Button("Set Password…") {
-                            onOpenSetPassword()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(accent)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-
-            Section("Unlock & Auto-Lock") {
-                Toggle(isOn: $settings.useBiometricsForLockedNotes) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Use Touch ID to Unlock Notes")
-                        Text("Unlock encrypted notes with Touch ID when available on this Mac.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .disabled(!hasMasterPassword)
-
-                HStack {
-                    Text("Auto-Lock Unlocked Notes After")
-                        .foregroundStyle(hasMasterPassword ? .primary : .secondary)
-                    Spacer()
-                    WorkspaceSelectDropdown(
-                        selection: $settings.autoLockMinutes,
-                        options: autoLockOptions,
-                        style: .field(height: 28),
-                        accentColor: WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme),
-                        minMenuWidth: 225
-                    )
-                    .disabled(!hasMasterPassword)
-                    .opacity(hasMasterPassword ? 1.0 : 0.5)
+                    Text(label).tag(style)
                 }
             }
-
-            Section {
-                Label(
-                    "Locked notes never store plaintext on disk and are automatically excluded from full-text search.",
-                    systemImage: "lock.doc"
+            LabeledContent(L10n.t("正文字号", "Body Font Size")) {
+                Slider(value: $settings.defaultFontSize, in: 12...28, step: 1)
+                    .frame(width: 126)
+                    .accessibilityLabel(L10n.t("正文字号", "Body Font Size"))
+                Text("\(Int(settings.defaultFontSize.rounded())) pt")
+                    .monospacedDigit()
+                    .frame(width: 48, alignment: .trailing)
+            }
+            LabeledContent(L10n.t("工作区缩放", "Workspace Zoom")) {
+                Slider(
+                    value: Binding(get: { settings.clampedZoomScale }, set: { settings.zoomScale = AppSettings.clampedZoomScale($0) }),
+                    in: AppSettings.minZoomScale...AppSettings.maxZoomScale, step: 0.05
                 )
-                .font(.caption)
+                .frame(width: 126)
+                .accessibilityLabel(L10n.t("工作区缩放", "Workspace Zoom"))
+                Text("\(settings.zoomPercentage)%")
+                    .monospacedDigit()
+                    .frame(width: 48, alignment: .trailing)
+            }
+            Text(L10n.t("灵感、想法与观察", "Ideas, thoughts, and observations"))
+                .font(.system(size: min(35, settings.defaultFontSize * settings.clampedZoomScale)))
                 .foregroundStyle(.secondary)
-            }
+                .accessibilityLabel(L10n.t("字体预览", "Font Preview"))
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Color(nsColor: .windowBackgroundColor))
+
+        Section(L10n.t("写作工具", "Writing Tools")) {
+            Toggle(L10n.t("已勾选的项目移至底部", "Sort Checked Items to Bottom"), isOn: $settings.sortCheckedItemsToBottom)
+            Toggle(L10n.t("Markdown 快捷输入", "Markdown Shortcuts"), isOn: $settings.enableMarkdownShortcuts)
+            Toggle(L10n.t("数学笔记", "Math Notes"), isOn: $settings.enableMathNotes)
+            Toggle(L10n.t("字数统计栏", "Word Count Bar"), isOn: $settings.showWordCountBar)
+        }
+        .toggleStyle(.switch)
     }
 
-    // MARK: - Backup & Import Tab
-
-    private var backupAndImportTab: some View {
-        let accent = SettingsColorHelper.color(fromHex: settings.accentColorHex)
-
-        return Form {
-            Section("Import Notes") {
-                settingsActionRow(
-                    title: "Import Files",
-                    subtitle: "Import .md, .txt, .rtf, .rtfd, or .html files into your notes.",
-                    buttonTitle: "Import Files…",
-                    icon: "doc.badge.plus",
-                    accent: accent,
-                    action: onImportFiles
-                )
-
-                settingsActionRow(
-                    title: "Import Folder Hierarchy",
-                    subtitle: "Recursively import folders and subfolders as Aexus Notes folders.",
-                    buttonTitle: "Import Folder…",
-                    icon: "folder.badge.plus",
-                    accent: accent,
-                    action: onImportFolder
-                )
-            }
-
-            Section("Portable Export") {
-                settingsActionRow(
-                    title: "Export All Notes as Markdown",
-                    subtitle: "Write every folder and unlocked note as clean, portable .md files.",
-                    buttonTitle: "Export Markdown…",
-                    icon: "square.and.arrow.up",
-                    accent: accent,
-                    action: onExportAllMarkdown
-                )
-            }
-
-            Section("Library Backup (.aexusbackup)") {
-                settingsActionRow(
-                    title: "Create Full Backup",
-                    subtitle: "Archive all folders, notes, smart folders, templates, versions, and attachments.",
-                    buttonTitle: "Create Backup…",
-                    icon: "externaldrive.badge.plus",
-                    accent: accent,
-                    prominent: true,
-                    action: onCreateBackup
-                )
-
-                settingsActionRow(
-                    title: "Restore from Backup",
-                    subtitle: "Restore a previously exported .aexusbackup library bundle.",
-                    buttonTitle: "Restore Backup…",
-                    icon: "clock.arrow.circlepath",
-                    accent: accent,
-                    action: onRestoreBackup
-                )
-            }
-        }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    private func settingsActionRow(
-        title: String,
-        subtitle: String,
-        buttonTitle: String,
-        icon: String,
-        accent: Color,
-        prominent: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(accent)
-                .frame(width: 24)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            if prominent {
-                Button(buttonTitle, action: action)
-                    .buttonStyle(.borderedProminent)
-                    .tint(accent)
-                    .workspacePointingHand()
-            } else {
-                Button(buttonTitle, action: action)
-                    .workspacePointingHand()
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var autoLockOptions: [WorkspaceSelectOption<Int>] {
-        var options = Self.autoLockChoices.map { choice in
-            WorkspaceSelectOption(
-                value: choice.minutes,
-                title: choice.label,
-                systemImage: choice.minutes == 0 ? "lock.open" : "timer"
+    @ViewBuilder private var lock: some View {
+        Section(L10n.t("密码", "Password")) {
+            LabeledContent(
+                L10n.t("笔记密码", "Notes Password"),
+                value: hasMasterPassword ? L10n.t("已设置", "Set") : L10n.t("未设置", "Not Set")
             )
-        }
-        if !Self.autoLockChoices.contains(where: { $0.minutes == settings.autoLockMinutes }) {
-            options.append(
-                WorkspaceSelectOption(
-                    value: settings.autoLockMinutes,
-                    title: "\(settings.autoLockMinutes) minutes",
-                    systemImage: "timer"
-                )
+            Button(
+                hasMasterPassword ? L10n.t("更改密码…", "Change Password…") : L10n.t("设置密码…", "Set Password…"),
+                action: hasMasterPassword ? onOpenChangePassword : onOpenSetPassword
             )
+            .buttonStyle(.bordered)
+            .aexusPointingHand()
         }
-        return options
+
+        Section(L10n.t("解锁", "Unlock")) {
+            Toggle(L10n.t("使用触控 ID 解锁", "Unlock with Touch ID"), isOn: $settings.useBiometricsForLockedNotes)
+                .toggleStyle(.switch)
+            Picker(L10n.t("闲置后自动锁定", "Auto-Lock When Idle"), selection: $settings.autoLockMinutes) {
+                let times = Set([0, 1, 5, 15, 30, 60, settings.autoLockMinutes]).sorted()
+                ForEach(times, id: \.self) { minutes in
+                    Text(
+                        minutes == 0
+                            ? L10n.t("手动", "Manual")
+                            : L10n.t("\(minutes) 分钟", "\(minutes) \(minutes == 1 ? "minute" : "minutes")")
+                    )
+                    .tag(minutes)
+                }
+            }
+        }
+        .disabled(!hasMasterPassword)
     }
 
-    private func appearanceIcon(_ appearance: AppAppearance) -> String {
-        switch appearance {
-        case .system: return "circle.lefthalf.filled"
-        case .light: return "sun.max"
-        case .dark: return "moon.fill"
+    @ViewBuilder private var data: some View {
+        Section(L10n.t("导入与导出", "Import & Export")) {
+            dataAction(L10n.t("Markdown、纯文本或富文本", "Markdown, Plain Text, or Rich Text"), L10n.t("导入文件…", "Import Files…"), onImportFiles)
+            dataAction(L10n.t("保留原有目录层级", "Preserve folder hierarchy"), L10n.t("导入文件夹…", "Import Folder…"), onImportFolder)
+            dataAction(L10n.t("导出为 Markdown", "Export all notes as Markdown"), L10n.t("导出笔记…", "Export Notes…"), onExportAllMarkdown)
+        }
+
+        Section(L10n.t("工作区备份", "Workspace Backup")) {
+            dataAction(L10n.t("保存完整工作区", "Save full workspace snapshot"), L10n.t("创建备份…", "Create Backup…"), onCreateBackup)
+            dataAction(L10n.t("从已有备份恢复", "Restore from an existing backup"), L10n.t("恢复备份…", "Restore Backup…"), onRestoreBackup)
         }
     }
 
-    private func sortOptionIcon(_ option: NoteSortOption) -> String {
-        switch option {
-        case .manual: return "hand.draw"
-        case .dateEdited: return "clock"
-        case .dateCreated: return "calendar.badge.plus"
-        case .title: return "textformat.abc"
+    private func dataAction(_ description: String, _ button: String, _ action: @escaping () -> Void) -> some View {
+        LabeledContent(description) {
+            Button(button, action: action)
+                .buttonStyle(.bordered)
+                .aexusPointingHand()
         }
-    }
-
-    private func paragraphStyleIcon(_ style: ParagraphStyle) -> String {
-        switch style {
-        case .title: return "textformat.size.larger"
-        case .heading: return "textformat.size"
-        case .subheading: return "textformat"
-        default: return "text.alignleft"
-        }
-    }
-}
-
-// MARK: - Private Settings Helpers
-
-private enum SettingsTab: Hashable {
-    case general
-    case editor
-    case security
-    case backupAndImport
-}
-
-private enum SettingsColorHelper {
-    static func color(fromHex hex: String) -> Color {
-        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else {
-            return Color(.sRGB, red: 0.898, green: 0.663, blue: 0.0, opacity: 1.0)
-        }
-        let r = Double((value >> 16) & 0xFF) / 255.0
-        let g = Double((value >> 8) & 0xFF) / 255.0
-        let b = Double(value & 0xFF) / 255.0
-        return Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
     }
 }

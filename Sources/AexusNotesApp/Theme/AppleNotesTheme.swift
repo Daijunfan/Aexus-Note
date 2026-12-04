@@ -200,37 +200,50 @@ public enum AppleNotesTheme {
 
     // MARK: - Typography
 
-    public static let listTitleFont: Font = .system(size: 17, weight: .semibold)
-    public static let listMetaFont: Font = .system(size: 14.5, weight: .regular)
-    public static let listBadgeFont: Font = .system(size: 13.5, weight: .medium)
-    public static let sidebarRowFont: Font = .system(size: 17, weight: .regular)
-    public static let sidebarSectionFont: Font = .system(size: 13.5, weight: .bold)
-    public static let detailTimestampFont: Font = .system(size: 13.5, weight: .medium)
-    public static let statusStripFont: Font = .system(size: 13, weight: .regular)
-    public static let panelHeaderFont: Font = .system(size: 15.5, weight: .bold)
-    public static let compactBadgeFont: Font = .system(size: 13.5, weight: .semibold)
+    public static let listTitleFont: Font = .system(size: 14.5, weight: .semibold)
+    public static let listMetaFont: Font = .system(size: 12.5, weight: .regular)
+    public static let listBadgeFont: Font = .system(size: 11.5, weight: .medium)
+    public static let sidebarRowFont: Font = .system(size: 13.5, weight: .regular)
+    public static let sidebarSectionFont: Font = .system(size: 11.5, weight: .bold)
+    public static let detailTimestampFont: Font = .system(size: 12, weight: .medium)
+    public static let statusStripFont: Font = .system(size: 11.5, weight: .regular)
+    public static let panelHeaderFont: Font = .system(size: 14, weight: .semibold)
+    public static let compactBadgeFont: Font = .system(size: 11.5, weight: .semibold)
 
     // MARK: - Zoom-Responsive Sidebar Typography Helpers
 
     public static func panelHeaderFont(scale: CGFloat) -> Font {
-        .system(size: 15.5 * scale, weight: .bold)
+        .system(size: 14 * scale, weight: .semibold)
     }
 
     public static func sidebarSectionFont(scale: CGFloat) -> Font {
-        .system(size: 13.5 * scale, weight: .bold)
+        .system(size: 11.5 * scale, weight: .bold)
     }
 
     public static func sidebarRowFont(scale: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: 17 * scale, weight: weight)
+        .system(size: 13.5 * scale, weight: weight)
     }
 
     public static func sidebarSecondaryFont(scale: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .system(size: 14 * scale, weight: weight)
+        .system(size: 12 * scale, weight: weight)
     }
 
     public static func compactBadgeFont(scale: CGFloat) -> Font {
-        .system(size: 13.5 * scale, weight: .semibold)
+        .system(size: 11.5 * scale, weight: .semibold)
     }
+
+    // MARK: - Unified Spring Motion & Frosted Glass Chrome Tokens
+
+    public static let microHover: Animation = .easeOut(duration: 0.12)
+    public static let snappySpring: Animation = .spring(response: 0.24, dampingFraction: 0.82)
+    public static let panelSpring: Animation = .spring(response: 0.30, dampingFraction: 0.86)
+
+    /// Subtle frosted glass border for floating toolbars, search pills, and overlays.
+    public static let glassBorder = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDarkMode
+            ? NSColor(white: 1.0, alpha: 0.14)
+            : NSColor(white: 0.0, alpha: 0.09)
+    })
 }
 
 // MARK: - Hairline Divider View

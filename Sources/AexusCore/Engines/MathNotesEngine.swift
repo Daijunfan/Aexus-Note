@@ -32,16 +32,15 @@ public struct MathLineEvaluation: Equatable, Sendable {
 
 /// Recursive-descent math evaluator supporting variables, percentages, functions, and unit conversions.
 public final class MathNotesEngine: Sendable {
+    private static let shared = MathNotesEngine()
+
     public init() {}
 
     /// Quick heuristic check to mark `Note.hasMath`.
     public static func containsMathExpression(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if trimmed.hasSuffix("=") {
-            return MathNotesEngine().evaluate(trimmed) != nil
-        }
-        return false
+        guard trimmed.hasSuffix("=") else { return false }
+        return shared.evaluate(trimmed) != nil
     }
 
     /// Evaluates a single line or expression given optional existing variable bindings.
@@ -304,7 +303,7 @@ public final class MathNotesEngine: Sendable {
 
     // MARK: - Expression Tokenizer & Recursive-Descent Parser
 
-    private enum Token: Equatable {
+    private enum Token: Equatable, Sendable {
         case number(Double)
         case identifier(String)
         case plus
@@ -318,6 +317,10 @@ public final class MathNotesEngine: Sendable {
         case comma
         case ofKeyword
     }
+
+    private static let tokenMemo = AexusTextMemo<[Token]>(
+        maxCount: 256, maxCostBytes: 2 * 1024 * 1024
+    )
 
     private enum ParseError: Error {
         case syntaxError
@@ -340,6 +343,18 @@ public final class MathNotesEngine: Sendable {
     }
 
     private func tokenize(_ text: String) throws -> [Token] {
+        try Self.tokenMemo.value(for: text, costEstimator: { tokens in
+            var cost = tokens.count * MemoryLayout<Token>.stride
+            for case .identifier(let identifier) in tokens {
+                cost += identifier.utf8.count
+            }
+            return cost
+        }) {
+            try tokenizeUncached(text)
+        }
+    }
+
+    private func tokenizeUncached(_ text: String) throws -> [Token] {
         var tokens: [Token] = []
         var parenIsFunctionCall: [Bool] = []
         let chars = Array(text)

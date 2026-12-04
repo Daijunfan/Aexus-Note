@@ -32,13 +32,28 @@ public final class DatabaseV2Controller: ObservableObject {
 
     public let store: WorkspaceStore
 
-    @Published public private(set) var configsByDatabaseId: [UUID: DatabaseAdvancedConfig] = [:]
-    @Published public var searchQueryByDatabaseId: [UUID: String] = [:]
+    @Published public private(set) var configsByDatabaseId: [UUID: DatabaseAdvancedConfig] = [:] {
+        didSet { invalidateChangedQueries(from: oldValue, to: configsByDatabaseId) }
+    }
+    @Published public var searchQueryByDatabaseId: [UUID: String] = [:] {
+        didSet { invalidateChangedQueries(from: oldValue, to: searchQueryByDatabaseId) }
+    }
     @Published public var timelineAnchorDateByDatabaseId: [UUID: Date] = [:]
+
+    private let queryCache = WorkspaceQueryCache()
 
     public init(store: WorkspaceStore) {
         self.store = store
         reloadConfigs()
+    }
+
+    private func invalidateChangedQueries<Value: Equatable>(
+        from previous: [UUID: Value],
+        to current: [UUID: Value]
+    ) {
+        for id in Set(previous.keys).union(current.keys) where previous[id] != current[id] {
+            queryCache.invalidate(databaseId: id)
+        }
     }
 
     // MARK: - Loading & Persistence
@@ -47,7 +62,7 @@ public final class DatabaseV2Controller: ObservableObject {
         let fetched = (try? store.repository.fetchAllAdvancedConfigs()) ?? [:]
         var merged = fetched
         for db in store.databases {
-            var cfg = merged[db.id] ?? (try? store.repository.fetchAdvancedConfig(databaseId: db.id)) ?? DatabaseAdvancedConfig(
+            var cfg = merged[db.id] ?? DatabaseAdvancedConfig(
                 activeViewType: DatabaseViewTypeV2(db.defaultViewType)
             )
             ensureDefaultTabsAndStarterTemplates(for: db, config: &cfg)
@@ -72,7 +87,7 @@ public final class DatabaseV2Controller: ObservableObject {
         if let existing = configsByDatabaseId[databaseId] {
             return existing
         }
-        if let db = store.databases.first(where: { $0.id == databaseId }) {
+        if let db = store.indexedDatabasesById[databaseId] {
             return config(for: db)
         }
         return (try? store.repository.fetchAdvancedConfig(databaseId: databaseId)) ?? DatabaseAdvancedConfig()
@@ -84,11 +99,11 @@ public final class DatabaseV2Controller: ObservableObject {
         _ mutate: (inout DatabaseAdvancedConfig) -> Void
     ) {
         var current = config(forDatabaseId: databaseId)
-        if let db = store.databases.first(where: { $0.id == databaseId }) {
+        if let db = store.indexedDatabasesById[databaseId] {
             ensureDefaultTabsAndStarterTemplates(for: db, config: &current)
         }
         mutate(&current)
-        syncActiveTabSnapshot(in: &current)
+        current.synchronizeActiveViewTab()
         current.updatedAt = Date()
         configsByDatabaseId[databaseId] = current
         if persist {
@@ -100,77 +115,58 @@ public final class DatabaseV2Controller: ObservableObject {
         for database: WorkspaceDatabase,
         config: inout DatabaseAdvancedConfig
     ) {
-        if config.viewTabs.isEmpty {
-            let initialType = DatabaseViewTypeV2(database.defaultViewType)
-            let tabs = DatabaseAdvancedConfig.defaultSixViewTabs(defaultType: initialType)
-            config.viewTabs = tabs
-            config.activeViewTabId = tabs.first?.id
-            config.activeViewType = tabs.first?.viewType ?? initialType
-            if let first = tabs.first {
-                config.columnSummaries = first.columnSummaries
-            }
-        } else if config.activeViewTabId == nil || !config.viewTabs.contains(where: { $0.id == config.activeViewTabId }) {
-            config.activeViewTabId = config.viewTabs.first?.id
-            if let first = config.viewTabs.first {
-                config.activeViewType = first.viewType
-            }
-        }
-
+        config.ensureViewTabs(for: database)
         if config.templates.isEmpty {
             config.templates = Self.defaultStarterRowTemplates()
         }
     }
 
-    private func syncActiveTabSnapshot(in config: inout DatabaseAdvancedConfig) {
-        guard let activeTabId = config.activeViewTabId,
-              let idx = config.viewTabs.firstIndex(where: { $0.id == activeTabId }) else {
-            return
-        }
-        config.viewTabs[idx].viewType = config.activeViewType
-        config.viewTabs[idx].filterGroup = config.filterGroup
-        config.viewTabs[idx].sortRules = config.sortRules
-        config.viewTabs[idx].groupBy = config.groupBy
-        config.viewTabs[idx].columnSummaries = config.columnSummaries
-        config.viewTabs[idx].timelineScale = config.timelineScale
-        config.viewTabs[idx].columnWidths = config.columnWidths
-    }
-
     public static func defaultStarterRowTemplates() -> [DatabaseRowTemplate] {
         [
             DatabaseRowTemplate(
-                name: "Feature Spec",
+                name: L10n.t("功能规格", "Feature Spec"),
                 icon: "sparkles.rectangle.stack",
                 colorHex: "#007AFF",
-                defaultTitle: "Feature: ",
-                defaultNotes: "## Objective\n\n## Acceptance Criteria\n- ",
+                defaultTitle: L10n.t("功能：", "Feature: "),
+                defaultNotes: L10n.t("## 目标\n\n## 验收标准\n- ", "## Objective\n\n## Acceptance Criteria\n- "),
                 defaultPriority: .medium,
-                defaultTags: ["feature"],
-                defaultSubtasks: ["Design API & data model", "Implement UI & state", "Verify unit tests"],
+                defaultTags: [L10n.t("功能", "feature")],
+                defaultSubtasks: [
+                    L10n.t("设计 API 与数据模型", "Design API & data model"),
+                    L10n.t("实现界面与状态流转", "Implement UI & state"),
+                    L10n.t("验证核心路径", "Verify unit tests")
+                ],
                 dueDateOffsetDays: 7,
                 defaultDurationDays: 5
             ),
             DatabaseRowTemplate(
-                name: "Bug Triage",
+                name: L10n.t("缺陷排查", "Bug Triage"),
                 icon: "ladybug.fill",
                 colorHex: "#FF3B30",
-                defaultTitle: "Fix: ",
-                defaultNotes: "## Steps to Reproduce\n1. \n\n## Root Cause\n",
+                defaultTitle: L10n.t("修复：", "Fix: "),
+                defaultNotes: L10n.t("## 复现步骤\n1. \n\n## 根因分析\n", "## Steps to Reproduce\n1. \n\n## Root Cause\n"),
                 defaultPriority: .high,
                 defaultIsFlagged: true,
-                defaultTags: ["bug"],
-                defaultSubtasks: ["Reproduce & add regression test", "Land fix"],
+                defaultTags: [L10n.t("缺陷", "bug")],
+                defaultSubtasks: [
+                    L10n.t("复现并补充回归验证", "Reproduce & add regression test"),
+                    L10n.t("提交修复方案", "Land fix")
+                ],
                 dueDateOffsetDays: 2,
                 defaultDurationDays: 2
             ),
             DatabaseRowTemplate(
-                name: "Research Reading",
+                name: L10n.t("研究阅读", "Research Reading"),
                 icon: "book.pages",
                 colorHex: "#AF52DE",
-                defaultTitle: "Paper: ",
-                defaultNotes: "## Core Contribution\n\n## Key Takeaways\n",
+                defaultTitle: L10n.t("文献：", "Paper: "),
+                defaultNotes: L10n.t("## 核心贡献\n\n## 关键要点\n", "## Core Contribution\n\n## Key Takeaways\n"),
                 defaultPriority: .low,
-                defaultTags: ["research"],
-                defaultSubtasks: ["Highlight key claims in Study Studio", "Synthesize summary"],
+                defaultTags: [L10n.t("研究", "research")],
+                defaultSubtasks: [
+                    L10n.t("在阅读器中批注核心论点", "Highlight key claims in Study Studio"),
+                    L10n.t("整理结构化摘要", "Synthesize summary")
+                ],
                 dueDateOffsetDays: 5,
                 defaultDurationDays: 3
             )
@@ -218,14 +214,7 @@ public final class DatabaseV2Controller: ObservableObject {
     public func selectViewTab(databaseId: UUID, tabId: UUID) {
         var current = config(forDatabaseId: databaseId)
         guard let tab = current.viewTabs.first(where: { $0.id == tabId }) else { return }
-        current.activeViewTabId = tab.id
-        current.activeViewType = tab.viewType
-        current.filterGroup = tab.filterGroup
-        current.sortRules = tab.sortRules
-        current.groupBy = tab.groupBy
-        current.columnSummaries = tab.columnSummaries
-        current.timelineScale = tab.timelineScale
-        current.columnWidths = tab.columnWidths
+        current.activateViewTab(tab)
         current.updatedAt = Date()
         configsByDatabaseId[databaseId] = current
         try? store.repository.saveAdvancedConfig(current, forDatabase: databaseId)
@@ -258,14 +247,14 @@ public final class DatabaseV2Controller: ObservableObject {
         viewType: DatabaseViewTypeV2
     ) -> SavedDatabaseViewTab {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = trimmed.isEmpty ? viewType.displayName : trimmed
+        let resolvedName = trimmed.isEmpty ? viewType.localizedDisplayName : trimmed
         let newTab = SavedDatabaseViewTab(
             name: resolvedName,
             viewType: viewType,
             columnSummaries: viewType == .table ? ["builtin:title": .countAll, "builtin:isCompleted": .checkedPercent] : [:]
         )
         var current = config(forDatabaseId: databaseId)
-        if let db = store.databases.first(where: { $0.id == databaseId }) {
+        if let db = store.indexedDatabasesById[databaseId] {
             ensureDefaultTabsAndStarterTemplates(for: db, config: &current)
         }
         current.viewTabs.append(newTab)
@@ -297,7 +286,7 @@ public final class DatabaseV2Controller: ObservableObject {
         guard let source = current.viewTabs.first(where: { $0.id == tabId }) else { return }
         var copy = source
         copy.id = UUID()
-        copy.name = "\(source.name) Copy"
+        copy.name = L10n.t("\(source.localizedDisplayName) 副本", "\(source.localizedDisplayName) Copy")
         var updated = current
         updated.viewTabs.append(copy)
         updated.activeViewTabId = copy.id
@@ -328,35 +317,98 @@ public final class DatabaseV2Controller: ObservableObject {
     // MARK: - Querying Materialized Items & Groups
 
     public var allDatabasesById: [UUID: WorkspaceDatabase] {
-        Dictionary(uniqueKeysWithValues: store.databases.map { ($0.id, $0) })
+        store.indexedDatabasesById
     }
 
     public var allItemsByDatabase: [UUID: [WorkspaceItem]] {
-        Dictionary(grouping: store.allItems, by: \.databaseId)
+        store.indexedItemsByDatabase
     }
 
     public func queriedItems(for database: WorkspaceDatabase) -> [WorkspaceItem] {
+        queriedItems(for: database, now: Date())
+    }
+
+    internal func queriedItems(for database: WorkspaceDatabase, now: Date) -> [WorkspaceItem] {
         let cfg = config(for: database)
-        let search = searchQueryByDatabaseId[database.id] ?? ""
-        let showDone = activeShowCompleted(for: database.id)
-        return DatabaseV2QueryEngine.queryItems(
-            items: store.allItems,
-            database: database,
-            config: cfg,
-            searchQuery: search,
-            showCompleted: showDone,
-            allDatabasesById: allDatabasesById,
-            allItemsByDatabase: allItemsByDatabase
+        return queriedItems(
+            for: database, config: cfg, now: now,
+            cacheKey: queryCacheKey(for: database, config: cfg, now: now)
         )
     }
 
+    private func queriedItems(
+        for database: WorkspaceDatabase,
+        config: DatabaseAdvancedConfig,
+        now: Date,
+        cacheKey: WorkspaceQueryCache.Key?
+    ) -> [WorkspaceItem] {
+        if let cacheKey, let cached = queryCache.items(for: cacheKey) {
+            return cached
+        }
+        let showDone: Bool
+        if let tabId = config.activeViewTabId,
+           let tab = config.viewTabs.first(where: { $0.id == tabId }) {
+            showDone = tab.showCompleted
+        } else {
+            showDone = true
+        }
+        let itemMap = allItemsByDatabase
+        let items = DatabaseV2QueryEngine.queryItems(
+            items: itemMap[database.id] ?? [],
+            database: database,
+            config: config,
+            searchQuery: searchQueryByDatabaseId[database.id] ?? "",
+            showCompleted: showDone,
+            allDatabasesById: allDatabasesById,
+            allItemsByDatabase: itemMap,
+            now: now
+        )
+        if let cacheKey {
+            queryCache.store(items: items, for: cacheKey)
+        }
+        return items
+    }
+
     public func groupedItems(for database: WorkspaceDatabase) -> [DatabaseItemGroup] {
+        groupedItems(for: database, now: Date())
+    }
+
+    internal func groupedItems(for database: WorkspaceDatabase, now: Date) -> [DatabaseItemGroup] {
         let cfg = config(for: database)
-        let items = queriedItems(for: database)
-        return DatabaseV2QueryEngine.groupItems(
+        let key = queryCacheKey(for: database, config: cfg, now: now)
+        if let key, let cached = queryCache.groups(for: key) {
+            return cached
+        }
+        let items = queriedItems(for: database, config: cfg, now: now, cacheKey: key)
+        let groups = DatabaseV2QueryEngine.groupItems(
             items,
             spec: cfg.groupBy,
-            database: database
+            database: database,
+            now: now
+        )
+        if let key {
+            queryCache.store(groups: groups, for: key)
+        }
+        return groups
+    }
+
+    private func queryCacheKey(
+        for database: WorkspaceDatabase,
+        config: DatabaseAdvancedConfig,
+        now: Date
+    ) -> WorkspaceQueryCache.Key? {
+        // Unloaded fallback configs may change in storage without a controller assignment.
+        guard configsByDatabaseId[database.id] != nil,
+              !WorkspaceQueryCache.requiresLiveClock(config) else { return nil }
+        let calendar = Calendar.current
+        return WorkspaceQueryCache.Key(
+            database: database,
+            itemsRevision: store.itemsRevision,
+            databasesRevision: store.databasesRevision,
+            calendar: calendar,
+            locale: .current,
+            day: calendar.startOfDay(for: now),
+            language: L10n.currentLanguage.rawValue + ":" + L10n.effectiveLanguageCode
         )
     }
 
@@ -483,7 +535,7 @@ public final class DatabaseV2Controller: ObservableObject {
         isVisibleInCard: Bool = false
     ) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = trimmed.isEmpty ? "Formula" : trimmed
+        let resolvedName = trimmed.isEmpty ? L10n.t("公式", "Formula") : trimmed
         let spec = FormulaPropertySpec(
             name: resolvedName,
             expression: expression,
@@ -603,7 +655,7 @@ public final class DatabaseV2Controller: ObservableObject {
             to: toItemId,
             existing: current.dependencies
         ) else {
-            store.showTransientBanner("Cannot create circular task dependency")
+            store.showTransientBanner(L10n.t("无法创建循环任务依赖", "Cannot create circular task dependency"))
             return false
         }
         updateConfig(for: databaseId) { cfg in
@@ -665,7 +717,12 @@ public final class DatabaseV2Controller: ObservableObject {
                 cfg.setTimelineSpan(TimelineScheduleSpan(startDate: s, endDate: e), forItem: created.id)
             }
         }
-        store.showTransientBanner("Created from template \"\(template.name)\"")
+        store.showTransientBanner(
+            L10n.t(
+                "已从模板「\(template.localizedDisplayName)」创建",
+                "Created from template \"\(template.localizedDisplayName)\""
+            )
+        )
         return created
     }
 
@@ -752,7 +809,12 @@ public final class DatabaseV2Controller: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(md, forType: .string)
         #endif
-        store.showTransientBanner("Copied Markdown table (\(items.count) rows)")
+        store.showTransientBanner(
+            L10n.t(
+                "已复制 Markdown 表格（\(items.count) 行）",
+                "Copied Markdown table (\(items.count) rows)"
+            )
+        )
     }
 
     public func exportDatabaseFile(for database: WorkspaceDatabase, asCSV: Bool) {
@@ -780,7 +842,7 @@ public final class DatabaseV2Controller: ObservableObject {
         let safeTitle = database.title
             .replacingOccurrences(of: "/", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        panel.nameFieldStringValue = "\(safeTitle.isEmpty ? "Database" : safeTitle).\(ext)"
+        panel.nameFieldStringValue = "\(safeTitle.isEmpty ? L10n.t("数据库", "Database") : safeTitle).\(ext)"
         panel.canCreateDirectories = true
         if asCSV {
             panel.allowedContentTypes = [.commaSeparatedText]
@@ -789,7 +851,9 @@ public final class DatabaseV2Controller: ObservableObject {
         }
         if panel.runModal() == .OK, let url = panel.url {
             try? content.write(to: url, atomically: true, encoding: .utf8)
-            store.showTransientBanner("Exported \(url.lastPathComponent)")
+            store.showTransientBanner(
+                L10n.t("已导出 \(url.lastPathComponent)", "Exported \(url.lastPathComponent)")
+            )
         }
         #endif
     }

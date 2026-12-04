@@ -45,6 +45,7 @@ public struct StudyInkCanvasOverlay: View {
         GeometryReader { geo in
             let canvasSize = geo.size
             ZStack {
+                // Static completed-strokes canvas: never redraws during 120Hz live drawing
                 Canvas { context, size in
                     for stroke in strokes where stroke.tool != .eraser {
                         drawStroke(
@@ -57,27 +58,33 @@ public struct StudyInkCanvasOverlay: View {
                             context: &context
                         )
                     }
-
-                    if !livePoints.isEmpty && activeTool != .eraser {
-                        drawStroke(
-                            points: livePoints,
-                            tool: activeTool,
-                            colorHex: activeColorHex,
-                            lineWidth: activeLineWidth,
-                            opacity: activeTool == .highlighter ? 0.36 : 1.0,
-                            in: size,
-                            context: &context
-                        )
-                    }
-
-                    if isInteractive, activeTool == .eraser, let cursor = eraserCursorLocation {
-                        let radius: CGFloat = max(10, CGFloat(activeLineWidth) * 3.2)
-                        let rect = CGRect(x: cursor.x - radius, y: cursor.y - radius, width: radius * 2, height: radius * 2)
-                        context.fill(Path(ellipseIn: rect), with: .color(Color.red.opacity(0.10)))
-                        context.stroke(Path(ellipseIn: rect), with: .color(Color.red.opacity(0.65)), lineWidth: 1.25)
-                    }
                 }
                 .allowsHitTesting(false)
+
+                // Lightweight live-stroke & eraser cursor canvas
+                if !livePoints.isEmpty || (isInteractive && activeTool == .eraser && eraserCursorLocation != nil) {
+                    Canvas { context, size in
+                        if !livePoints.isEmpty && activeTool != .eraser {
+                            drawStroke(
+                                points: livePoints,
+                                tool: activeTool,
+                                colorHex: activeColorHex,
+                                lineWidth: activeLineWidth,
+                                opacity: activeTool == .highlighter ? 0.36 : 1.0,
+                                in: size,
+                                context: &context
+                            )
+                        }
+
+                        if isInteractive, activeTool == .eraser, let cursor = eraserCursorLocation {
+                            let radius: CGFloat = max(10, CGFloat(activeLineWidth) * 3.2)
+                            let rect = CGRect(x: cursor.x - radius, y: cursor.y - radius, width: radius * 2, height: radius * 2)
+                            context.fill(Path(ellipseIn: rect), with: .color(Color.red.opacity(0.10)))
+                            context.stroke(Path(ellipseIn: rect), with: .color(Color.red.opacity(0.65)), lineWidth: 1.25)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
 
                 if isInteractive {
                     StudyPressurePointerHost(
@@ -336,6 +343,8 @@ public struct StudyFloatingInkPaletteView: View {
     public let onClearPageStrokes: () -> Void
     public let onCloseInkMode: () -> Void
 
+    @ObservedObject private var i18n = AexusLocalization.shared
+
     public init(
         controller: StudyReaderController,
         accentColor: Color,
@@ -353,144 +362,187 @@ public struct StudyFloatingInkPaletteView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 10) {
-            // Tool selector: Pen / Highlighter / Eraser
-            HStack(spacing: 3) {
-                inkToolButton(.pen, title: "钢笔", icon: "pencil.tip")
-                inkToolButton(.highlighter, title: "荧光笔", icon: "highlighter")
-                inkToolButton(.eraser, title: "橡皮擦", icon: "eraser")
-            }
-            .padding(3)
-            .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            if controller.activeInkTool != .eraser {
-                StudyHairlineDivider(axis: .vertical)
-                    .frame(height: 18)
-
-                HStack(spacing: 6) {
-                    ForEach(StudyInkPalette.swatches) { swatch in
-                        let isSelected = swatch.hex.caseInsensitiveCompare(controller.activeInkColorHex) == .orderedSame
-                        Button {
-                            controller.activeInkColorHex = swatch.hex
-                        } label: {
-                            Circle()
-                                .fill(swatch.color)
-                                .frame(width: 17, height: 17)
-                                .overlay(
-                                    Circle()
-                                        .stroke(isSelected ? StudyDesignTokens.primaryText : Color.black.opacity(0.14), lineWidth: isSelected ? 2 : 0.75)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .help(swatch.label)
-                        .studyPointingHand()
-                    }
+        let _ = i18n.isEnglish
+        ViewThatFits(in: .horizontal) {
+            paletteRow(labeled: true)
+            paletteRow(labeled: false)
+            VStack(spacing: 2) {
+                HStack(spacing: 5) {
+                    toolControls(labeled: false)
+                    separator
+                    pageActions
                 }
-
-                StudyHairlineDivider(axis: .vertical)
-                    .frame(height: 18)
-
-                HStack(spacing: 4) {
-                    ForEach(StudyInkPalette.widthPresets, id: \.label) { preset in
-                        let isSelected = abs(controller.activeInkLineWidth - preset.width) < 0.25
-                        Button {
-                            controller.activeInkLineWidth = preset.width
-                        } label: {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(StudyDesignTokens.primaryText)
-                                    .frame(width: CGFloat(preset.width * 1.7), height: CGFloat(preset.width * 1.7))
-                                Text(preset.label)
-                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(
-                                isSelected ? StudyDesignTokens.selectedFill(accent: accentColor) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
+                if showsStyle {
+                    ViewThatFits(in: .horizontal) {
+                        styleControls(labeled: false)
+                        VStack(spacing: 2) {
+                            colorControls
+                            widthControls(labeled: false)
                         }
-                        .buttonStyle(.plain)
-                        .studyPointingHand()
                     }
                 }
             }
-
-            StudyHairlineDivider(axis: .vertical)
-                .frame(height: 18)
-
-            Button {
-                onUndoLastStroke()
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(pageStrokeCount > 0 ? StudyDesignTokens.primaryText : StudyDesignTokens.tertiaryText)
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .disabled(pageStrokeCount == 0)
-            .help("撤销本页最后一笔")
-            .studyPointingHand(pageStrokeCount > 0)
-
-            Button {
-                onClearPageStrokes()
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(pageStrokeCount > 0 ? Color.red.opacity(0.85) : StudyDesignTokens.tertiaryText)
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.plain)
-            .disabled(pageStrokeCount == 0)
-            .help("清空本页全部笔迹")
-            .studyPointingHand(pageStrokeCount > 0)
-
-            Button {
-                onCloseInkMode()
-            } label: {
-                Text("完成")
-                    .font(.system(size: 12, weight: .semibold))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .foregroundStyle(accentColor)
-            }
-            .buttonStyle(.plain)
-            .studyPointingHand()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(StudyDesignTokens.cardBackground)
-                .shadow(color: Color.black.opacity(0.15), radius: 12, x: 0, y: 4)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.75)
-        )
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AexusTokens.glassBorder, lineWidth: 0.75))
     }
 
-    private func inkToolButton(_ tool: StudyInkTool, title: String, icon: String) -> some View {
-        let isSelected = controller.activeInkTool == tool
+    private var showsStyle: Bool { controller.activeInkTool != .eraser }
+
+    private func paletteRow(labeled: Bool) -> some View {
+        HStack(spacing: labeled ? 8 : 5) {
+            toolControls(labeled: labeled)
+            if showsStyle {
+                separator
+                styleControls(labeled: labeled)
+            }
+            separator
+            pageActions
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func toolControls(labeled: Bool) -> some View {
+        HStack(spacing: 2) {
+            inkToolButton(.pen, title: L10n.t("钢笔", "Pen"), icon: "pencil.tip", labeled: labeled)
+            inkToolButton(.highlighter, title: L10n.t("荧光笔", "Highlighter"), icon: "highlighter", labeled: labeled)
+            inkToolButton(.eraser, title: L10n.t("橡皮擦", "Eraser"), icon: "eraser", labeled: labeled)
+        }
+        .padding(2)
+        .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    private func styleControls(labeled: Bool) -> some View {
+        HStack(spacing: labeled ? 7 : 4) {
+            colorControls
+            separator
+            widthControls(labeled: labeled)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var colorControls: some View {
+        HStack(spacing: 1) {
+            ForEach(StudyInkPalette.swatches) { swatch in
+                let selected = swatch.hex.caseInsensitiveCompare(controller.activeInkColorHex) == .orderedSame
+                Button { controller.activeInkColorHex = swatch.hex } label: {
+                    Circle()
+                        .fill(swatch.color)
+                        .frame(width: 15, height: 15)
+                        .overlay(Circle().strokeBorder(StudyDesignTokens.primaryText.opacity(selected ? 0.88 : 0.18),
+                                                       lineWidth: selected ? 1.6 : 0.75))
+                        .frame(width: 20, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AexusTactileButtonStyle(cornerRadius: 5, showHoverBackground: !selected))
+                .studyPointingHand()
+                .accessibilityLabel(swatch.label)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(swatch.label)
+            }
+        }
+    }
+
+    private func widthControls(labeled: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(StudyInkPalette.widthPresets, id: \.label) { preset in
+                let selected = abs(controller.activeInkLineWidth - preset.width) < 0.25
+                Button { controller.activeInkLineWidth = preset.width } label: {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(StudyDesignTokens.primaryText)
+                            .frame(width: CGFloat(preset.width * 1.7), height: CGFloat(preset.width * 1.7))
+                        if labeled {
+                            Text(preset.label)
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                        }
+                    }
+                    .padding(.horizontal, labeled ? 5 : 2)
+                    .frame(minWidth: 21, minHeight: 24)
+                    .background(selected ? StudyDesignTokens.selectedFill(accent: accentColor) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(AexusTactileButtonStyle(cornerRadius: 5, showHoverBackground: !selected))
+                .studyPointingHand()
+                .accessibilityLabel(L10n.t("笔宽 \(preset.label)", "Stroke Width \(preset.label)"))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(L10n.t("笔宽 \(preset.label)", "Stroke Width \(preset.label)"))
+            }
+        }
+    }
+
+    private var pageActions: some View {
+        HStack(spacing: 3) {
+            Button(action: onUndoLastStroke) {
+                Image(systemName: "arrow.uturn.backward")
+                    .frame(width: 24, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: true))
+            .accessibilityLabel(L10n.t("撤销最后一笔", "Undo Last Stroke"))
+            .help(L10n.t("撤销最后一笔", "Undo Last Stroke"))
+            .studyPointingHand(pageStrokeCount > 0)
+            .disabled(pageStrokeCount == 0)
+
+            Button(action: onClearPageStrokes) {
+                Image(systemName: "trash")
+                    .frame(width: 24, height: 26)
+                    .foregroundStyle(pageStrokeCount > 0 ? Color.red.opacity(0.85) : StudyDesignTokens.tertiaryText)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: true))
+            .accessibilityLabel(L10n.t("清空本页笔迹", "Clear Page Ink"))
+            .help(L10n.t("清空本页笔迹", "Clear Page Ink"))
+            .studyPointingHand(pageStrokeCount > 0)
+            .disabled(pageStrokeCount == 0)
+
+            Button(action: onCloseInkMode) {
+                Text(L10n.t("完成", "Done"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 7)
+                    .frame(height: 26)
+                    .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(accentColor)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: false))
+            .studyPointingHand()
+            .help(L10n.t("退出手写模式", "Exit Ink Mode"))
+        }
+        .font(.system(size: 12, weight: .medium))
+    }
+
+    private var separator: some View {
+        StudyHairlineDivider(axis: .vertical).frame(height: 16)
+    }
+
+    private func inkToolButton(_ tool: StudyInkTool, title: String, icon: String, labeled: Bool) -> some View {
+        let selected = controller.activeInkTool == tool
         return Button {
             controller.activeInkTool = tool
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                Text(title)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                if labeled {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                isSelected ? StudyDesignTokens.cardBackground : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .foregroundStyle(isSelected ? accentColor : StudyDesignTokens.secondaryText)
+            .fixedSize()
+            .padding(.horizontal, labeled ? 6 : 3)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(selected ? StudyDesignTokens.cardBackground : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .foregroundStyle(selected ? accentColor : StudyDesignTokens.secondaryText)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(cornerRadius: 5, showHoverBackground: !selected))
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(title)
         .studyPointingHand()
     }
 }

@@ -801,12 +801,224 @@ final class DrawioWebBridgeIntegrationTests: XCTestCase {
         XCTAssertNil(AexusDrawioWKWebView.focusedController)
     }
 
+    func testNodeFlowUniversalBindingDoubleClickJumpEditLabelAndReturnLanding() throws {
+        let prevLang = L10n.currentLanguage
+        defer { L10n.setLanguage(prevLang) }
+        L10n.setLanguage(.zhHans)
+
+        let controller = DrawioCanvasController()
+        var openedEvents: [DrawioOpenBoundNoteEvent] = []
+        controller.onOpenBoundNote = { ev in
+            openedEvents.append(ev)
+        }
+
+        let representable = DrawioWebCanvasRepresentable(controller: controller, isDark: false)
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 1080, height: 740),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let hostingView = NSHostingView(rootView: representable)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 1080, height: 740)
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(
+            waitUntil(timeout: 15.0) { controller.isEngineReady },
+            "Draw.io offline WKWebView engine must signal ready"
+        )
+
+        let targetNoteId = UUID()
+        let xml = """
+        <mxfile host="AexusNotes" version="32.7.4" type="device">
+          <diagram id="nf_p1" name="Flow">
+            <mxGraphModel dx="1200" dy="800" grid="1" math="1">
+              <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="shape_diamond" value="Decision Gate" style="rhombus;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                  <mxGeometry x="120" y="140" width="160" height="90" as="geometry"/>
+                </mxCell>
+                <mxCell id="shape_unbound" value="Free Note Box" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+                  <mxGeometry x="380" y="140" width="180" height="80" as="geometry"/>
+                </mxCell>
+              </root>
+            </mxGraphModel>
+          </diagram>
+        </mxfile>
+        """
+        let diagram = DrawioDiagram(title: "Order Pipeline", xmlContent: xml, pageCount: 1)
+        controller.syncNoteMetadataOverlays([
+            DrawioNoteOverlayMetadata(
+                noteId: targetNoteId,
+                title: "Decision Gate Spec",
+                snippet: "Routing criteria",
+                folderName: "Architecture",
+                folderColorHex: "#007AFF",
+                tags: ["flow"],
+                wordCount: 84,
+                checklistDone: 0,
+                checklistTotal: 0,
+                hasMath: false,
+                hasTables: false,
+                hasAttachments: false,
+                isPinned: false,
+                isLocked: false,
+                isRedacted: false,
+                isDeleted: false
+            )
+        ])
+        controller.loadDiagram(diagram, darkMode: false)
+        _ = waitUntil(timeout: 0.7) { false }
+
+        guard let webView = findWebView(in: hostingView) else {
+            XCTFail("Expected AexusDrawioWKWebView inside hostingView")
+            return
+        }
+
+        // 1. Bind arbitrary diamond shape to targetNoteId -> verify aexusNoteId + overlay badge rendered
+        controller.bindCellToExistingNote(cellId: "shape_diamond", noteId: targetNoteId, noteTitle: "Decision Gate Spec")
+        var bindCheck: [String: Any] = [:]
+        var bindDone = false
+        _ = waitUntil(timeout: 0.35) { false }
+        webView.callAsyncJavaScript(
+            """
+            const b = window.AexusDrawioBridge;
+            const g = b.ui.editor.graph;
+            const m = g.getModel();
+            const cell = m.getCell('shape_diamond');
+            const noteId = (cell && cell.value && cell.value.getAttribute) ? cell.value.getAttribute('aexusNoteId') : null;
+            const overlays = g.getCellOverlays(cell) || [];
+            return { noteId: noteId, overlayCount: overlays.length };
+            """,
+            arguments: [:],
+            in: nil as WKFrameInfo?,
+            in: WKContentWorld.page
+        ) { res in
+            if case .success(let val) = res, let dict = val as? [String: Any] {
+                bindCheck = dict
+            }
+            bindDone = true
+        }
+        XCTAssertTrue(waitUntil(timeout: 4.0) { bindDone })
+        XCTAssertEqual((bindCheck["noteId"] as? String)?.uppercased(), targetNoteId.uuidString.uppercased())
+        XCTAssertGreaterThan(bindCheck["overlayCount"] as? Int ?? 0, 0, "Bound shape must render a link badge overlay")
+
+        // 2. Double-click BOUND diamond shape -> consumes inline editing & emits openBoundNote!
+        openedEvents.removeAll()
+        var dblBoundResult: [String: Any] = [:]
+        var dblBoundDone = false
+        webView.callAsyncJavaScript(
+            """
+            const g = window.AexusDrawioBridge.ui.editor.graph;
+            const cell = g.getModel().getCell('shape_diamond');
+            g.setSelectionCell(cell);
+            const ev = new mxEventObject(mxEvent.DOUBLE_CLICK, 'event', new MouseEvent('dblclick', { bubbles: true }), 'cell', cell);
+            g.fireEvent(ev);
+            return { isEditing: g.isEditing(), consumed: !!ev.isConsumed() };
+            """,
+            arguments: [:],
+            in: nil as WKFrameInfo?,
+            in: WKContentWorld.page
+        ) { res in
+            if case .success(let val) = res, let dict = val as? [String: Any] {
+                dblBoundResult = dict
+            }
+            dblBoundDone = true
+        }
+        XCTAssertTrue(waitUntil(timeout: 4.0) { dblBoundDone })
+        XCTAssertEqual(dblBoundResult["isEditing"] as? Bool, false, "Double-clicking bound shape must NOT enter inline text editing")
+        XCTAssertEqual(dblBoundResult["consumed"] as? Bool, true)
+        XCTAssertTrue(waitUntil(timeout: 3.0) {
+            openedEvents.contains(where: { $0.cellId == "shape_diamond" && $0.noteId == targetNoteId })
+        }, "Double-clicking bound shape must emit openBoundNote event to Swift")
+
+        // 3. Double-click UNBOUND shape -> preserves normal Draw.io inline editing
+        var dblUnboundEditing = false
+        var dblUnboundDone = false
+        webView.callAsyncJavaScript(
+            """
+            const g = window.AexusDrawioBridge.ui.editor.graph;
+            const cell = g.getModel().getCell('shape_unbound');
+            g.setSelectionCell(cell);
+            g.dblClick(new MouseEvent('dblclick', { bubbles: true }), cell);
+            const editing = g.isEditing();
+            if (editing) g.stopEditing(true);
+            return editing;
+            """,
+            arguments: [:],
+            in: nil as WKFrameInfo?,
+            in: WKContentWorld.page
+        ) { res in
+            if case .success(let val) = res, let flag = val as? Bool {
+                dblUnboundEditing = flag
+            }
+            dblUnboundDone = true
+        }
+        XCTAssertTrue(waitUntil(timeout: 4.0) { dblUnboundDone })
+        XCTAssertTrue(dblUnboundEditing, "Double-clicking unbound shape must keep standard inline label editing")
+
+        // 4. Edit label on bound shape via explicit F2 / editSelectedCellLabel works
+        controller.editSelectedCellLabel(cellId: "shape_diamond")
+        _ = waitUntil(timeout: 0.35) { false }
+        var boundEditStarted = false
+        var boundEditDone = false
+        webView.callAsyncJavaScript(
+            """
+            const g = window.AexusDrawioBridge.ui.editor.graph;
+            const editing = g.isEditing();
+            if (editing) g.stopEditing(true);
+            return editing;
+            """,
+            arguments: [:],
+            in: nil as WKFrameInfo?,
+            in: WKContentWorld.page
+        ) { res in
+            if case .success(let val) = res, let flag = val as? Bool {
+                boundEditStarted = flag
+            }
+            boundEditDone = true
+        }
+        XCTAssertTrue(waitUntil(timeout: 4.0) { boundEditDone })
+        XCTAssertTrue(boundEditStarted, "Bound shape must remain editable via F2 / editSelectedCellLabel")
+
+        // 5. Return landing (`focusAndSelectCell`) + zero-flicker live language switch (`setLanguage`)
+        controller.setLanguage("en")
+        controller.focusAndSelectCell(cellId: "shape_diamond", pageId: "nf_p1", haloDurationMs: 820)
+        _ = waitUntil(timeout: 0.4) { false }
+        var returnCheck: [String: Any] = [:]
+        var returnDone = false
+        webView.callAsyncJavaScript(
+            """
+            const b = window.AexusDrawioBridge;
+            const g = b.ui.editor.graph;
+            const sel = g.getSelectionCell();
+            return {
+              selectedId: sel ? String(sel.id) : '',
+              lang: b.language || ''
+            };
+            """,
+            arguments: [:],
+            in: nil as WKFrameInfo?,
+            in: WKContentWorld.page
+        ) { res in
+            if case .success(let val) = res, let dict = val as? [String: Any] {
+                returnCheck = dict
+            }
+            returnDone = true
+        }
+        XCTAssertTrue(waitUntil(timeout: 4.0) { returnDone })
+        XCTAssertEqual(returnCheck["selectedId"] as? String, "shape_diamond")
+        XCTAssertEqual(returnCheck["lang"] as? String, "en")
+    }
+
     func testSchemeHandlerHeadRequestOmitsBodyAndDevBridgeOverrideResolves() throws {
         let handler = DrawioSchemeHandler()
         XCTAssertNotNil(handler.webappRootURL)
         XCTAssertNotNil(handler.bridgeOverrideRootURL, "Repo dev mode should resolve Resources/drawio-bridge live overlay directory")
 
-        let urlZh = DrawioSchemeHandler.makeEntryURL(isDark: true)
+        let urlZh = DrawioSchemeHandler.makeEntryURL(isDark: true, languageCode: "zh")
         XCTAssertTrue(urlZh.absoluteString.contains("lang=zh"))
         XCTAssertTrue(urlZh.absoluteString.contains("dark=1"))
         let urlEn = DrawioSchemeHandler.makeEntryURL(isDark: false, languageCode: "en")

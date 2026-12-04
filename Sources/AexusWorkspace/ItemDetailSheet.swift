@@ -26,6 +26,7 @@ public struct ItemDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     fileprivate static let unifiedPillHeight: CGFloat = 26
 
@@ -90,6 +91,7 @@ public struct ItemDetailSheet: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         Group {
             if let item = liveItem {
                 let database = store.database(for: item)
@@ -250,13 +252,13 @@ public struct ItemDetailSheet: View {
                     isHoveringComplete = hovering
                 }
             }
-            .help(item.isCompleted ? "Mark incomplete" : "Mark completed")
+            .help(item.isCompleted ? L10n.t("标记为未完成", "Mark incomplete") : L10n.t("标记为已完成", "Mark completed"))
 
             VStack(alignment: .leading, spacing: 2) {
                 #if canImport(AppKit)
                 WorkspaceCommitTextField(
                     text: $titleDraft,
-                    placeholder: "Untitled Item",
+                    placeholder: L10n.t("无标题项目", "Untitled Item"),
                     font: .systemFont(ofSize: WorkspaceDesignTokens.sheetTitle, weight: .bold),
                     textColor: item.isCompleted ? .secondaryLabelColor : .labelColor,
                     focusToken: titleFocusToken,
@@ -275,7 +277,7 @@ public struct ItemDetailSheet: View {
                     scheduleDebouncedDraftCommit()
                 }
                 #else
-                TextField("Untitled Item", text: $titleDraft)
+                TextField(L10n.t("无标题项目", "Untitled Item"), text: $titleDraft)
                     .textFieldStyle(.plain)
                     .font(.system(size: WorkspaceDesignTokens.sheetTitle, weight: .bold))
                     .foregroundStyle(item.isCompleted ? .secondary : .primary)
@@ -330,7 +332,7 @@ public struct ItemDetailSheet: View {
                     isHoveringFlag = hovering
                 }
             }
-            .help(item.isFlagged ? "Remove flag" : "Flag item")
+            .help(item.isFlagged ? L10n.t("取消标旗", "Remove flag") : L10n.t("标旗项目", "Flag item"))
 
             // Close `×` button
             Button {
@@ -362,7 +364,7 @@ public struct ItemDetailSheet: View {
                 }
             }
             .keyboardShortcut(.cancelAction)
-            .help("Close (Esc)")
+            .help(L10n.t("关闭 (Esc)", "Close (Esc)"))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -380,7 +382,7 @@ public struct ItemDetailSheet: View {
         VStack(alignment: .leading, spacing: 7.5) {
             // 1. Status Stage pills (unified 26pt height; auto-switches to custom pill dropdown if > 5 stages)
             if let database, !database.sortedColumns.isEmpty {
-                propertyRow(label: "Stage", icon: "circle.dashed") {
+                propertyRow(label: L10n.t("阶段", "Stage"), icon: "circle.dashed") {
                     if database.sortedColumns.count <= 5 {
                         HStack(spacing: 6) {
                             ForEach(database.sortedColumns) { col in
@@ -401,7 +403,7 @@ public struct ItemDetailSheet: View {
                                         Circle()
                                             .fill(isSelected ? Color.white : colColor)
                                             .frame(width: 6.5, height: 6.5)
-                                        Text(col.name)
+                                        Text(col.localizedDisplayName)
                                             .font(WorkspaceDesignTokens.pillBadgeFont(weight: isSelected ? .semibold : .medium))
                                             .lineLimit(1)
                                     }
@@ -413,7 +415,7 @@ public struct ItemDetailSheet: View {
                         let stageOptions: [WorkspaceSelectOption<UUID?>] = database.sortedColumns.map { col in
                             WorkspaceSelectOption(
                                 value: Optional(col.id),
-                                title: col.name,
+                                title: col.localizedDisplayName,
                                 dotColor: resolvedDetailAdaptiveTint(hex: col.colorHex, colorScheme: colorScheme)
                             )
                         }
@@ -431,17 +433,17 @@ public struct ItemDetailSheet: View {
                             ),
                             options: stageOptions,
                             style: .pill(height: Self.unifiedPillHeight),
-                            placeholder: "Unassigned",
+                            placeholder: L10n.t("未分配", "Unassigned"),
                             tintColor: activeCol.map { resolvedDetailAdaptiveTint(hex: $0.colorHex, colorScheme: colorScheme) },
                             accentColor: resolvedAccent,
-                            searchablePlaceholder: "Search stages…"
+                            searchablePlaceholder: L10n.t("搜索阶段…", "Search stages…")
                         )
                     }
                 }
             }
 
             // 2. Priority pills (unified 26pt height)
-            propertyRow(label: "Priority", icon: "exclamationmark.circle") {
+            propertyRow(label: L10n.t("优先级", "Priority"), icon: "exclamationmark.circle") {
                 HStack(spacing: 6) {
                     ForEach(TaskPriority.allCases, id: \.self) { level in
                         let isSelected = item.priority == level
@@ -461,7 +463,7 @@ public struct ItemDetailSheet: View {
                                     Text(level.badgeText)
                                         .font(.system(size: WorkspaceDesignTokens.pillBadge, weight: .bold))
                                 }
-                                Text(level.displayName)
+                                Text(level.localizedDisplayName)
                                     .font(WorkspaceDesignTokens.pillBadgeFont(weight: isSelected ? .semibold : .medium))
                             }
                         }
@@ -470,7 +472,7 @@ public struct ItemDetailSheet: View {
             }
 
             // 3. Due Date presets (unified 26pt height) + zero-bezel WorkspaceDueDateDropdownPill
-            propertyRow(label: "Due Date", icon: "calendar") {
+            propertyRow(label: L10n.t("截止日期", "Due Date"), icon: "calendar") {
                 let atomicDueUpdate: (Date?, Bool) -> Void = { nextDate, nextHasTime in
                     resignSheetTextInputFocus()
                     mutateItem { updated in
@@ -512,16 +514,16 @@ public struct ItemDetailSheet: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        dueDatePresetButton(label: "Today", item: item, preset: .today, resolvedAccent: resolvedAccent)
-                        dueDatePresetButton(label: "Tomorrow", item: item, preset: .tomorrow, resolvedAccent: resolvedAccent)
-                        dueDatePresetButton(label: "Next Week", item: item, preset: .nextWeek, resolvedAccent: resolvedAccent)
+                        dueDatePresetButton(label: L10n.t("今天", "Today"), item: item, preset: .today, resolvedAccent: resolvedAccent)
+                        dueDatePresetButton(label: L10n.t("明天", "Tomorrow"), item: item, preset: .tomorrow, resolvedAccent: resolvedAccent)
+                        dueDatePresetButton(label: L10n.t("下周", "Next Week"), item: item, preset: .nextWeek, resolvedAccent: resolvedAccent)
 
                         if item.dueDate == nil {
                             WorkspaceDueDateDropdownPill(
                                 dueDate: dueBinding,
                                 hasTime: hasTimeBinding,
                                 allowsTimeSelection: true,
-                                placeholder: "Pick Date…",
+                                placeholder: L10n.t("选择日期…", "Pick Date…"),
                                 isCompleted: item.isCompleted,
                                 height: Self.unifiedPillHeight,
                                 accentColor: resolvedAccent,
@@ -539,7 +541,7 @@ public struct ItemDetailSheet: View {
                                 HStack(spacing: 3) {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 9, weight: .bold))
-                                    Text("Clear")
+                                    Text(L10n.t("清除", "Clear"))
                                         .font(WorkspaceDesignTokens.pillBadgeFont())
                                 }
                             }
@@ -552,7 +554,7 @@ public struct ItemDetailSheet: View {
                                 dueDate: dueBinding,
                                 hasTime: hasTimeBinding,
                                 allowsTimeSelection: true,
-                                placeholder: "Pick Date…",
+                                placeholder: L10n.t("选择日期…", "Pick Date…"),
                                 isCompleted: item.isCompleted,
                                 height: Self.unifiedPillHeight,
                                 accentColor: resolvedAccent,
@@ -562,18 +564,18 @@ public struct ItemDetailSheet: View {
 
                             HStack(spacing: 6) {
                                 WorkspaceCapsuleSwitch(
-                                    label: "Include Time",
+                                    label: L10n.t("包含时间", "Include Time"),
                                     isOn: hasTimeBinding,
                                     accentColor: resolvedAccent
                                 )
-                                Text("Include Time")
+                                Text(L10n.t("包含时间", "Include Time"))
                                     .font(WorkspaceDesignTokens.pillBadgeFont())
                                     .foregroundStyle(.secondary)
                             }
 
                             if item.isOverdue() {
                                 let overdueTint = WorkspaceDesignTokens.adaptiveOverdueColor(colorScheme)
-                                Text("Overdue")
+                                Text(L10n.t("已逾期", "Overdue"))
                                     .font(WorkspaceDesignTokens.pillBadgeFont(weight: .semibold))
                                     .foregroundStyle(overdueTint)
                                     .padding(.horizontal, 8)
@@ -586,11 +588,11 @@ public struct ItemDetailSheet: View {
             }
 
             // 4. Cover Color Swatches (10 unified WorkspaceDesignTokens swatches + Clear)
-            propertyRow(label: "Cover Color", icon: "paintpalette") {
+            propertyRow(label: L10n.t("封面颜色", "Cover Color"), icon: "paintpalette") {
                 HStack(spacing: 7) {
                     ForEach(WorkspaceDesignTokens.stageColorSwatches, id: \.hex) { swatch in
                         DetailColorSwatchButton(
-                            name: swatch.name,
+                            name: WorkspaceDesignTokens.localizedStageColorName(swatch.name),
                             hex: swatch.hex,
                             isSelected: item.coverColorHex == swatch.hex
                         ) {
@@ -604,7 +606,7 @@ public struct ItemDetailSheet: View {
                             resignSheetTextInputFocus()
                             mutateItem { $0.coverColorHex = nil }
                         } label: {
-                            Text("Clear")
+                            Text(L10n.t("清除", "Clear"))
                                 .font(WorkspaceDesignTokens.pillBadgeFont())
                                 .foregroundStyle(isHoveringClearSwatch ? .primary : .secondary)
                                 .padding(.horizontal, 8)
@@ -629,7 +631,7 @@ public struct ItemDetailSheet: View {
             }
 
             // 5. Tags (with IME-safe WorkspaceCommitTextField, clean focus ring & pointing-hand remove `×`)
-            propertyRow(label: "Tags", icon: "tag") {
+            propertyRow(label: L10n.t("标签", "Tags"), icon: "tag") {
                 VStack(alignment: .leading, spacing: 6) {
                     if !item.tags.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -658,7 +660,7 @@ public struct ItemDetailSheet: View {
                             #if canImport(AppKit)
                             WorkspaceCommitTextField(
                                 text: $newTagDraft,
-                                placeholder: "Add tag…",
+                                placeholder: L10n.t("添加标签…", "Add tag…"),
                                 font: .systemFont(ofSize: WorkspaceDesignTokens.bodySecondary, weight: .regular),
                                 focusToken: addTagFocusToken,
                                 onFocusChange: { focused in
@@ -668,7 +670,7 @@ public struct ItemDetailSheet: View {
                                 onSubmit: { addTag(to: item) }
                             )
                             #else
-                            TextField("Add tag…", text: $newTagDraft)
+                            TextField(L10n.t("添加标签…", "Add tag…"), text: $newTagDraft)
                                 .textFieldStyle(.plain)
                                 .font(WorkspaceDesignTokens.bodySecondaryFont())
                                 .onSubmit { addTag(to: item) }
@@ -678,7 +680,7 @@ public struct ItemDetailSheet: View {
                         Button {
                             addTag(to: item)
                         } label: {
-                            Text("Add")
+                            Text(L10n.t("添加", "Add"))
                                 .font(WorkspaceDesignTokens.pillBadgeFont(weight: .semibold))
                                 .foregroundStyle(
                                     hasTagText
@@ -715,19 +717,19 @@ public struct ItemDetailSheet: View {
             }
 
             // 6. Linked Note (`alignment: .leading` flush with Stage/Priority/Due Date/Tags)
-            propertyRow(label: "Linked Note", icon: "doc.text") {
+            propertyRow(label: L10n.t("关联笔记", "Linked Note"), icon: "doc.text") {
                 let adaptiveBlue = WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
                 let linkedNoteOptions: [WorkspaceSelectOption<UUID?>] = [
                     WorkspaceSelectOption(
                         value: nil,
-                        title: "None",
+                        title: L10n.t("无", "None"),
                         systemImage: "minus.circle",
                         iconColor: .secondary
                     )
                 ] + noteChoices.enumerated().map { index, note in
                     WorkspaceSelectOption(
                         value: Optional(note.id),
-                        title: note.title.isEmpty ? "Untitled Note" : note.title,
+                        title: note.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : note.title,
                         systemImage: "doc.text",
                         iconColor: adaptiveBlue,
                         isDividerBefore: index == 0
@@ -745,10 +747,10 @@ public struct ItemDetailSheet: View {
                         ),
                         options: linkedNoteOptions,
                         style: .field(height: WorkspaceDesignTokens.controlHeight),
-                        placeholder: "None",
+                        placeholder: L10n.t("无", "None"),
                         accentColor: adaptiveBlue,
                         fillsWidth: true,
-                        searchablePlaceholder: "Search notes…",
+                        searchablePlaceholder: L10n.t("搜索笔记…", "Search notes…"),
                         minMenuWidth: 230,
                         maxMenuWidth: 320
                     )
@@ -761,7 +763,7 @@ public struct ItemDetailSheet: View {
                             store.onOpenLinkedNote?(noteId)
                         } label: {
                             HStack(spacing: 4) {
-                                Text("Open Note")
+                                Text(L10n.t("打开笔记", "Open Note"))
                                 Image(systemName: "arrow.up.right.square")
                                     .font(.system(size: WorkspaceDesignTokens.pillSymbol, weight: .semibold))
                             }
@@ -859,7 +861,7 @@ public struct ItemDetailSheet: View {
         resolvedAccent: Color
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Custom Properties")
+            Text(L10n.t("自定义属性", "Custom Properties"))
                 .font(WorkspaceDesignTokens.sectionHeaderFont())
                 .foregroundStyle(.secondary)
 
@@ -886,7 +888,7 @@ public struct ItemDetailSheet: View {
 
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
-                Text("Subtasks")
+                Text(L10n.t("子任务", "Subtasks"))
                     .font(WorkspaceDesignTokens.sectionHeaderFont())
                     .foregroundStyle(.secondary)
 
@@ -957,7 +959,7 @@ public struct ItemDetailSheet: View {
                         isHoveringAddSubtaskPlus = hovering
                     }
                 }
-                .help("Add subtask")
+                .help(L10n.t("添加子任务", "Add subtask"))
 
                 DetailTextFieldContainer(
                     maxWidth: .infinity,
@@ -967,7 +969,7 @@ public struct ItemDetailSheet: View {
                     #if canImport(AppKit)
                     WorkspaceCommitTextField(
                         text: $newSubtaskDraft,
-                        placeholder: "Add subtask…",
+                        placeholder: L10n.t("添加子任务…", "Add subtask…"),
                         font: .systemFont(ofSize: WorkspaceDesignTokens.bodySecondary, weight: .regular),
                         focusToken: addSubtaskFocusToken,
                         onFocusChange: { focused in
@@ -977,7 +979,7 @@ public struct ItemDetailSheet: View {
                         onSubmit: { addSubtask(to: item) }
                     )
                     #else
-                    TextField("Add subtask…", text: $newSubtaskDraft)
+                    TextField(L10n.t("添加子任务…", "Add subtask…"), text: $newSubtaskDraft)
                         .textFieldStyle(.plain)
                         .font(WorkspaceDesignTokens.bodySecondaryFont())
                         .onSubmit { addSubtask(to: item) }
@@ -987,7 +989,7 @@ public struct ItemDetailSheet: View {
                 Button {
                     addSubtask(to: item)
                 } label: {
-                    Text("Add")
+                    Text(L10n.t("添加", "Add"))
                         .font(WorkspaceDesignTokens.pillBadgeFont(weight: .semibold))
                         .foregroundStyle(
                             hasSubtaskDraft
@@ -1028,7 +1030,7 @@ public struct ItemDetailSheet: View {
     @ViewBuilder
     private func notesDescriptionSection(resolvedAccent: Color) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Notes & Description")
+            Text(L10n.t("备注与描述", "Notes & Description"))
                 .font(WorkspaceDesignTokens.sectionHeaderFont())
                 .foregroundStyle(.secondary)
 
@@ -1068,7 +1070,7 @@ public struct ItemDetailSheet: View {
                 HStack(spacing: 5) {
                     Image(systemName: "trash")
                         .font(.system(size: WorkspaceDesignTokens.pillBadge, weight: .medium))
-                    Text("Delete Item")
+                    Text(L10n.t("删除项目", "Delete Item"))
                         .font(WorkspaceDesignTokens.bodySecondaryFont(weight: .medium))
                 }
                 .foregroundStyle(WorkspaceDesignTokens.overdueColor)
@@ -1090,7 +1092,7 @@ public struct ItemDetailSheet: View {
 
             Spacer()
 
-            Text("Updated \(Self.formattedTimestamp(item.updatedAt))")
+            Text(L10n.t("更新于 \(Self.formattedTimestamp(item.updatedAt))", "Updated \(Self.formattedTimestamp(item.updatedAt))"))
                 .font(WorkspaceDesignTokens.pillBadgeFont(weight: .regular))
                 .foregroundStyle(.secondary)
 
@@ -1099,7 +1101,7 @@ public struct ItemDetailSheet: View {
                 dismiss()
             } label: {
                 HStack(spacing: 5) {
-                    Text("Done")
+                    Text(L10n.t("完成", "Done"))
                         .font(WorkspaceDesignTokens.bodySecondaryFont(weight: .semibold))
                     Text("⌘↩")
                         .font(.system(size: 11, weight: .medium))
@@ -1122,7 +1124,7 @@ public struct ItemDetailSheet: View {
                 }
             }
             .keyboardShortcut(.return, modifiers: .command)
-            .help("Save and close (⌘Return)")
+            .help(L10n.t("保存并关闭 (⌘Return)", "Save and close (⌘Return)"))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -1298,17 +1300,28 @@ public struct ItemDetailSheet: View {
     }
 
     private var missingItemFallback: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "doc.questionmark")
-                .font(.system(size: 30, weight: .light))
-                .foregroundStyle(.secondary)
-            Text("Item No Longer Exists")
-                .font(WorkspaceDesignTokens.rowTitleFont(weight: .semibold))
-            Button("Close") {
-                dismiss()
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(accentColor.opacity(0.10))
+                    .frame(width: 58, height: 58)
+                Image(systemName: "doc.questionmark")
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(accentColor)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(accentColor)
+            Text(L10n.t("项目已不存在", "Item No Longer Exists"))
+                .font(WorkspaceDesignTokens.rowTitleFont(weight: .semibold))
+            Button {
+                dismiss()
+            } label: {
+                Text(L10n.t("关闭", "Close"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6.5)
+                    .background(accentColor, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7.5))
             .workspacePointingHand()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1317,15 +1330,33 @@ public struct ItemDetailSheet: View {
 
     // MARK: - Self-Contained Formatting Helpers
 
-    private static let shortTimeFormatter: DateFormatter = {
+    private static let shortTimeFormatterZH: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_Hans")
         df.dateStyle = .none
         df.timeStyle = .short
         return df
     }()
 
-    private static let shortDateTimeFormatter: DateFormatter = {
+    private static let shortTimeFormatterEN: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
+        df.dateStyle = .none
+        df.timeStyle = .short
+        return df
+    }()
+
+    private static let shortDateTimeFormatterZH: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_Hans")
+        df.dateStyle = .short
+        df.timeStyle = .short
+        return df
+    }()
+
+    private static let shortDateTimeFormatterEN: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
         df.dateStyle = .short
         df.timeStyle = .short
         return df
@@ -1333,13 +1364,14 @@ public struct ItemDetailSheet: View {
 
     fileprivate static func formattedTimestamp(_ date: Date) -> String {
         let calendar = Calendar.current
+        let timeString = (L10n.isEnglish ? shortTimeFormatterEN : shortTimeFormatterZH).string(from: date)
         if calendar.isDateInToday(date) {
-            return "Today, \(shortTimeFormatter.string(from: date))"
+            return L10n.t("今天 \(timeString)", "Today, \(timeString)")
         }
         if calendar.isDateInYesterday(date) {
-            return "Yesterday, \(shortTimeFormatter.string(from: date))"
+            return L10n.t("昨天 \(timeString)", "Yesterday, \(timeString)")
         }
-        return shortDateTimeFormatter.string(from: date)
+        return (L10n.isEnglish ? shortDateTimeFormatterEN : shortDateTimeFormatterZH).string(from: date)
     }
 
     fileprivate static func formatNumber(_ value: Double) -> String {
@@ -1392,6 +1424,7 @@ private struct DetailSubtaskRowView: View {
     let onDelete: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHoveringRow: Bool = false
     @State private var isHoveringCheck: Bool = false
     @State private var isHoveringDelete: Bool = false
@@ -1404,6 +1437,7 @@ private struct DetailSubtaskRowView: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         HStack(spacing: 8) {
             Button(action: onToggle) {
                 ZStack {
@@ -1433,7 +1467,7 @@ private struct DetailSubtaskRowView: View {
                 #if canImport(AppKit)
                 WorkspaceCommitTextField(
                     text: $titleDraft,
-                    placeholder: "Subtask title",
+                    placeholder: L10n.t("子任务标题", "Subtask title"),
                     font: .systemFont(ofSize: WorkspaceDesignTokens.bodySecondary, weight: .regular),
                     focusToken: focusToken,
                     onFocusChange: { focused in
@@ -1451,7 +1485,7 @@ private struct DetailSubtaskRowView: View {
                 )
                 .frame(height: 20)
                 #else
-                TextField("Subtask title", text: $titleDraft)
+                TextField(L10n.t("子任务标题", "Subtask title"), text: $titleDraft)
                     .textFieldStyle(.plain)
                     .font(WorkspaceDesignTokens.bodySecondaryFont())
                     .onSubmit { commitRename() }
@@ -1493,7 +1527,7 @@ private struct DetailSubtaskRowView: View {
             }
             .opacity(showDeleteButton ? 1.0 : 0.0)
             .allowsHitTesting(showDeleteButton)
-            .help("Delete subtask")
+            .help(L10n.t("删除子任务", "Delete subtask"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4.5)
@@ -1539,6 +1573,7 @@ private struct DetailCustomPropertyEditor: View {
     let openURL: OpenURLAction
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var textDraft: String = ""
     @State private var didSyncDraft: Bool = false
     @State private var isFieldFocused: Bool = false
@@ -1550,6 +1585,7 @@ private struct DetailCustomPropertyEditor: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         Group {
             switch schema.type {
             case .text:
@@ -1557,14 +1593,14 @@ private struct DetailCustomPropertyEditor: View {
                     #if canImport(AppKit)
                     WorkspaceCommitTextField(
                         text: $textDraft,
-                        placeholder: "Empty",
+                        placeholder: L10n.t("空", "Empty"),
                         font: .systemFont(ofSize: WorkspaceDesignTokens.bodySecondary, weight: .regular),
                         onFocusChange: { handleFocusChanged($0, restoreOnInvalidNumber: false) },
                         onCancel: { syncDraft() },
                         onSubmit: { commitDraft(restoreOnInvalidNumber: false) }
                     )
                     #else
-                    TextField("Empty", text: $textDraft)
+                    TextField(L10n.t("空", "Empty"), text: $textDraft)
                         .textFieldStyle(.plain)
                         .font(WorkspaceDesignTokens.bodySecondaryFont())
                         .onSubmit { commitDraft(restoreOnInvalidNumber: false) }
@@ -1604,7 +1640,7 @@ private struct DetailCustomPropertyEditor: View {
                 let selectOptions: [WorkspaceSelectOption<UUID?>] = [
                     WorkspaceSelectOption(
                         value: nil,
-                        title: "None",
+                        title: L10n.t("无", "None"),
                         systemImage: "minus.circle",
                         iconColor: .secondary
                     )
@@ -1628,10 +1664,10 @@ private struct DetailCustomPropertyEditor: View {
                     ),
                     options: selectOptions,
                     style: .field(height: WorkspaceDesignTokens.controlHeight),
-                    placeholder: "None",
+                    placeholder: L10n.t("无", "None"),
                     accentColor: accentColor,
                     fillsWidth: true,
-                    searchablePlaceholder: "Search options…",
+                    searchablePlaceholder: L10n.t("搜索选项…", "Search options…"),
                     minMenuWidth: 200,
                     maxMenuWidth: 280
                 )
@@ -1643,7 +1679,7 @@ private struct DetailCustomPropertyEditor: View {
                     return []
                 }()
                 if schema.options.isEmpty {
-                    Text("No options configured")
+                    Text(L10n.t("尚未配置选项", "No options configured"))
                         .font(WorkspaceDesignTokens.pillBadgeFont(weight: .regular))
                         .foregroundStyle(.secondary)
                 } else {
@@ -1697,7 +1733,7 @@ private struct DetailCustomPropertyEditor: View {
                         ),
                         hasTime: .constant(false),
                         allowsTimeSelection: false,
-                        placeholder: "Set Date",
+                        placeholder: L10n.t("设置日期", "Set Date"),
                         isCompleted: true,
                         height: ItemDetailSheet.unifiedPillHeight,
                         accentColor: accentColor,
@@ -1722,7 +1758,7 @@ private struct DetailCustomPropertyEditor: View {
                             HStack(spacing: 3) {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 9, weight: .bold))
-                                Text("Clear")
+                                Text(L10n.t("清除", "Clear"))
                                     .font(WorkspaceDesignTokens.pillBadgeFont())
                             }
                         }
@@ -1747,7 +1783,7 @@ private struct DetailCustomPropertyEditor: View {
                         ),
                         accentColor: accentColor
                     )
-                    Text(isChecked ? "Checked" : "Unchecked")
+                    Text(isChecked ? L10n.t("已勾选", "Checked") : L10n.t("未勾选", "Unchecked"))
                         .font(WorkspaceDesignTokens.bodySecondaryFont())
                         .foregroundStyle(isChecked ? .primary : .secondary)
                 }
@@ -1782,7 +1818,7 @@ private struct DetailCustomPropertyEditor: View {
                             openURL(parsed)
                         } label: {
                             HStack(spacing: 4) {
-                                Text("Open")
+                                Text(L10n.t("打开", "Open"))
                                 Image(systemName: "arrow.up.right")
                                     .font(.system(size: WorkspaceDesignTokens.pillSymbol, weight: .semibold))
                             }
@@ -1928,8 +1964,10 @@ private struct DetailTextFieldContainer<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     var body: some View {
+        let _ = l10n.language
         content()
             .frame(height: 19)
             .padding(.horizontal, 9)
@@ -1957,9 +1995,11 @@ private struct DetailInteractivePillButton<LabelContent: View>: View {
     @ViewBuilder let label: () -> LabelContent
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering: Bool = false
 
     var body: some View {
+        let _ = l10n.language
         Button(action: action) {
             label()
                 .foregroundStyle(isSelected ? Color.white : (isHovering ? .primary : .secondary))
@@ -1996,9 +2036,11 @@ private struct DetailColorSwatchButton: View {
     let isSelected: Bool
     let action: () -> Void
 
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering: Bool = false
 
     var body: some View {
+        let _ = l10n.language
         Button(action: action) {
             Circle()
                 .fill(Color(wsHex: hex))
@@ -2032,9 +2074,11 @@ private struct DetailTagChip: View {
     let onRemove: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHoveringRemove: Bool = false
 
     var body: some View {
+        let _ = l10n.language
         HStack(spacing: 4) {
             Text("#\(tag)")
                 .font(WorkspaceDesignTokens.pillBadgeFont())
@@ -2056,7 +2100,7 @@ private struct DetailTagChip: View {
                     isHoveringRemove = hovering
                 }
             }
-            .help("Remove tag #\(tag)")
+            .help(L10n.t("移除标签 #\(tag)", "Remove tag #\(tag)"))
         }
         .foregroundStyle(accentColor)
         .padding(.leading, 9)

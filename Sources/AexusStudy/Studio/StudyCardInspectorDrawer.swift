@@ -1,8 +1,9 @@
 import Foundation
 import SwiftUI
 import AppKit
+import AexusCore
 
-// MARK: - MarginNote Slide-Out Card Inspector Drawer (Ported from CardInspectorDrawer.tsx)
+// MARK: - Clean Bilingual Slide-Out Card Inspector Drawer (No Cloze / Flashcard Clutter)
 
 public struct StudyInspectorCardPayload: Equatable, Sendable {
     public var id: UUID
@@ -47,15 +48,20 @@ public struct StudyInspectorCardPayload: Equatable, Sendable {
 public struct StudyCardInspectorDrawer: View {
     public let card: StudyInspectorCardPayload
     public let accentColor: Color
+    public let crossLinks: [ResolvedCrossLinkSummary]
 
     public var onCommitChanges: (StudyInspectorCardPayload) -> Void
     public var onJumpToSource: () -> Void
+    /// Retained for signature compatibility only — not exposed in UI.
     public var onGenerateClozeFlashcard: (_ clozeSource: String) -> Void
     public var onSendToNote: (() -> Void)?
     public var onOpenLinkedNote: ((UUID) -> Void)?
+    public var onOpenCrossLink: ((ResolvedCrossLinkSummary) -> Void)?
     public var onSendToMindMap: (() -> Void)?
     public var onDeleteCard: () -> Void
     public var onClose: () -> Void
+
+    @ObservedObject private var i18n = AexusLocalization.shared
 
     @State private var loadedCardId: UUID? = nil
     @State private var titleDraft: String = ""
@@ -64,35 +70,40 @@ public struct StudyCardInspectorDrawer: View {
     @State private var colorHexDraft: String = "#FFD60A"
     @State private var tagsDraft: [String] = []
     @State private var newTagInput: String = ""
-    @State private var clozeDraft: String = ""
     @State private var isCommentPreviewMode: Bool = false
-    @State private var flashcardSavedFeedback: Bool = false
+    @State private var copiedSourceLink = false
+    @State private var pendingFlushWorkItem: DispatchWorkItem? = nil
 
     public init(
         card: StudyInspectorCardPayload,
         accentColor: Color = Color(studyHex: StudyDesignTokens.defaultAccentHex),
+        crossLinks: [ResolvedCrossLinkSummary] = [],
         onCommitChanges: @escaping (StudyInspectorCardPayload) -> Void,
         onJumpToSource: @escaping () -> Void,
-        onGenerateClozeFlashcard: @escaping (_ clozeSource: String) -> Void,
+        onGenerateClozeFlashcard: @escaping (_ clozeSource: String) -> Void = { _ in },
         onSendToNote: (() -> Void)? = nil,
         onOpenLinkedNote: ((UUID) -> Void)? = nil,
+        onOpenCrossLink: ((ResolvedCrossLinkSummary) -> Void)? = nil,
         onSendToMindMap: (() -> Void)? = nil,
         onDeleteCard: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
         self.card = card
         self.accentColor = accentColor
+        self.crossLinks = crossLinks
         self.onCommitChanges = onCommitChanges
         self.onJumpToSource = onJumpToSource
         self.onGenerateClozeFlashcard = onGenerateClozeFlashcard
         self.onSendToNote = onSendToNote
         self.onOpenLinkedNote = onOpenLinkedNote
+        self.onOpenCrossLink = onOpenCrossLink
         self.onSendToMindMap = onSendToMindMap
         self.onDeleteCard = onDeleteCard
         self.onClose = onClose
     }
 
     public var body: some View {
+        let _ = i18n.isEnglish
         VStack(spacing: 0) {
             drawerHeader
             StudyHairlineDivider(axis: .horizontal)
@@ -101,18 +112,49 @@ public struct StudyCardInspectorDrawer: View {
                 VStack(alignment: .leading, spacing: 14) {
                     colorSwatchSection
 
-                    if let snapPath = card.snapshotImagePath,
-                       !snapPath.isEmpty,
-                       let nsImg = NSImage(contentsOfFile: snapPath) {
-                        snapshotPreviewSection(image: nsImg, path: snapPath)
+                    if let snapPath = card.snapshotImagePath, !snapPath.isEmpty {
+                        snapshotPreviewSection(path: snapPath)
                     }
 
                     titleSection
                     quoteExcerptSection
                     markdownCommentSection
-                    clozeFlashcardSection
                     tagsSection
                     crossModuleBridgeSection
+
+                    if !crossLinks.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L10n.t("关联实体 (\(crossLinks.count))", "Linked Items (\(crossLinks.count))"))
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(StudyDesignTokens.tertiaryText)
+
+                            ForEach(crossLinks) { item in
+                                Button {
+                                    onOpenCrossLink?(item)
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: item.iconName)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(accentColor)
+                                            .frame(width: 16)
+                                        Text(item.title)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(StudyDesignTokens.primaryText)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(StudyDesignTokens.tertiaryText)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6)
+                                    .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .studyPointingHand()
+                            }
+                        }
+                    }
 
                     StudyHairlineDivider(axis: .horizontal)
 
@@ -121,7 +163,7 @@ public struct StudyCardInspectorDrawer: View {
                     } label: {
                         HStack {
                             Image(systemName: "trash")
-                            Text("删除此摘录卡片")
+                            Text(L10n.t("删除此卡片", "Delete Card"))
                             Spacer()
                         }
                         .font(.system(size: 12.5, weight: .medium))
@@ -135,15 +177,12 @@ public struct StudyCardInspectorDrawer: View {
                 .padding(14)
             }
         }
-        .frame(width: 326)
+        .frame(idealWidth: 312, maxWidth: 312)
         .frame(maxHeight: .infinity)
         .background(StudyDesignTokens.sidebarBackground)
-        .onAppear {
-            syncDraftsFromCard(force: true)
-        }
-        .onChange(of: card) { _, _ in
-            syncDraftsFromCard(force: loadedCardId != card.id)
-        }
+        .onAppear { syncDraftsFromCard(force: true) }
+        .onDisappear { flushDraftChanges() }
+        .onChange(of: card) { _, _ in syncDraftsFromCard(force: loadedCardId != card.id) }
     }
 
     // MARK: - Sections
@@ -155,8 +194,8 @@ public struct StudyCardInspectorDrawer: View {
                 .fill(barColor)
                 .frame(width: 9, height: 9)
 
-            Text("卡片详情")
-                .font(.system(size: 13.5, weight: .bold))
+            Text(L10n.t("卡片详情", "Card Details"))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(StudyDesignTokens.primaryText)
 
             Spacer()
@@ -168,8 +207,8 @@ public struct StudyCardInspectorDrawer: View {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.up.backward.circle.fill")
                         .font(.system(size: 11))
-                    Text("原文 P.\(card.pageIndex + 1)")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(L10n.t("原文 P.\(card.pageIndex + 1)", "Source P.\(card.pageIndex + 1)"))
+                        .font(.system(size: 11, weight: .semibold))
                         .monospacedDigit()
                 }
                 .padding(.horizontal, 8)
@@ -179,20 +218,37 @@ public struct StudyCardInspectorDrawer: View {
             }
             .buttonStyle(.plain)
             .studyPointingHand()
-            .help("滚动左屏文献至第 \(card.pageIndex + 1) 页对应摘录位置")
+            .help(L10n.t("跳回原文第 \(card.pageIndex + 1) 页", "Jump to Source Page \(card.pageIndex + 1)"))
 
             Button {
-                flushDraftChanges()
-                onClose()
+                let uri = AexusEntityURI(kind: .studyExcerpt, entityId: card.id, pageIndex: card.pageIndex)
+                NSPasteboard.general.clearContents()
+                copiedSourceLink = NSPasteboard.general.setString(uri.urlString, forType: .string)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copiedSourceLink = false }
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11.5, weight: .bold))
+                Image(systemName: copiedSourceLink ? "checkmark" : "link")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.secondaryText)
                     .frame(width: 24, height: 24)
                     .background(StudyDesignTokens.secondarySurface, in: Circle())
             }
             .buttonStyle(.plain)
             .studyPointingHand()
+            .help(L10n.t("复制来源链接", "Copy Source Link"))
+
+            Button {
+                flushDraftChanges()
+                onClose()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(StudyDesignTokens.secondaryText)
+                    .frame(width: 24, height: 24)
+                    .background(StudyDesignTokens.secondarySurface, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .studyPointingHand()
+            .help(L10n.t("关闭", "Close"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -200,8 +256,8 @@ public struct StudyCardInspectorDrawer: View {
 
     private var colorSwatchSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("高亮色彩")
-                .font(.system(size: 11.5, weight: .bold))
+            Text(L10n.t("标记色标", "Accent Tag Color"))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(StudyDesignTokens.tertiaryText)
 
             HStack(spacing: 8) {
@@ -213,35 +269,35 @@ public struct StudyCardInspectorDrawer: View {
                     } label: {
                         Circle()
                             .fill(swatch.color)
-                            .frame(width: 20, height: 20)
+                            .frame(width: 19, height: 19)
                             .overlay(
                                 Circle()
-                                    .stroke(isSelected ? StudyDesignTokens.primaryText : Color.black.opacity(0.12), lineWidth: isSelected ? 2.0 : 0.6)
+                                    .stroke(isSelected ? StudyDesignTokens.primaryText : Color.black.opacity(0.12), lineWidth: isSelected ? 1.8 : 0.6)
                             )
                             .overlay {
                                 if isSelected {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 9.5, weight: .bold))
+                                        .font(.system(size: 9, weight: .bold))
                                         .foregroundStyle(StudyDesignTokens.contrastingForeground(forHex: swatch.hex))
                                 }
                             }
                     }
                     .buttonStyle(.plain)
                     .studyPointingHand()
-                    .help(swatch.label)
+                    .help(swatch.localizedLabel)
                 }
             }
         }
     }
 
-    private func snapshotPreviewSection(image: NSImage, path: String) -> some View {
+    private func snapshotPreviewSection(path: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("框选区域快照")
-                    .font(.system(size: 11.5, weight: .bold))
+                Text(L10n.t("截图摘录", "Cropped Snapshot"))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.tertiaryText)
                 Spacer()
-                Button("预览大图") {
+                Button(L10n.t("预览大图", "Open")) {
                     NSWorkspace.shared.open(URL(fileURLWithPath: path))
                 }
                 .font(.system(size: 11, weight: .medium))
@@ -250,13 +306,7 @@ public struct StudyCardInspectorDrawer: View {
                 .studyPointingHand()
             }
 
-            Image(nsImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxHeight: 160)
-                .frame(maxWidth: .infinity)
-                .padding(6)
-                .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            StudyAsyncSnapshotImageView(path: path, height: 140, cornerRadius: 8)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7)
@@ -266,34 +316,27 @@ public struct StudyCardInspectorDrawer: View {
 
     private var titleSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("卡片标题")
-                .font(.system(size: 11.5, weight: .bold))
+            Text(L10n.t("卡片标题", "Title"))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(StudyDesignTokens.tertiaryText)
 
-            TextField("提炼核心论点标题…", text: $titleDraft)
+            TextField(L10n.t("提炼核心论点标题…", "Card title…"), text: $titleDraft)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5, weight: .semibold))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7)
                 .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7)
-                )
-                .onSubmit {
-                    flushDraftChanges()
-                }
-                .onChange(of: titleDraft) { _, _ in
-                    flushDraftChanges()
-                }
+                .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7))
+                .onSubmit { flushDraftChanges() }
+                .onChange(of: titleDraft) { _, _ in scheduleDraftFlush() }
         }
     }
 
     private var quoteExcerptSection: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("原文摘录")
-                    .font(.system(size: 11.5, weight: .bold))
+                Text(L10n.t("原文摘录", "Excerpt"))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.tertiaryText)
                 Spacer()
                 if !quoteDraft.isEmpty {
@@ -307,33 +350,29 @@ public struct StudyCardInspectorDrawer: View {
                     }
                     .buttonStyle(.plain)
                     .studyPointingHand()
-                    .help("复制原文摘录")
+                    .help(L10n.t("复制原文", "Copy Excerpt"))
                 }
             }
 
             TextEditor(text: $quoteDraft)
+                .scrollContentBackground(.hidden)
                 .font(.system(size: 12.5))
                 .frame(minHeight: 74, maxHeight: 120)
                 .padding(6)
                 .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7)
-                )
-                .onChange(of: quoteDraft) { _, _ in
-                    flushDraftChanges()
-                }
+                .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7))
+                .onChange(of: quoteDraft) { _, _ in scheduleDraftFlush() }
         }
     }
 
     private var markdownCommentSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Markdown 精读批注")
-                    .font(.system(size: 11.5, weight: .bold))
+                Text(L10n.t("阅读批注", "Notes"))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.tertiaryText)
                 Spacer()
-                Button(isCommentPreviewMode ? "编辑" : "预览待办") {
+                Button(isCommentPreviewMode ? L10n.t("编辑", "Edit") : L10n.t("预览", "Preview")) {
                     isCommentPreviewMode.toggle()
                 }
                 .font(.system(size: 11, weight: .semibold))
@@ -352,10 +391,8 @@ public struct StudyCardInspectorDrawer: View {
                                 flushDraftChanges()
                             } label: {
                                 HStack(spacing: 3) {
-                                    Image(systemName: cmd.icon)
-                                        .font(.system(size: 10))
-                                    Text(cmd.label)
-                                        .font(.system(size: 10.5, weight: .medium))
+                                    Image(systemName: cmd.icon).font(.system(size: 10))
+                                    Text(cmd.label).font(.system(size: 10.5, weight: .medium))
                                 }
                                 .padding(.horizontal, 6.5)
                                 .padding(.vertical, 3)
@@ -369,22 +406,18 @@ public struct StudyCardInspectorDrawer: View {
                 }
 
                 TextEditor(text: $commentDraft)
+                    .scrollContentBackground(.hidden)
                     .font(.system(size: 12.5))
                     .frame(minHeight: 88, maxHeight: 140)
                     .padding(6)
                     .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                            .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7)
-                    )
-                    .onChange(of: commentDraft) { _, _ in
-                        flushDraftChanges()
-                    }
+                    .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7))
+                    .onChange(of: commentDraft) { _, _ in scheduleDraftFlush() }
             } else {
                 let parsed = StudyCommentNoteHelper.parse(commentDraft)
                 VStack(alignment: .leading, spacing: 6) {
                     if parsed.blocks.isEmpty {
-                        Text("暂无批注内容，切换至编辑添加批判性思考或待办。")
+                        Text(L10n.t("暂无批注内容，点击「编辑」记录你的想法。", "No notes yet. Click Edit to add thoughts."))
                             .font(.system(size: 12))
                             .foregroundStyle(StudyDesignTokens.tertiaryText)
                     } else {
@@ -429,72 +462,15 @@ public struct StudyCardInspectorDrawer: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7)
-                )
+                .overlay(RoundedRectangle(cornerRadius: 7.5, style: .continuous).stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7))
             }
-        }
-    }
-
-    private var clozeFlashcardSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("FSRS 挖空闪卡 (Cloze)", systemImage: "rectangle.stack.badge.play")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(StudyDesignTokens.tertiaryText)
-                Spacer()
-                Button("一键智能挖空") {
-                    clozeDraft = Self.buildSmartCloze(title: titleDraft, quote: quoteDraft, comment: commentDraft)
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(accentColor)
-                .buttonStyle(.plain)
-                .studyPointingHand()
-            }
-
-            TextEditor(text: $clozeDraft)
-                .font(.system(size: 12, design: .monospaced))
-                .frame(height: 68)
-                .padding(6)
-                .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7)
-                )
-
-            Button {
-                let effectiveCloze = clozeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? Self.buildSmartCloze(title: titleDraft, quote: quoteDraft, comment: commentDraft)
-                    : clozeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                clozeDraft = effectiveCloze
-                flushDraftChanges()
-                onGenerateClozeFlashcard(effectiveCloze)
-                flashcardSavedFeedback = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                    flashcardSavedFeedback = false
-                }
-            } label: {
-                HStack {
-                    Image(systemName: flashcardSavedFeedback ? "checkmark.circle.fill" : "sparkles.rectangle.stack")
-                    Text(flashcardSavedFeedback ? "已加入 FSRS 复习队列" : "生成 / 更新 FSRS 闪卡")
-                    Spacer()
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                .foregroundStyle(accentColor)
-            }
-            .buttonStyle(.plain)
-            .studyPointingHand()
         }
     }
 
     private var tagsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("标签 (#Tags)")
-                .font(.system(size: 11.5, weight: .bold))
+            Text(L10n.t("标签", "Tags"))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(StudyDesignTokens.tertiaryText)
 
             if !tagsDraft.isEmpty {
@@ -502,14 +478,12 @@ public struct StudyCardInspectorDrawer: View {
                     HStack(spacing: 5) {
                         ForEach(tagsDraft, id: \.self) { tag in
                             HStack(spacing: 3) {
-                                Text("#\(tag)")
-                                    .font(.system(size: 11, weight: .medium))
+                                Text("#\(tag)").font(.system(size: 11, weight: .medium))
                                 Button {
                                     tagsDraft.removeAll { $0 == tag }
                                     flushDraftChanges()
                                 } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9, weight: .bold))
+                                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -523,79 +497,60 @@ public struct StudyCardInspectorDrawer: View {
             }
 
             HStack(spacing: 6) {
-                TextField("输入新标签回车添加…", text: $newTagInput)
+                TextField(L10n.t("输入标签回车添加…", "Add tag…"), text: $newTagInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
-                    .onSubmit {
-                        appendNewTag()
-                    }
-                Button("添加") {
-                    appendNewTag()
-                }
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(accentColor)
-                .buttonStyle(.plain)
-                .disabled(newTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .studyPointingHand()
+                    .onSubmit { appendNewTag() }
+                Button(L10n.t("添加", "Add")) { appendNewTag() }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                    .buttonStyle(.plain)
+                    .disabled(newTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .studyPointingHand()
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7)
-            )
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(StudyDesignTokens.subtleBorder, lineWidth: 0.7))
         }
     }
 
     private var crossModuleBridgeSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("跨空间双向联动")
-                .font(.system(size: 11.5, weight: .bold))
-                .foregroundStyle(StudyDesignTokens.tertiaryText)
-
+        VStack(alignment: .leading, spacing: 3) {
             if let noteId = card.linkedNoteId, let onOpenLinkedNote {
-                Button {
-                    onOpenLinkedNote(noteId)
-                } label: {
-                    Label("打开已关联的 Apple Notes 笔记", systemImage: "arrow.up.right.square")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .studyPointingHand()
+                bridgeButton(L10n.t("打开关联笔记", "Open Linked Note"), icon: "note.text") { onOpenLinkedNote(noteId) }
             } else if let onSendToNote {
-                Button {
-                    flushDraftChanges()
-                    onSendToNote()
-                } label: {
-                    Label("将摘录与批注发送为 Apple Note", systemImage: "note.text.badge.plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .studyPointingHand()
+                bridgeButton(L10n.t("发送到笔记", "Send to Note"), icon: "note.text.badge.plus", action: onSendToNote)
             }
-
             if let onSendToMindMap {
-                Button {
-                    flushDraftChanges()
-                    onSendToMindMap()
-                } label: {
-                    Label("推送此卡片分支到 XMind 思维导图", systemImage: "arrow.triangle.branch")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(StudyDesignTokens.cardBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .studyPointingHand()
+                bridgeButton(
+                    card.linkedMindMapNodeId == nil ? L10n.t("推送到 Pad 思维导图", "Send to Pad Mind Map") : L10n.t("在 Pad 思维导图中查看", "Open in Pad Mind Map"),
+                    icon: "arrow.triangle.branch",
+                    action: onSendToMindMap
+                )
             }
         }
+    }
+
+    private func bridgeButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            flushDraftChanges()
+            action()
+        } label: {
+            HStack(spacing: 8) {
+                Label(title, systemImage: icon)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: true))
+        .studyPointingHand()
     }
 
     // MARK: - Internal Helpers
@@ -608,7 +563,6 @@ public struct StudyCardInspectorDrawer: View {
             commentDraft = card.commentText
             colorHexDraft = StudyDesignTokens.normalizedHighlightHex(card.colorHex)
             tagsDraft = card.tags
-            clozeDraft = card.clozeSource ?? ""
             newTagInput = ""
         }
     }
@@ -624,53 +578,29 @@ public struct StudyCardInspectorDrawer: View {
         }
     }
 
+    private func scheduleDraftFlush() {
+        pendingFlushWorkItem?.cancel()
+        let work = DispatchWorkItem { flushDraftChanges() }
+        pendingFlushWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
     private func flushDraftChanges() {
+        pendingFlushWorkItem?.cancel()
+        pendingFlushWorkItem = nil
         var updated = card
         updated.title = titleDraft
         updated.quoteText = quoteDraft
         updated.commentText = commentDraft
         updated.colorHex = colorHexDraft
         updated.tags = tagsDraft
-        let cleanCloze = clozeDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        updated.clozeSource = cleanCloze.isEmpty ? nil : cleanCloze
         if updated != card {
             onCommitChanges(updated)
         }
     }
 
-    /// Ported from `buildInstantFsrsCloze` in Aexus-Bot `studyHelpers.ts`.
     public static func buildSmartCloze(title: String, quote: String, comment: String) -> String {
-        let cleanTitle = title.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanQuote = quote.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanComment = comment.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !cleanTitle.isEmpty && !cleanQuote.isEmpty && cleanTitle != cleanQuote {
-            let concise = String(cleanQuote.prefix(220))
-            return "\(cleanTitle)：{{c1::\(concise)}}"
-        }
-
-        let base = !cleanQuote.isEmpty ? cleanQuote : (!cleanComment.isEmpty ? cleanComment : cleanTitle)
-        guard !base.isEmpty else { return "{{c1::核心概念}}" }
-
-        let words = base.split(whereSeparator: \.isWhitespace).map(String.init)
-        if words.count >= 6 {
-            let start = max(1, Int(Double(words.count) * 0.32))
-            let span = min(4, max(2, Int(Double(words.count) * 0.28)))
-            let head = words[..<start].joined(separator: " ")
-            let mid = words[start..<min(words.count, start + span)].joined(separator: " ")
-            let tail = words[min(words.count, start + span)...].joined(separator: " ")
-            return tail.isEmpty ? "\(head) {{c1::\(mid)}}" : "\(head) {{c1::\(mid)}} \(tail)"
-        }
-
-        if base.count >= 10 {
-            let chars = Array(base)
-            let s = max(1, chars.count / 3)
-            let e = min(chars.count, s + max(3, chars.count / 3))
-            let head = String(chars[..<s])
-            let mid = String(chars[s..<e])
-            let tail = String(chars[e...])
-            return "\(head){{c1::\(mid)}}\(tail)"
-        }
-        return "{{c1::\(base)}}"
+        let base = !quote.isEmpty ? quote : (!comment.isEmpty ? comment : title)
+        return StudyReaderClozeHelper.makeInstantCloze(from: base)
     }
 }

@@ -1,6 +1,7 @@
 /**
  * Aexus Notes Offline Draw.io v32.7.4 PreConfig
- * Completely air-gapped local execution with MathJax 4 SVG, uncompressed XML, and macOS CJK/SF fonts.
+ * Completely air-gapped local execution with MathJax 4 SVG, uncompressed XML,
+ * Freeform Clean defaults, modern squircle vertex/edge presets, and macOS CJK/SF fonts.
  */
 window.DRAWIO_PUBLIC_BUILD = true;
 window.DRAWIO_BASE_URL = 'aexus-drawio://app';
@@ -13,6 +14,29 @@ window.DRAW_MATH_URL = 'math4/es5';
 window.DRAWIO_CONFIG = {
   showSplashOnStart: false,
   compressXml: false,
+  defaultGridEnabled: true,
+  defaultPageVisible: false,
+  defaultVertexStyle: {
+    fontFamily: 'PingFang SC',
+    fontSize: '13',
+    rounded: '1',
+    arcSize: '14',
+    strokeWidth: '1.6',
+    fillColor: '#FFFFFF',
+    strokeColor: '#CBD5E1',
+    fontColor: '#1E293B'
+  },
+  defaultEdgeStyle: {
+    edgeStyle: 'orthogonalEdgeStyle',
+    rounded: '1',
+    orthogonalLoop: '1',
+    jettySize: 'auto',
+    html: '1',
+    strokeColor: '#64748B',
+    strokeWidth: '1.8',
+    fontFamily: 'PingFang SC',
+    fontSize: '11.5'
+  },
   defaultFonts: [
     'PingFang SC',
     'SF Pro Text',
@@ -33,6 +57,7 @@ urlParams['drafts'] = '0';
 urlParams['nowarn'] = '1';
 urlParams['picker'] = '0';
 urlParams['browser'] = '0';
+urlParams['format'] = '0';
 urlParams['sync'] = 'none';
 urlParams['db'] = '0';
 urlParams['gapi'] = '0';

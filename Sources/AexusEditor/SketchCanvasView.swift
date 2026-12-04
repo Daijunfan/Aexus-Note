@@ -18,6 +18,20 @@ public struct SketchColorSwatch: Identifiable, Hashable, Sendable {
         self.name = name
         self.hex = hex
     }
+
+    public var localizedName: String {
+        switch hex.uppercased() {
+        case "#1C1C1E": return L10n.t("墨黑", "Ink")
+        case "#FF3B30": return L10n.t("红色", "Red")
+        case "#FF9500": return L10n.t("橙色", "Orange")
+        case "#E5A900": return L10n.t("金色", "Gold")
+        case "#34C759": return L10n.t("绿色", "Green")
+        case "#007AFF": return L10n.t("蓝色", "Blue")
+        case "#AF52DE": return L10n.t("紫色", "Purple")
+        case "#FF2D55": return L10n.t("粉色", "Pink")
+        default: return name
+        }
+    }
 }
 
 /// Interactive tool selection in `SketchCanvasView` (extends `SketchTool` with `.eraser`).
@@ -33,6 +47,15 @@ public enum SketchActiveTool: String, CaseIterable, Hashable, Sendable {
         case .marker: return "Marker"
         case .highlighter: return "Highlighter"
         case .eraser: return "Eraser"
+        }
+    }
+
+    public var localizedDisplayName: String {
+        switch self {
+        case .pen: return L10n.t("钢笔", "Pen")
+        case .marker: return L10n.t("马克笔", "Marker")
+        case .highlighter: return L10n.t("荧光笔", "Highlighter")
+        case .eraser: return L10n.t("橡皮擦", "Eraser")
         }
     }
 
@@ -280,7 +303,7 @@ public enum SketchCanvasRenderer {
             throw NSError(
                 domain: "AexusEditor.SketchCanvas",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to render sketch PNG snapshot."]
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("无法渲染涂鸦 PNG 快照。", "Failed to render sketch PNG snapshot.")]
             )
         }
         let previewId = payload.previewAttachmentId ?? UUID()
@@ -377,6 +400,7 @@ public struct SketchCanvasView: View {
     public let onDeleteBlock: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var activeTool: SketchActiveTool = .pen
     @State private var selectedColorHex: String = SketchCanvasRenderer.palette[0].hex
@@ -392,6 +416,9 @@ public struct SketchCanvasView: View {
 
     @State private var measuredWidth: CGFloat = 680
     @State private var dragStartHeight: CGFloat?
+    @State private var isHoveringCard: Bool = false
+    @State private var isHoveringResizeBar: Bool = false
+    @State private var pushedResizeCursor: Bool = false
     @State private var statusFeedback: String?
     @State private var statusTask: DispatchWorkItem?
     @State private var pendingSnapshotTask: DispatchWorkItem?
@@ -429,14 +456,17 @@ public struct SketchCanvasView: View {
     }
 
     private var borderColor: Color {
-        isDarkMode ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
+        isHoveringCard ? AexusTokens.glassBorder : AexusTokens.hairline
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(spacing: 0) {
             if !isReadOnly {
                 studioToolbar
-                Divider()
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(height: 0.8)
             }
 
             ZStack(alignment: .bottomTrailing) {
@@ -460,40 +490,67 @@ public struct SketchCanvasView: View {
                 .frame(height: canvasHeight)
 
                 if sketch.strokes.isEmpty && activeStroke == nil && !isReadOnly {
-                    VStack(spacing: 4) {
+                    HStack(spacing: 7) {
                         Image(systemName: "pencil.and.scribble")
-                            .font(.system(size: 20))
-                            .foregroundStyle(.tertiary)
-                        Text("Sketch here")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(accentGold.opacity(0.85))
+                        Text(L10n.t("自由绘制或批注", "Sketch or annotate freely"))
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(AexusTokens.tertiaryInk)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
+                            .fill(AexusTokens.subtleControlFill.opacity(0.65))
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
                 }
 
                 if let statusFeedback {
-                    Text(statusFeedback)
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(10)
-                        .transition(.opacity)
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(accentGold)
+                        Text(statusFeedback)
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AexusTokens.glassBorder, lineWidth: 0.7))
+                    .padding(10)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
             }
 
             if !isReadOnly {
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(height: 0.75)
                 resizeHandleBar
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: isHoveringCard ? 1.0 : 0.85)
+        )
+        .shadow(
+            color: Color.black.opacity(isDarkMode ? (isHoveringCard ? 0.22 : 0.14) : (isHoveringCard ? 0.06 : 0.025)),
+            radius: isHoveringCard ? 8 : 4,
+            x: 0,
+            y: isHoveringCard ? 3 : 1
         )
         .padding(.vertical, 6)
+        .animation(AexusMotion.microHover, value: isHoveringCard)
+        .onHover { isHoveringCard = $0 }
         .onDisappear {
+            if pushedResizeCursor {
+                NSCursor.pop()
+                pushedResizeCursor = false
+            }
             pendingSnapshotTask?.cancel()
             pendingSnapshotTask = nil
             statusTask?.cancel()
@@ -509,39 +566,45 @@ public struct SketchCanvasView: View {
                 HStack(spacing: 3) {
                     ForEach(SketchActiveTool.allCases, id: \.self) { tool in
                         Button {
-                            activeTool = tool
+                            withAnimation(AexusMotion.snappySpring) {
+                                activeTool = tool
+                            }
                         } label: {
                             Image(systemName: tool.systemImage)
                                 .font(.system(size: 13, weight: .medium))
                                 .frame(width: 28, height: 24)
-                                .foregroundStyle(activeTool == tool ? accentGold : .primary)
+                                .foregroundStyle(activeTool == tool ? accentGold : AexusTokens.primaryInk)
                                 .background(
                                     activeTool == tool
-                                        ? accentGold.opacity(0.16)
+                                        ? accentGold.opacity(0.18)
                                         : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    in: RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
                                 )
                         }
-                        .buttonStyle(.plain)
-                        .help(tool.displayName)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: activeTool != tool))
+                        .aexusPointingHand()
+                        .help(tool.localizedDisplayName)
                     }
                 }
-                .padding(2)
+                .padding(2.5)
                 .background(
-                    (isDarkMode ? Color.white.opacity(0.06) : Color.black.opacity(0.05)),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    AexusTokens.subtleControlFill,
+                    in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
                 )
 
-                Divider()
-                    .frame(height: 18)
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(width: 1, height: 18)
 
                 HStack(spacing: 5) {
                     ForEach(SketchCanvasRenderer.palette) { swatch in
                         let isSelected = selectedColorHex == swatch.hex && activeTool != .eraser
                         Button {
-                            selectedColorHex = swatch.hex
-                            if activeTool == .eraser {
-                                activeTool = .pen
+                            withAnimation(AexusMotion.snappySpring) {
+                                selectedColorHex = swatch.hex
+                                if activeTool == .eraser {
+                                    activeTool = .pen
+                                }
                             }
                         } label: {
                             Circle()
@@ -556,14 +619,17 @@ public struct SketchCanvasView: View {
                                         .stroke(accentGold, lineWidth: isSelected ? 2 : 0)
                                         .padding(-2.5)
                                 )
+                                .scaleEffect(isSelected ? 1.08 : 1.0)
                         }
-                        .buttonStyle(.plain)
-                        .help(swatch.name)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.9, cornerRadius: 10))
+                        .aexusPointingHand()
+                        .help(swatch.localizedName)
                     }
                 }
 
-                Divider()
-                    .frame(height: 18)
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(width: 1, height: 18)
 
                 HStack(spacing: 6) {
                     Circle()
@@ -581,7 +647,12 @@ public struct SketchCanvasView: View {
                     Slider(value: $baseLineWidth, in: 1.5...14.0)
                         .frame(width: 72)
                         .controlSize(.mini)
-                        .help("Stroke width: \(Int(baseLineWidth.rounded())) pt")
+                        .tint(accentGold)
+                        .aexusPointingHand()
+                        .help(L10n.t(
+                            "笔触粗细：\(Int(baseLineWidth.rounded())) pt",
+                            "Stroke width: \(Int(baseLineWidth.rounded())) pt"
+                        ))
                 }
 
                 Spacer(minLength: 4)
@@ -603,12 +674,16 @@ public struct SketchCanvasView: View {
                 } label: {
                     Image(systemName: paperStyleIcon(sketch.paperStyle))
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                         .frame(width: 24, height: 24)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Paper Style: \(paperStyleLabel(sketch.paperStyle))")
+                .aexusPointingHand()
+                .help(L10n.t(
+                    "纸张样式：\(paperStyleLabel(sketch.paperStyle))",
+                    "Paper Style: \(paperStyleLabel(sketch.paperStyle))"
+                ))
 
                 HStack(spacing: 2) {
                     Button(action: undo) {
@@ -616,33 +691,35 @@ public struct SketchCanvasView: View {
                             .font(.system(size: 12, weight: .medium))
                             .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !undoStack.isEmpty))
                     .disabled(undoStack.isEmpty)
                     .foregroundStyle(undoStack.isEmpty ? .quaternary : .primary)
-                    .help("Undo")
+                    .aexusPointingHand(!undoStack.isEmpty)
+                    .help(L10n.t("撤销", "Undo"))
 
                     Button(action: redo) {
                         Image(systemName: "arrow.uturn.forward")
                             .font(.system(size: 12, weight: .medium))
                             .frame(width: 24, height: 24)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !redoStack.isEmpty))
                     .disabled(redoStack.isEmpty)
                     .foregroundStyle(redoStack.isEmpty ? .quaternary : .primary)
-                    .help("Redo")
+                    .aexusPointingHand(!redoStack.isEmpty)
+                    .help(L10n.t("重做", "Redo"))
                 }
 
                 Menu {
                     Button {
                         saveSnapshotNow(showToast: true)
                     } label: {
-                        Label("Save PNG Snapshot", systemImage: "photo")
+                        Label(L10n.t("保存 PNG 快照", "Save PNG Snapshot"), systemImage: "photo")
                     }
 
                     Button {
                         clearCanvas()
                     } label: {
-                        Label("Clear Canvas", systemImage: "xmark.bin")
+                        Label(L10n.t("清空画布", "Clear Canvas"), systemImage: "xmark.bin")
                     }
                     .disabled(sketch.strokes.isEmpty)
 
@@ -651,23 +728,24 @@ public struct SketchCanvasView: View {
                         Button(role: .destructive) {
                             onDeleteBlock()
                         } label: {
-                            Label("Delete Sketch", systemImage: "trash")
+                            Label(L10n.t("删除手绘涂鸦", "Delete Sketch"), systemImage: "trash")
                         }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(AexusTokens.secondaryInk)
                         .frame(width: 24, height: 24)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Sketch Actions")
+                .aexusPointingHand()
+                .help(L10n.t("涂鸦操作", "Sketch Actions"))
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
         }
-        .background(isDarkMode ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .windowBackgroundColor))
+        .background(AexusTokens.sidebarSurface)
     }
 
     // MARK: - SwiftUI Canvas
@@ -776,13 +854,24 @@ public struct SketchCanvasView: View {
         HStack {
             Spacer()
             Capsule()
-                .fill(Color.secondary.opacity(0.35))
-                .frame(width: 44, height: 4)
+                .fill(isHoveringResizeBar ? accentGold.opacity(0.8) : Color.secondary.opacity(0.32))
+                .frame(width: isHoveringResizeBar ? 52 : 42, height: 4)
+                .animation(AexusMotion.microHover, value: isHoveringResizeBar)
             Spacer()
         }
-        .frame(height: 14)
-        .background(isDarkMode ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .windowBackgroundColor))
+        .frame(height: 15)
+        .background(isHoveringResizeBar ? AexusTokens.hoverFill : AexusTokens.sidebarSurface)
         .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringResizeBar = hovering
+            if hovering && !pushedResizeCursor {
+                NSCursor.resizeUpDown.push()
+                pushedResizeCursor = true
+            } else if !hovering && pushedResizeCursor {
+                NSCursor.pop()
+                pushedResizeCursor = false
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { value in
@@ -797,7 +886,7 @@ public struct SketchCanvasView: View {
                     schedulePreviewSnapshot()
                 }
         )
-        .help("Drag vertically to resize sketch height")
+        .help(L10n.t("上下拖动以调整画布高度", "Drag vertically to resize sketch height"))
     }
 
     // MARK: - Gestures & Actions
@@ -909,11 +998,11 @@ public struct SketchCanvasView: View {
             sketch.previewAttachmentId = copy.previewAttachmentId
             onPreviewSaved?(attachment)
             if showToast {
-                showStatus("PNG Snapshot Saved")
+                showStatus(L10n.t("已保存 PNG 快照", "PNG Snapshot Saved"))
             }
         } catch {
             if showToast {
-                showStatus("Snapshot Failed")
+                showStatus(L10n.t("快照保存失败", "Snapshot Failed"))
             }
         }
     }
@@ -933,12 +1022,7 @@ public struct SketchCanvasView: View {
     }
 
     private func paperStyleLabel(_ style: SketchPaperStyle) -> String {
-        switch style {
-        case .blank: return "Blank"
-        case .lined: return "Lined"
-        case .grid: return "Grid"
-        case .dotted: return "Dotted"
-        }
+        style.localizedDisplayName
     }
 
     private func paperStyleIcon(_ style: SketchPaperStyle) -> String {

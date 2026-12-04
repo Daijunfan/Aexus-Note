@@ -20,32 +20,41 @@ public final class DrawioStudioStore: ObservableObject {
     @Published public var activeDiagramId: UUID? = nil
     @Published public private(set) var activeDiagramBindings: [DrawioNodeBinding] = []
     @Published public private(set) var allBindings: [DrawioNodeBinding] = []
+    let canvasSearchIndex = CanvasSearch.DrawioIndex()
 
     // Split Note Studio ("左图右文" Organic Live Editor)
-    @Published public var isSplitStudioVisible: Bool = true
+    @Published public var isSplitStudioVisible: Bool = false
     @Published public var followCanvasSelection: Bool = true
     @Published public var splitStudioNoteId: UUID? = nil
     public weak var splitStudioHostView: NSView? = nil
 
     /// Returns the non-deleted `Note` for `id`, filtering out soft-deleted Recently Deleted notes.
     public func activeNote(for id: UUID) -> Note? {
-        guard let note = appState?.note(for: id), !note.isDeleted else { return nil }
+        guard let appState,
+              let note = appState.cachedNoteBody(for: id)
+                ?? noteOverlayProjection.cachedNote(using: appState, id: id),
+              !note.isDeleted else { return nil }
         return note
+    }
+
+    public func containsActiveNote(id: UUID) -> Bool {
+        guard let summary = appState?.referenceNoteSummary(for: id) else { return false }
+        return !summary.isDeleted
     }
 
     /// Bindings on the active diagram whose target `Note` still exists and is NOT in Recently Deleted.
     public var liveActiveDiagramBindings: [DrawioNodeBinding] {
         activeDiagramBindings.filter { binding in
             guard let appState else { return true }
-            guard let note = appState.note(for: binding.noteId) else { return false }
-            return !note.isDeleted
+            guard let summary = appState.referenceNoteSummary(for: binding.noteId) else { return false }
+            return !summary.isDeleted
         }
     }
 
     /// Unified non-deleted note resolution for Split Note Studio, Fusion Toolbar, and Menu Commands.
     public var resolvedEffectiveSplitNoteId: UUID? {
         func valid(_ id: UUID?) -> UUID? {
-            guard let id, activeNote(for: id) != nil else { return nil }
+            guard let id, containsActiveNote(id: id) else { return nil }
             return id
         }
         if followCanvasSelection, let sel = valid(canvasController.selectedNoteId) {
@@ -78,6 +87,178 @@ public final class DrawioStudioStore: ObservableObject {
     // Sheets & Popovers
     @Published public var isTemplateGalleryPresented: Bool = false
     @Published public var isNotePickerPresented: Bool = false
+
+    public func presentNotePickerForSelectedCell() {
+        guard canvasController.isSelectedVertex, let id = canvasController.selectedCellId else { return }
+        pendingCellIdForBinding = id
+        pendingCellTitleForBinding = canvasController.selectedCellTitle
+        isNotePickerPresented = true
+    }
+
+    private var resolvedDarkAppearance: Bool {
+        if let appState {
+            switch appState.settings.appearance {
+            case .dark: return true
+            case .light: return false
+            case .system:
+                return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            }
+        }
+        return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    /// Jumps from any bound Node Flow shape to its linked Note, flushing unsaved diagram edits non-blockingly
+    /// and pushing a `DiagramReturnTarget` onto the app's return navigation stack.
+    public func jumpToBoundNoteFromActiveCanvas(
+        noteId: UUID,
+        diagramId: UUID? = nil,
+        cellId: String? = nil,
+        shapeLabel: String? = nil
+    ) {
+        guard let appState, let summary = appState.referenceNoteSummary(for: noteId), !summary.isDeleted else {
+            appState?.showToast(
+                L10n.t("未找到绑定的笔记", "Bound note not found"),
+                icon: "exclamationmark.triangle.fill",
+                isError: true
+            )
+            return
+        }
+        // Flush any unsaved diagram edits safely without blocking navigation
+        canvasController.flushSnapshotNow()
+
+        let resolvedDiagramId = diagramId ?? activeDiagram?.id ?? canvasController.activeDiagramId
+        let resolvedDiagramTitle: String = {
+            if let id = resolvedDiagramId, let diag = diagrams.first(where: { $0.id == id }) {
+                return diag.title
+            }
+            return activeDiagram?.title ?? L10n.t("节点流图", "Node Flow")
+        }()
+        let resolvedCellId = cellId ?? canvasController.selectedCellId ?? ""
+        let trimmedLabel = (shapeLabel ?? canvasController.selectedCellTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let noteTitle = appState.liveNoteTitle(for: noteId) ?? summary.title
+        let resolvedShapeLabel = trimmedLabel.isEmpty
+            ? (noteTitle.isEmpty ? L10n.t("未命名节点", "Untitled Node") : noteTitle)
+            : trimmedLabel
+
+        if let resolvedDiagramId {
+            appState.jumpToNoteFromNodeFlow(
+                noteId: noteId,
+                diagramId: resolvedDiagramId,
+                diagramTitle: resolvedDiagramTitle,
+                cellId: resolvedCellId,
+                shapeLabel: resolvedShapeLabel
+            )
+        } else {
+            appState.navigateToNote(id: noteId)
+        }
+    }
+
+    /// Smooth return landing from a bound Note back to its originating Node Flow diagram & shape.
+    /// Activates the exact diagram if needed, switches to the cell's page, centers & selects the shape,
+    /// and flashes a gentle 0.8s highlight halo.
+    public func focusAndSelectCell(
+        diagramId: UUID,
+        cellId: String,
+        pageId: String? = nil,
+        isDark: Bool? = nil
+    ) {
+        bootstrapIfNeeded()
+        let effectiveDark = isDark ?? resolvedDarkAppearance
+        let resolvedPageId = pageId ?? allBindings.first(where: {
+            $0.diagramId == diagramId && $0.cellId == cellId
+        })?.pageId
+
+        if activeDiagramId != diagramId {
+            activeDiagramId = diagramId
+        }
+        refreshActiveDiagramBindings()
+
+        performAfterNoteOverlaysReady(for: diagramId) { [weak self] in
+            guard let self, self.activeDiagramId == diagramId else { return }
+            if self.canvasController.isEngineReady && self.canvasController.activeDiagramId == diagramId {
+                self.canvasController.focusAndSelectCell(cellId: cellId, pageId: resolvedPageId, haloDurationMs: 820)
+            } else if let target = self.diagrams.first(where: { $0.id == diagramId }) {
+                let spotlight = resolvedPageId.map {
+                    DrawioSpotlightTarget(diagramId: diagramId, pageId: $0, cellId: cellId)
+                }
+                self.canvasController.loadDiagram(
+                    self.diagramForCanvasLoad(target),
+                    darkMode: effectiveDark,
+                    spotlight: spotlight,
+                    autoBindImportedVertices: false,
+                    focusCellId: cellId,
+                    haloDurationMs: 820
+                )
+            }
+        }
+    }
+
+    /// Binds any vertex cell (unbound or replacing an existing binding) to an existing Note and persists immediately.
+    public func bindCellToExistingNote(cellId: String?, noteId: UUID) {
+        guard let appState, let summary = appState.referenceNoteSummary(for: noteId), !summary.isDeleted else { return }
+        let title = appState.liveNoteTitle(for: noteId) ?? summary.title
+        let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L10n.t("无标题笔记", "Untitled Note")
+            : title
+        pushAllNoteMetadataOverlays()
+        canvasController.bindCellToExistingNote(
+            cellId: cellId ?? canvasController.selectedCellId,
+            noteId: noteId,
+            noteTitle: displayTitle
+        )
+        splitStudioNoteId = noteId
+        appState.showToast(
+            L10n.t("已绑定笔记「\(displayTitle)」", "Bound to note \"\(displayTitle)\""),
+            icon: "link"
+        )
+    }
+
+    /// Creates a brand-new Note (optionally with a custom title) and binds the target shape to it immediately.
+    @discardableResult
+    public func createAndBindNewNoteForCell(cellId: String?, customTitle: String? = nil) -> UUID? {
+        guard let appState else { return nil }
+        let targetCellId = cellId ?? canvasController.selectedCellId
+        let trimmedCustom = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedShape = canvasController.selectedCellTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = !trimmedCustom.isEmpty
+            ? trimmedCustom
+            : (!trimmedShape.isEmpty ? trimmedShape : L10n.t("新节点笔记", "New Node Note"))
+
+        let folderId = activeDiagram?.folderId ?? appState.resolvedCreationFolderId()
+        let newNoteId = UUID()
+        guard let savedId = appState.createNoteWithExplicitId(
+            id: newNoteId,
+            title: title,
+            bodyText: "",
+            inFolder: folderId
+        ) else {
+            return nil
+        }
+        autoSpawnedNoteIds.insert(savedId)
+        appState.reloadAll()
+        pushAllNoteMetadataOverlays()
+        canvasController.bindCellToExistingNote(
+            cellId: targetCellId,
+            noteId: savedId,
+            noteTitle: title
+        )
+        splitStudioNoteId = savedId
+        appState.showToast(
+            L10n.t("已新建并绑定笔记「\(title)」", "Created & bound note \"\(title)\""),
+            icon: "link.badge.plus"
+        )
+        return savedId
+    }
+
+    /// Unbinds the selected or specific shape from its note without deleting the note itself.
+    public func unbindCell(cellId: String? = nil) {
+        canvasController.unbindCell(cellId: cellId ?? canvasController.selectedCellId)
+        appState?.showToast(
+            L10n.t("已解除笔记绑定（原笔记已保留）", "Unbound note (note preserved)"),
+            icon: "link.badge.minus"
+        )
+    }
     @Published public var pendingCellIdForBinding: String? = nil
     @Published public var pendingCellTitleForBinding: String = ""
 
@@ -87,7 +268,23 @@ public final class DrawioStudioStore: ObservableObject {
     private var autoSpawnedNoteIds: Set<UUID> = []
     private var permanentlyDeletedNoteIds: Set<UUID> = []
     private var previousDirectedEdgesByDiagram: [UUID: Set<DrawioNotePair>] = [:]
+    private var failedDiagramSnapshots: [UUID: DrawioSnapshotEvent] = [:]
+    private var confirmedDeletedDiagramIds: Set<UUID> = []
+    private var unconfirmedSnapshotLifetimes: [UUID: UUID] = [:]
+    private var isAwaitingCheckedSnapshotFlush = false
+    private var snapshotPersistenceEpoch = UUID()
+    private let noteOverlayProjection = DrawioNoteOverlayProjection()
+    private var isCanvasFeatureActive = false
+    private var noteOverlayPreparationTask: Task<Void, Never>?
+    private var noteOverlayPreparationToken = UUID()
+    private var noteOverlayRefreshRequested = false
+    private var pendingCanvasLoad: PendingCanvasLoad?
     private var cancellables: Set<AnyCancellable> = []
+
+    private struct PendingCanvasLoad {
+        let diagramID: UUID
+        let action: @MainActor () -> Void
+    }
 
     private static func notePairs(from edges: [DrawioDirectedNoteEdge]) -> Set<DrawioNotePair> {
         Set(edges.map(DrawioNotePair.init))
@@ -113,13 +310,172 @@ public final class DrawioStudioStore: ObservableObject {
         return diagrams.first(where: { $0.id == activeDiagramId }) ?? diagrams.first
     }
 
+    /// Confirms the current canvas snapshot is durable before graceful termination.
+    /// The caller must drain native note writes again after success because edge synchronization can edit notes.
+    public func flushSnapshotForTermination(completion: @escaping (Result<Void, Error>) -> Void) {
+        guard !isAwaitingCheckedSnapshotFlush else {
+            completion(.failure(DrawioSnapshotFlushError.flushAlreadyInProgress))
+            return
+        }
+        isAwaitingCheckedSnapshotFlush = true
+        let requestedDiagramId = canvasController.activeDiagramId
+        let persistenceEpoch = snapshotPersistenceEpoch
+        let canvasLifetime = canvasController.snapshotLifecycleIdentifier
+        var receivedSnapshot = false
+        canvasController.flushSnapshotChecked(
+            consumeSnapshot: { [weak self] snapshot in
+                guard let self else { throw DrawioSnapshotFlushError.persistenceUnavailable }
+                guard self.snapshotPersistenceEpoch == persistenceEpoch else {
+                    throw DrawioSnapshotFlushError.canvasChanged
+                }
+                receivedSnapshot = true
+                try self.persistCanvasSnapshot(snapshot)
+                // This validated current-canvas capture supersedes prior failed captures of that diagram.
+                self.failedDiagramSnapshots.removeValue(forKey: snapshot.diagramId)
+                if self.unconfirmedSnapshotLifetimes[snapshot.diagramId] == canvasLifetime {
+                    self.unconfirmedSnapshotLifetimes.removeValue(forKey: snapshot.diagramId)
+                }
+            },
+            completion: { [weak self] result in
+                guard let self else {
+                    completion(.failure(DrawioSnapshotFlushError.persistenceUnavailable))
+                    return
+                }
+                self.isAwaitingCheckedSnapshotFlush = false
+                guard self.snapshotPersistenceEpoch == persistenceEpoch else {
+                    completion(.failure(DrawioSnapshotFlushError.canvasChanged))
+                    return
+                }
+                switch result {
+                case .failure(let error):
+                    if !receivedSnapshot, Self.captureMayBeUnconfirmed(error),
+                       let requestedDiagramId,
+                       self.unconfirmedSnapshotLifetimes[requestedDiagramId] == nil {
+                        self.unconfirmedSnapshotLifetimes[requestedDiagramId] = canvasLifetime
+                    }
+                    completion(.failure(error))
+                case .success:
+                    let unresolved = Set(self.failedDiagramSnapshots.keys)
+                        .union(self.unconfirmedSnapshotLifetimes.keys)
+                    if unresolved.isEmpty {
+                        completion(.success(()))
+                    } else {
+                        completion(.failure(DrawioSnapshotFlushError.unresolvedSnapshots(unresolved.count)))
+                    }
+                }
+            }
+        )
+    }
+
+    private func persistCanvasSnapshot(_ snapshot: DrawioSnapshotEvent) throws {
+        guard !confirmedDeletedDiagramIds.contains(snapshot.diagramId) else {
+            throw DrawioSnapshotFlushError.canvasChanged
+        }
+        guard let repository else {
+            failedDiagramSnapshots[snapshot.diagramId] = snapshot
+            canvasController.restoreSnapshotDirty(diagramId: snapshot.diagramId)
+            throw DrawioSnapshotFlushError.persistenceUnavailable
+        }
+        do {
+            try repository.saveDiagramSnapshotAndBindingsChecked(
+                diagramId: snapshot.diagramId,
+                xmlContent: snapshot.xmlContent,
+                svgPreview: snapshot.svgPreview,
+                nodeCount: snapshot.nodeCount,
+                edgeCount: snapshot.edgeCount,
+                pageCount: snapshot.pageCount,
+                bindings: snapshot.bindings
+            )
+        } catch {
+            failedDiagramSnapshots[snapshot.diagramId] = snapshot
+            self.canvasController.restoreSnapshotDirty(diagramId: snapshot.diagramId)
+            throw error
+        }
+
+        canvasController.acknowledgeSnapshotPersistence(diagramId: snapshot.diagramId)
+
+        // Sync newly added/removed directed edges on Draw.io -> NoteLink WikiLinks if enabled
+        if let diag = self.diagrams.first(where: { $0.id == snapshot.diagramId }),
+           diag.syncEdgesToNoteLinks,
+           let appState = self.appState {
+            let nextSet = Self.notePairs(from: snapshot.directedEdges)
+            let prevSet = self.previousDirectedEdgesByDiagram[snapshot.diagramId]
+                ?? Self.notePairs(from: DrawioCompilerEngine.extractDirectedEdges(fromXML: diag.xmlContent))
+            self.previousDirectedEdgesByDiagram[snapshot.diagramId] = nextSet
+
+            let added = nextSet.subtracting(prevSet)
+            for pair in added {
+                appState.connectNotesSilently(sourceId: pair.sourceNoteId, targetId: pair.targetNoteId)
+            }
+
+            let removed = prevSet.subtracting(nextSet)
+            for pair in removed {
+                let stillPresentElsewhere = self.diagrams.contains { other in
+                    guard other.id != snapshot.diagramId && other.syncEdgesToNoteLinks else { return false }
+                    let otherPairs = self.previousDirectedEdgesByDiagram[other.id]
+                        ?? Self.notePairs(from: DrawioCompilerEngine.extractDirectedEdges(fromXML: other.xmlContent))
+                    return otherPairs.contains(pair)
+                }
+                if !stillPresentElsewhere {
+                    appState.disconnectNotesSilently(sourceId: pair.sourceNoteId, targetId: pair.targetNoteId)
+                }
+            }
+        }
+
+        self.reloadDiagramsAndBindings()
+        self.appState?.refreshActiveNoteContext()
+        // The synchronous Store delivery has committed this diagram's next accepted state.
+        // Do not replay an earlier failed delivery over this successfully persisted snapshot.
+        failedDiagramSnapshots.removeValue(forKey: snapshot.diagramId)
+    }
+
+    private static func captureMayBeUnconfirmed(_ error: Error) -> Bool {
+        guard let failure = error as? DrawioSnapshotFlushError else { return true }
+        switch failure {
+        case .timedOut, .malformedSnapshot, .captureUnconfirmed:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func diagramForCanvasLoad(_ stored: DrawioDiagram) -> DrawioDiagram {
+        guard let failed = failedDiagramSnapshots[stored.id] else { return stored }
+        var recovered = stored
+        recovered.xmlContent = failed.xmlContent
+        if let preview = failed.svgPreview { recovered.svgPreview = preview }
+        recovered.nodeCount = failed.nodeCount
+        recovered.edgeCount = failed.edgeCount
+        recovered.pageCount = failed.pageCount
+        return recovered
+    }
+
+    /// Call immediately after the backing store has been successfully replaced.
+    public func invalidateSnapshotsAfterStoreReplacement() {
+        snapshotPersistenceEpoch = UUID()
+        canvasController.invalidateSnapshotCapturesAfterStoreReplacement()
+        failedDiagramSnapshots.removeAll()
+        unconfirmedSnapshotLifetimes.removeAll()
+        confirmedDeletedDiagramIds.removeAll()
+        releaseNoteOverlayProjection()
+        pendingCanvasLoad = nil
+    }
+
+    /// An explicit successful replacement supersedes the prior canvas intent for this diagram.
+    func acknowledgeDiagramReplacement(id: UUID) {
+        snapshotPersistenceEpoch = UUID()
+        confirmedDeletedDiagramIds.remove(id)
+        failedDiagramSnapshots.removeValue(forKey: id)
+        unconfirmedSnapshotLifetimes.removeValue(forKey: id)
+    }
+
     // MARK: - Bootstrap & Reload
 
     public func bootstrapIfNeeded() {
         guard !isBootstrapped else { return }
         isBootstrapped = true
         if let appState {
-            let lockedIds = (appState.notes + appState.recentlyDeletedNotes)
+            let lockedIds = (appState.activeNoteSummaries + appState.recentlyDeletedNoteSummaries)
                 .filter { $0.isLocked && !appState.isNoteUnlocked($0.id) }
                 .map(\.id)
             if !lockedIds.isEmpty {
@@ -130,7 +486,7 @@ public final class DrawioStudioStore: ObservableObject {
 
         if diagrams.isEmpty, let repository {
             if let seeded = try? repository.createDiagram(
-                title: "Architecture Blueprint",
+                title: L10n.t("节点流图画布", "Node Flow Blueprint"),
                 icon: "flowchart",
                 accentHex: "#F08705",
                 autoBindNewNodes: true,
@@ -146,11 +502,12 @@ public final class DrawioStudioStore: ObservableObject {
     }
 
     public func resetAfterBackupRestore(isDark: Bool) {
+        invalidateSnapshotsAfterStoreReplacement()
         autoSpawnedNoteIds.removeAll()
         permanentlyDeletedNoteIds.removeAll()
         previousDirectedEdgesByDiagram.removeAll()
         if let appState {
-            let lockedIds = (appState.notes + appState.recentlyDeletedNotes)
+            let lockedIds = (appState.activeNoteSummaries + appState.recentlyDeletedNoteSummaries)
                 .filter { $0.isLocked && !appState.isNoteUnlocked($0.id) }
                 .map(\.id)
             if !lockedIds.isEmpty {
@@ -229,31 +586,45 @@ public final class DrawioStudioStore: ObservableObject {
                     from: DrawioCompilerEngine.extractDirectedEdges(fromXML: target.xmlContent)
                 )
             }
-            // Push metadata overlays BEFORE `loadDiagram` so `noteMetadataMap` is already up to date when overlays render!
-            pushAllNoteMetadataOverlays()
-
-            if !forceReload
-                && !autoBindImportedVertices
-                && canvasController.isEngineReady
-                && canvasController.activeDiagramId == id {
-                canvasController.pushPreferences(autoBindNewNodes: target.autoBindNewNodes, darkMode: isDark)
-                if let spotlight, spotlight.diagramId == id {
-                    canvasController.spotlight(pageId: spotlight.pageId, cellId: spotlight.cellId, noteId: spotlight.noteId)
+            // Complete metadata overlays before loading so the first canvas render has genuine note metrics.
+            performAfterNoteOverlaysReady(for: id) { [weak self] in
+                guard let self, self.activeDiagramId == id,
+                      let currentTarget = self.diagrams.first(where: { $0.id == id }) else { return }
+                if !forceReload
+                    && !autoBindImportedVertices
+                    && self.canvasController.isEngineReady
+                    && self.canvasController.activeDiagramId == id {
+                    self.canvasController.pushPreferences(autoBindNewNodes: currentTarget.autoBindNewNodes, darkMode: isDark)
+                    if let spotlight, spotlight.diagramId == id {
+                        self.canvasController.spotlight(
+                            pageId: spotlight.pageId,
+                            cellId: spotlight.cellId,
+                            noteId: spotlight.noteId,
+                            preferReadableZoom: spotlight.pageId != nil && spotlight.cellId != nil
+                        )
+                    }
+                } else {
+                    self.canvasController.loadDiagram(
+                        self.diagramForCanvasLoad(currentTarget),
+                        darkMode: isDark,
+                        spotlight: spotlight,
+                        autoBindImportedVertices: autoBindImportedVertices
+                    )
                 }
-            } else {
-                canvasController.loadDiagram(
-                    target,
-                    darkMode: isDark,
-                    spotlight: spotlight,
-                    autoBindImportedVertices: autoBindImportedVertices
-                )
             }
 
-            if let spotlightNoteId = spotlight?.noteId, activeNote(for: spotlightNoteId) != nil {
+            if let spotlightNoteId = spotlight?.noteId, containsActiveNote(id: spotlightNoteId) {
                 splitStudioNoteId = spotlightNoteId
                 isSplitStudioVisible = true
-            } else if splitStudioNoteId == nil || splitStudioNoteId.flatMap({ activeNote(for: $0) }) == nil {
-                let fallbackSelected = appState?.selectedNoteId.flatMap { activeNote(for: $0)?.id }
+            } else if isSplitStudioVisible, followCanvasSelection,
+                      let spotlight, spotlight.diagramId == id,
+                      let pageId = spotlight.pageId, let cellId = spotlight.cellId,
+                      !activeDiagramBindings.contains(where: { binding in
+                          binding.pageId == pageId && binding.cellId == cellId && containsActiveNote(id: binding.noteId)
+                      }) {
+                isSplitStudioVisible = false
+            } else if splitStudioNoteId.map({ !containsActiveNote(id: $0) }) ?? true {
+                let fallbackSelected = appState?.selectedNoteId.flatMap { containsActiveNote(id: $0) ? $0 : nil }
                 splitStudioNoteId = liveActiveDiagramBindings.first?.noteId ?? fallbackSelected
             }
         }
@@ -261,15 +632,18 @@ public final class DrawioStudioStore: ObservableObject {
 
     @discardableResult
     public func createBlankDiagram(
-        title: String = "New Diagram",
+        title: String = "",
         folderId: UUID? = nil,
         isDark: Bool = false
     ) -> DrawioDiagram? {
         guard let repository else { return nil }
         canvasController.flushSnapshotNow()
+        let effectiveTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L10n.t("新建节点流图", "New Node Flow")
+            : title
         do {
             let created = try repository.createDiagram(
-                title: title,
+                title: effectiveTitle,
                 folderId: folderId,
                 icon: "square.on.circle",
                 accentHex: "#F08705",
@@ -278,10 +652,17 @@ public final class DrawioStudioStore: ObservableObject {
             )
             reloadDiagramsAndBindings()
             selectDiagram(id: created.id, isDark: isDark)
-            appState?.showToast("Created diagram \"\(created.title)\"", icon: "square.on.circle")
+            appState?.showToast(
+                L10n.t("已创建节点流图「\(created.title)」", "Created Node Flow \"\(created.title)\""),
+                icon: "square.on.circle"
+            )
             return created
         } catch {
-            appState?.showToast("Could not create diagram: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            appState?.showToast(
+                L10n.t("创建节点流图失败：\(error.localizedDescription)", "Could not create Node Flow: \(error.localizedDescription)"),
+                icon: "exclamationmark.triangle.fill",
+                isError: true
+            )
             return nil
         }
     }
@@ -294,7 +675,7 @@ public final class DrawioStudioStore: ObservableObject {
     ) -> DrawioDiagram? {
         guard let repository, let appState else { return nil }
         if template == .blankCanvas {
-            return createBlankDiagram(title: "Untitled Diagram", isDark: isDark)
+            return createBlankDiagram(title: L10n.t("未命名节点流图", "Untitled Node Flow"), isDark: isDark)
         }
         canvasController.flushSnapshotNow()
         let folderId = appState.resolvedCreationFolderId()
@@ -359,12 +740,18 @@ public final class DrawioStudioStore: ObservableObject {
             selectDiagram(id: created.id, isDark: isDark)
             if let firstNote = createdNoteIds.first {
                 splitStudioNoteId = firstNote
-                isSplitStudioVisible = true
             }
-            appState.showToast("Created \"\(template.title)\" with \(createdNoteIds.count) linked module notes", icon: "sparkles")
+            appState.showToast(
+                L10n.t("已创建「\(template.title)」并关联 \(createdNoteIds.count) 篇笔记", "Created \"\(template.title)\" with \(createdNoteIds.count) linked notes"),
+                icon: "sparkles"
+            )
             return created
         } catch {
-            appState.showToast("Template creation failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            appState.showToast(
+                L10n.t("模板创建失败：\(error.localizedDescription)", "Template creation failed: \(error.localizedDescription)"),
+                icon: "exclamationmark.triangle.fill",
+                isError: true
+            )
             return nil
         }
     }
@@ -384,7 +771,10 @@ public final class DrawioStudioStore: ObservableObject {
         target.isPinned.toggle()
         if (try? repository.saveDiagram(target)) != nil {
             reloadDiagramsAndBindings()
-            appState?.showToast(target.isPinned ? "Pinned diagram" : "Unpinned diagram", icon: target.isPinned ? "pin.fill" : "pin.slash")
+            appState?.showToast(
+                target.isPinned ? L10n.t("已置顶节点流图", "Pinned Node Flow") : L10n.t("已取消置顶", "Unpinned Node Flow"),
+                icon: target.isPinned ? "pin.fill" : "pin.slash"
+            )
         }
     }
 
@@ -397,7 +787,9 @@ public final class DrawioStudioStore: ObservableObject {
                 canvasController.pushPreferences(autoBindNewNodes: target.autoBindNewNodes)
             }
             appState?.showToast(
-                target.autoBindNewNodes ? "1:1 Auto-Note on New Nodes: ON" : "1:1 Auto-Note on New Nodes: OFF",
+                target.autoBindNewNodes
+                    ? L10n.t("新建形状自动绑定笔记：开启", "Auto-Bind Note on New Shapes: ON")
+                    : L10n.t("新建形状自动绑定笔记：关闭", "Auto-Bind Note on New Shapes: OFF"),
                 icon: target.autoBindNewNodes ? "link.badge.plus" : "link"
             )
         }
@@ -409,7 +801,9 @@ public final class DrawioStudioStore: ObservableObject {
         if (try? repository.saveDiagram(target)) != nil {
             reloadDiagramsAndBindings()
             appState?.showToast(
-                target.syncEdgesToNoteLinks ? "Edge → Note WikiLink Sync: ON" : "Edge → Note WikiLink Sync: OFF",
+                target.syncEdgesToNoteLinks
+                    ? L10n.t("连线自动同步双链：开启", "Edge → Note WikiLink Sync: ON")
+                    : L10n.t("连线自动同步双链：关闭", "Edge → Note WikiLink Sync: OFF"),
                 icon: "arrow.triangle.branch"
             )
         }
@@ -441,7 +835,7 @@ public final class DrawioStudioStore: ObservableObject {
             previousDirectedEdgesByDiagram[copy.id] = []
             reloadDiagramsAndBindings()
             selectDiagram(id: copy.id, isDark: isDark)
-            appState?.showToast("Duplicated diagram", icon: "doc.on.doc")
+            appState?.showToast(L10n.t("已复制节点流图", "Duplicated Node Flow"), icon: "doc.on.doc")
         }
     }
 
@@ -449,17 +843,23 @@ public final class DrawioStudioStore: ObservableObject {
         guard let repository else { return }
         do {
             try repository.deleteDiagram(id: id)
+            acknowledgeDiagramReplacement(id: id)
+            confirmedDeletedDiagramIds.insert(id)
             previousDirectedEdgesByDiagram.removeValue(forKey: id)
             reloadDiagramsAndBindings()
             if diagrams.isEmpty {
-                _ = createBlankDiagram(title: "Untitled Diagram", isDark: isDark)
+                _ = createBlankDiagram(title: L10n.t("未命名节点流图", "Untitled Node Flow"), isDark: isDark)
             } else if let nextId = activeDiagram?.id {
                 selectDiagram(id: nextId, isDark: isDark)
             }
             appState?.refreshActiveNoteContext()
-            appState?.showToast("Deleted diagram (linked notes preserved)", icon: "trash")
+            appState?.showToast(L10n.t("已删除节点流图（关联笔记已保留）", "Deleted Node Flow (linked notes preserved)"), icon: "trash")
         } catch {
-            appState?.showToast("Delete failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            appState?.showToast(
+                L10n.t("删除失败：\(error.localizedDescription)", "Delete failed: \(error.localizedDescription)"),
+                icon: "exclamationmark.triangle.fill",
+                isError: true
+            )
         }
     }
 
@@ -475,11 +875,11 @@ public final class DrawioStudioStore: ObservableObject {
     ) -> DrawioDiagram? {
         guard let repository, let appState else { return nil }
         guard !note.isDeleted else {
-            appState.showToast("Cannot compile a deleted note in Recently Deleted", icon: "trash", isError: true)
+            appState.showToast(L10n.t("无法编译已删除的笔记", "Cannot compile a deleted note in Recently Deleted"), icon: "trash", isError: true)
             return nil
         }
         guard !note.isLocked || appState.isNoteUnlocked(note.id) else {
-            appState.showToast("Unlock note before compiling to diagram", icon: "lock.fill", isError: true)
+            appState.showToast(L10n.t("请先解锁笔记再生成节点流图", "Unlock note before compiling to Node Flow"), icon: "lock.fill", isError: true)
             return nil
         }
         canvasController.flushSnapshotNow()
@@ -522,11 +922,11 @@ public final class DrawioStudioStore: ObservableObject {
             direction: direction,
             childNoteIdsByParagraphId: childNoteIdsByParagraphId
         )
-        let baseTitle = note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Note Diagram" : note.title
+        let baseTitle = note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.t("笔记节点流图", "Note Flow") : note.title
         let previewSVG = DrawioCompilerEngine.generatePreviewSVG(fromXML: compiled.xml)
         do {
             let created = try repository.createDiagram(
-                title: "\(baseTitle) — Diagram",
+                title: "\(baseTitle) — \(L10n.t("节点流图", "Node Flow"))",
                 folderId: note.folderId,
                 xmlContent: compiled.xml,
                 svgPreview: previewSVG,
@@ -557,15 +957,15 @@ public final class DrawioStudioStore: ObservableObject {
             )
             reloadDiagramsAndBindings()
             appState.openDrawioStudio(diagramId: created.id, spotlightNoteId: note.id)
-            appState.showToast("Compiled note structure into Draw.io diagram", icon: "wand.and.stars")
+            appState.showToast(L10n.t("已将笔记结构生成节点流图", "Compiled note structure into Node Flow"), icon: "wand.and.stars")
             return created
         } catch {
-            appState.showToast("Compile failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            appState.showToast(L10n.t("生成失败：\(error.localizedDescription)", "Compile failed: \(error.localizedDescription)"), icon: "exclamationmark.triangle.fill", isError: true)
             return nil
         }
     }
 
-    /// Compiles all readable active notes inside `folderId` (or all readable notes when `nil`) + their `NoteLink`s into a Draw.io diagram.
+    /// Compiles all readable active notes inside `folderId` (or all readable notes when `nil`) + their `NoteLink`s into a Node Flow diagram.
     @discardableResult
     public func compileFolderSubgraphToDiagram(
         folderId: UUID?,
@@ -575,18 +975,17 @@ public final class DrawioStudioStore: ObservableObject {
         guard let repository, let appState else { return nil }
         canvasController.flushSnapshotNow()
 
-        let candidateNotes: [Note]
+        let resolvedFolder = folderId.flatMap { appState.foldersById[$0] }
+        guard let candidateNotes = try? readableNotesForCanvasAction(folderId: resolvedFolder?.id) else { return nil }
         let diagTitle: String
-        if let folderId, let folder = appState.foldersById[folderId] {
-            candidateNotes = appState.readableActiveNotes.filter { $0.folderId == folderId }
-            diagTitle = "\(folder.name) — Architecture"
+        if let folder = resolvedFolder {
+            diagTitle = "\(folder.name) — \(L10n.t("节点流图", "Node Flow"))"
         } else {
-            candidateNotes = appState.readableActiveNotes
-            diagTitle = "Workspace Knowledge Architecture"
+            diagTitle = L10n.t("知识库节点流图", "Workspace Node Flow")
         }
 
         guard !candidateNotes.isEmpty else {
-            appState.showToast("No unlocked notes found to compile", icon: "exclamationmark.circle", isError: true)
+            appState.showToast(L10n.t("没有可编译的未锁定笔记", "No unlocked notes found to compile"), icon: "exclamationmark.circle", isError: true)
             return nil
         }
 
@@ -631,10 +1030,17 @@ public final class DrawioStudioStore: ObservableObject {
             )
             reloadDiagramsAndBindings()
             appState.openDrawioStudio(diagramId: created.id)
-            appState.showToast("Compiled \(bindings.count) notes into Draw.io diagram", icon: "sparkles")
+            appState.showToast(
+                L10n.t("已将 \(bindings.count) 篇笔记生成节点流图", "Compiled \(bindings.count) notes into Node Flow"),
+                icon: "sparkles"
+            )
             return created
         } catch {
-            appState.showToast("Subgraph compile failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            appState.showToast(
+                L10n.t("子图生成失败：\(error.localizedDescription)", "Subgraph compile failed: \(error.localizedDescription)"),
+                icon: "exclamationmark.triangle.fill",
+                isError: true
+            )
             return nil
         }
     }
@@ -672,12 +1078,15 @@ public final class DrawioStudioStore: ObservableObject {
 
         let bindings = allBindings.filter { $0.diagramId == diagram.id }
         let edges = DrawioCompilerEngine.extractDirectedEdges(fromXML: diagram.xmlContent)
-        let unlockedIds = Set(appState.readableActiveNotes.map(\.id))
+        let unlockedIds = Set(appState.readableActiveNoteMetadata.map(\.id))
+        let requiredNoteIds = bindings.map(\.noteId)
+            + edges.flatMap { [$0.sourceNoteId, $0.targetNoteId] }
+        guard let notesById = try? existingNotesForCanvasEvents(ids: requiredNoteIds) else { return nil }
         let doc = DrawioCompilerEngine.compileDiagramToSynthesisDocument(
             diagram: diagram,
             bindings: bindings,
             directedEdges: edges,
-            notesById: appState.liveNotesById,
+            notesById: notesById,
             unlockedNoteIds: unlockedIds
         )
 
@@ -687,16 +1096,16 @@ public final class DrawioStudioStore: ObservableObject {
         }
         splitStudioNoteId = createdNote.id
         isSplitStudioVisible = true
-        appState.showToast("Synthesized architecture specification note", icon: "doc.richtext")
+        appState.showToast(L10n.t("已从节点流图汇总生成笔记", "Synthesized specification note from Node Flow"), icon: "doc.richtext")
         return createdNote
     }
 
-    /// Imports one or more local `.drawio` / `.xml` files from disk into Aexus Notes Draw.io Studio,
+    /// Imports one or more local `.drawio` / `.xml` files from disk into Aexus Notes Node Flow,
     /// with an interactive option to auto-bind all imported primary vertices 1:1 to real Notes!
-    public func importDrawioFilesFromDisk(autoCreateNotesForImportedVertices: Bool = true, isDark: Bool = false) {
+    public func importDrawioFilesFromDisk(autoCreateNotesForImportedVertices: Bool = false, isDark: Bool = false) {
         let panel = NSOpenPanel()
-        panel.title = "Import Draw.io Diagrams (.drawio / .xml)"
-        panel.prompt = "Import"
+        panel.title = L10n.t("导入节点流图 (.drawio / .xml)", "Import Node Flow (.drawio / .xml)")
+        panel.prompt = L10n.t("导入", "Import")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -707,7 +1116,7 @@ public final class DrawioStudioStore: ObservableObject {
         panel.allowedContentTypes = allowed
 
         let autoBindCheckbox = NSButton(
-            checkboxWithTitle: "自动为导入图形中的核心节点创建并绑定独立笔记 (1:1 融合)",
+            checkboxWithTitle: L10n.t("自动为导入图形中的核心节点创建并绑定独立笔记 (1:1 融合)", "Auto-create & bind 1:1 notes for imported shapes"),
             target: nil,
             action: nil
         )
@@ -730,7 +1139,10 @@ public final class DrawioStudioStore: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.canvasController.flushSnapshotNow()
             }
-            appState?.showToast("Imported \"\(lastCreated.title)\"", icon: "square.and.arrow.down")
+            appState?.showToast(
+                L10n.t("已导入「\(lastCreated.title)」", "Imported \"\(lastCreated.title)\""),
+                icon: "square.and.arrow.down"
+            )
         }
     }
 
@@ -748,17 +1160,26 @@ public final class DrawioStudioStore: ObservableObject {
             return nil
         }
         let baseName = url.deletingPathExtension().lastPathComponent
-        let previewSVG = DrawioCompilerEngine.generatePreviewSVG(fromXML: rawXML)
-        guard let created = try? repository.createDiagram(
-            title: baseName.isEmpty ? "Imported Diagram" : baseName,
-            folderId: appState?.resolvedCreationFolderId(),
-            xmlContent: rawXML,
-            svgPreview: previewSVG,
-            icon: "square.and.arrow.down",
-            accentHex: "#F08705",
-            autoBindNewNodes: true,
-            syncEdgesToNoteLinks: true
-        ) else {
+        let previewSVG = DrawioCompilerEngine.generatePreviewSVG(fromXML: rawXML, isDark: isDark)
+        let created: DrawioDiagram
+        do {
+            created = try repository.createDiagram(
+                title: baseName.isEmpty ? L10n.t("导入的节点流图", "Imported Node Flow") : baseName,
+                folderId: appState?.resolvedCreationFolderId(),
+                xmlContent: rawXML,
+                svgPreview: previewSVG,
+                icon: "square.and.arrow.down",
+                accentHex: "#F08705",
+                autoBindNewNodes: autoBindVertices,
+                syncEdgesToNoteLinks: true,
+                indexBindings: true
+            )
+        } catch {
+            appState?.showToast(
+                L10n.t("无法导入节点流图：\(error.localizedDescription)", "Could not import Node Flow: \(error.localizedDescription)"),
+                icon: "exclamationmark.triangle",
+                isError: true
+            )
             return nil
         }
         previousDirectedEdgesByDiagram[created.id] = Self.notePairs(
@@ -770,14 +1191,17 @@ public final class DrawioStudioStore: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.canvasController.flushSnapshotNow()
             }
-            appState?.showToast("Imported \"\(created.title)\"", icon: "square.and.arrow.down")
+            appState?.showToast(
+                L10n.t("已导入「\(created.title)」", "Imported \"\(created.title)\""),
+                icon: "square.and.arrow.down"
+            )
         }
         return created
     }
 
     public func batchBindUnboundNodesOnActiveCanvas() {
         canvasController.autoBindAllUnboundVertices()
-        appState?.showToast("Bound unbound diagram nodes to notes", icon: "link.badge.plus")
+        appState?.showToast(L10n.t("已为未绑定形状创建并关联笔记", "Bound unbound shapes to notes"), icon: "link.badge.plus")
     }
 
     /// Scrubs projected spec/LaTeX labels and refreshes `svg_preview` across ALL SQLite diagrams AND the live WebKit canvas,
@@ -812,19 +1236,19 @@ public final class DrawioStudioStore: ObservableObject {
     // MARK: - Canvas Insert, Drag-Drop, Spec Projection & Outline Expansion
 
     public func insertNoteOntoActiveCanvas(noteId: UUID, dropPoint: CGPoint? = nil) {
-        guard let appState, let note = appState.note(for: noteId), !note.isDeleted else { return }
+        guard let appState, let note = try? appState.hydrateNoteForAction(id: noteId), !note.isDeleted else { return }
         let isUnlocked = !note.isLocked || appState.isNoteUnlocked(note.id)
         let c = isUnlocked ? DrawioCompilerEngine.countChecklist(in: note.document) : (done: 0, total: 0)
         var metaParts: [String] = []
         if !isUnlocked {
-            metaParts.append("🔒 Locked")
+            metaParts.append(L10n.t("🔒 已锁定", "🔒 Locked"))
         } else {
             if c.total > 0 { metaParts.append("✓ \(c.done)/\(c.total)") }
             if !note.tags.isEmpty { metaParts.append(note.tags.prefix(2).map { "#\($0)" }.joined(separator: " ")) }
         }
         let payload = DrawioCanvasInsertNotePayload(
             noteId: note.id,
-            title: note.title.isEmpty ? "Untitled Note" : note.title,
+            title: note.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : note.title,
             subtitle: metaParts.joined(separator: " · ")
         )
         pushAllNoteMetadataOverlays()
@@ -834,9 +1258,9 @@ public final class DrawioStudioStore: ObservableObject {
 
     public func insertFolderSubgraphOntoActiveCanvas(folderId: UUID, dropPoint: CGPoint? = nil) {
         guard let appState else { return }
-        let folderNotes = appState.readableActiveNotes.filter { $0.folderId == folderId }
+        guard let folderNotes = try? readableNotesForCanvasAction(folderId: folderId) else { return }
         guard !folderNotes.isEmpty else {
-            appState.showToast("Folder has no unlocked notes", icon: "folder", isError: true)
+            appState.showToast(L10n.t("文件夹内没有未锁定的笔记", "Folder has no unlocked notes"), icon: "folder", isError: true)
             return
         }
         let validIds = Set(folderNotes.map(\.id))
@@ -845,7 +1269,7 @@ public final class DrawioStudioStore: ObservableObject {
             let sub = c.total > 0 ? "✓ \(c.done)/\(c.total)" : (n.tags.first.map { "#\($0)" } ?? "")
             return DrawioCanvasInsertNotePayload(
                 noteId: n.id,
-                title: n.title.isEmpty ? "Untitled Note" : n.title,
+                title: n.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : n.title,
                 subtitle: sub
             )
         }
@@ -855,7 +1279,10 @@ public final class DrawioStudioStore: ObservableObject {
 
         pushAllNoteMetadataOverlays()
         canvasController.insertNotesOnCanvas(notes: payloads, edges: edges, dropPoint: dropPoint)
-        appState.showToast("Inserted \(payloads.count) notes from folder onto canvas", icon: "folder.badge.plus")
+        appState.showToast(
+            L10n.t("已将文件夹中的 \(payloads.count) 篇笔记插入画布", "Inserted \(payloads.count) notes from folder onto canvas"),
+            icon: "folder.badge.plus"
+        )
     }
 
     public func handleCanvasDropToken(_ rawToken: String, at location: CGPoint) -> Bool {
@@ -884,7 +1311,7 @@ public final class DrawioStudioStore: ObservableObject {
                 insertFolderSubgraphOntoActiveCanvas(folderId: uuid, dropPoint: location)
                 return true
             }
-        } else if let uuid = UUID(uuidString: trimmed), activeNote(for: uuid) != nil {
+        } else if let uuid = UUID(uuidString: trimmed), containsActiveNote(id: uuid) {
             insertNoteOntoActiveCanvas(noteId: uuid, dropPoint: location)
             return true
         }
@@ -892,10 +1319,10 @@ public final class DrawioStudioStore: ObservableObject {
     }
 
     public func projectNoteSpecToCanvasCell(noteId: UUID, cellId: String? = nil) {
-        guard let appState, let note = appState.note(for: noteId), !note.isDeleted, appState.isNoteUnlocked(noteId) else {
+        guard let appState, let note = try? appState.hydrateNoteForAction(id: noteId), !note.isDeleted, appState.isNoteUnlocked(noteId) else {
             return
         }
-        let title = note.title.isEmpty ? "Untitled Note" : note.title
+        let title = note.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : note.title
         var firstLatex: String? = nil
         for seg in note.document.segments {
             if case .latex(_, let expr) = seg, !expr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -930,13 +1357,15 @@ public final class DrawioStudioStore: ObservableObject {
             latexFormula: firstLatex
         )
         appState.showToast(
-            firstLatex != nil ? "Projected Note title & LaTeX formula onto shape" : "Projected Note summary onto shape",
+            firstLatex != nil
+                ? L10n.t("已将笔记标题与 LaTeX 公式投射到形状", "Projected Note title & LaTeX formula onto shape")
+                : L10n.t("已将笔记摘要投射到形状", "Projected Note summary onto shape"),
             icon: "sparkles.rectangle.stack"
         )
     }
 
     public func expandNoteOutlineDownstreamOnCanvas(noteId: UUID, cellId: String) {
-        guard let appState, let note = appState.note(for: noteId), !note.isDeleted, appState.isNoteUnlocked(noteId) else {
+        guard let appState, let note = try? appState.hydrateNoteForAction(id: noteId), !note.isDeleted, appState.isNoteUnlocked(noteId) else {
             return
         }
         var items: [String] = []
@@ -957,7 +1386,11 @@ public final class DrawioStudioStore: ObservableObject {
             }
         }
         guard !items.isEmpty else {
-            appState.showToast("Add headings or list items in the note first to expand downstream", icon: "list.bullet.indent", isError: true)
+            appState.showToast(
+                L10n.t("请先在笔记中添加标题或列表项后再展开子节点", "Add headings or list items in the note first to expand downstream"),
+                icon: "list.bullet.indent",
+                isError: true
+            )
             return
         }
 
@@ -978,41 +1411,83 @@ public final class DrawioStudioStore: ObservableObject {
         appState.reloadAll()
         pushAllNoteMetadataOverlays()
         canvasController.expandDownstreamChildren(parentCellId: cellId, children: childSpecs)
-        appState.showToast("Expanded \(childSpecs.count) outline items as linked downstream nodes", icon: "arrow.triangle.branch")
+        appState.showToast(
+            L10n.t("已将 \(childSpecs.count) 个大纲项展开为下游关联节点", "Expanded \(childSpecs.count) outline items as linked downstream nodes"),
+            icon: "arrow.triangle.branch"
+        )
     }
 
     // MARK: - Live Overlay Metadata Push & Native -> Canvas Title Sync
 
     public func pushAllNoteMetadataOverlays() {
-        guard let appState else { return }
-        let foldersLookup = appState.foldersById
-        let allRecords = appState.notes + appState.recentlyDeletedNotes
-        let metadata: [DrawioNoteOverlayMetadata] = allRecords.map { note in
-            let effective = appState.note(for: note.id) ?? note
-            let folder = foldersLookup[effective.folderId]
-            let folderHex = folder?.colorHex ?? "#F08705"
-            let isRedacted = effective.isLocked && !appState.isNoteUnlocked(effective.id)
-            let c = isRedacted ? (0, 0) : DrawioCompilerEngine.countChecklist(in: effective.document)
-            return DrawioNoteOverlayMetadata(
-                noteId: effective.id,
-                title: effective.title.isEmpty ? "Untitled Note" : effective.title,
-                snippet: isRedacted ? "Locked Note" : effective.snippet,
-                folderName: folder?.name ?? "Notes",
-                folderColorHex: folderHex,
-                tags: isRedacted ? [] : effective.tags,
-                wordCount: isRedacted ? 0 : effective.wordCount,
-                checklistDone: c.0,
-                checklistTotal: c.1,
-                hasMath: isRedacted ? false : effective.hasMath,
-                hasTables: isRedacted ? false : effective.hasTables,
-                hasAttachments: isRedacted ? false : effective.hasAttachments,
-                isPinned: effective.isPinned,
-                isLocked: effective.isLocked,
-                isRedacted: isRedacted,
-                isDeleted: effective.isDeleted
-            )
-        }
+        prepareNoteOverlays(allowCancellationRetry: true)
+    }
+
+    func hasPendingCanvasLoad(for diagramID: UUID) -> Bool {
+        pendingCanvasLoad?.diagramID == diagramID
+    }
+
+    private func performAfterNoteOverlaysReady(
+        for diagramID: UUID,
+        _ action: @escaping @MainActor () -> Void
+    ) {
+        pendingCanvasLoad = PendingCanvasLoad(diagramID: diagramID, action: action)
+        pushAllNoteMetadataOverlays()
+    }
+
+    private func releaseNoteOverlayProjection() {
+        noteOverlayPreparationToken = UUID()
+        noteOverlayPreparationTask?.cancel()
+        noteOverlayPreparationTask = nil
+        noteOverlayRefreshRequested = false
+        noteOverlayProjection.release()
+    }
+
+    private func publishNoteOverlays(_ metadata: [DrawioNoteOverlayMetadata]) {
         canvasController.syncNoteMetadataOverlays(metadata)
+        let load = pendingCanvasLoad
+        pendingCanvasLoad = nil
+        load?.action()
+    }
+
+    private func prepareNoteOverlays(allowCancellationRetry: Bool) {
+        guard isCanvasFeatureActive, let appState, appState.noteCatalogStore.hasLoaded else { return }
+        if let metadata = noteOverlayProjection.cachedMetadata(using: appState) {
+            noteOverlayPreparationToken = UUID()
+            noteOverlayPreparationTask?.cancel()
+            noteOverlayPreparationTask = nil
+            noteOverlayRefreshRequested = false
+            publishNoteOverlays(metadata)
+            return
+        }
+        guard noteOverlayPreparationTask == nil else {
+            noteOverlayRefreshRequested = true
+            return
+        }
+
+        let token = UUID()
+        noteOverlayPreparationToken = token
+        noteOverlayPreparationTask = Task { [weak self, weak appState] in
+            guard let self, let appState else { return }
+            do {
+                let metadata = try await self.noteOverlayProjection.prepare(using: appState)
+                guard self.isCanvasFeatureActive, self.noteOverlayPreparationToken == token else { return }
+                self.noteOverlayPreparationTask = nil
+                let needsRefresh = self.noteOverlayRefreshRequested
+                self.noteOverlayRefreshRequested = false
+                self.objectWillChange.send()
+                self.publishNoteOverlays(metadata)
+                if needsRefresh { self.prepareNoteOverlays(allowCancellationRetry: true) }
+            } catch {
+                guard self.noteOverlayPreparationToken == token else { return }
+                self.noteOverlayPreparationTask = nil
+                let requestedRefresh = self.noteOverlayRefreshRequested
+                self.noteOverlayRefreshRequested = false
+                if requestedRefresh || (allowCancellationRetry && error is CancellationError) {
+                    self.prepareNoteOverlays(allowCancellationRetry: false)
+                }
+            }
+        }
     }
 
     public func notifyNativeNoteTitleOrMetricsChanged(noteId: UUID, newTitle: String) {
@@ -1026,11 +1501,31 @@ public final class DrawioStudioStore: ObservableObject {
     // MARK: - Wire Canvas -> Native Bridge Events
 
     private func wireCanvasControllerCallbacks() {
+        canvasController.makeSnapshotFailureReporter = { [weak self] diagramId, lifetime in
+            let persistenceEpoch = self?.snapshotPersistenceEpoch
+            return { [weak self] in
+                guard let self, let persistenceEpoch,
+                      self.snapshotPersistenceEpoch == persistenceEpoch,
+                      !self.confirmedDeletedDiagramIds.contains(diagramId) else { return }
+                if self.unconfirmedSnapshotLifetimes[diagramId] == nil {
+                    self.unconfirmedSnapshotLifetimes[diagramId] = lifetime
+                }
+            }
+        }
+        canvasController.onCanvasActivityChanged = { [weak self] active in
+            guard let self else { return }
+            self.isCanvasFeatureActive = active
+            if active {
+                self.pushAllNoteMetadataOverlays()
+            } else {
+                self.releaseNoteOverlayProjection()
+            }
+        }
         canvasController.$selectedNoteId
             .removeDuplicates()
             .sink { [weak self] nextNoteId in
                 guard let self, self.followCanvasSelection, let nextNoteId else { return }
-                guard self.activeNote(for: nextNoteId) != nil else { return }
+                guard self.containsActiveNote(id: nextNoteId) else { return }
                 if self.splitStudioNoteId != nextNoteId {
                     self.splitStudioNoteId = nextNoteId
                 }
@@ -1039,20 +1534,20 @@ public final class DrawioStudioStore: ObservableObject {
 
         canvasController.onNodesCreated = { [weak self] createdEvents in
             guard let self, let appState = self.appState else { return }
+            let requiredIds = createdEvents.map(\.noteId) + createdEvents.compactMap(\.clonedFromNoteId)
+            guard let knownNotes = try? self.existingNotesForCanvasEvents(ids: requiredIds) else { return }
             let targetFolderId = self.activeDiagram?.folderId ?? appState.resolvedCreationFolderId()
             var lastCreatedNoteId: UUID?
 
             for ev in createdEvents {
-                if let existing = appState.note(for: ev.noteId) {
-                    if !existing.isDeleted {
-                        lastCreatedNoteId = ev.noteId
-                    }
+                if let existing = knownNotes[ev.noteId] {
+                    if !existing.isDeleted { lastCreatedNoteId = ev.noteId }
                     continue
                 }
-                let initialTitle = ev.plainTitle.isEmpty ? "New Node" : ev.plainTitle
+                let initialTitle = ev.plainTitle.isEmpty ? L10n.t("新节点", "New Node") : ev.plainTitle
                 var bodyText = ""
                 if let sourceId = ev.clonedFromNoteId,
-                   let sourceNote = appState.note(for: sourceId),
+                   let sourceNote = knownNotes[sourceId],
                    !sourceNote.isDeleted,
                    !sourceNote.isLocked {
                     bodyText = sourceNote.snippet
@@ -1079,6 +1574,15 @@ public final class DrawioStudioStore: ObservableObject {
 
         canvasController.onNodesRestored = { [weak self] restoredEvents in
             guard let self, let appState = self.appState else { return }
+            let requiredIds = restoredEvents.map(\.noteId).filter { !self.permanentlyDeletedNoteIds.contains($0) }
+            let knownNotes: [UUID: Note]
+            do {
+                knownNotes = try self.existingNotesForCanvasEvents(ids: requiredIds)
+            } catch {
+                let purgedIds = restoredEvents.map(\.noteId).filter { self.permanentlyDeletedNoteIds.contains($0) }
+                if !purgedIds.isEmpty { self.canvasController.unbindNotesFromAllPages(purgedIds) }
+                return
+            }
             var didMutate = false
             var purgedToUnbind: [UUID] = []
             var lockedRestoredIds: [UUID] = []
@@ -1089,17 +1593,17 @@ public final class DrawioStudioStore: ObservableObject {
                     purgedToUnbind.append(ev.noteId)
                     continue
                 }
-                if let existing = appState.note(for: ev.noteId) {
+                if let existing = knownNotes[ev.noteId] {
                     if existing.isDeleted {
                         appState.restoreNoteSilently(noteId: ev.noteId)
                         didMutate = true
                     }
-                    let latest = appState.note(for: ev.noteId) ?? existing
+                    let latest = appState.cachedNoteBody(for: ev.noteId) ?? appState.effectiveNoteBodyForFeature(existing)
                     if appState.isNoteRedactedLocked(latest) {
                         lockedRestoredIds.append(ev.noteId)
                     }
                 } else {
-                    let initialTitle = ev.plainTitle.isEmpty ? "Restored Node" : ev.plainTitle
+                    let initialTitle = ev.plainTitle.isEmpty ? L10n.t("已恢复节点", "Restored Node") : ev.plainTitle
                     if appState.createNoteWithExplicitId(
                         id: ev.noteId,
                         title: initialTitle,
@@ -1124,14 +1628,17 @@ public final class DrawioStudioStore: ObservableObject {
 
         canvasController.onNodesRenamed = { [weak self] renamedEvents in
             guard let self, let appState = self.appState else { return }
+            guard let knownNotes = try? self.existingNotesForCanvasEvents(ids: renamedEvents.map(\.noteId)) else { return }
             for ev in renamedEvents {
                 let targetTitle = ev.plainTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !targetTitle.isEmpty else { continue }
-                if let existing = appState.note(for: ev.noteId),
-                   !existing.isDeleted,
-                   appState.isNoteUnlocked(ev.noteId),
-                   existing.title != targetTitle {
-                    appState.renameNoteForDiagram(noteId: ev.noteId, newTitle: targetTitle)
+                if let stored = appState.cachedNoteBody(for: ev.noteId) ?? knownNotes[ev.noteId] {
+                    let existing = appState.effectiveNoteBodyForFeature(stored)
+                    if !existing.isDeleted,
+                       appState.isNoteUnlocked(ev.noteId),
+                       existing.title != targetTitle {
+                        appState.renameNoteForDiagram(noteId: ev.noteId, newTitle: targetTitle)
+                    }
                 }
             }
             self.pushAllNoteMetadataOverlays()
@@ -1140,10 +1647,12 @@ public final class DrawioStudioStore: ObservableObject {
         canvasController.onNodesRemovedFromDiagram = { [weak self] _, unreferencedNoteIds in
             guard let self, let appState = self.appState else { return }
             // Only soft-delete empty auto-spawned stub notes so rich user notes are NEVER accidentally lost!
+            let candidateIds = unreferencedNoteIds.filter { self.autoSpawnedNoteIds.contains($0) }
+            guard let knownNotes = try? self.existingNotesForCanvasEvents(ids: candidateIds) else { return }
             var trashedAny = false
             for nid in unreferencedNoteIds {
                 guard self.autoSpawnedNoteIds.contains(nid),
-                      let candidate = appState.note(for: nid),
+                      let candidate = knownNotes[nid],
                       !candidate.isDeleted,
                       !candidate.isLocked else {
                     continue
@@ -1166,58 +1675,28 @@ public final class DrawioStudioStore: ObservableObject {
         }
 
         canvasController.onDiagramSnapshot = { [weak self] snapshot in
-            guard let self, let repository = self.repository else { return }
-            try? repository.saveDiagramSnapshotAndBindings(
-                diagramId: snapshot.diagramId,
-                xmlContent: snapshot.xmlContent,
-                svgPreview: snapshot.svgPreview,
-                nodeCount: snapshot.nodeCount,
-                edgeCount: snapshot.edgeCount,
-                pageCount: snapshot.pageCount,
-                bindings: snapshot.bindings
-            )
-
-            // Sync newly added/removed directed edges on Draw.io -> NoteLink WikiLinks if enabled
-            if let diag = self.diagrams.first(where: { $0.id == snapshot.diagramId }),
-               diag.syncEdgesToNoteLinks,
-               let appState = self.appState {
-                let nextSet = Self.notePairs(from: snapshot.directedEdges)
-                let prevSet = self.previousDirectedEdgesByDiagram[snapshot.diagramId]
-                    ?? Self.notePairs(from: DrawioCompilerEngine.extractDirectedEdges(fromXML: diag.xmlContent))
-                self.previousDirectedEdgesByDiagram[snapshot.diagramId] = nextSet
-
-                let added = nextSet.subtracting(prevSet)
-                for pair in added {
-                    appState.connectNotesSilently(sourceId: pair.sourceNoteId, targetId: pair.targetNoteId)
-                }
-
-                let removed = prevSet.subtracting(nextSet)
-                for pair in removed {
-                    let stillPresentElsewhere = self.diagrams.contains { other in
-                        guard other.id != snapshot.diagramId && other.syncEdgesToNoteLinks else { return false }
-                        let otherPairs = self.previousDirectedEdgesByDiagram[other.id]
-                            ?? Self.notePairs(from: DrawioCompilerEngine.extractDirectedEdges(fromXML: other.xmlContent))
-                        return otherPairs.contains(pair)
-                    }
-                    if !stillPresentElsewhere {
-                        appState.disconnectNotesSilently(sourceId: pair.sourceNoteId, targetId: pair.targetNoteId)
-                    }
-                }
-            }
-
-            self.reloadDiagramsAndBindings()
-            self.appState?.refreshActiveNoteContext()
+            try? self?.persistCanvasSnapshot(snapshot)
         }
 
         canvasController.onOpenNoteInSplitStudio = { [weak self] noteId, _ in
-            guard let self, self.activeNote(for: noteId) != nil else { return }
+            guard let self, self.containsActiveNote(id: noteId) else { return }
             self.splitStudioNoteId = noteId
-            self.isSplitStudioVisible = true
+            withAnimation(AexusMotion.panelSpring) {
+                self.isSplitStudioVisible = true
+            }
+        }
+
+        canvasController.onOpenBoundNote = { [weak self] event in
+            self?.jumpToBoundNoteFromActiveCanvas(
+                noteId: event.noteId,
+                diagramId: event.diagramId,
+                cellId: event.cellId,
+                shapeLabel: event.shapeLabel
+            )
         }
 
         canvasController.onJumpToFullNoteEditor = { [weak self] noteId in
-            guard let self, self.activeNote(for: noteId) != nil else { return }
-            self.appState?.navigateToNote(id: noteId)
+            self?.jumpToBoundNoteFromActiveCanvas(noteId: noteId)
         }
 
         canvasController.onRequestProjectNoteSpec = { [weak self] noteId, cellId in
@@ -1240,13 +1719,16 @@ public final class DrawioStudioStore: ObservableObject {
         }
 
         canvasController.onManualSaveFeedback = { [weak self] in
-            self?.appState?.showToast("Saved Draw.io diagram & linked notes", icon: "checkmark.circle.fill")
+            self?.appState?.showToast(
+                L10n.t("已保存节点流图与关联笔记", "Saved Node Flow & bound notes"),
+                icon: "checkmark.circle.fill"
+            )
         }
     }
 
     private func saveExportedDiagramPayload(_ event: DrawioExportFileEvent) {
         let ext = event.format.lowercased()
-        let baseTitle = activeDiagram?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Diagram"
+        let baseTitle = activeDiagram?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? L10n.t("节点流图", "NodeFlow")
         let safeDefaultName: String
         if event.filename.isEmpty || event.filename.hasPrefix("diagram.") {
             safeDefaultName = "\(baseTitle).\(ext)"
@@ -1266,7 +1748,7 @@ public final class DrawioStudioStore: ObservableObject {
         }
 
         guard let saveURL = WindowManager.shared.chooseSaveLocation(
-            title: "Export Draw.io Diagram",
+            title: L10n.t("导出节点流图", "Export Node Flow"),
             defaultFilename: safeDefaultName,
             allowedContentTypes: [contentType]
         ) else { return }
@@ -1280,9 +1762,16 @@ public final class DrawioStudioStore: ObservableObject {
             } else {
                 try event.rawDataString.write(to: saveURL, atomically: true, encoding: .utf8)
             }
-            appState?.showToast("Exported \(saveURL.lastPathComponent)", icon: "square.and.arrow.up")
+            appState?.showToast(
+                L10n.t("已导出 \(saveURL.lastPathComponent)", "Exported \(saveURL.lastPathComponent)"),
+                icon: "square.and.arrow.up"
+            )
         } catch {
-            appState?.showToast("Export failed: \(error.localizedDescription)", icon: "exclamationmark.triangle.fill", isError: true)
+            appState?.showToast(
+                L10n.t("导出失败：\(error.localizedDescription)", "Export failed: \(error.localizedDescription)"),
+                icon: "exclamationmark.triangle.fill",
+                isError: true
+            )
         }
     }
 }

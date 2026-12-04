@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AppKit
 import PDFKit
 import AexusCore
@@ -7,20 +8,38 @@ import AexusCore
 /// rich thumbnail grid, Quick Look, Jump to Note, and deletion.
 public struct AttachmentBrowserView: View {
     public let attachments: [Attachment]
-    public let notesById: [UUID: Note]
+    public let noteSummariesById: [UUID: AexusCore.NoteSummary]
     public let attachmentStore: AttachmentStore
     public let accentColor: Color
-    public let onJumpToNote: (UUID) -> Void
+    public let onOpenSource: (Attachment) -> Void
     public let onQuickLook: (URL) -> Void
     public let onDeleteAttachment: (Attachment) -> Void
     public let externalCategoryFilter: Binding<AttachmentKind?>?
+    public let externalSelection: Binding<UUID?>?
+    public let externalQuery: Binding<String>?
+    public let showsCategoryTabs: Bool
 
-    @State private var activeTab: AttachmentFilterTab = .all
-    @State private var searchQuery: String = ""
-    @State private var selectedAttachmentId: UUID?
-    @State private var hoveredAttachmentId: UUID?
+    @ObservedObject private var l10n = AexusLocalization.shared
+    @State private var localCategory: AttachmentKind?
+    @State private var localQuery = ""
+    @State private var localSelection: UUID?
+    @State private var hoveredTab: AttachmentFilterTab?
     @State private var attachmentPendingDelete: Attachment?
+    @State private var searchResult: SearchResult?
+    @State private var pendingSubmission: SearchFilter?
+    @Namespace private var filterTabNamespace
     @FocusState private var isGridFocused: Bool
+    @FocusState private var isSearchFocused: Bool
+
+    private var category: Binding<AttachmentKind?> { externalCategoryFilter ?? $localCategory }
+    private var activeTab: AttachmentFilterTab { AttachmentFilterTab.from(category.wrappedValue) }
+    private var query: Binding<String> { externalQuery ?? $localQuery }
+    private var searchQuery: String { query.wrappedValue }
+    private var searchFilter: SearchFilter {
+        SearchFilter(text: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), kind: category.wrappedValue)
+    }
+    private var selection: Binding<UUID?> { externalSelection ?? $localSelection }
+    private var selectedAttachmentId: UUID? { selection.wrappedValue }
 
     private let gridColumns: [GridItem] = [
         GridItem(.adaptive(minimum: 180, maximum: 225), spacing: 16, alignment: .top)
@@ -28,85 +47,108 @@ public struct AttachmentBrowserView: View {
 
     public init(
         attachments: [Attachment],
-        notesById: [UUID: Note],
+        noteSummariesById: [UUID: AexusCore.NoteSummary],
         attachmentStore: AttachmentStore,
         accentColor: Color,
-        onJumpToNote: @escaping (UUID) -> Void,
+        onOpenSource: @escaping (Attachment) -> Void,
         onQuickLook: @escaping (URL) -> Void,
         onDeleteAttachment: @escaping (Attachment) -> Void,
-        externalCategoryFilter: Binding<AttachmentKind?>? = nil
+        externalCategoryFilter: Binding<AttachmentKind?>? = nil,
+        externalSelection: Binding<UUID?>? = nil,
+        externalQuery: Binding<String>? = nil,
+        showsCategoryTabs: Bool = true
     ) {
         self.attachments = attachments
-        self.notesById = notesById
+        self.noteSummariesById = noteSummariesById
         self.attachmentStore = attachmentStore
         self.accentColor = accentColor
-        self.onJumpToNote = onJumpToNote
+        self.onOpenSource = onOpenSource
         self.onQuickLook = onQuickLook
         self.onDeleteAttachment = onDeleteAttachment
         self.externalCategoryFilter = externalCategoryFilter
+        self.externalSelection = externalSelection
+        self.externalQuery = externalQuery
+        self.showsCategoryTabs = showsCategoryTabs
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            headerBar
+        let _ = l10n.language
+        let visible = visibleAttachments
+        let request = SearchRequest(
+            filter: searchFilter,
+            attachments: visible,
+            noteSummariesById: noteSummariesById
+        )
+        let scopedResult = searchResult.flatMap { $0.request.hasSameScope(as: request) ? $0 : nil }
+        let isSearching = !request.filter.text.isEmpty && scopedResult?.request.filter != request.filter
+        let items: [Attachment]
+        if !request.filter.text.isEmpty {
+            items = scopedResult?.attachments ?? []
+        } else if let kind = request.filter.kind {
+            items = visible.filter { $0.kind == kind }
+        } else {
+            items = visible
+        }
+        let counts = showsCategoryTabs ? visible.reduce(into: [AttachmentKind: Int]()) {
+            $0[$1.kind, default: 0] += 1
+        } : [:]
+
+        return VStack(spacing: 0) {
+            headerBar(items: items, totalCount: visible.count, counts: counts, request: request, isSearching: isSearching)
             HairlineDivider(axis: .horizontal)
-            contentArea
-            if let selected = selectedAttachment {
+            contentArea(items: items, isSearching: isSearching)
+            if let selected = items.first(where: { $0.id == selectedAttachmentId }) {
                 HairlineDivider(axis: .horizontal)
                 selectionFooterBar(for: selected)
+                    .disabled(isSearching)
             }
         }
         .background(AppleNotesTheme.notesListBackground)
-        .onAppear {
-            if let externalKind = externalCategoryFilter?.wrappedValue {
-                syncFromExternalFilter(externalKind)
-            } else if externalCategoryFilter != nil {
-                syncFromExternalFilter(nil)
-            }
-        }
-        .onChange(of: externalCategoryFilter?.wrappedValue) { _, newKind in
-            guard externalCategoryFilter != nil else { return }
-            syncFromExternalFilter(newKind)
-        }
-        .onChange(of: activeTab) { _, newTab in
-            guard let external = externalCategoryFilter else { return }
-            let targetKind = newTab.attachmentKind
-            if external.wrappedValue != targetKind {
-                external.wrappedValue = targetKind
-            }
+        .task(id: request) {
+            await search(request)
         }
         .confirmationDialog(
-            "Delete Attachment?",
+            L10n.t("删除附件？", "Delete Attachment?"),
             isPresented: Binding(
                 get: { attachmentPendingDelete != nil },
                 set: { if !$0 { attachmentPendingDelete = nil } }
             ),
             presenting: attachmentPendingDelete
         ) { target in
-            Button("Delete Attachment", role: .destructive) {
+            Button(L10n.t("删除附件", "Delete Attachment"), role: .destructive) {
                 onDeleteAttachment(target)
                 if selectedAttachmentId == target.id {
-                    selectedAttachmentId = nil
+                    selection.wrappedValue = nil
                 }
                 attachmentPendingDelete = nil
             }
-            Button("Cancel", role: .cancel) {
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {
                 attachmentPendingDelete = nil
             }
         } message: { target in
-            Text("“\(target.filename)” will be permanently removed from your notes library.")
+            Text(L10n.t("将从笔记库永久移除“\(target.filename)”。", "This will permanently remove \"\(target.filename)\" from your library."))
         }
     }
 
     // MARK: - Header & Filters
 
-    private var headerBar: some View {
-        VStack(spacing: 12) {
+    private func headerBar(
+        items: [Attachment], totalCount: Int, counts: [AttachmentKind: Int], request: SearchRequest, isSearching: Bool
+    ) -> some View {
+        let bytes = items.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
+        return VStack(spacing: 12) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Attachments")
+                    Text(L10n.t("附件中心", "Attachments"))
                         .font(.title3.weight(.semibold))
-                    Text("\(filteredAttachments.count) \(filteredAttachments.count == 1 ? "item" : "items") • \(formattedTotalBytes)")
+                    Text(
+                        isSearching
+                            ? L10n.t("正在搜索…", "Searching…")
+                            : L10n.t(
+                                "\(items.count) 个附件 · \(AttachmentBrowserFormatters.byteSize(bytes))",
+                                "\(items.count) \(items.count == 1 ? "attachment" : "attachments") · \(AttachmentBrowserFormatters.byteSize(bytes))"
+                            )
+                    )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -117,68 +159,100 @@ public struct AttachmentBrowserView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    TextField("Search attachments or OCR text…", text: $searchQuery)
+                    TextField(L10n.t("搜索文件名或识别文字", "Search filenames or recognized text"), text: query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
+                        .focused($isSearchFocused)
+                        .onSubmit {
+                            let current = searchFilter
+                            if current.text.isEmpty && current == request.filter {
+                                selectFirst(in: items)
+                            } else if let result = searchResult,
+                                      result.request.filter == current,
+                                      result.request.hasSameScope(as: request) {
+                                selectFirst(in: result.attachments)
+                            } else {
+                                pendingSubmission = current
+                            }
+                        }
                     if !searchQuery.isEmpty {
                         Button {
-                            searchQuery = ""
+                            query.wrappedValue = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(L10n.t("清除附件搜索", "Clear attachment search"))
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .frame(width: 240)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.75)
+                        .strokeBorder(AexusTokens.hairline, lineWidth: 0.75)
                 )
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(AttachmentFilterTab.allCases) { tab in
-                        let count = countForTab(tab)
-                        let isActive = activeTab == tab
-                        Button {
-                            activeTab = tab
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: tab.iconName)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                Text(tab.title)
-                                    .font(.system(size: 12, weight: isActive ? .semibold : .medium))
-                                Text("\(count)")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        isActive ? Color.black.opacity(0.14) : Color.primary.opacity(0.08),
-                                        in: Capsule()
-                                    )
+            if showsCategoryTabs {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(AttachmentFilterTab.allCases) { tab in
+                            let count = tab.attachmentKind.map { counts[$0, default: 0] } ?? totalCount
+                            let isActive = activeTab == tab
+                            let isTabHovered = hoveredTab == tab
+                            Button {
+                                withAnimation(AexusMotion.snappySpring) {
+                                    category.wrappedValue = tab.attachmentKind
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: tab.iconName)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                    Text(tab.title)
+                                        .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                                    Text("\(count)")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            isActive ? Color.black.opacity(0.14) : Color.primary.opacity(0.08),
+                                            in: Capsule()
+                                        )
+                                }
+                                .foregroundStyle(isActive ? Color.black.opacity(0.88) : Color.primary)
+                                .padding(.horizontal, 11.5)
+                                .padding(.vertical, 6)
+                                .background {
+                                    if isActive {
+                                        Capsule()
+                                            .fill(accentColor)
+                                            .matchedGeometryEffect(id: "attachmentTabPill", in: filterTabNamespace)
+                                    } else {
+                                        Capsule()
+                                            .fill(isTabHovered ? AexusTokens.hoverFill : AexusTokens.elevatedCard)
+                                    }
+                                }
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(
+                                            isActive ? Color.clear : AexusTokens.hairline,
+                                            lineWidth: 0.75
+                                        )
+                                )
                             }
-                            .foregroundStyle(isActive ? Color.black.opacity(0.88) : Color.primary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(
-                                isActive ? accentColor : Color(nsColor: .controlBackgroundColor),
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(
-                                        isActive ? Color.clear : Color(nsColor: .separatorColor).opacity(0.55),
-                                        lineWidth: 0.75
-                                    )
-                            )
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 14))
+                            .aexusPointingHand()
+                            .onHover { hovering in
+                                withAnimation(AexusMotion.microHover) {
+                                    if hovering { hoveredTab = tab }
+                                    else if hoveredTab == tab { hoveredTab = nil }
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -190,101 +264,157 @@ public struct AttachmentBrowserView: View {
     // MARK: - Grid Content
 
     @ViewBuilder
-    private var contentArea: some View {
-        if filteredAttachments.isEmpty {
-            VStack(spacing: 12) {
-                Image(systemName: activeTab.iconName)
-                    .font(.system(size: 38, weight: .light))
-                    .foregroundStyle(.tertiary)
-                Text(attachments.isEmpty ? "No Attachments Yet" : "No Matching Attachments")
-                    .font(.title3.weight(.semibold))
+    private func contentArea(items: [Attachment], isSearching: Bool) -> some View {
+        if isSearching && items.isEmpty {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if items.isEmpty {
+            VStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(accentColor.opacity(0.10))
+                        .frame(width: 72, height: 72)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(accentColor.opacity(0.16))
+                        .frame(width: 52, height: 52)
+                    Image(systemName: activeTab.iconName)
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                }
+
+                VStack(spacing: 5) {
+                    Text(attachments.isEmpty ? L10n.t("暂无附件", "No Attachments Yet") : L10n.t("没有匹配的附件", "No Matching Attachments"))
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        attachments.isEmpty
+                            ? L10n.t("笔记中的图片、PDF、录音和其他文件会显示在这里。", "Images, PDFs, audio recordings, and other files from your notes will appear here.")
+                            : L10n.t("可更换分类或清除搜索。", "Try choosing another category or clearing your search.")
+                    )
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
-                Text(
-                    attachments.isEmpty
-                        ? "Images, PDFs, sketches, audio recordings, and files added to your notes will appear here."
-                        : "Try switching filter tabs or clearing your search query."
-                )
-                .font(.subheadline)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+                }
 
                 if !searchQuery.isEmpty || activeTab != .all {
-                    Button("Reset Filters") {
-                        searchQuery = ""
-                        activeTab = .all
+                    Button {
+                        withAnimation(AexusMotion.snappySpring) {
+                            query.wrappedValue = ""
+                            category.wrappedValue = nil
+                        }
+                    } label: {
+                        Text(L10n.t("重置筛选", "Reset Filters"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color.black.opacity(0.88))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7.5)
+                            .background(accentColor, in: Capsule())
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 14))
+                    .aexusPointingHand()
+                    .padding(.top, 2)
                 }
             }
+            .padding(34)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(AexusTokens.elevatedCard)
+                    .shadow(color: Color.black.opacity(0.06), radius: 14, y: 5)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AexusTokens.hairline, lineWidth: 0.85)
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
-                    ForEach(filteredAttachments) { attachment in
-                        let url = attachmentStore.fileURL(for: attachment)
-                        let noteTitle = notesById[attachment.noteId]?.title ?? "Unknown Note"
-                        AttachmentBrowserTile(
-                            attachment: attachment,
-                            fileURL: url,
-                            noteTitle: noteTitle,
-                            accentColor: accentColor,
-                            isSelected: selectedAttachmentId == attachment.id,
-                            isHovered: hoveredAttachmentId == attachment.id,
-                            onQuickLook: { onQuickLook(url) },
-                            onJumpToNote: { onJumpToNote(attachment.noteId) },
-                            onRequestDelete: { attachmentPendingDelete = attachment }
-                        )
-                        .onHover { hovering in
-                            hoveredAttachmentId = hovering ? attachment.id : (hoveredAttachmentId == attachment.id ? nil : hoveredAttachmentId)
-                        }
-                        .onTapGesture {
-                            selectedAttachmentId = attachment.id
-                            isGridFocused = true
-                            if NSApp.currentEvent?.clickCount == 2 {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
+                        ForEach(items) { attachment in
+                            let url = attachmentStore.fileURL(for: attachment)
+                            let noteTitle = noteSummariesById[attachment.noteId]?.title ?? L10n.t("未知来源", "Unknown Source")
+                            let preview = {
+                                selectAttachment(attachment.id)
                                 onQuickLook(url)
                             }
-                        }
-                        .contextMenu {
-                            Button {
-                                onQuickLook(url)
-                            } label: {
-                                Label("Quick Look", systemImage: "eye")
+                            let openSource = {
+                                selectAttachment(attachment.id)
+                                onOpenSource(attachment)
                             }
-
-                            Button {
-                                onJumpToNote(attachment.noteId)
-                            } label: {
-                                Label("Show in Note", systemImage: "doc.text")
-                            }
-
-                            Button {
-                                if FileManager.default.fileExists(atPath: url.path) {
-                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                            AttachmentBrowserTile(
+                                attachment: attachment,
+                                fileURL: url,
+                                noteTitle: noteTitle,
+                                accentColor: accentColor,
+                                isSelected: selectedAttachmentId == attachment.id,
+                                isEnglish: l10n.isEnglish,
+                                onQuickLook: preview,
+                                onJumpToNote: openSource,
+                                onRequestDelete: { attachmentPendingDelete = attachment }
+                            )
+                            .id(attachment.id)
+                            .aexusPointingHand()
+                            .onTapGesture {
+                                selectAttachment(attachment.id)
+                                isGridFocused = true
+                                if NSApp.currentEvent?.clickCount == 2 {
+                                    preview()
                                 }
-                            } label: {
-                                Label("Reveal in Finder", systemImage: "folder")
                             }
+                            .contextMenu {
+                                Button(action: preview) {
+                                    Label(L10n.t("预览", "Quick Look"), systemImage: "eye")
+                                }
 
-                            Divider()
+                                Button(action: openSource) {
+                                    Label(L10n.t("打开源笔记", "Open Source Note"), systemImage: "doc.text")
+                                }
 
-                            Button(role: .destructive) {
-                                attachmentPendingDelete = attachment
-                            } label: {
-                                Label("Delete Attachment", systemImage: "trash")
+                                Button {
+                                    if FileManager.default.fileExists(atPath: url.path) {
+                                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                                    }
+                                } label: {
+                                    Label(L10n.t("在访达中显示", "Reveal in Finder"), systemImage: "folder")
+                                }
+
+                                Divider()
+
+                                Button(role: .destructive) {
+                                    attachmentPendingDelete = attachment
+                                } label: {
+                                    Label(L10n.t("删除附件", "Delete Attachment"), systemImage: "trash")
+                                }
                             }
                         }
                     }
+                    .padding(20)
                 }
-                .padding(20)
-            }
-            .focusable()
-            .focusEffectDisabled()
-            .focused($isGridFocused)
-            .onKeyPress(.space) {
-                guard let selected = selectedAttachment else { return .ignored }
-                onQuickLook(attachmentStore.fileURL(for: selected))
-                return .handled
+                .allowsHitTesting(!isSearching)
+                .focusable()
+                .focusEffectDisabled()
+                .focused($isGridFocused)
+                .onKeyPress(.space) {
+                    guard !isSearching, let selected = items.first(where: { $0.id == selectedAttachmentId }) else { return .ignored }
+                    onQuickLook(attachmentStore.fileURL(for: selected))
+                    return .handled
+                }
+                .onKeyPress(.upArrow) { moveSelection(by: -1, in: isSearching ? [] : items) }
+                .onKeyPress(.leftArrow) { moveSelection(by: -1, in: isSearching ? [] : items) }
+                .onKeyPress(.downArrow) { moveSelection(by: 1, in: isSearching ? [] : items) }
+                .onKeyPress(.rightArrow) { moveSelection(by: 1, in: isSearching ? [] : items) }
+                .onKeyPress(.return) {
+                    guard !isSearching, let selected = items.first(where: { $0.id == selectedAttachmentId }) else { return .ignored }
+                    onOpenSource(selected)
+                    return .handled
+                }
+                .onChange(of: selectedAttachmentId) { _, next in
+                    if let next { proxy.scrollTo(next) }
+                }
+                .onAppear {
+                    if let selectedAttachmentId { proxy.scrollTo(selectedAttachmentId) }
+                }
             }
         }
     }
@@ -300,14 +430,8 @@ public struct AttachmentBrowserView: View {
                     Text(AttachmentBrowserFormatters.byteSize(attachment.byteSize))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if let ocr = attachment.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !ocr.isEmpty {
-                        Label("OCR Indexed", systemImage: "doc.text.viewfinder")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(accentColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(accentColor.opacity(0.14), in: Capsule())
-                    }
+                        .fixedSize()
+
                 }
                 if let ocr = attachment.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !ocr.isEmpty {
                     Text(ocr)
@@ -322,24 +446,47 @@ public struct AttachmentBrowserView: View {
             Button {
                 onQuickLook(url)
             } label: {
-                Label("Quick Look", systemImage: "eye")
+                Label(L10n.t("预览", "Quick Look"), systemImage: "eye")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(AexusTokens.hairline, lineWidth: 0.75)
+                    )
             }
-            .controlSize(.small)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7))
+            .aexusPointingHand()
+            .fixedSize()
 
             Button {
-                onJumpToNote(attachment.noteId)
+                onOpenSource(attachment)
             } label: {
-                Label("Show in Note", systemImage: "doc.text")
+                Label(L10n.t("打开源笔记", "Open Source Note"), systemImage: "doc.text")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.black.opacity(0.88))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            .controlSize(.small)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7))
+            .aexusPointingHand()
+            .fixedSize()
 
             Button(role: .destructive) {
                 attachmentPendingDelete = attachment
             } label: {
                 Image(systemName: "trash")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.red)
+                    .frame(width: 28, height: 28)
+                    .background(Color.red.opacity(0.11), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            .controlSize(.small)
-            .help("Delete Attachment")
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 7))
+            .aexusPointingHand()
+            .help(L10n.t("删除附件", "Delete Attachment"))
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -351,45 +498,102 @@ public struct AttachmentBrowserView: View {
     private var visibleAttachments: [Attachment] {
         // Hide attachments whose owning note is locked or soft-deleted when note metadata is provided.
         attachments.filter { att in
-            if let note = notesById[att.noteId] {
+            if let note = noteSummariesById[att.noteId] {
                 return !note.isLocked && !note.isDeleted
             }
             return true
         }
     }
 
-    private var filteredAttachments: [Attachment] {
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return visibleAttachments.filter { att in
-            guard activeTab.matches(att.kind) else { return false }
-            guard !trimmed.isEmpty else { return true }
-            if att.filename.localizedCaseInsensitiveContains(trimmed) { return true }
-            if att.mimeType.localizedCaseInsensitiveContains(trimmed) { return true }
-            if let ocr = att.ocrText, ocr.localizedCaseInsensitiveContains(trimmed) { return true }
-            if let noteTitle = notesById[att.noteId]?.title, noteTitle.localizedCaseInsensitiveContains(trimmed) { return true }
-            return false
+    @MainActor
+    private func search(_ request: SearchRequest) async {
+        if pendingSubmission != request.filter { pendingSubmission = nil }
+        guard !request.filter.text.isEmpty else {
+            searchResult = nil
+            if pendingSubmission == request.filter {
+                pendingSubmission = nil
+                selectFirst(in: request.attachments.filter { request.filter.kind == nil || $0.kind == request.filter.kind })
+            }
+            return
+        }
+        let worker = Task.detached(priority: .userInitiated) { request.matches() }
+        let matches = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled, request.filter == searchFilter, let matches else { return }
+        searchResult = SearchResult(request: request, attachments: matches)
+        if pendingSubmission == request.filter {
+            pendingSubmission = nil
+            selectFirst(in: matches)
         }
     }
 
-    private var selectedAttachment: Attachment? {
-        guard let id = selectedAttachmentId else { return nil }
-        return filteredAttachments.first(where: { $0.id == id })
-    }
-
-    private var formattedTotalBytes: String {
-        let total = filteredAttachments.reduce(Int64(0)) { $0 + max(0, $1.byteSize) }
-        return AttachmentBrowserFormatters.byteSize(total)
-    }
-
-    private func countForTab(_ tab: AttachmentFilterTab) -> Int {
-        visibleAttachments.filter { tab.matches($0.kind) }.count
-    }
-
-    private func syncFromExternalFilter(_ kind: AttachmentKind?) {
-        let mapped = AttachmentFilterTab.from(kind)
-        if activeTab != mapped {
-            activeTab = mapped
+    private func selectAttachment(_ id: UUID) {
+        if selectedAttachmentId != id {
+            selection.wrappedValue = id
         }
+    }
+
+    private func selectFirst(in items: [Attachment]) {
+        if let first = items.first {
+            selectAttachment(first.id)
+            isGridFocused = true
+        }
+    }
+
+    private func moveSelection(by offset: Int, in items: [Attachment]) -> KeyPress.Result {
+        guard !items.isEmpty else { return .ignored }
+        let current = items.firstIndex { $0.id == selectedAttachmentId }
+        let next = min(items.count - 1, max(0, current.map { $0 + offset } ?? 0))
+        selection.wrappedValue = items[next].id
+        return .handled
+    }
+
+    private struct SearchFilter: Equatable, Sendable {
+        let text: String
+        let kind: AttachmentKind?
+    }
+
+    private struct SearchRequest: Equatable, Sendable {
+        let filter: SearchFilter
+        let attachments: [Attachment]
+        let noteTitlesById: [UUID: String]
+
+        init(filter: SearchFilter, attachments: [Attachment], noteSummariesById: [UUID: AexusCore.NoteSummary]) {
+            self.filter = filter
+            self.attachments = attachments
+            var titles: [UUID: String] = [:]
+            titles.reserveCapacity(min(attachments.count, noteSummariesById.count))
+            for attachment in attachments {
+                guard titles[attachment.noteId] == nil,
+                      let title = noteSummariesById[attachment.noteId]?.title else { continue }
+                titles[attachment.noteId] = title
+            }
+            self.noteTitlesById = titles
+        }
+
+        func hasSameScope(as other: Self) -> Bool {
+            filter.kind == other.filter.kind && attachments == other.attachments && noteTitlesById == other.noteTitlesById
+        }
+
+        func matches() -> [Attachment]? {
+            var matches: [Attachment] = []
+            for attachment in attachments {
+                if Task.isCancelled { return nil }
+                if (filter.kind == nil || filter.kind == attachment.kind),
+                   attachment.matchesSearch(filter.text, noteTitle: noteTitlesById[attachment.noteId]) {
+                    matches.append(attachment)
+                }
+            }
+            return matches
+        }
+    }
+
+    private struct SearchResult {
+        let request: SearchRequest
+        let attachments: [Attachment]
     }
 }
 
@@ -407,12 +611,12 @@ private enum AttachmentFilterTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .all: return "All"
-        case .photosAndScans: return "Photos & Scans"
-        case .sketches: return "Sketches"
-        case .pdfsAndDocs: return "PDFs"
-        case .audio: return "Audio"
-        case .otherFiles: return "Files"
+        case .all: return L10n.t("全部", "All")
+        case .photosAndScans: return L10n.t("图片与扫描件", "Photos & Scans")
+        case .sketches: return L10n.t("手绘", "Sketches")
+        case .pdfsAndDocs: return L10n.t("PDF", "PDFs")
+        case .audio: return L10n.t("录音", "Audio")
+        case .otherFiles: return L10n.t("文件", "Files")
         }
     }
 
@@ -449,16 +653,6 @@ private enum AttachmentFilterTab: String, CaseIterable, Identifiable {
         }
     }
 
-    func matches(_ kind: AttachmentKind) -> Bool {
-        switch self {
-        case .all: return true
-        case .photosAndScans: return kind == .image
-        case .sketches: return kind == .sketch
-        case .pdfsAndDocs: return kind == .pdf
-        case .audio: return kind == .audio
-        case .otherFiles: return kind == .file
-        }
-    }
 }
 
 private enum AttachmentBrowserFormatters {
@@ -468,16 +662,36 @@ private enum AttachmentBrowserFormatters {
         return f
     }()
 
-    static let dateFormatter: DateFormatter = {
+    private static let zhDateFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "zh-Hans")
         df.dateStyle = .short
         df.timeStyle = .none
         return df
     }()
 
+    private static let enDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en")
+        df.dateStyle = .short
+        df.timeStyle = .none
+        return df
+    }()
+
+    static func dateString(_ date: Date, isEnglish: Bool) -> String {
+        (isEnglish ? enDateFormatter : zhDateFormatter).string(from: date)
+    }
+
     static func byteSize(_ bytes: Int64) -> String {
         byteFormatter.string(fromByteCount: max(0, bytes))
     }
+}
+
+private struct AttachmentPreviewTaskKey: Equatable {
+    let attachmentId: UUID
+    let url: URL
+    let kind: AttachmentKind
+    let revision: UInt64
 }
 
 private struct AttachmentBrowserTile: View {
@@ -486,35 +700,59 @@ private struct AttachmentBrowserTile: View {
     let noteTitle: String
     let accentColor: Color
     let isSelected: Bool
-    let isHovered: Bool
+    let isEnglish: Bool
     let onQuickLook: () -> Void
     let onJumpToNote: () -> Void
     let onRequestDelete: () -> Void
 
     @State private var previewImage: NSImage?
     @State private var pdfPageCount: Int?
+    @State private var previewRevision: UInt64 = 0
+    @State private var isHovered = false
 
     var body: some View {
+        let request = AttachmentPreviewTaskKey(
+            attachmentId: attachment.id, url: fileURL, kind: attachment.kind, revision: previewRevision
+        )
         VStack(alignment: .leading, spacing: 7) {
             ZStack(alignment: .topTrailing) {
-                previewContent
+                // The grid owns the preview size. Aspect-fill artwork only draws inside its overlay.
+                Color(nsColor: .textBackgroundColor)
                     .frame(height: 132)
                     .frame(maxWidth: .infinity)
-                    .background(Color(nsColor: .textBackgroundColor))
+                    .overlay {
+                        previewContent
+                            .allowsHitTesting(false)
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(alignment: .bottomLeading) {
+                        if attachment.kind == .pdf, previewImage != nil {
+                            Text("PDF")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
+                                .padding(7)
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(isHovered && !isSelected ? AexusTokens.hoverFill.opacity(0.55) : Color.clear)
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(
-                                isSelected ? accentColor : (isHovered ? accentColor.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.55)),
-                                lineWidth: isSelected ? 2.5 : 1
+                                isSelected ? accentColor : (isHovered ? accentColor.opacity(0.48) : Color(nsColor: .separatorColor).opacity(0.55)),
+                                lineWidth: isSelected ? 1.4 : 1
                             )
                     )
 
                 if isHovered {
                     HStack(spacing: 4) {
-                        tileOverlayButton("eye", help: "Quick Look", action: onQuickLook)
-                        tileOverlayButton("doc.text", help: "Show in Note", action: onJumpToNote)
-                        tileOverlayButton("trash", help: "Delete Attachment", isDestructive: true, action: onRequestDelete)
+                        tileOverlayButton("eye", help: L10n.t("预览", "Quick Look"), action: onQuickLook)
+                        tileOverlayButton("doc.text", help: L10n.t("打开源笔记", "Open Source Note"), action: onJumpToNote)
+                        tileOverlayButton("trash", help: L10n.t("删除附件", "Delete Attachment"), isDestructive: true, action: onRequestDelete)
                     }
                     .padding(7)
                     .transition(.opacity)
@@ -527,7 +765,12 @@ private struct AttachmentBrowserTile: View {
                         .padding(7)
                 }
             }
-            .animation(.easeOut(duration: 0.12), value: isHovered)
+            .shadow(
+                color: Color.black.opacity(isHovered ? 0.09 : 0.04),
+                radius: isHovered ? 6 : 3,
+                y: isHovered ? 2 : 1
+            )
+            .animation(AexusMotion.microHover, value: isHovered)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(attachment.filename)
@@ -542,20 +785,21 @@ private struct AttachmentBrowserTile: View {
                     HStack(spacing: 3) {
                         Image(systemName: "note.text")
                             .font(.system(size: 9.5))
-                        Text(noteTitle.isEmpty ? "Untitled Note" : noteTitle)
+                        Text(noteTitle.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : noteTitle)
                             .font(.system(size: 11))
                             .lineLimit(1)
                     }
                     .foregroundStyle(accentColor)
                 }
                 .buttonStyle(.plain)
+                .aexusPointingHand()
 
                 HStack(spacing: 6) {
                     Text(AttachmentBrowserFormatters.byteSize(attachment.byteSize))
                     Text("•")
-                    Text(AttachmentBrowserFormatters.dateFormatter.string(from: attachment.createdAt))
+                    Text(AttachmentBrowserFormatters.dateString(attachment.createdAt, isEnglish: isEnglish))
                     if let pdfPageCount {
-                        Text("• \(pdfPageCount)p")
+                        Text(L10n.t("• \(pdfPageCount) 页", "• \(pdfPageCount)p"))
                     }
                 }
                 .font(.system(size: 10.5))
@@ -564,8 +808,16 @@ private struct AttachmentBrowserTile: View {
             }
             .padding(.horizontal, 2)
         }
-        .task(id: attachment.id) {
-            await loadPreview()
+        .onHover { isHovered = $0 }
+        .onReceive(NotificationCenter.default.publisher(
+            for: AexusRenderCache.didInvalidateNotification, object: AexusRenderCache.shared
+        )) { notification in
+            guard let invalidation = notification.userInfo?[AexusRenderCache.invalidationUserInfoKey] as? AexusRenderCache.Invalidation,
+                  invalidation.affects(fileURL) else { return }
+            previewRevision &+= 1
+        }
+        .task(id: request) {
+            await loadPreview(request)
         }
     }
 
@@ -576,30 +828,19 @@ private struct AttachmentBrowserTile: View {
             if let previewImage {
                 Image(nsImage: previewImage)
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
+                    .scaledToFill()
             } else {
-                fallbackSymbolView(attachment.kind == .sketch ? "scribble.variable" : "photo", badge: attachment.kind.displayName.uppercased())
+                fallbackSymbolView(
+                    attachment.kind == .sketch ? "scribble.variable" : "photo",
+                    badge: attachment.kind == .sketch ? L10n.t("手绘", "SKETCH") : L10n.t("图片", "IMAGE")
+                )
             }
 
         case .pdf:
             if let previewImage {
-                ZStack(alignment: .bottomLeading) {
-                    Image(nsImage: previewImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-
-                    Text("PDF")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(7)
-                }
+                Image(nsImage: previewImage)
+                    .resizable()
+                    .scaledToFill()
             } else {
                 fallbackSymbolView("doc.richtext", badge: "PDF")
             }
@@ -615,7 +856,7 @@ private struct AttachmentBrowserTile: View {
                     Image(systemName: "waveform")
                         .font(.system(size: 32, weight: .medium))
                         .foregroundStyle(accentColor)
-                    Text(fileURL.pathExtension.isEmpty ? "AUDIO" : fileURL.pathExtension.uppercased())
+                    Text(fileURL.pathExtension.isEmpty ? L10n.t("音频", "AUDIO") : fileURL.pathExtension.uppercased())
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(accentColor)
                         .padding(.horizontal, 7)
@@ -671,36 +912,54 @@ private struct AttachmentBrowserTile: View {
             Image(systemName: systemName)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(isDestructive ? Color.red : Color.white)
-                .frame(width: 24, height: 24)
-                .background(Color.black.opacity(0.62), in: Circle())
+                .frame(width: 25, height: 25)
+                .background(.ultraThinMaterial, in: Circle())
+                .background(Color.black.opacity(0.45), in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 12.5))
+        .aexusPointingHand()
         .help(help)
     }
 
-    private func loadPreview() async {
-        let kind = attachment.kind
-        let url = fileURL
+    @MainActor
+    private func loadPreview(_ request: AttachmentPreviewTaskKey) async {
+        guard !Task.isCancelled, previewRevision == request.revision else { return }
+        let kind = request.kind
+        let url = request.url
 
-        let result: (NSImage?, Int?) = await Task.detached(priority: .utility) {
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                return (nil, nil)
+        if kind == .image || kind == .sketch {
+            if let warm = AexusRenderCache.shared.peekThumbnail(for: url, maxPixelSize: 360, scale: 2.0) {
+                previewImage = warm
             }
-            switch kind {
-            case .image, .sketch:
-                return (NSImage(contentsOf: url), nil)
-            case .pdf:
-                guard let pdf = PDFDocument(url: url) else { return (nil, nil) }
-                let thumb = pdf.page(at: 0)?.thumbnail(of: NSSize(width: 360, height: 280), for: .cropBox)
-                return (thumb, pdf.pageCount)
-            case .audio, .file:
-                return (nil, nil)
-            }
-        }.value
-
-        await MainActor.run {
-            previewImage = result.0
-            pdfPageCount = result.1
+            let loaded = await AexusRenderCache.shared.thumbnailAsync(for: url, maxPixelSize: 360, scale: 2.0)
+            guard !Task.isCancelled, previewRevision == request.revision else { return }
+            previewImage = loaded
+            pdfPageCount = nil
+            return
         }
+
+        guard kind == .pdf else {
+            previewImage = nil
+            pdfPageCount = nil
+            return
+        }
+        let worker = Task.detached(priority: .utility) { () -> (NSImage?, Int?) in
+            guard !Task.isCancelled, FileManager.default.fileExists(atPath: url.path) else {
+                return (nil, nil)
+            }
+            let pageCount = PDFDocument(url: url)?.pageCount
+            guard !Task.isCancelled else { return (nil, nil) }
+            let thumb = AexusRenderCache.shared.pdfThumbnail(for: url, pageIndex: 0, maxDimension: 360, scale: 2.0)
+            return (thumb, pageCount)
+        }
+        let result = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+
+        guard !Task.isCancelled, previewRevision == request.revision else { return }
+        previewImage = result.0
+        pdfPageCount = result.1
     }
 }

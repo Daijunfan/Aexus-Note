@@ -20,13 +20,16 @@ public struct DatabaseGroupedViewHost: View {
     public let layout: HostedLayout
     public let compact: Bool
     public let accentColor: Color
+    private let queriedItems: [WorkspaceItem]?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var newRowTitleByGroupKey: [String: String] = [:]
     @State private var ungroupedNewRowTitle: String = ""
     @State private var hoveredItemId: UUID? = nil
+    @FocusState private var focusedTableItemId: UUID?
 
     private let doneColWidth: CGFloat = 38
     private var titleColWidth: CGFloat { compact ? 205 : 258 }
@@ -35,6 +38,7 @@ public struct DatabaseGroupedViewHost: View {
     private let dueDateColWidth: CGFloat = 124
     private let customColWidth: CGFloat = 148
     private let formulaColWidth: CGFloat = 152
+    private let separatorWidth: CGFloat = 0.5
 
     public init(
         store: WorkspaceStore,
@@ -42,7 +46,8 @@ public struct DatabaseGroupedViewHost: View {
         database: WorkspaceDatabase,
         layout: HostedLayout,
         compact: Bool = false,
-        accentColor: Color = Color(wsHex: "#007AFF")
+        accentColor: Color = Color(wsHex: "#007AFF"),
+        queriedItems: [WorkspaceItem]? = nil
     ) {
         self.store = store
         self.controller = controller
@@ -50,6 +55,7 @@ public struct DatabaseGroupedViewHost: View {
         self.layout = layout
         self.compact = compact
         self.accentColor = accentColor
+        self.queriedItems = queriedItems
     }
 
     private var liveDatabase: WorkspaceDatabase {
@@ -58,6 +64,14 @@ public struct DatabaseGroupedViewHost: View {
 
     private var config: DatabaseAdvancedConfig {
         controller.config(for: liveDatabase)
+    }
+
+    private var groupedItems: [DatabaseItemGroup] {
+        DatabaseV2QueryEngine.groupItems(
+            queriedItems ?? controller.queriedItems(for: liveDatabase),
+            spec: config.groupBy,
+            database: liveDatabase
+        )
     }
 
     private var visibleProperties: [DatabasePropertySchema] {
@@ -84,10 +98,11 @@ public struct DatabaseGroupedViewHost: View {
             + dueDateColWidth
             + CGFloat(visibleProperties.count) * customColWidth
             + CGFloat(visibleFormulas.count + visibleRelations.count + visibleRollups.count) * formulaColWidth
-            + 24
+            + CGFloat(5 + visibleProperties.count + visibleFormulas.count + visibleRelations.count + visibleRollups.count) * separatorWidth
     }
 
     public var body: some View {
+        let _ = l10n.language
         switch layout {
         case .table:
             enhancedTableView
@@ -101,49 +116,54 @@ public struct DatabaseGroupedViewHost: View {
     // MARK: - 1. V2 Enhanced Spreadsheet Table (Formulas + Relations + Rollups + Grouping + Summary Footer)
 
     private var enhancedTableView: some View {
-        let allQueried = controller.queriedItems(for: liveDatabase)
+        let allQueried = queriedItems ?? controller.queriedItems(for: liveDatabase)
         let isGrouped = config.groupBy.field.isEnabled
-        let groups = controller.groupedItems(for: liveDatabase)
+        let groups = isGrouped ? DatabaseV2QueryEngine.groupItems(allQueried, spec: config.groupBy, database: liveDatabase) : []
 
-        return ScrollView([.horizontal, .vertical], showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 0) {
-                tableHeaderRow
-                Divider()
+        return GeometryReader { viewport in
+            ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    tableHeaderRow
+                    Divider()
 
-                if isGrouped {
-                    ForEach(groups) { group in
-                        groupSectionHeader(group: group, fullWidth: totalTableWidth)
-                        if !group.isCollapsed {
-                            ForEach(group.items) { item in
-                                v2TableRow(for: item)
-                                Divider().opacity(0.55)
+                    if isGrouped {
+                        ForEach(groups) { group in
+                            Section {
+                                if !group.isCollapsed {
+                                    ForEach(group.items) { item in
+                                        v2TableRow(for: item)
+                                        Divider().opacity(0.55)
+                                    }
+                                    groupQuickAddRow(group: group)
+                                    Divider()
+                                }
+                            } header: {
+                                groupSectionHeader(group: group, fullWidth: totalTableWidth)
                             }
-                            groupQuickAddRow(group: group)
-                            Divider()
                         }
-                    }
-                } else {
-                    if allQueried.isEmpty {
-                        Text("No matching database records. Add a record below or adjust active filters.")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 22)
                     } else {
-                        LazyVStack(alignment: .leading, spacing: 0) {
+                        if allQueried.isEmpty {
+                            Text(L10n.t("暂无匹配的数据库记录。可在下方新建记录或调整筛选条件。", "No matching database records. Add a record below or adjust active filters."))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 22)
+                        } else {
                             ForEach(allQueried) { item in
                                 v2TableRow(for: item)
                                 Divider().opacity(0.55)
                             }
                         }
+                        ungroupedTableCreatorRow
                     }
-                    ungroupedTableCreatorRow
-                }
 
-                Divider()
-                stickySummaryFooterRow(items: allQueried)
+                    Divider()
+                    stickySummaryFooterRow(items: allQueried)
+                }
+                .frame(width: totalTableWidth, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
             }
-            .frame(minWidth: totalTableWidth, alignment: .leading)
         }
         .background(WorkspaceDesignTokens.canvasBackground(colorScheme))
     }
@@ -156,16 +176,16 @@ public struct DatabaseGroupedViewHost: View {
                 .frame(width: doneColWidth, height: 32)
             vDivider
 
-            sortableColumnHeader(title: "Title", icon: "textformat", field: .title, width: titleColWidth)
+            sortableColumnHeader(title: L10n.t("标题", "Title"), icon: "text.alignleft", field: .title, width: titleColWidth)
             vDivider
 
-            sortableColumnHeader(title: "Status", icon: "circle.dashed", field: .status, width: statusColWidth)
+            sortableColumnHeader(title: L10n.t("状态", "Status"), icon: "circle.dashed", field: .status, width: statusColWidth)
             vDivider
 
-            sortableColumnHeader(title: "Priority", icon: "exclamationmark.circle", field: .priority, width: priorityColWidth)
+            sortableColumnHeader(title: L10n.t("优先级", "Priority"), icon: "exclamationmark.circle", field: .priority, width: priorityColWidth)
             vDivider
 
-            sortableColumnHeader(title: "Due Date", icon: "calendar", field: .dueDate, width: dueDateColWidth)
+            sortableColumnHeader(title: L10n.t("截止日期", "Due Date"), icon: "calendar", field: .dueDate, width: dueDateColWidth)
             vDivider
 
             ForEach(visibleProperties) { prop in
@@ -279,12 +299,12 @@ public struct DatabaseGroupedViewHost: View {
 
     private func v2TableRow(for item: WorkspaceItem) -> some View {
         let stage = liveDatabase.columns.first(where: { $0.id == item.columnId })
+        let isFocused = focusedTableItemId == item.id
+        let toggleCompletion = { store.toggleItemCompleted(id: item.id) }
         return HStack(spacing: 0) {
             // Done Checkbox
             Button {
-                withAnimation(WorkspaceDesignTokens.checkboxSpring) {
-                    store.toggleItemCompleted(id: item.id)
-                }
+                withAnimation(WorkspaceDesignTokens.checkboxSpring) { toggleCompletion() }
             } label: {
                 Image(systemName: item.isCompleted ? "checkmark.square.fill" : "square")
                     .font(.system(size: 13.5, weight: .medium))
@@ -297,6 +317,11 @@ public struct DatabaseGroupedViewHost: View {
             }
             .buttonStyle(.plain)
             .workspacePointingHand()
+            .accessibilityLabel(
+                item.isCompleted
+                    ? L10n.t("将「\(item.title)」标记为未完成", "Mark \(item.title) incomplete")
+                    : L10n.t("将「\(item.title)」标记为已完成", "Mark \(item.title) complete")
+            )
             vDivider
 
             // Title Cell
@@ -327,7 +352,7 @@ public struct DatabaseGroupedViewHost: View {
             // Status Stage Cell
             Menu {
                 ForEach(liveDatabase.sortedColumns) { col in
-                    Button(col.name) {
+                    Button(col.localizedDisplayName) {
                         store.moveItemToColumn(itemId: item.id, columnId: col.id)
                     }
                 }
@@ -336,7 +361,7 @@ public struct DatabaseGroupedViewHost: View {
                     Circle()
                         .fill(Color(wsHex: stage?.colorHex ?? "#8E8E93"))
                         .frame(width: 7, height: 7)
-                    Text(stage?.name ?? "Stage")
+                    Text(stage?.localizedDisplayName ?? L10n.t("阶段", "Stage"))
                         .font(.system(size: 11.5, weight: .medium))
                         .lineLimit(1)
                 }
@@ -353,14 +378,14 @@ public struct DatabaseGroupedViewHost: View {
             // Priority Cell
             Menu {
                 ForEach(TaskPriority.allCases, id: \.rawValue) { p in
-                    Button(p.displayName) {
+                    Button(p.localizedDisplayName) {
                         var copy = item
                         copy.priority = p
                         store.saveItem(copy)
                     }
                 }
             } label: {
-                Text(item.priority == .none ? "—" : item.priority.displayName)
+                Text(item.priority == .none ? "—" : item.priority.localizedDisplayName)
                     .font(.system(size: 11.5, weight: item.priority == .none ? .regular : .semibold))
                     .foregroundStyle(priorityColor(item.priority))
                     .frame(width: priorityColWidth - 14, alignment: .leading)
@@ -390,6 +415,7 @@ public struct DatabaseGroupedViewHost: View {
             .padding(.horizontal, 9)
             .frame(width: dueDateColWidth, height: 36)
             .contentShape(Rectangle())
+            .workspacePointingHand()
             .onTapGesture {
                 store.inspectedItem = item
             }
@@ -423,14 +449,38 @@ public struct DatabaseGroupedViewHost: View {
                 vDivider
             }
         }
+        // Refresh updated cells while keeping the keyboard focus attached to the record ID.
+        .id(item.updatedAt)
         .background(
-            hoveredItemId == item.id
+            isFocused ? accentColor.opacity(0.12) : hoveredItemId == item.id
                 ? WorkspaceDesignTokens.hoverFill(colorScheme)
                 : Color.clear
         )
         .onHover { hovering in
             if hovering { hoveredItemId = item.id }
             else if hoveredItemId == item.id { hoveredItemId = nil }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(item.title)
+        .accessibilityHint(L10n.t("按空格切换完成状态，按回车打开详情。", "Space changes completion. Return opens details."))
+        .focusable()
+        .focused($focusedTableItemId, equals: item.id)
+        .onKeyPress(keys: [.space, .return], phases: .down) { press in
+            guard focusedTableItemId == item.id, press.modifiers.isEmpty else { return .ignored }
+            if press.key == .space {
+                // A keyboard update can move this record to a different section.
+                focusedTableItemId = nil
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction, toggleCompletion)
+                Task { @MainActor in
+                    await Task.yield()
+                    if focusedTableItemId == nil { focusedTableItemId = item.id }
+                }
+            } else {
+                store.inspectedItem = item
+            }
+            return .handled
         }
     }
 
@@ -462,7 +512,7 @@ public struct DatabaseGroupedViewHost: View {
                 return nil
             }()
             Menu {
-                Button("Clear") {
+                Button(L10n.t("清除", "Clear")) {
                     var copy = item
                     copy.propertyValues.removeValue(forKey: schema.id)
                     store.saveItem(copy)
@@ -495,7 +545,7 @@ public struct DatabaseGroupedViewHost: View {
             .padding(.horizontal, 8)
 
         case .url:
-            let urlStr = val?.displayText(schema: schema) ?? ""
+            let urlStr = val?.localizedDisplayText(schema: schema) ?? ""
             HStack(spacing: 4) {
                 Text(urlStr.isEmpty ? "—" : urlStr)
                     .font(.system(size: 11.5))
@@ -510,17 +560,19 @@ public struct DatabaseGroupedViewHost: View {
                             .foregroundStyle(accentColor)
                     }
                     .buttonStyle(.plain)
+                    .workspacePointingHand()
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 9)
             .contentShape(Rectangle())
+            .workspacePointingHand()
             .onTapGesture {
                 store.inspectedItem = item
             }
 
         default:
-            let text = val?.displayText(schema: schema) ?? ""
+            let text = val?.localizedDisplayText(schema: schema) ?? ""
             Text(text.isEmpty ? "—" : text)
                 .font(.system(size: 12))
                 .foregroundStyle(text.isEmpty ? .tertiary : .primary)
@@ -528,6 +580,7 @@ public struct DatabaseGroupedViewHost: View {
                 .padding(.horizontal, 9)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
+                .workspacePointingHand()
                 .onTapGesture {
                     store.inspectedItem = item
                 }
@@ -586,7 +639,7 @@ public struct DatabaseGroupedViewHost: View {
 
         return Menu {
             if targetPool.isEmpty {
-                Text("No items in target database")
+                Text(L10n.t("目标数据库中暂无记录", "No items in target database"))
             } else {
                 ForEach(targetPool) { candidate in
                     let isLinked = linkedIds.contains(candidate.id)
@@ -604,7 +657,7 @@ public struct DatabaseGroupedViewHost: View {
             }
         } label: {
             if linkedTitles.isEmpty {
-                Text("+ Link")
+                Text(L10n.t("+ 关联", "+ Link"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -644,7 +697,9 @@ public struct DatabaseGroupedViewHost: View {
 
     private func stickySummaryFooterRow(items: [WorkspaceItem]) -> some View {
         HStack(spacing: 0) {
-            summaryFooterCell(field: .isCompleted, defaultFn: .checkedPercent, items: items, width: doneColWidth + titleColWidth)
+            summaryFooterCell(field: .isCompleted, defaultFn: .checkedPercent, items: items, width: doneColWidth)
+            vDivider
+            summaryFooterCell(field: .title, defaultFn: .countAll, items: items, width: titleColWidth)
             vDivider
             summaryFooterCell(field: .status, defaultFn: .none, items: items, width: statusColWidth)
             vDivider
@@ -714,59 +769,72 @@ public struct DatabaseGroupedViewHost: View {
             allItemsByDatabase: controller.allItemsByDatabase
         )
 
+        let isNarrow = width == doneColWidth
+        let label: String
+        if fn == .none {
+            label = isNarrow ? "—" : L10n.t("统计", "Calculate")
+        } else if isNarrow {
+            label = computed.formattedValue
+        } else {
+            label = L10n.isEnglish
+                ? "\(fn.localizedShortLabel.uppercased()) \(computed.formattedValue)"
+                : computed.localizedLabelAndValue
+        }
         return Menu {
             ForEach(DatabaseSummaryFunction.allCases) { candidate in
-                Button(candidate.displayName) {
+                Button(candidate.localizedDisplayName) {
                     controller.updateConfig(for: liveDatabase.id) { cfg in
                         cfg.columnSummaries[field.storageKey] = candidate
                     }
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                if fn == .none {
-                    Text("Calculate")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Text(fn.shortLabel.uppercased())
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.tertiary)
-                    Text(computed.formattedValue)
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.primary.opacity(0.85))
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 9)
-            .frame(width: width, height: 30)
-            .contentShape(Rectangle())
+            Text(label)
+                .font(.system(size: isNarrow ? 9 : 10.5, weight: fn == .none ? .regular : .semibold))
+                .foregroundStyle(fn == .none ? Color.secondary : Color.primary.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, isNarrow ? 2 : 9)
+        .frame(width: width, height: 30, alignment: isNarrow ? .center : .leading)
+        .help(field.localizedDisplayName(in: liveDatabase, config: config))
     }
 
     // MARK: - 2. Grouped List View
 
     private var groupedListView: some View {
-        let groups = controller.groupedItems(for: liveDatabase)
+        let groups = groupedItems
+        let rowBackground = WorkspaceDesignTokens.cardBackground(colorScheme)
         return ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(groups) { group in
-                    VStack(alignment: .leading, spacing: 0) {
-                        groupSectionHeader(group: group, fullWidth: nil)
+                    Section {
                         if !group.isCollapsed {
                             ForEach(group.items) { item in
                                 groupedListRow(item: item)
+                                    .background(rowBackground)
                                 Divider().opacity(0.5)
                             }
                             groupQuickAddRow(group: group)
+                                .background(rowBackground)
+                                .clipShape(.rect(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
+                        }
+                    } header: {
+                        groupSectionHeader(group: group, fullWidth: nil)
+                            .clipShape(.rect(
+                                topLeadingRadius: 10,
+                                bottomLeadingRadius: group.isCollapsed ? 10 : 0,
+                                bottomTrailingRadius: group.isCollapsed ? 10 : 0,
+                                topTrailingRadius: 10
+                            ))
+                    } footer: {
+                        if group.id != groups.last?.id {
+                            Color.clear.frame(height: 12)
                         }
                     }
-                    .background(WorkspaceDesignTokens.cardBackground(colorScheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.75)
-                    )
                 }
             }
             .padding(compact ? 10 : 16)
@@ -826,7 +894,7 @@ public struct DatabaseGroupedViewHost: View {
             }
 
             if let stage {
-                Text(stage.name)
+                Text(stage.localizedDisplayName)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color(wsHex: stage.colorHex))
                     .padding(.horizontal, 7)
@@ -847,7 +915,7 @@ public struct DatabaseGroupedViewHost: View {
     // MARK: - 3. Grouped Gallery View
 
     private var groupedGalleryView: some View {
-        let groups = controller.groupedItems(for: liveDatabase)
+        let groups = groupedItems
         let columns = [GridItem(.adaptive(minimum: compact ? 205 : 245, maximum: 340), spacing: 12)]
 
         return ScrollView(.vertical) {
@@ -911,7 +979,7 @@ public struct DatabaseGroupedViewHost: View {
 
             HStack(spacing: 6) {
                 if let stage {
-                    Text(stage.name)
+                    Text(stage.localizedDisplayName)
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Color(wsHex: stage.colorHex))
                         .padding(.horizontal, 6.5)
@@ -948,9 +1016,26 @@ public struct DatabaseGroupedViewHost: View {
         }
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.75)
+                .strokeBorder(
+                    hoveredItemId == item.id ? accentColor.opacity(0.45) : WorkspaceDesignTokens.border(colorScheme),
+                    lineWidth: hoveredItemId == item.id ? 1.15 : 0.75
+                )
         )
+        .shadow(
+            color: Color.black.opacity(hoveredItemId == item.id ? (colorScheme == .dark ? 0.28 : 0.08) : 0),
+            radius: hoveredItemId == item.id ? 8 : 0,
+            y: hoveredItemId == item.id ? 3 : 0
+        )
+        .scaleEffect(hoveredItemId == item.id ? 1.008 : 1.0)
+        .offset(y: hoveredItemId == item.id ? -1.5 : 0)
         .contentShape(Rectangle())
+        .workspacePointingHand()
+        .onHover { hovering in
+            withAnimation(AexusMotion.microHover) {
+                if hovering { hoveredItemId = item.id }
+                else if hoveredItemId == item.id { hoveredItemId = nil }
+            }
+        }
         .onTapGesture {
             store.inspectedItem = item
         }
@@ -977,7 +1062,7 @@ public struct DatabaseGroupedViewHost: View {
                     .fill(Color(wsHex: group.colorHex))
                     .frame(width: 8, height: 8)
 
-                Text(group.title)
+                Text(group.localizedTitle(in: liveDatabase))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.primary)
 
@@ -989,7 +1074,7 @@ public struct DatabaseGroupedViewHost: View {
                     .background(Color(wsHex: group.colorHex).opacity(0.14), in: Capsule())
 
                 if !group.items.isEmpty {
-                    Text("\(pct)% done")
+                    Text(L10n.t("已完成 \(pct)%", "\(pct)% done"))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
@@ -1009,11 +1094,12 @@ public struct DatabaseGroupedViewHost: View {
             get: { newRowTitleByGroupKey[group.key] ?? "" },
             set: { newRowTitleByGroupKey[group.key] = $0 }
         )
+        let groupTitle = group.localizedTitle(in: liveDatabase)
         return HStack(spacing: 7) {
             Image(systemName: "plus")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
-            TextField("New in \(group.title)…", text: draftBinding)
+            TextField(L10n.t("在「\(groupTitle)」中新建…", "New in \(groupTitle)…"), text: draftBinding)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .onSubmit {
@@ -1032,7 +1118,7 @@ public struct DatabaseGroupedViewHost: View {
             Image(systemName: "plus")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(accentColor)
-            TextField("New row…", text: $ungroupedNewRowTitle)
+            TextField(L10n.t("新建记录…", "New row…"), text: $ungroupedNewRowTitle)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .onSubmit {
@@ -1050,7 +1136,7 @@ public struct DatabaseGroupedViewHost: View {
     private var vDivider: some View {
         Rectangle()
             .fill(WorkspaceDesignTokens.hairline(colorScheme))
-            .frame(width: 0.5)
+            .frame(width: separatorWidth)
     }
 
     private func priorityColor(_ priority: TaskPriority) -> Color {

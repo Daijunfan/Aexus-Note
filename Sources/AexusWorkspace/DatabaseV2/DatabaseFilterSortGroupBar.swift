@@ -20,6 +20,7 @@ public struct DatabaseFilterSortGroupBar: View {
     public let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var showFilterPopover = false
     @State private var showSortPopover = false
@@ -27,7 +28,7 @@ public struct DatabaseFilterSortGroupBar: View {
     @State private var showFormulaSchemaPopover = false
     @State private var showSummaryPopover = false
     @State private var showTemplatesPopover = false
-    @State private var showExportPopover = false
+    @State private var showMoreToolsMenu = false
 
     public init(
         store: WorkspaceStore,
@@ -67,6 +68,7 @@ public struct DatabaseFilterSortGroupBar: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let activeFilters = config.filterGroup.activeRuleCount + (controller.activeShowCompleted(for: database.id) ? 0 : 1)
         let activeSorts = config.sortRules.count
         let isGrouped = config.groupBy.field.isEnabled
@@ -81,11 +83,14 @@ public struct DatabaseFilterSortGroupBar: View {
                 // 2. Filter Pill
                 pillTrigger(
                     icon: "line.3.horizontal.decrease",
-                    label: activeFilters > 0 ? "Filter · \(activeFilters)" : "Filter",
+                    label: activeFilters > 0
+                        ? L10n.t("筛选 · \(activeFilters)", "Filter · \(activeFilters)")
+                        : L10n.t("筛选", "Filter"),
                     isActive: activeFilters > 0 || showFilterPopover
                 ) {
                     showFilterPopover = true
                 }
+                .help(L10n.t("按条件筛选数据库记录", "Filter database records by conditions"))
                 .popover(isPresented: $showFilterPopover, arrowEdge: .bottom) {
                     CompoundFilterBuilderPopover(
                         store: store,
@@ -99,11 +104,14 @@ public struct DatabaseFilterSortGroupBar: View {
                 // 3. Sort Pill
                 pillTrigger(
                     icon: "arrow.up.arrow.down",
-                    label: activeSorts > 0 ? "Sort · \(activeSorts)" : "Sort",
+                    label: activeSorts > 0
+                        ? L10n.t("排序 · \(activeSorts)", "Sort · \(activeSorts)")
+                        : L10n.t("排序", "Sort"),
                     isActive: activeSorts > 0 || showSortPopover
                 ) {
                     showSortPopover = true
                 }
+                .help(L10n.t("配置多级排序规则", "Configure multi-level sort rules"))
                 .popover(isPresented: $showSortPopover, arrowEdge: .bottom) {
                     MultiSortEditorPopover(
                         controller: controller,
@@ -116,11 +124,17 @@ public struct DatabaseFilterSortGroupBar: View {
                 // 4. Group Pill
                 pillTrigger(
                     icon: "rectangle.3.group",
-                    label: isGrouped ? "Group: \(config.groupBy.field.displayName(in: database))" : "Group",
+                    label: isGrouped
+                        ? L10n.t(
+                            "分组：\(config.groupBy.field.localizedDisplayName(in: database))",
+                            "Group: \(config.groupBy.field.localizedDisplayName(in: database))"
+                        )
+                        : L10n.t("分组", "Group"),
                     isActive: isGrouped || showGroupPopover
                 ) {
                     showGroupPopover = true
                 }
+                .help(L10n.t("按字段对视图分组", "Group records in this view by a field"))
                 .popover(isPresented: $showGroupPopover, arrowEdge: .bottom) {
                     GroupByEditorPopover(
                         controller: controller,
@@ -129,13 +143,122 @@ public struct DatabaseFilterSortGroupBar: View {
                     )
                 }
 
-                // 5. Formulas, Relations & Rollups Pill
-                pillTrigger(
-                    icon: "function",
-                    label: advPropCount > 0 ? "Fx & Relations · \(advPropCount)" : "Fx & Schema",
-                    isActive: advPropCount > 0 || showFormulaSchemaPopover
-                ) {
-                    showFormulaSchemaPopover = true
+                // 5. Active Advanced Schema / Summary Badges (shown inline ONLY when active, keeping toolbar clean!)
+                if advPropCount > 0 {
+                    pillTrigger(
+                        icon: "function",
+                        label: L10n.t("公式 · \(advPropCount)", "Formulas · \(advPropCount)"),
+                        isActive: true
+                    ) {
+                        showFormulaSchemaPopover = true
+                    }
+                    .help(L10n.t("管理公式、关联与汇总列", "Manage formula, relation, and rollup columns"))
+                }
+
+                if !compact && activeSummaries > 0 {
+                    pillTrigger(
+                        icon: "sum",
+                        label: L10n.t("汇总 · \(activeSummaries)", "Summary · \(activeSummaries)"),
+                        isActive: true
+                    ) {
+                        showSummaryPopover = true
+                    }
+                    .help(L10n.t("配置列底统计汇总", "Configure column footer summaries"))
+                }
+
+                // 6. Decluttered More Tools (`⋯`) Popover Menu (Schema, Formulas, Summary, Templates & Export)
+                WorkspacePopoverDropdown(
+                    isPresented: $showMoreToolsMenu,
+                    arrowEdge: .bottom,
+                    minMenuWidth: 228,
+                    maxMenuWidth: 268
+                ) { isOpen in
+                    pillLabelContent(
+                        icon: "ellipsis",
+                        label: compact ? "" : L10n.t("工具", "Tools"),
+                        isActive: isOpen || showFormulaSchemaPopover || showSummaryPopover || showTemplatesPopover
+                    )
+                } content: { dismiss in
+                    WorkspaceDropdownSectionHeader(title: L10n.t("结构与自动化", "Schema & Automation"))
+                    WorkspaceDropdownRow(
+                        title: L10n.t("属性、公式与关联", "Properties, Formulas & Relations"),
+                        subtitle: advPropCount > 0
+                            ? L10n.t(
+                                "\(advPropCount) 个高级列",
+                                advPropCount == 1 ? "1 advanced column" : "\(advPropCount) advanced columns"
+                            )
+                            : L10n.t("添加公式、关联与汇总", "Add Fx, Relations & Rollups"),
+                        systemImage: "function",
+                        trailingBadge: advPropCount > 0 ? "\(advPropCount)" : nil,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            showFormulaSchemaPopover = true
+                        }
+                    }
+
+                    if !compact {
+                        WorkspaceDropdownRow(
+                            title: L10n.t("列底汇总", "Column Summaries"),
+                            subtitle: activeSummaries > 0
+                                ? L10n.t(
+                                    "\(activeSummaries) 个已启用统计",
+                                    activeSummaries == 1 ? "1 active footer" : "\(activeSummaries) active footers"
+                                )
+                                : L10n.t("求和、均值、完成占比", "Sum, average, completion %"),
+                            systemImage: "sum",
+                            trailingBadge: activeSummaries > 0 ? "\(activeSummaries)" : nil,
+                            accentColor: accentColor
+                        ) {
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                showSummaryPopover = true
+                            }
+                        }
+                    }
+
+                    WorkspaceDropdownRow(
+                        title: L10n.t("行模板", "Row Templates"),
+                        subtitle: L10n.t("一键创建预设记录", "1-click preset records"),
+                        systemImage: "sparkles",
+                        trailingBadge: config.templates.isEmpty ? nil : "\(config.templates.count)",
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                            showTemplatesPopover = true
+                        }
+                    }
+
+                    if !compact {
+                        WorkspaceDropdownDivider()
+                        WorkspaceDropdownSectionHeader(title: L10n.t("导出视图", "Export View"))
+                        WorkspaceDropdownRow(
+                            title: L10n.t("复制为 Markdown 表格", "Copy as Markdown Table"),
+                            systemImage: "doc.on.clipboard",
+                            accentColor: accentColor
+                        ) {
+                            dismiss()
+                            controller.copyMarkdownToClipboard(for: database)
+                        }
+                        WorkspaceDropdownRow(
+                            title: L10n.t("导出 CSV (.csv)…", "Export CSV (.csv)…"),
+                            systemImage: "tablecells",
+                            accentColor: accentColor
+                        ) {
+                            dismiss()
+                            controller.exportDatabaseFile(for: database, asCSV: true)
+                        }
+                        WorkspaceDropdownRow(
+                            title: L10n.t("导出 Markdown (.md)…", "Export Markdown (.md)…"),
+                            systemImage: "doc.text",
+                            accentColor: accentColor
+                        ) {
+                            dismiss()
+                            controller.exportDatabaseFile(for: database, asCSV: false)
+                        }
+                    }
                 }
                 .popover(isPresented: $showFormulaSchemaPopover, arrowEdge: .bottom) {
                     AdvancedPropertiesManagerPopover(
@@ -145,33 +268,13 @@ public struct DatabaseFilterSortGroupBar: View {
                         accentColor: accentColor
                     )
                 }
-
-                if !compact {
-                    // 6. Summary Pill
-                    pillTrigger(
-                        icon: "sum",
-                        label: activeSummaries > 0 ? "Summary · \(activeSummaries)" : "Summary",
-                        isActive: activeSummaries > 0 || showSummaryPopover
-                    ) {
-                        showSummaryPopover = true
-                    }
-                    .popover(isPresented: $showSummaryPopover, arrowEdge: .bottom) {
-                        SummaryConfigPopover(
-                            controller: controller,
-                            database: database,
-                            availableFields: availableFilterFields,
-                            accentColor: accentColor
-                        )
-                    }
-                }
-
-                // 7. Templates Pill
-                pillTrigger(
-                    icon: "sparkles",
-                    label: "Templates",
-                    isActive: showTemplatesPopover
-                ) {
-                    showTemplatesPopover = true
+                .popover(isPresented: $showSummaryPopover, arrowEdge: .bottom) {
+                    SummaryConfigPopover(
+                        controller: controller,
+                        database: database,
+                        availableFields: availableFilterFields,
+                        accentColor: accentColor
+                    )
                 }
                 .popover(isPresented: $showTemplatesPopover, arrowEdge: .bottom) {
                     RowTemplatesPopover(
@@ -184,61 +287,19 @@ public struct DatabaseFilterSortGroupBar: View {
                     }
                 }
 
-                if !compact {
-                    // 8. Export Pill
-                    WorkspacePopoverDropdown(
-                        isPresented: $showExportPopover,
-                        arrowEdge: .bottom,
-                        minMenuWidth: 210,
-                        maxMenuWidth: 250
-                    ) { isOpen in
-                        pillLabelContent(
-                            icon: "square.and.arrow.up",
-                            label: "Export",
-                            isActive: isOpen
-                        )
-                    } content: { dismiss in
-                        WorkspaceDropdownSectionHeader(title: "Export View")
-                        WorkspaceDropdownRow(
-                            title: "Copy as Markdown Table",
-                            systemImage: "doc.on.clipboard",
-                            accentColor: accentColor
-                        ) {
-                            dismiss()
-                            controller.copyMarkdownToClipboard(for: database)
-                        }
-                        WorkspaceDropdownRow(
-                            title: "Export CSV (.csv)…",
-                            systemImage: "tablecells",
-                            accentColor: accentColor
-                        ) {
-                            dismiss()
-                            controller.exportDatabaseFile(for: database, asCSV: true)
-                        }
-                        WorkspaceDropdownRow(
-                            title: "Export Markdown (.md)…",
-                            systemImage: "doc.text",
-                            accentColor: accentColor
-                        ) {
-                            dismiss()
-                            controller.exportDatabaseFile(for: database, asCSV: false)
-                        }
-                    }
-                }
-
                 if activeFilters > 0 || !(controller.searchQueryByDatabaseId[database.id] ?? "").isEmpty {
                     Button {
-                        withAnimation(WorkspaceDesignTokens.microSpring) {
+                        withAnimation(AexusMotion.snappySpring) {
                             controller.clearAllFilters(databaseId: database.id)
                         }
                     } label: {
-                        Text("Reset")
+                        Text(L10n.t("重置", "Reset"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(WorkspaceDesignTokens.adaptiveOverdueColor(colorScheme))
-                            .padding(.horizontal, 7)
-                            .frame(height: 25)
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6.5, showHoverBackground: true))
                     .workspacePointingHand()
                 }
             }
@@ -256,7 +317,7 @@ public struct DatabaseFilterSortGroupBar: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField("Search rows…", text: binding)
+            TextField(L10n.t("搜索记录…", "Search rows…"), text: binding)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
                 .frame(width: compact ? 105 : 132)
@@ -293,24 +354,26 @@ public struct DatabaseFilterSortGroupBar: View {
         Button(action: action) {
             pillLabelContent(icon: icon, label: label, isActive: isActive)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.965, cornerRadius: 7, showHoverBackground: true))
         .workspacePointingHand()
     }
 
     private func pillLabelContent(icon: String, label: String, isActive: Bool) -> some View {
         let activeTint = WorkspaceDesignTokens.resolvedDropdownAccent(accentColor, scheme: colorScheme)
-        return HStack(spacing: 4.5) {
+        return HStack(spacing: label.isEmpty ? 0 : 4.5) {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: isActive ? .semibold : .medium))
-            Text(label)
-                .font(.system(size: 12, weight: isActive ? .semibold : .medium))
-                .lineLimit(1)
+            if !label.isEmpty {
+                Text(label)
+                    .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+                    .lineLimit(1)
+            }
         }
-        .foregroundStyle(isActive ? activeTint : .primary.opacity(0.82))
-        .padding(.horizontal, 9)
-        .frame(height: 26)
+        .foregroundStyle(isActive ? activeTint : .primary.opacity(0.84))
+        .padding(.horizontal, label.isEmpty ? 8 : 9.5)
+        .frame(height: 27)
         .background(
-            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(
                     isActive
                         ? activeTint.opacity(colorScheme == .dark ? 0.20 : 0.12)
@@ -318,7 +381,7 @@ public struct DatabaseFilterSortGroupBar: View {
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
                     isActive ? activeTint.opacity(0.42) : WorkspaceDesignTokens.border(colorScheme),
                     lineWidth: 0.75
@@ -337,15 +400,17 @@ private struct CompoundFilterBuilderPopover: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     private var config: DatabaseAdvancedConfig {
         controller.config(for: database)
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Compound Filters", systemImage: "line.3.horizontal.decrease.circle.fill")
+                Label(L10n.t("复合筛选", "Compound Filters"), systemImage: "line.3.horizontal.decrease.circle.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
                 Spacer()
@@ -355,7 +420,7 @@ private struct CompoundFilterBuilderPopover: View {
                     set: { controller.setFilterConjunction(databaseId: database.id, conjunction: $0) }
                 )) {
                     ForEach(FilterConjunction.allCases) { conj in
-                        Text("Match \(conj.displayName)").tag(conj)
+                        Text(L10n.t("匹配 \(conj.localizedDisplayName)", "Match \(conj.localizedDisplayName)")).tag(conj)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -366,7 +431,7 @@ private struct CompoundFilterBuilderPopover: View {
                 get: { controller.activeShowCompleted(for: database.id) },
                 set: { controller.setShowCompleted($0, for: database.id) }
             )) {
-                Text("Include completed items")
+                Text(L10n.t("包含已完成项目", "Include completed items"))
                     .font(.system(size: 12))
             }
             .toggleStyle(.switch)
@@ -375,7 +440,7 @@ private struct CompoundFilterBuilderPopover: View {
             Divider()
 
             if config.filterGroup.rules.isEmpty && config.filterGroup.subgroups.isEmpty {
-                Text("No filter rules configured yet. Add rules or nested AND/OR groups to slice this view.")
+                Text(L10n.t("尚未配置筛选规则。添加条件或嵌套「且 / 或」规则组以筛选此视图。", "No filter rules configured yet. Add rules or nested AND/OR groups to slice this view."))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 6)
@@ -384,7 +449,7 @@ private struct CompoundFilterBuilderPopover: View {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(config.filterGroup.rules.enumerated()), id: \.element.id) { idx, rule in
                             FilterRuleRowEditor(
-                                prefixLabel: idx == 0 ? "Where" : config.filterGroup.conjunction.displayName,
+                                prefixLabel: idx == 0 ? L10n.t("条件", "Where") : config.filterGroup.conjunction.localizedDisplayName,
                                 rule: rule,
                                 database: database,
                                 config: config,
@@ -412,7 +477,7 @@ private struct CompoundFilterBuilderPopover: View {
                 Button {
                     controller.addFilterRule(databaseId: database.id)
                 } label: {
-                    Label("Add Filter Rule", systemImage: "plus")
+                    Label(L10n.t("添加筛选条件", "Add Filter Rule"), systemImage: "plus")
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.plain)
@@ -422,7 +487,7 @@ private struct CompoundFilterBuilderPopover: View {
                 Button {
                     controller.addFilterSubgroup(databaseId: database.id)
                 } label: {
-                    Label("Add Filter Group", systemImage: "rectangle.stack.badge.plus")
+                    Label(L10n.t("添加筛选组", "Add Filter Group"), systemImage: "rectangle.stack.badge.plus")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.plain)
@@ -432,7 +497,7 @@ private struct CompoundFilterBuilderPopover: View {
                 Spacer()
 
                 if !config.filterGroup.isEmpty {
-                    Button("Clear All") {
+                    Button(L10n.t("清除全部", "Clear All")) {
                         controller.clearAllFilters(databaseId: database.id)
                     }
                     .buttonStyle(.plain)
@@ -450,7 +515,10 @@ private struct CompoundFilterBuilderPopover: View {
     private func subgroupCard(_ subgroup: FilterGroup) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("\(config.filterGroup.conjunction.displayName.uppercased()) GROUP")
+                Text(L10n.t(
+                    "\(config.filterGroup.conjunction.localizedDisplayName) 规则组",
+                    "\(config.filterGroup.conjunction.localizedDisplayName.uppercased()) GROUP"
+                ))
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(.secondary)
                 Picker("", selection: Binding(
@@ -462,7 +530,7 @@ private struct CompoundFilterBuilderPopover: View {
                     }
                 )) {
                     ForEach(FilterConjunction.allCases) { c in
-                        Text(c.displayName).tag(c)
+                        Text(c.localizedDisplayName).tag(c)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -480,6 +548,7 @@ private struct CompoundFilterBuilderPopover: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
+                .help(L10n.t("添加条件到规则组", "Add rule to group"))
 
                 Button {
                     controller.removeFilterSubgroup(databaseId: database.id, subgroupId: subgroup.id)
@@ -490,11 +559,12 @@ private struct CompoundFilterBuilderPopover: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
+                .help(L10n.t("移除筛选组", "Remove filter group"))
             }
 
             ForEach(Array(subgroup.rules.enumerated()), id: \.element.id) { rIdx, subRule in
                 FilterRuleRowEditor(
-                    prefixLabel: rIdx == 0 ? "Where" : subgroup.conjunction.displayName,
+                    prefixLabel: rIdx == 0 ? L10n.t("条件", "Where") : subgroup.conjunction.localizedDisplayName,
                     rule: subRule,
                     database: database,
                     config: config,
@@ -539,7 +609,10 @@ private struct FilterRuleRowEditor: View {
     let onUpdate: (FilterRule) -> Void
     let onDelete: () -> Void
 
+    @ObservedObject private var l10n = AexusLocalization.shared
+
     var body: some View {
+        let _ = l10n.language
         HStack(spacing: 6) {
             Text(prefixLabel)
                 .font(.system(size: 11.5, weight: .medium))
@@ -553,12 +626,12 @@ private struct FilterRuleRowEditor: View {
                         updated.field = field
                         onUpdate(updated)
                     } label: {
-                        Label(field.displayName(in: database, config: config), systemImage: field.iconName(in: database))
+                        Label(field.localizedDisplayName(in: database, config: config), systemImage: field.iconName(in: database))
                     }
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(rule.field.displayName(in: database, config: config))
+                    Text(rule.field.localizedDisplayName(in: database, config: config))
                         .font(.system(size: 12, weight: .medium))
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
@@ -574,7 +647,7 @@ private struct FilterRuleRowEditor: View {
 
             Menu {
                 ForEach(DatabaseFilterOperator.allCases) { op in
-                    Button(op.displayName) {
+                    Button(op.localizedDisplayName) {
                         var updated = rule
                         updated.op = op
                         onUpdate(updated)
@@ -582,7 +655,7 @@ private struct FilterRuleRowEditor: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(rule.op.displayName)
+                    Text(rule.op.localizedDisplayName)
                         .font(.system(size: 12))
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
@@ -617,43 +690,56 @@ private struct FilterRuleRowEditor: View {
     private var valueOperandControl: some View {
         switch rule.field {
         case .status:
+            let selectedLabel: String = {
+                guard !rule.value.isEmpty else { return L10n.t("选择状态…", "Select status…") }
+                return database.sortedColumns.first(where: { $0.name == rule.value })?.localizedDisplayName ?? rule.value
+            }()
             Menu {
                 ForEach(database.sortedColumns) { col in
-                    Button(col.name) {
+                    Button(col.localizedDisplayName) {
                         var copy = rule
                         copy.value = col.name
                         onUpdate(copy)
                     }
                 }
             } label: {
-                pillValueLabel(rule.value.isEmpty ? "Select status…" : rule.value)
+                pillValueLabel(selectedLabel)
             }
             .menuStyle(.borderlessButton)
 
         case .priority:
+            let selectedLabel: String = {
+                guard !rule.value.isEmpty else { return L10n.t("选择优先级…", "Select priority…") }
+                if let matched = TaskPriority.allCases.first(where: {
+                    Self.priorityFilterToken($0).caseInsensitiveCompare(rule.value) == .orderedSame
+                }) {
+                    return matched.localizedDisplayName
+                }
+                return rule.value
+            }()
             Menu {
                 ForEach(TaskPriority.allCases, id: \.rawValue) { p in
-                    Button(p.displayName) {
+                    Button(p.localizedDisplayName) {
                         var copy = rule
-                        copy.value = p.displayName
+                        copy.value = Self.priorityFilterToken(p)
                         onUpdate(copy)
                     }
                 }
             } label: {
-                pillValueLabel(rule.value.isEmpty ? "Select priority…" : rule.value)
+                pillValueLabel(selectedLabel)
             }
             .menuStyle(.borderlessButton)
 
         case .isCompleted, .isFlagged:
             Menu {
-                Button("true") {
+                Button(L10n.t("是", "Yes")) {
                     var copy = rule; copy.value = "true"; onUpdate(copy)
                 }
-                Button("false") {
+                Button(L10n.t("否", "No")) {
                     var copy = rule; copy.value = "false"; onUpdate(copy)
                 }
             } label: {
-                pillValueLabel(rule.value.isEmpty ? "true / false" : rule.value)
+                pillValueLabel(Self.localizedBooleanValueLabel(rule.value))
             }
             .menuStyle(.borderlessButton)
 
@@ -670,7 +756,7 @@ private struct FilterRuleRowEditor: View {
                         }
                     }
                 } label: {
-                    pillValueLabel(rule.value.isEmpty ? "Choose option…" : rule.value)
+                    pillValueLabel(rule.value.isEmpty ? L10n.t("选择选项…", "Choose option…") : rule.value)
                 }
                 .menuStyle(.borderlessButton)
             } else {
@@ -682,9 +768,30 @@ private struct FilterRuleRowEditor: View {
         }
     }
 
+    private static func priorityFilterToken(_ priority: TaskPriority) -> String {
+        switch priority {
+        case .none: return "None"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        }
+    }
+
+    private static func localizedBooleanValueLabel(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty { return L10n.t("是 / 否", "Yes / No") }
+        if ["true", "1", "yes", "checked", "done"].contains(lower) {
+            return L10n.t("是", "Yes")
+        }
+        if ["false", "0", "no", "unchecked"].contains(lower) {
+            return L10n.t("否", "No")
+        }
+        return raw
+    }
+
     private var freeTextOperandField: some View {
         TextField(
-            rule.field == .dueDate ? "YYYY-MM-DD or today" : "Value…",
+            rule.field == .dueDate ? L10n.t("YYYY-MM-DD 或 today", "YYYY-MM-DD or today") : L10n.t("输入值…", "Value…"),
             text: Binding(
                 get: { rule.value },
                 set: { newVal in
@@ -727,19 +834,21 @@ private struct MultiSortEditorPopover: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     private var config: DatabaseAdvancedConfig {
         controller.config(for: database)
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Multi-Level Sort", systemImage: "arrow.up.arrow.down")
+                Label(L10n.t("多级排序", "Multi-Level Sort"), systemImage: "arrow.up.arrow.down")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 if !config.sortRules.isEmpty {
-                    Button("Clear") {
+                    Button(L10n.t("清除", "Clear")) {
                         controller.clearSorts(databaseId: database.id)
                     }
                     .buttonStyle(.plain)
@@ -750,7 +859,7 @@ private struct MultiSortEditorPopover: View {
             }
 
             if config.sortRules.isEmpty {
-                Text("Sorted manually. Add one or more sort levels to order records automatically.")
+                Text(L10n.t("当前为手动排序。添加一个或多个排序层级以自动排列记录。", "Sorted manually. Add one or more sort levels to order records automatically."))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
@@ -764,7 +873,7 @@ private struct MultiSortEditorPopover: View {
 
                         Menu {
                             ForEach(availableFields) { field in
-                                Button(field.displayName(in: database, config: config)) {
+                                Button(field.localizedDisplayName(in: database, config: config)) {
                                     var updated = sortRule
                                     updated.field = field
                                     controller.updateSortRule(databaseId: database.id, rule: updated)
@@ -772,7 +881,7 @@ private struct MultiSortEditorPopover: View {
                             }
                         } label: {
                             HStack {
-                                Text(sortRule.field.displayName(in: database, config: config))
+                                Text(sortRule.field.localizedDisplayName(in: database, config: config))
                                     .font(.system(size: 12, weight: .medium))
                                 Spacer()
                                 Image(systemName: "chevron.down")
@@ -792,8 +901,8 @@ private struct MultiSortEditorPopover: View {
                                 controller.updateSortRule(databaseId: database.id, rule: updated)
                             }
                         )) {
-                            Text("Asc ↑").tag(true)
-                            Text("Desc ↓").tag(false)
+                            Text(L10n.t("升序 ↑", "Asc ↑")).tag(true)
+                            Text(L10n.t("降序 ↓", "Desc ↓")).tag(false)
                         }
                         .pickerStyle(.segmented)
                         .frame(width: 118)
@@ -835,11 +944,11 @@ private struct MultiSortEditorPopover: View {
                     Button {
                         controller.addSortRule(databaseId: database.id, field: field, ascending: true)
                     } label: {
-                        Label(field.displayName(in: database, config: config), systemImage: field.iconName(in: database))
+                        Label(field.localizedDisplayName(in: database, config: config), systemImage: field.iconName(in: database))
                     }
                 }
             } label: {
-                Label("Add Sort Level", systemImage: "plus")
+                Label(L10n.t("添加排序层级", "Add Sort Level"), systemImage: "plus")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(accentColor)
             }
@@ -859,6 +968,7 @@ private struct GroupByEditorPopover: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     private var config: DatabaseAdvancedConfig {
         controller.config(for: database)
@@ -881,8 +991,9 @@ private struct GroupByEditorPopover: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 10) {
-            Label("Group Records By", systemImage: "rectangle.3.group")
+            Label(L10n.t("记录分组方式", "Group Records By"), systemImage: "rectangle.3.group")
                 .font(.system(size: 13, weight: .semibold))
 
             VStack(alignment: .leading, spacing: 3) {
@@ -892,7 +1003,7 @@ private struct GroupByEditorPopover: View {
                         controller.setGroupByField(databaseId: database.id, field: field)
                     } label: {
                         HStack {
-                            Text(field.displayName(in: database))
+                            Text(field.localizedDisplayName(in: database))
                                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                             Spacer()
                             if isSelected {
@@ -921,7 +1032,7 @@ private struct GroupByEditorPopover: View {
                         controller.updateConfig(for: database.id) { $0.groupBy.hideEmptyGroups = hide }
                     }
                 )) {
-                    Text("Hide empty groups")
+                    Text(L10n.t("隐藏空分组", "Hide empty groups"))
                         .font(.system(size: 12))
                 }
                 .toggleStyle(.switch)
@@ -933,7 +1044,7 @@ private struct GroupByEditorPopover: View {
                         controller.updateConfig(for: database.id) { $0.groupBy.ascending = asc }
                     }
                 )) {
-                    Text("Ascending group order")
+                    Text(L10n.t("按分组升序排列", "Ascending group order"))
                         .font(.system(size: 12))
                 }
                 .toggleStyle(.switch)
@@ -955,6 +1066,7 @@ private struct AdvancedPropertiesManagerPopover: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var selectedSection: Int = 0 // 0: Formulas, 1: Relations & Rollups, 2: Columns
     @State private var formulaName: String = ""
@@ -970,7 +1082,7 @@ private struct AdvancedPropertiesManagerPopover: View {
 
     @State private var newPropName: String = ""
     @State private var newPropType: PropertyType = .select
-    @State private var newPropOptionsCSV: String = "High, Medium, Low"
+    @State private var newPropOptionsCSV: String = L10n.t("高, 中, 低", "High, Medium, Low")
 
     private var config: DatabaseAdvancedConfig {
         controller.config(for: database)
@@ -978,11 +1090,14 @@ private struct AdvancedPropertiesManagerPopover: View {
 
     private var samplePreviewText: String {
         guard !formulaExpr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "Enter an expression using prop(\"Title\"), if(), round(), dateBetween()…"
+            return L10n.t(
+                "输入公式表达式，支持 prop(\"Title\")、if()、round()、dateBetween() 等…",
+                "Enter an expression using prop(\"Title\"), if(), round(), dateBetween()…"
+            )
         }
         let sampleItem = controller.queriedItems(for: database).first ?? WorkspaceItem(
             databaseId: database.id,
-            title: "Sample Task",
+            title: L10n.t("示例任务", "Sample Task"),
             columnId: database.sortedColumns.first?.id ?? UUID(),
             priority: .high
         )
@@ -993,7 +1108,11 @@ private struct AdvancedPropertiesManagerPopover: View {
             config: config,
             allItemsByDatabase: controller.allItemsByDatabase
         )
-        return "Preview on \"\(sampleItem.title)\": \(val.formatted(using: resolvedFormulaFormat))"
+        let formatted = val.formatted(using: resolvedFormulaFormat)
+        return L10n.t(
+            "预览「\(sampleItem.title)」：\(formatted)",
+            "Preview on \"\(sampleItem.title)\": \(formatted)"
+        )
     }
 
     private var resolvedFormulaFormat: FormulaResultFormat {
@@ -1006,11 +1125,12 @@ private struct AdvancedPropertiesManagerPopover: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 12) {
             Picker("", selection: $selectedSection) {
-                Text("Formulas (\(config.formulas.count))").tag(0)
-                Text("Relations (\(config.relations.count + config.rollups.count))").tag(1)
-                Text("Columns (\(database.properties.count))").tag(2)
+                Text(L10n.t("公式 (\(config.formulas.count))", "Formulas (\(config.formulas.count))")).tag(0)
+                Text(L10n.t("关联 (\(config.relations.count + config.rollups.count))", "Relations (\(config.relations.count + config.rollups.count))")).tag(1)
+                Text(L10n.t("属性列 (\(database.properties.count))", "Columns (\(database.properties.count))")).tag(2)
             }
             .pickerStyle(.segmented)
 
@@ -1046,7 +1166,7 @@ private struct AdvancedPropertiesManagerPopover: View {
                                         .lineLimit(1)
                                 }
                                 Spacer()
-                                Toggle("Card", isOn: Binding(
+                                Toggle(L10n.t("卡片", "Card"), isOn: Binding(
                                     get: { f.isVisibleInCard },
                                     set: { vis in
                                         var copy = f
@@ -1075,34 +1195,34 @@ private struct AdvancedPropertiesManagerPopover: View {
             }
 
             Divider()
-            Text("New Formula Column")
+            Text(L10n.t("新建公式列", "New Formula Column"))
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 6) {
-                TextField("Column Name (e.g. Score)", text: $formulaName)
+                TextField(L10n.t("列名称（如 评分）", "Column Name (e.g. Score)"), text: $formulaName)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                 Picker("", selection: $formulaFormatKind) {
-                    Text("Auto").tag(0)
-                    Text("Percent").tag(1)
-                    Text("Progress Bar").tag(2)
-                    Text("Currency $").tag(3)
+                    Text(FormulaResultFormat.automatic.localizedDisplayName).tag(0)
+                    Text(FormulaResultFormat.percent.localizedDisplayName).tag(1)
+                    Text(FormulaResultFormat.progressBar.localizedDisplayName).tag(2)
+                    Text(FormulaResultFormat.currency(symbol: "$").localizedDisplayName).tag(3)
                 }
                 .frame(width: 125)
             }
 
-            TextField("e.g. if(prop(\"Completed\"), 100, prop(\"Priority\") * 25)", text: $formulaExpr)
+            TextField(L10n.t("例如：if(prop(\"Completed\"), 100, prop(\"Priority\") * 25)", "e.g. if(prop(\"Completed\"), 100, prop(\"Priority\") * 25)"), text: $formulaExpr)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
 
             HStack(spacing: 6) {
-                Text("Presets:")
+                Text(L10n.t("预设：", "Presets:"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                formulaPresetChip("Progress %", expr: "if(prop(\"Completed\"), 100, prop(\"Priority\") * 25)", fmt: 2)
-                formulaPresetChip("Days Left", expr: "dateBetween(prop(\"Due Date\"), today(), \"days\")", fmt: 0)
-                formulaPresetChip("Badge", expr: "concat(prop(\"Status\"), \" · \", prop(\"Title\"))", fmt: 0)
+                formulaPresetChip(L10n.t("进度 %", "Progress %"), expr: "if(prop(\"Completed\"), 100, prop(\"Priority\") * 25)", fmt: 2)
+                formulaPresetChip(L10n.t("剩余天数", "Days Left"), expr: "dateBetween(prop(\"Due Date\"), today(), \"days\")", fmt: 0)
+                formulaPresetChip(L10n.t("徽章", "Badge"), expr: "concat(prop(\"Status\"), \" · \", prop(\"Title\"))", fmt: 0)
             }
 
             Text(samplePreviewText)
@@ -1112,21 +1232,32 @@ private struct AdvancedPropertiesManagerPopover: View {
 
             HStack {
                 Spacer()
-                Button("Add Formula") {
-                    guard !formulaExpr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                let canAddFormula = !formulaExpr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button {
+                    guard canAddFormula else { return }
                     controller.addFormula(
                         databaseId: database.id,
-                        name: formulaName.isEmpty ? "Formula" : formulaName,
+                        name: formulaName.isEmpty ? L10n.t("公式", "Formula") : formulaName,
                         expression: formulaExpr,
                         format: resolvedFormulaFormat,
                         isVisibleInCard: true
                     )
                     formulaName = ""
                     formulaExpr = ""
+                } label: {
+                    Text(L10n.t("添加公式", "Add Formula"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(canAddFormula ? Color.white : Color.secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(
+                            canAddFormula ? accentColor : WorkspaceDesignTokens.subtleFill(colorScheme),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(formulaExpr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                .aexusPointingHand(canAddFormula)
+                .disabled(!canAddFormula)
             }
         }
     }
@@ -1151,7 +1282,7 @@ private struct AdvancedPropertiesManagerPopover: View {
     private var relationsAndRollupsPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(config.relations) { rel in
-                let targetTitle = store.databases.first(where: { $0.id == rel.targetDatabaseId })?.title ?? "Database"
+                let targetTitle = store.databases.first(where: { $0.id == rel.targetDatabaseId })?.title ?? L10n.t("数据库", "Database")
                 HStack {
                     Image(systemName: "arrow.up.right.square")
                         .foregroundStyle(accentColor)
@@ -1170,7 +1301,7 @@ private struct AdvancedPropertiesManagerPopover: View {
                 HStack {
                     Image(systemName: "magnifyingglass.circle")
                         .foregroundStyle(.purple)
-                    Text("\(roll.name) (\(roll.aggregation.displayName))")
+                    Text("\(roll.name) (\(roll.aggregation.localizedDisplayName))")
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
                     Button {
@@ -1183,15 +1314,15 @@ private struct AdvancedPropertiesManagerPopover: View {
             }
 
             Divider()
-            Text("Add Cross-Database Relation")
+            Text(L10n.t("添加跨库关联", "Add Cross-Database Relation"))
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 6) {
-                TextField("Relation Name", text: $relationName)
+                TextField(L10n.t("关联名称", "Relation Name"), text: $relationName)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
-                Picker("Target", selection: Binding(
+                Picker(L10n.t("目标", "Target"), selection: Binding(
                     get: { relationTargetDbId ?? database.id },
                     set: { relationTargetDbId = $0 }
                 )) {
@@ -1202,43 +1333,50 @@ private struct AdvancedPropertiesManagerPopover: View {
                 .labelsHidden()
                 .frame(width: 145)
 
-                Button("Add") {
+                Button {
                     let targetId = relationTargetDbId ?? database.id
                     let spec = RelationPropertySpec(
-                        name: relationName.isEmpty ? "Related Items" : relationName,
+                        name: relationName.isEmpty ? L10n.t("关联项目", "Related Items") : relationName,
                         targetDatabaseId: targetId,
                         isVisibleInTable: true,
                         isVisibleInCard: true
                     )
                     controller.addRelation(databaseId: database.id, spec: spec)
                     relationName = ""
+                } label: {
+                    Text(L10n.t("添加", "Add"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4.5)
+                        .background(accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                .aexusPointingHand()
             }
 
             if !config.relations.isEmpty {
                 Divider()
-                Text("Add Rollup Over Relation")
+                Text(L10n.t("基于关联添加汇总列", "Add Rollup Over Relation"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 6) {
-                    TextField("Rollup Name", text: $rollupName)
+                    TextField(L10n.t("汇总名称", "Rollup Name"), text: $rollupName)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
                     Picker("", selection: $rollupSummaryFn) {
-                        Text("Count all").tag(DatabaseSummaryFunction.countAll)
-                        Text("Checked %").tag(DatabaseSummaryFunction.checkedPercent)
-                        Text("Checked").tag(DatabaseSummaryFunction.checkedCount)
+                        Text(DatabaseSummaryFunction.countAll.localizedDisplayName).tag(DatabaseSummaryFunction.countAll)
+                        Text(DatabaseSummaryFunction.checkedPercent.localizedDisplayName).tag(DatabaseSummaryFunction.checkedPercent)
+                        Text(DatabaseSummaryFunction.checkedCount.localizedDisplayName).tag(DatabaseSummaryFunction.checkedCount)
                     }
                     .labelsHidden()
                     .frame(width: 120)
 
-                    Button("Add") {
+                    Button {
                         guard let relId = rollupRelationId ?? config.relations.first?.id else { return }
                         let spec = RollupPropertySpec(
-                            name: rollupName.isEmpty ? "Rollup" : rollupName,
+                            name: rollupName.isEmpty ? L10n.t("汇总", "Rollup") : rollupName,
                             relationPropertyId: relId,
                             targetField: .isCompleted,
                             aggregation: rollupSummaryFn,
@@ -1247,9 +1385,16 @@ private struct AdvancedPropertiesManagerPopover: View {
                         )
                         controller.addRollup(databaseId: database.id, spec: spec)
                         rollupName = ""
+                    } label: {
+                        Text(L10n.t("添加", "Add"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 4.5)
+                            .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                    .aexusPointingHand()
                 }
             }
         }
@@ -1268,7 +1413,7 @@ private struct AdvancedPropertiesManagerPopover: View {
                                 Text(prop.name)
                                     .font(.system(size: 12.5, weight: .medium))
                                 Spacer()
-                                Toggle("Table", isOn: Binding(
+                                Toggle(L10n.t("表格", "Table"), isOn: Binding(
                                     get: { prop.isVisibleInTable },
                                     set: { v in
                                         var copy = prop; copy.isVisibleInTable = v
@@ -1278,7 +1423,7 @@ private struct AdvancedPropertiesManagerPopover: View {
                                 .toggleStyle(.checkbox)
                                 .font(.system(size: 11))
 
-                                Toggle("Card", isOn: Binding(
+                                Toggle(L10n.t("卡片", "Card"), isOn: Binding(
                                     get: { prop.isVisibleInCard },
                                     set: { v in
                                         var copy = prop; copy.isVisibleInCard = v
@@ -1302,27 +1447,27 @@ private struct AdvancedPropertiesManagerPopover: View {
             }
 
             Divider()
-            Text("Add Typed Property Column")
+            Text(L10n.t("添加类型化属性列", "Add Typed Property Column"))
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 6) {
-                TextField("Property Name", text: $newPropName)
+                TextField(L10n.t("属性名称", "Property Name"), text: $newPropName)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                 Picker("", selection: $newPropType) {
                     ForEach(PropertyType.allCases) { t in
-                        Text(t.displayName).tag(t)
+                        Text(t.localizedDisplayName).tag(t)
                     }
                 }
                 .labelsHidden()
                 .frame(width: 120)
 
-                Button("Add") {
+                Button {
                     let palette = ["#007AFF", "#34C759", "#FF9500", "#AF52DE", "#FF2D55", "#00C7BE"]
                     let opts: [PropertyOption] = (newPropType == .select || newPropType == .multiSelect)
                         ? newPropOptionsCSV
-                            .split(separator: ",")
+                            .split(whereSeparator: { $0 == "," || $0 == "，" })
                             .enumerated()
                             .compactMap { idx, sub in
                                 let label = sub.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1332,18 +1477,25 @@ private struct AdvancedPropertiesManagerPopover: View {
                         : []
                     store.addProperty(
                         databaseId: database.id,
-                        name: newPropName.isEmpty ? newPropType.displayName : newPropName,
+                        name: newPropName.isEmpty ? newPropType.localizedDisplayName : newPropName,
                         type: newPropType,
                         options: opts
                     )
                     newPropName = ""
+                } label: {
+                    Text(L10n.t("添加", "Add"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4.5)
+                        .background(accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                .aexusPointingHand()
             }
 
             if newPropType == .select || newPropType == .multiSelect {
-                TextField("Comma-separated options (e.g. P0, P1, P2)", text: $newPropOptionsCSV)
+                TextField(L10n.t("逗号分隔选项（如 P0, P1, P2）", "Comma-separated options (e.g. P0, P1, P2)"), text: $newPropOptionsCSV)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5))
             }
@@ -1360,14 +1512,16 @@ private struct SummaryConfigPopover: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     private var config: DatabaseAdvancedConfig {
         controller.config(for: database)
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 8) {
-            Label("Column Footer Summaries", systemImage: "sum")
+            Label(L10n.t("列底统计汇总", "Column Footer Summaries"), systemImage: "sum")
                 .font(.system(size: 13, weight: .semibold))
 
             ScrollView(.vertical) {
@@ -1375,22 +1529,22 @@ private struct SummaryConfigPopover: View {
                     ForEach(availableFields.prefix(12)) { field in
                         let currentFn = config.summaryFunction(for: field)
                         HStack {
-                            Label(field.displayName(in: database, config: config), systemImage: field.iconName(in: database))
+                            Label(field.localizedDisplayName(in: database, config: config), systemImage: field.iconName(in: database))
                                 .font(.system(size: 12))
                                 .lineLimit(1)
                             Spacer()
                             Menu {
                                 ForEach(DatabaseSummaryFunction.allCases) { fn in
-                                    Button(fn.displayName) {
+                                    Button(fn.localizedDisplayName) {
                                         controller.updateConfig(for: database.id) { cfg in
                                             cfg.setSummaryFunction(fn, for: field)
                                         }
                                     }
                                 }
                             } label: {
-                                Text(currentFn == .none ? "None" : currentFn.displayName)
+                                Text(currentFn == .none ? L10n.t("无", "None") : currentFn.localizedDisplayName)
                                     .font(.system(size: 11.5, weight: currentFn == .none ? .regular : .semibold))
-                                    .foregroundStyle(currentFn == .none ? .secondary : accentColor)
+                                    .foregroundStyle(currentFn == .none ? Color.secondary : accentColor)
                                     .padding(.horizontal, 8)
                                     .frame(height: 23)
                                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -1418,21 +1572,28 @@ private struct RowTemplatesPopover: View {
     let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var newTemplateName: String = ""
     @State private var newTemplatePrefix: String = ""
-    @State private var newTemplateSubtasks: String = "Research, Draft, Verify"
+    @State private var newTemplateSubtasks: String = L10n.t("调研, 起草, 验证", "Research, Draft, Verify")
 
     private var config: DatabaseAdvancedConfig {
         controller.config(for: database)
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 10) {
-            Label("New Record from Template", systemImage: "sparkles")
+            Label(L10n.t("从模板新建记录", "New Record from Template"), systemImage: "sparkles")
                 .font(.system(size: 13, weight: .semibold))
 
             ForEach(config.templates) { tpl in
+                let subtaskCount = tpl.defaultSubtasks.count
+                let subtasksLabel = L10n.t(
+                    "\(subtaskCount) 个子任务",
+                    subtaskCount == 1 ? "1 subtask" : "\(subtaskCount) subtasks"
+                )
                 HStack(spacing: 8) {
                     Button {
                         _ = controller.instantiateTemplate(tpl, in: database)
@@ -1446,15 +1607,15 @@ private struct RowTemplatesPopover: View {
                                 .background(Color(wsHex: tpl.colorHex).opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(tpl.name)
+                                Text(tpl.localizedDisplayName)
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(.primary)
-                                Text("\(tpl.defaultSubtasks.count) subtasks · \(tpl.defaultPriority.displayName)")
+                                Text("\(subtasksLabel) · \(tpl.defaultPriority.localizedDisplayName)")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text("Create")
+                            Text(L10n.t("创建", "Create"))
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(accentColor)
                         }
@@ -1477,27 +1638,28 @@ private struct RowTemplatesPopover: View {
             }
 
             Divider()
-            Text("Save Custom Row Template")
+            Text(L10n.t("保存自定义行模板", "Save Custom Row Template"))
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 6) {
-                TextField("Template Name", text: $newTemplateName)
+                TextField(L10n.t("模板名称", "Template Name"), text: $newTemplateName)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
-                TextField("Title Prefix", text: $newTemplatePrefix)
+                TextField(L10n.t("标题前缀", "Title Prefix"), text: $newTemplatePrefix)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
             }
             HStack(spacing: 6) {
-                TextField("Subtasks (comma-separated)", text: $newTemplateSubtasks)
+                TextField(L10n.t("子任务（逗号分隔）", "Subtasks (comma-separated)"), text: $newTemplateSubtasks)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5))
-                Button("Save") {
+                let canSaveTpl = !newTemplateName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button {
                     let trimmed = newTemplateName.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
                     let subs = newTemplateSubtasks
-                        .split(separator: ",")
+                        .split(whereSeparator: { $0 == "," || $0 == "，" })
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                     let tpl = DatabaseRowTemplate(
@@ -1513,10 +1675,20 @@ private struct RowTemplatesPopover: View {
                     controller.saveTemplate(databaseId: database.id, template: tpl)
                     newTemplateName = ""
                     newTemplatePrefix = ""
+                } label: {
+                    Text(L10n.t("保存", "Save"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(canSaveTpl ? Color.white : Color.secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            canSaveTpl ? accentColor : WorkspaceDesignTokens.subtleFill(colorScheme),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(newTemplateName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                .aexusPointingHand(canSaveTpl)
+                .disabled(!canSaveTpl)
             }
         }
         .padding(14)

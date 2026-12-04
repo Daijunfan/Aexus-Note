@@ -111,92 +111,34 @@ public enum DeterministicHash {
     }
 }
 
-// MARK: - Visualization Modes & Layout Protocol (Phase 2 Mindmap Foundation)
+// MARK: - Visualization Modes & Layout Protocol
 
-/// Extensible visualization modes supporting all 10 Xmind structures & draw.io directional flow diagrams plus legacy layouts.
+/// Topology visualization modes for the Knowledge Graph.
 public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
-    case flowMindMap
-    case flowLeftToRight
-    case flowRightToLeft
-    case flowTopToBottom
-    case flowBottomToTop
-    case flowBraceMap
-    case flowTreeChart
-    case flowFishbone
-    case flowTimeline
-    case flowMatrix
     case forceGraph
     case radialLocal
     case mindmapReady
 
     public var id: String { rawValue }
 
-    /// Primary Xmind / draw.io diagram modes exposed in the Notes Flow Diagram toolbar.
-    public static let diagramModes: [GraphVisualizationMode] = [
-        .flowMindMap,
-        .flowLeftToRight,
-        .flowRightToLeft,
-        .flowTopToBottom,
-        .flowBottomToTop,
-        .flowBraceMap,
-        .flowTreeChart,
-        .flowFishbone,
-        .flowTimeline,
-        .flowMatrix
-    ]
-
-    public var isDiagramFlowMode: Bool {
-        flowDirection != nil
-    }
-
-    public var flowDirection: DiagramFlowDirection? {
-        switch self {
-        case .flowMindMap: return .mindMap
-        case .flowLeftToRight: return .leftToRight
-        case .flowRightToLeft: return .rightToLeft
-        case .flowTopToBottom: return .topToBottom
-        case .flowBottomToTop: return .bottomToTop
-        case .flowBraceMap: return .braceMap
-        case .flowTreeChart: return .treeChart
-        case .flowFishbone: return .fishbone
-        case .flowTimeline: return .timeline
-        case .flowMatrix: return .matrix
-        default: return nil
-        }
-    }
-
     public var displayName: String {
-        if let dir = flowDirection {
-            return dir.displayName
-        }
         switch self {
-        case .forceGraph: return "Force Graph"
-        case .radialLocal: return "Radial"
-        case .mindmapReady: return "Mindmap"
-        default: return "Flow"
+        case .forceGraph: return L10n.t("全局拓扑", "Global Topology")
+        case .radialLocal: return L10n.t("局部", "Local")
+        case .mindmapReady: return L10n.t("层级布局", "Hierarchy")
         }
     }
 
     public var systemImage: String {
-        if let dir = flowDirection {
-            return dir.systemImage
-        }
         switch self {
         case .forceGraph: return "circle.hexagongrid.fill"
         case .radialLocal: return "target"
         case .mindmapReady: return "point.3.connected.trianglepath.dotted"
-        default: return "arrow.right.square"
         }
     }
 
     public var badgeText: String? {
-        if let dir = flowDirection {
-            return dir.shortLabel
-        }
-        switch self {
-        case .mindmapReady: return "Phase 2 Preview"
-        default: return nil
-        }
+        nil
     }
 }
 
@@ -343,7 +285,7 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
     /// Display-friendly title falling back when a note title is blank.
     public var displayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Untitled Note" : trimmed
+        return trimmed.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : trimmed
     }
 
     /// Degree-weighted node radius in world points (clamped for visual balance).
@@ -513,6 +455,33 @@ public struct KnowledgeGraph: Equatable, Sendable {
         edges.filter { $0.sourceId == id || $0.targetId == id }
     }
 
+    /// Projects the same node and edge set for the canvas and CLI. Local scope is measured
+    /// before searching so a text filter cannot change a note's hop distance.
+    public func projected(
+        local: Bool,
+        focusNoteId: UUID?,
+        depth: Int,
+        folderId: UUID?,
+        searchQuery: String
+    ) -> (graph: KnowledgeGraph, focusNoteId: UUID?) {
+        let available = folderId.map { folder in inducedSubgraph(nodes.filter { $0.folderId == folder }) } ?? self
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ node: GraphNode) -> Bool {
+            query.isEmpty || node.title.localizedStandardContains(query)
+                || node.folderName.localizedStandardContains(query)
+                || node.tags.contains { $0.localizedStandardContains(query) }
+        }
+
+        let focus = focusNoteId.flatMap { available.node(for: $0)?.id }
+            ?? available.nodes.lazy.filter(matches).max { lhs, rhs in
+                lhs.degree == rhs.degree ? lhs.id > rhs.id : lhs.degree < rhs.degree
+            }?.id
+
+        let scope = local ? focus.map { available.extractLocalSubgraph(centerNoteId: $0, depth: depth) } ?? KnowledgeGraph() : available
+        let result = query.isEmpty ? scope : scope.inducedSubgraph(scope.nodes.filter(matches))
+        return (result, focus)
+    }
+
     /// Builds a deterministic graph from notes, folders, and links with optional shared-tag edges and filters.
     public static func build(
         notes: [Note],
@@ -538,7 +507,7 @@ public struct KnowledgeGraph: Equatable, Sendable {
                 }
                 if !trimmedQuery.isEmpty {
                     let titleMatch = note.title.lowercased().contains(trimmedQuery)
-                    let tagMatch = note.tags.contains { $0.lowercased().contains(trimmedQuery) }
+                    let tagMatch = !note.isLocked && note.tags.contains { $0.lowercased().contains(trimmedQuery) }
                     let folderMatch = (foldersById[note.folderId]?.name.lowercased().contains(trimmedQuery) ?? false)
                     if !(titleMatch || tagMatch || folderMatch) {
                         return false
@@ -546,7 +515,7 @@ public struct KnowledgeGraph: Equatable, Sendable {
                 }
                 return true
             }
-            .sorted { $0.id.uuidString < $1.id.uuidString }
+            .sorted { $0.id < $1.id }
 
         let activeIds = Set(filteredNotes.map(\.id))
 
@@ -576,7 +545,7 @@ public struct KnowledgeGraph: Equatable, Sendable {
         var sharedTagEdges: [GraphEdge] = []
         if includeSharedTagEdges && filteredNotes.count > 1 {
             var notesByTag: [String: [UUID]] = [:]
-            for note in filteredNotes {
+            for note in filteredNotes where !note.isLocked {
                 var seenForNote = Set<String>()
                 for rawTag in note.tags {
                     let normalized = rawTag
@@ -591,7 +560,7 @@ public struct KnowledgeGraph: Equatable, Sendable {
                 let first: UUID
                 let second: UUID
                 init(_ a: UUID, _ b: UUID) {
-                    if a.uuidString <= b.uuidString {
+                    if a <= b {
                         self.first = a
                         self.second = b
                     } else {
@@ -604,7 +573,8 @@ public struct KnowledgeGraph: Equatable, Sendable {
             var sharedTagsByPair: [UnorderedPair: [String]] = [:]
             for tag in notesByTag.keys.sorted() {
                 guard let group = notesByTag[tag], group.count >= 2 else { continue }
-                let orderedGroup = group.sorted { $0.uuidString < $1.uuidString }
+                // Filtered notes are already in UUID order.
+                let orderedGroup = group
                 if orderedGroup.count <= maxSharedTagCliqueSize {
                     for i in 0..<(orderedGroup.count - 1) {
                         for j in (i + 1)..<orderedGroup.count {
@@ -735,17 +705,24 @@ public struct KnowledgeGraph: Equatable, Sendable {
             let currentDepth = distances[current] ?? 0
             guard currentDepth < clampedDepth else { continue }
 
-            let sortedNeighbors = (adjacency[current] ?? []).sorted { $0.uuidString < $1.uuidString }
-            for neighbor in sortedNeighbors where distances[neighbor] == nil {
+            for neighbor in adjacency[current] ?? [] where distances[neighbor] == nil {
                 distances[neighbor] = currentDepth + 1
                 queue.append(neighbor)
             }
         }
 
-        let includedIds = Set(distances.keys)
-        let subEdges = edges
-            .filter { includedIds.contains($0.sourceId) && includedIds.contains($0.targetId) }
-            .sorted { $0.id < $1.id }
+        let included = nodes.compactMap { node -> GraphNode? in
+            guard let distance = distances[node.id] else { return nil }
+            var copy = node
+            copy.hierarchyDepth = distance
+            return copy
+        }
+        return inducedSubgraph(included)
+    }
+
+    private func inducedSubgraph(_ included: [GraphNode]) -> KnowledgeGraph {
+        let includedIds = Set(included.map(\.id))
+        let subEdges = edges.filter { includedIds.contains($0.sourceId) && includedIds.contains($0.targetId) }
 
         var degreeMap: [UUID: Int] = [:]
         var inDegreeMap: [UUID: Int] = [:]
@@ -759,17 +736,13 @@ public struct KnowledgeGraph: Equatable, Sendable {
             }
         }
 
-        let subNodes: [GraphNode] = nodes
-            .filter { includedIds.contains($0.id) }
-            .map { original in
-                var copy = original
-                copy.degree = degreeMap[original.id, default: 0]
-                copy.inDegree = inDegreeMap[original.id, default: 0]
-                copy.outDegree = outDegreeMap[original.id, default: 0]
-                copy.hierarchyDepth = distances[original.id]
-                return copy
-            }
-            .sorted { $0.id.uuidString < $1.id.uuidString }
+        let subNodes = included.map { node in
+            var copy = node
+            copy.degree = degreeMap[node.id, default: 0]
+            copy.inDegree = inDegreeMap[node.id, default: 0]
+            copy.outDegree = outDegreeMap[node.id, default: 0]
+            return copy
+        }
 
         return KnowledgeGraph(nodes: subNodes, edges: subEdges)
     }
@@ -794,18 +767,18 @@ public struct ForceLayoutConfiguration: Equatable, Sendable {
     public var settleThreshold: Double
 
     public init(
-        repulsionStrength: Double = 6400.0,
-        springStrength: Double = 0.048,
-        idealEdgeLength: Double = 112.0,
+        repulsionStrength: Double = 18500.0,
+        springStrength: Double = 0.044,
+        idealEdgeLength: Double = 192.0,
         sharedTagEdgeLengthMultiplier: Double = 1.35,
         sharedTagSpringMultiplier: Double = 0.35,
-        centerGravity: Double = 0.032,
+        centerGravity: Double = 0.012,
         damping: Double = 0.84,
         timeStep: Double = 0.85,
         maxVelocity: Double = 26.0,
         minDistance: Double = 12.0,
-        collisionPadding: Double = 12.0,
-        boundaryMargin: Double = 36.0,
+        collisionPadding: Double = 24.0,
+        boundaryMargin: Double = 44.0,
         settleThreshold: Double = 0.14
     ) {
         self.repulsionStrength = repulsionStrength
@@ -851,6 +824,31 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
     public var alphaDecay: Double = 0.988
     public var alphaMin: Double = 0.04
 
+    private struct EdgeEndpoints: Sendable {
+        let sourceId: UUID
+        let targetId: UUID
+    }
+
+    private struct ResolvedEdge: Sendable {
+        let source: Int
+        let target: Int
+        let edgeIndex: Int
+    }
+
+    private struct Position: Sendable {
+        let x: Double
+        let y: Double
+    }
+
+    private var topologyNodeIDs: [UUID] = []
+    private var topologyEndpoints: [EdgeEndpoints] = []
+    private var topologyIndexByID: [UUID: Int] = [:]
+    private var topologyResolvedEdges: [ResolvedEdge] = []
+    private var scratchForcesX: [Double] = []
+    private var scratchForcesY: [Double] = []
+    private var scratchPositions: [Position] = []
+    private var scratchRadii: [CGFloat] = []
+
     public init(
         bounds: CGSize = CGSize(width: 800, height: 600),
         configuration: ForceLayoutConfiguration = ForceLayoutConfiguration()
@@ -881,17 +879,19 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
     ) {
         bounds = Self.sanitizedSize(size)
         alpha = 1.0
+        if graph.nodes.count <= 1 { resetWorkingStorage() }
         guard !graph.nodes.isEmpty else { return }
 
         let center = CGPoint(x: bounds.width * 0.5, y: bounds.height * 0.5)
-        let usableRadius = max(24.0, min(bounds.width, bounds.height) * 0.36)
+        let worldBounds = effectiveBoundsRect(nodeCount: graph.nodes.count)
+        let usableRadius = max(24.0, min(worldBounds.width, worldBounds.height) * 0.36)
         let goldenAngle = 2.399963229728653 // pi * (3 - sqrt(5))
 
         let orderedIndices: [Int] = graph.nodes.indices.sorted { lhs, rhs in
             let leftIsCenter = graph.nodes[lhs].id == centerNoteId
             let rightIsCenter = graph.nodes[rhs].id == centerNoteId
             if leftIsCenter != rightIsCenter { return leftIsCenter }
-            return graph.nodes[lhs].id.uuidString < graph.nodes[rhs].id.uuidString
+            return graph.nodes[lhs].id < graph.nodes[rhs].id
         }
 
         let countDouble = Double(max(1, graph.nodes.count))
@@ -912,10 +912,10 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
                     let angle = Double(rank) * goldenAngle
                     let x = center.x + CGFloat(cos(angle) * r)
                     let y = center.y + CGFloat(sin(angle) * r)
-                    graph.nodes[idx].position = clampToBounds(CGPoint(x: x, y: y), nodeCount: graph.nodes.count)
+                    graph.nodes[idx].position = clampToBounds(CGPoint(x: x, y: y), in: worldBounds)
                 }
             } else {
-                graph.nodes[idx].position = clampToBounds(existing, nodeCount: graph.nodes.count)
+                graph.nodes[idx].position = clampToBounds(existing, in: worldBounds)
             }
             graph.nodes[idx].velocity = .zero
         }
@@ -926,6 +926,7 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
     @discardableResult
     public mutating func step(graph: inout KnowledgeGraph, iterations: Int = 1) -> Double {
         let count = graph.nodes.count
+        if count <= 1 { resetWorkingStorage() }
         guard count > 0, iterations > 0 else { return 0.0 }
 
         if count == 1 {
@@ -937,7 +938,7 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
                 let dy = (center.y - curY) * 0.25
                 graph.nodes[0].position = clampToBounds(
                     CGPoint(x: curX + dx, y: curY + dy),
-                    nodeCount: 1
+                    in: effectiveBoundsRect(nodeCount: 1)
                 )
                 graph.nodes[0].velocity = .zero
             }
@@ -945,10 +946,7 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
             return 0.0
         }
 
-        var indexById: [UUID: Int] = [:]
-        indexById.reserveCapacity(count)
         for i in 0..<count {
-            indexById[graph.nodes[i].id] = i
             if !graph.nodes[i].position.x.isFinite || !graph.nodes[i].position.y.isFinite {
                 graph.nodes[i].position = CGPoint(x: bounds.width * 0.5, y: bounds.height * 0.5)
             }
@@ -957,12 +955,30 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
             }
         }
 
-        let resolvedEdges: [(Int, Int, GraphEdge)] = graph.edges.compactMap { edge in
-            guard let s = indexById[edge.sourceId], let t = indexById[edge.targetId], s != t else {
-                return nil
-            }
-            return (s, t, edge)
+        refreshTopology(for: graph)
+
+        // Move reusable buffers into local storage so mutation does not create COW aliases.
+        var forcesX: [Double] = []
+        var forcesY: [Double] = []
+        var positions: [Position] = []
+        var radii: [CGFloat] = []
+        swap(&forcesX, &scratchForcesX)
+        swap(&forcesY, &scratchForcesY)
+        swap(&positions, &scratchPositions)
+        swap(&radii, &scratchRadii)
+        defer {
+            swap(&forcesX, &scratchForcesX)
+            swap(&forcesY, &scratchForcesY)
+            swap(&positions, &scratchPositions)
+            swap(&radii, &scratchRadii)
         }
+
+        if forcesX.count != count { forcesX = Array(repeating: 0.0, count: count) }
+        if forcesY.count != count { forcesY = Array(repeating: 0.0, count: count) }
+        if positions.count != count {
+            positions = Array(repeating: Position(x: 0.0, y: 0.0), count: count)
+        }
+        if radii.count != count { radii = Array(repeating: 0.0, count: count) }
 
         let centerX = Double(bounds.width) * 0.5
         let centerY = Double(bounds.height) * 0.5
@@ -972,9 +988,13 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
         let damping = max(0.1, min(0.99, configuration.damping))
         let dt = max(0.05, min(2.0, configuration.timeStep))
         let maxVel = max(1.0, configuration.maxVelocity)
+        let worldBounds = effectiveBoundsRect(nodeCount: count)
+        for i in 0..<count { radii[i] = graph.nodes[i].radius }
+        let exactRepulsion = count <= 192
+        let halfCount = (count - 1) / 2
+        let repulsionSampleCount = min(48, halfCount)
+        let sampleWeight = exactRepulsion ? 1.0 : Double(halfCount) / Double(repulsionSampleCount)
 
-        var forcesX = Array(repeating: 0.0, count: count)
-        var forcesY = Array(repeating: 0.0, count: count)
         var lastMeanSpeed = 0.0
 
         for _ in 0..<iterations {
@@ -983,15 +1003,24 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
                 forcesY[i] = 0.0
             }
 
-            // 1. Pairwise Coulomb repulsion + gentle collision separation.
-            for i in 0..<(count - 1) {
-                let xi = Double(graph.nodes[i].position.x)
-                let yi = Double(graph.nodes[i].position.y)
-                let ri = Double(graph.nodes[i].radius)
+            // Sample a rotating, evenly spaced set of pairs on large graphs. Smaller graphs keep exact forces.
+            for i in 0..<count {
+                positions[i] = Position(
+                    x: Double(graph.nodes[i].position.x),
+                    y: Double(graph.nodes[i].position.y)
+                )
+            }
+            let phase = exactRepulsion ? 0 : Int((1 - alpha) * 1000) % halfCount
+            for i in 0..<count {
+                let xi = positions[i].x
+                let yi = positions[i].y
+                let ri = Double(radii[i])
+                let samples = exactRepulsion ? count - i - 1 : repulsionSampleCount
 
-                for j in (i + 1)..<count {
-                    var dx = Double(graph.nodes[j].position.x) - xi
-                    var dy = Double(graph.nodes[j].position.y) - yi
+                for sample in 0..<samples {
+                    let j = exactRepulsion ? i + 1 + sample : (i + 1 + (sample * halfCount / samples + phase) % halfCount) % count
+                    var dx = positions[j].x - xi
+                    var dy = positions[j].y - yi
                     var distSq = dx * dx + dy * dy
 
                     if distSq < 1e-6 {
@@ -1007,8 +1036,8 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
                     let ux = dx / safeDist
                     let uy = dy / safeDist
 
-                    var forceMag = repulsion / clampedDistSq
-                    let minAllowed = ri + Double(graph.nodes[j].radius) + configuration.collisionPadding
+                    var forceMag = repulsion / clampedDistSq * sampleWeight
+                    let minAllowed = ri + Double(radii[j]) + configuration.collisionPadding
                     if dist < minAllowed {
                         forceMag += (minAllowed - dist) * 0.9
                     }
@@ -1023,7 +1052,10 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
             }
 
             // 2. Hooke spring attraction along edges.
-            for (s, t, edge) in resolvedEdges {
+            for resolved in topologyResolvedEdges {
+                let s = resolved.source
+                let t = resolved.target
+                let edge = graph.edges[resolved.edgeIndex]
                 let dx = Double(graph.nodes[t].position.x - graph.nodes[s].position.x)
                 let dy = Double(graph.nodes[t].position.y - graph.nodes[s].position.y)
                 let dist = max(sqrt(dx * dx + dy * dy), 0.001)
@@ -1082,7 +1114,7 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
 
                 let nextPoint = clampToBounds(
                     CGPoint(x: x + vx * dt, y: y + vy * dt),
-                    nodeCount: count
+                    in: worldBounds
                 )
                 graph.nodes[i].position = nextPoint
                 graph.nodes[i].velocity = CGVector(dx: vx, dy: vy)
@@ -1094,6 +1126,70 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
         }
 
         return lastMeanSpeed.isFinite ? lastMeanSpeed : 0.0
+    }
+
+    private mutating func resetWorkingStorage() {
+        topologyNodeIDs = []
+        topologyEndpoints = []
+        topologyIndexByID = [:]
+        topologyResolvedEdges = []
+        scratchForcesX = []
+        scratchForcesY = []
+        scratchPositions = []
+        scratchRadii = []
+    }
+
+    private mutating func refreshTopology(for graph: KnowledgeGraph) {
+        var nodesMatch = topologyNodeIDs.count == graph.nodes.count
+        if nodesMatch {
+            for i in graph.nodes.indices {
+                if topologyNodeIDs[i] != graph.nodes[i].id {
+                    nodesMatch = false
+                    break
+                }
+            }
+        }
+
+        var edgesMatch = nodesMatch && topologyEndpoints.count == graph.edges.count
+        if edgesMatch {
+            for i in graph.edges.indices {
+                let edge = graph.edges[i]
+                let endpoints = topologyEndpoints[i]
+                if endpoints.sourceId != edge.sourceId || endpoints.targetId != edge.targetId {
+                    edgesMatch = false
+                    break
+                }
+            }
+        }
+        guard !nodesMatch || !edgesMatch else { return }
+
+        if !nodesMatch {
+            var nodeIDs: [UUID] = []
+            var indices: [UUID: Int] = [:]
+            nodeIDs.reserveCapacity(graph.nodes.count)
+            indices.reserveCapacity(graph.nodes.count)
+            for i in graph.nodes.indices {
+                let id = graph.nodes[i].id
+                nodeIDs.append(id)
+                indices[id] = i
+            }
+            topologyNodeIDs = nodeIDs
+            topologyIndexByID = indices
+        }
+
+        var endpoints: [EdgeEndpoints] = []
+        var resolved: [ResolvedEdge] = []
+        endpoints.reserveCapacity(graph.edges.count)
+        resolved.reserveCapacity(graph.edges.count)
+        for (edgeIndex, edge) in graph.edges.enumerated() {
+            endpoints.append(EdgeEndpoints(sourceId: edge.sourceId, targetId: edge.targetId))
+            guard let source = topologyIndexByID[edge.sourceId],
+                  let target = topologyIndexByID[edge.targetId],
+                  source != target else { continue }
+            resolved.append(ResolvedEdge(source: source, target: target, edgeIndex: edgeIndex))
+        }
+        topologyEndpoints = endpoints
+        topologyResolvedEdges = resolved
     }
 
     /// Computes dynamic finite layout bounds expanding gracefully for large graphs while staying strictly bounded.
@@ -1124,8 +1220,7 @@ public struct ForceDirectedGraphLayout: GraphLayoutStrategy, Sendable {
         )
     }
 
-    private func clampToBounds(_ point: CGPoint, nodeCount: Int) -> CGPoint {
-        let rect = effectiveBoundsRect(nodeCount: nodeCount)
+    private func clampToBounds(_ point: CGPoint, in rect: CGRect) -> CGPoint {
         let rawX = point.x.isFinite ? point.x : rect.midX
         let rawY = point.y.isFinite ? point.y : rect.midY
         return CGPoint(
@@ -1150,6 +1245,7 @@ public struct RadialLocalGraphLayout: GraphLayoutStrategy, Sendable {
     public private(set) var alpha: Double = 1.0
     public var alphaDecay: Double = 0.90
     public var alphaMin: Double = 0.02
+    public var ringSpacing: CGFloat { max(56, min(bounds.width, bounds.height) * 0.19) }
     private var targets: [UUID: CGPoint] = [:]
     private var pendingJitterAlpha: Double = 0.0
     private var reheatGeneration: UInt64 = 0
@@ -1185,25 +1281,30 @@ public struct RadialLocalGraphLayout: GraphLayoutStrategy, Sendable {
         let rootId = centerNoteId.flatMap { id in graph.node(for: id)?.id }
             ?? graph.nodes.max(by: { lhs, rhs in
                 if lhs.degree != rhs.degree { return lhs.degree < rhs.degree }
-                return lhs.id.uuidString > rhs.id.uuidString
+                return lhs.id > rhs.id
             })?.id
             ?? graph.nodes[0].id
 
-        var adjacency: [UUID: [UUID]] = [:]
-        for edge in graph.edges {
-            adjacency[edge.sourceId, default: []].append(edge.targetId)
-            adjacency[edge.targetId, default: []].append(edge.sourceId)
-        }
-
-        var depthById: [UUID: Int] = [rootId: 0]
-        var queue: [UUID] = [rootId]
-        var head = 0
-        while head < queue.count {
-            let cur = queue[head]
-            head += 1
-            let d = depthById[cur] ?? 0
-            for neighbor in (adjacency[cur] ?? []).sorted(by: { $0.uuidString < $1.uuidString }) {
-                if depthById[neighbor] == nil {
+        var depthById: [UUID: Int] = [:]
+        let hasProjectedDepths = graph.nodes.allSatisfy { $0.hierarchyDepth != nil }
+        if hasProjectedDepths {
+            depthById = Dictionary(uniqueKeysWithValues: graph.nodes.compactMap { node in
+                node.hierarchyDepth.map { (node.id, $0) }
+            })
+        } else {
+            var adjacency: [UUID: [UUID]] = [:]
+            for edge in graph.edges {
+                adjacency[edge.sourceId, default: []].append(edge.targetId)
+                adjacency[edge.targetId, default: []].append(edge.sourceId)
+            }
+            depthById[rootId] = 0
+            var queue = [rootId]
+            var head = 0
+            while head < queue.count {
+                let cur = queue[head]
+                head += 1
+                let d = depthById[cur] ?? 0
+                for neighbor in adjacency[cur] ?? [] where depthById[neighbor] == nil {
                     depthById[neighbor] = d + 1
                     queue.append(neighbor)
                 }
@@ -1219,16 +1320,15 @@ public struct RadialLocalGraphLayout: GraphLayoutStrategy, Sendable {
             rings[ring, default: []].append(id)
         }
 
-        let baseRingStep = max(56.0, min(bounds.width, bounds.height) * 0.19)
         for (ring, ids) in rings {
-            let sortedIds = ids.sorted { $0.uuidString < $1.uuidString }
+            let sortedIds = ids.sorted()
             if ring == 0 {
                 for id in sortedIds {
                     targets[id] = center
                 }
                 continue
             }
-            let radius = baseRingStep * Double(ring)
+            let radius = ringSpacing * CGFloat(ring)
             let count = max(1, sortedIds.count)
             let phase = Double(ring) * 0.35
             for (index, id) in sortedIds.enumerated() {
@@ -1360,7 +1460,7 @@ public struct MindmapPreviewLayout: GraphLayoutStrategy, Sendable {
             if lhs.id == centerNoteId { return true }
             if rhs.id == centerNoteId { return false }
             if lhs.degree != rhs.degree { return lhs.degree > rhs.degree }
-            return lhs.id.uuidString < rhs.id.uuidString
+            return lhs.id < rhs.id
         }
 
         var visited = Set<UUID>()
@@ -1586,7 +1686,12 @@ public struct GraphViewportTransform: Equatable, Sendable {
     }
 
     /// Computes a camera transform that cleanly frames all nodes inside `viewportSize`.
-    public static func fit(nodes: [GraphNode], in viewportSize: CGSize, padding: CGFloat = 44) -> GraphViewportTransform {
+    public static func fit(
+        nodes: [GraphNode],
+        in viewportSize: CGSize,
+        padding: CGFloat = 44,
+        maxFitZoom: CGFloat = 1.45
+    ) -> GraphViewportTransform {
         guard !nodes.isEmpty, viewportSize.width > 20, viewportSize.height > 20 else {
             return GraphViewportTransform()
         }
@@ -1613,7 +1718,7 @@ public struct GraphViewportTransform: Equatable, Sendable {
         let availH = max(40, viewportSize.height - padding * 2)
 
         let rawScale = min(availW / contentW, availH / contentH)
-        let scale = clampedZoom(min(1.45, rawScale))
+        let scale = clampedZoom(min(maxFitZoom, rawScale))
 
         let contentCenterX = (minX + maxX) * 0.5
         let contentCenterY = (minY + maxY) * 0.5
@@ -1703,15 +1808,6 @@ public struct GraphViewportTransform: Equatable, Sendable {
         mode: GraphVisualizationMode = .forceGraph,
         extraHitPadding: CGFloat = 6.0
     ) -> GraphNode? {
-        if mode.isDiagramFlowMode {
-            return hitTestCard(
-                at: screenPoint,
-                nodes: nodes,
-                viewportSize: viewportSize,
-                cardSize: DiagramCardMetrics.full.cardSize,
-                extraHitPadding: extraHitPadding
-            )
-        }
         for node in nodes.reversed() {
             let center = worldToScreen(node.position, viewportSize: viewportSize)
             if mode == .mindmapReady {
@@ -1805,6 +1901,16 @@ public struct NoteStatistics: Equatable, Hashable, Sendable {
             return "< 1 min"
         }
         return "\(readingTimeMinutes) min"
+    }
+
+    public var localizedReadingTimeLabel: String {
+        if wordCount == 0 {
+            return L10n.t("0 分钟", "0 min")
+        }
+        if readingTimeMinutes < 1 {
+            return L10n.t("< 1 分钟", "< 1 min")
+        }
+        return L10n.t("\(readingTimeMinutes) 分钟", "\(readingTimeMinutes) min")
     }
 }
 

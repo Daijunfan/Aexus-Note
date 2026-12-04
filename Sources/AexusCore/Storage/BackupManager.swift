@@ -33,7 +33,9 @@ public struct BackupManifest: Codable, Sendable {
     public var studyExcerpts: [StudyExcerpt]?
     public var studyInkStrokes: [StudyInkStroke]?
     public var studyFlashcards: [StudyFlashcard]?
+    public var studyReviewUndoRecords: [UUID: Data]?
     public var blockPages: [BlockPage]?
+    public var pageTreePlacements: [PageTreePlacement]?
     public var databaseAdvancedConfigs: [UUID: DatabaseAdvancedConfig]?
     public var databaseParentPageIds: [UUID: UUID]?
     public var mindMapDocuments: [MindMapDocument]?
@@ -62,7 +64,9 @@ public struct BackupManifest: Codable, Sendable {
         studyExcerpts: [StudyExcerpt]? = nil,
         studyInkStrokes: [StudyInkStroke]? = nil,
         studyFlashcards: [StudyFlashcard]? = nil,
+        studyReviewUndoRecords: [UUID: Data]? = nil,
         blockPages: [BlockPage]? = nil,
+        pageTreePlacements: [PageTreePlacement]? = nil,
         databaseAdvancedConfigs: [UUID: DatabaseAdvancedConfig]? = nil,
         databaseParentPageIds: [UUID: UUID]? = nil,
         mindMapDocuments: [MindMapDocument]? = nil,
@@ -90,7 +94,9 @@ public struct BackupManifest: Codable, Sendable {
         self.studyExcerpts = studyExcerpts
         self.studyInkStrokes = studyInkStrokes
         self.studyFlashcards = studyFlashcards
+        self.studyReviewUndoRecords = studyReviewUndoRecords
         self.blockPages = blockPages
+        self.pageTreePlacements = pageTreePlacements
         self.databaseAdvancedConfigs = databaseAdvancedConfigs
         self.databaseParentPageIds = databaseParentPageIds
         self.mindMapDocuments = mindMapDocuments
@@ -132,20 +138,38 @@ public final class BackupManager: Sendable {
         let masterHintData = try repository.database.metadataValue(forKey: NoteCryptoService.MetadataKey.hint)
         let masterHint = masterHintData.flatMap { String(data: $0, encoding: .utf8) }
 
-        var versions: [NoteVersion] = []
-        for note in notes where !note.isLocked {
-            versions.append(contentsOf: try repository.fetchVersions(for: note.id))
+        let versions: [NoteVersion] = try repository.database.perform { conn in
+            try conn.query(
+                """
+                SELECT v.id, v.note_id, v.title, v.document_json, v.plain_text, v.reason, v.created_at
+                FROM note_versions v
+                INNER JOIN notes n ON n.id = v.note_id AND n.is_locked = 0
+                ORDER BY v.created_at DESC;
+                """
+            ) { row in
+                NoteVersion(
+                    id: try row.uuid(0),
+                    noteId: try row.uuid(1),
+                    title: row.string(2),
+                    documentJSON: row.blob(3) ?? Data(),
+                    plainText: row.string(4),
+                    reason: row.string(5),
+                    createdAt: row.date(6)
+                )
+            }
         }
 
-        let noteRecords: [BackupNoteRecord] = try notes.map { note in
-            let cryptoData: (Data?, Data?) = try repository.database.perform { conn in
-                try conn.queryOne(
-                    "SELECT encrypted_payload, salt FROM notes WHERE id = ?;",
-                    params: [.uuid(note.id)]
-                ) { row in
-                    (row.blob(0), row.blob(1))
-                } ?? (nil, nil)
+        let cryptoByNoteId: [UUID: (Data?, Data?)] = try repository.database.perform { conn in
+            let rows = try conn.query(
+                "SELECT id, encrypted_payload, salt FROM notes WHERE encrypted_payload IS NOT NULL OR salt IS NOT NULL;"
+            ) { row -> (UUID, Data?, Data?) in
+                (try row.uuid(0), row.blob(1), row.blob(2))
             }
+            return Dictionary(uniqueKeysWithValues: rows.map { ($0.0, ($0.1, $0.2)) })
+        }
+
+        let noteRecords: [BackupNoteRecord] = notes.map { note in
+            let cryptoData = cryptoByNoteId[note.id] ?? (nil, nil)
             return BackupNoteRecord(note: note, encryptedPayload: cryptoData.0, salt: cryptoData.1)
         }
 
@@ -163,6 +187,19 @@ public final class BackupManager: Sendable {
         let studyExcerpts = (try? studyRepository.fetchAllExcerpts()) ?? []
         let studyInkStrokes = studyDocuments.flatMap { (try? studyRepository.fetchInkStrokes(documentId: $0.id)) ?? [] }
         let studyFlashcards = (try? studyRepository.fetchAllFlashcards()) ?? []
+        let studyCardIds = Set(studyFlashcards.map(\.id))
+        let studyReviewUndoRecords = try repository.database.perform { conn in
+            let prefix = StudyRepository.lastReviewPrefix
+            let rows = try conn.query("SELECT key, value FROM metadata WHERE key GLOB ?;", params: [.text(prefix + "*")]) {
+                ($0.string(0), $0.blob(1))
+            }
+            return rows.reduce(into: [UUID: Data]()) { result, row in
+                if let id = UUID(uuidString: String(row.0.dropFirst(prefix.count))),
+                   studyCardIds.contains(id), let undo = row.1 {
+                    result[id] = undo
+                }
+            }
+        }
 
         let blockPageRepository = BlockPageRepository(database: repository.database)
         let blockPages = (try? blockPageRepository.fetchAllPages(
@@ -207,7 +244,9 @@ public final class BackupManager: Sendable {
             studyExcerpts: studyExcerpts,
             studyInkStrokes: studyInkStrokes,
             studyFlashcards: studyFlashcards,
+            studyReviewUndoRecords: studyReviewUndoRecords.isEmpty ? nil : studyReviewUndoRecords,
             blockPages: blockPages,
+            pageTreePlacements: try PageTreeRepository(notes: repository).fetchPlacements(),
             databaseAdvancedConfigs: databaseAdvancedConfigs,
             databaseParentPageIds: databaseParentPageIds,
             mindMapDocuments: mindMapDocuments,
@@ -229,7 +268,7 @@ public final class BackupManager: Sendable {
         let studyLibrarySource = repository.attachmentStore.baseURL.appendingPathComponent("StudyLibrary", isDirectory: true)
         if FileManager.default.fileExists(atPath: studyLibrarySource.path) {
             let studyLibraryDest = bundleURL.appendingPathComponent("StudyLibrary", isDirectory: true)
-            try? FileManager.default.copyItem(at: studyLibrarySource, to: studyLibraryDest)
+            try FileManager.default.copyItem(at: studyLibrarySource, to: studyLibraryDest)
         }
 
         return bundleURL
@@ -246,16 +285,20 @@ public final class BackupManager: Sendable {
         let manifest = try decoder.decode(BackupManifest.self, from: data)
 
         // 1. Validate every attachment relativePath before touching disk or DB.
-        for attachment in manifest.attachments {
+        let templateAttachments = manifest.templates.flatMap { $0.attachments ?? [] }
+        for attachment in manifest.attachments + templateAttachments {
             _ = try repository.attachmentStore.validatedFileURL(relativePath: attachment.relativePath)
         }
 
-        // 2. Stage attachment directory into a temporary sibling directory without modifying live Attachments/.
+        // 2. Stage the two asset directories without changing the target library.
         let sourceAttachments = bundleURL.appendingPathComponent("Attachments", isDirectory: true)
         let hasSourceAttachments = fm.fileExists(atPath: sourceAttachments.path)
+        let sourceStudyLibrary = bundleURL.appendingPathComponent("StudyLibrary", isDirectory: true)
+        let hasSourceStudyLibrary = fm.fileExists(atPath: sourceStudyLibrary.path)
         let stagingRoot = repository.attachmentStore.baseURL
             .appendingPathComponent(".restore-staging-\(UUID().uuidString)", isDirectory: true)
         let stagedAttachments = stagingRoot.appendingPathComponent("Attachments", isDirectory: true)
+        let stagedStudyLibrary = stagingRoot.appendingPathComponent("StudyLibrary", isDirectory: true)
 
         defer {
             if fm.fileExists(atPath: stagingRoot.path) {
@@ -268,13 +311,22 @@ public final class BackupManager: Sendable {
             try fm.copyItem(at: sourceAttachments, to: stagedAttachments)
             try validateNoEscapingSymlinks(in: stagedAttachments)
         }
+        if hasSourceStudyLibrary {
+            try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+            try fm.copyItem(at: sourceStudyLibrary, to: stagedStudyLibrary)
+            try validateNoEscapingSymlinks(in: stagedStudyLibrary)
+        }
 
         // 3. Pre-compute note payloads, derived metrics, and outgoing links outside the transaction.
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
 
         let attachmentsByNote = Dictionary(grouping: manifest.attachments, by: \.noteId)
-        let unlockedActiveNotes = manifest.notes.map(\.note).filter { !$0.isLocked && !$0.isDeleted }
+        let unlockedActiveTargets: [(id: UUID, title: String)] = manifest.notes.compactMap { rec in
+            guard !rec.note.isLocked && !rec.note.isDeleted else { return nil }
+            let cleanTitle = LinkAndTagParser.analyze(document: rec.note.document).title
+            return (rec.note.id, cleanTitle)
+        }
         let lockedNoteIds = Set(manifest.notes.filter { $0.note.isLocked }.map(\.note.id))
 
         struct PreparedNoteRow {
@@ -326,7 +378,7 @@ public final class BackupManager: Sendable {
             let links = note.isDeleted ? [] : LinkAndTagParser.extractLinks(
                 sourceNoteId: note.id,
                 document: note.document,
-                knownNotes: unlockedActiveNotes
+                noteTargets: unlockedActiveTargets
             )
             return PreparedNoteRow(
                 note: note,
@@ -346,7 +398,7 @@ public final class BackupManager: Sendable {
         }
         let customTemplatePayloads: [(NoteTemplate, Data)] = try manifest.templates
             .filter { !$0.isBuiltIn }
-            .map { ($0, try encoder.encode($0.document)) }
+            .map { ($0, try NoteRepository.encodeTemplateContent($0)) }
 
         // 4. Perform the entire DB restore inside ONE atomic transaction.
         try repository.database.inTransaction { conn in
@@ -379,6 +431,7 @@ public final class BackupManager: Sendable {
                     .text(NoteCryptoService.MetadataKey.hint)
                 ]
             )
+            try conn.run("DELETE FROM metadata WHERE key GLOB ?;", params: [.text(StudyRepository.lastReviewPrefix + "*")])
 
             // Insert folders topologically (root folders before child folders).
             var remaining = manifest.folders
@@ -678,12 +731,25 @@ public final class BackupManager: Sendable {
             }
         }
 
+        let studyLibrary: URL?
+        if hasSourceStudyLibrary {
+            let base = repository.attachmentStore.baseURL
+            let destination = base.appendingPathComponent("StudyLibrary", isDirectory: true)
+            try installStagedDirectory(
+                stagedStudyLibrary, at: destination,
+                previous: base.appendingPathComponent(".study-library-old-\(UUID().uuidString)", isDirectory: true)
+            )
+            studyLibrary = destination
+        } else {
+            studyLibrary = nil
+        }
         let studyRepo = StudyRepository(database: repository.database)
         var restoredStudyDocIds = Set<UUID>()
         if let studyDocs = manifest.studyDocuments, !studyDocs.isEmpty {
             for var doc in studyDocs {
                 if let fid = doc.folderId, !restoredFolderIds.contains(fid) { doc.folderId = nil }
                 if let nid = doc.linkedNoteId, !restoredNoteIds.contains(nid) { doc.linkedNoteId = nil }
+                doc.filePath = restoredStudyAssetPath(doc.filePath, in: studyLibrary)
                 if (try? studyRepo.saveDocument(doc, preserveUpdatedAt: true)) != nil {
                     restoredStudyDocIds.insert(doc.id)
                 }
@@ -701,6 +767,9 @@ public final class BackupManager: Sendable {
                     for var ex in nextBatch {
                         if batch.isEmpty { ex.parentId = nil }
                         if let nid = ex.linkedNoteId, !restoredNoteIds.contains(nid) { ex.linkedNoteId = nil }
+                        if let snapshot = ex.snapshotImagePath {
+                            ex.snapshotImagePath = restoredStudyAssetPath(snapshot, in: studyLibrary)
+                        }
                         _ = try? studyRepo.saveExcerpt(ex, preserveUpdatedAt: true)
                         insertedExcerptIds.insert(ex.id)
                     }
@@ -722,7 +791,9 @@ public final class BackupManager: Sendable {
                 return restoredStudyDocIds.contains(did)
             }
             if !validCards.isEmpty {
-                try? studyRepo.saveFlashcardsBatch(validCards, preserveUpdatedAt: true)
+                try studyRepo.saveFlashcardsBatch(
+                    validCards, preserveUpdatedAt: true, restoringReviewUndos: manifest.studyReviewUndoRecords ?? [:]
+                )
             }
         }
 
@@ -745,6 +816,10 @@ public final class BackupManager: Sendable {
                 }
                 remainingPages.removeAll { insertedPageIds.contains($0.id) }
             }
+        }
+
+        if let placements = manifest.pageTreePlacements, !placements.isEmpty {
+            try PageTreeRepository(notes: repository).restorePlacements(placements)
         }
 
         if let parentPageMap = manifest.databaseParentPageIds, !parentPageMap.isEmpty {
@@ -773,16 +848,6 @@ public final class BackupManager: Sendable {
             _ = try? clRepo.pruneOrphanedLinks()
         }
 
-        let sourceStudyLib = bundleURL.appendingPathComponent("StudyLibrary", isDirectory: true)
-        if fm.fileExists(atPath: sourceStudyLib.path) {
-            let destStudyLib = repository.attachmentStore.baseURL.appendingPathComponent("StudyLibrary", isDirectory: true)
-            try? validateNoEscapingSymlinks(in: sourceStudyLib)
-            if fm.fileExists(atPath: destStudyLib.path) {
-                try? fm.removeItem(at: destStudyLib)
-            }
-            try? fm.copyItem(at: sourceStudyLib, to: destStudyLib)
-        }
-
         // Sync in-memory crypto fallback if repository's crypto service isn't database-backed.
         if let salt = manifest.masterPasswordSalt, let verifier = manifest.masterPasswordVerifier {
             let hintData = manifest.masterPasswordHint.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
@@ -793,22 +858,41 @@ public final class BackupManager: Sendable {
         let destAttachments = repository.attachmentStore.attachmentsRootURL
         let backupOldAttachments = repository.attachmentStore.baseURL
             .appendingPathComponent(".attachments-old-\(UUID().uuidString)", isDirectory: true)
+        try installStagedDirectory(hasSourceAttachments ? stagedAttachments : nil, at: destAttachments, previous: backupOldAttachments)
+        AexusRenderCache.shared.invalidatePrefix(directoryURL: destAttachments)
+    }
 
-        let hadExistingAttachments = fm.fileExists(atPath: destAttachments.path)
-        if hadExistingAttachments {
-            try fm.moveItem(at: destAttachments, to: backupOldAttachments)
+    private func restoredStudyAssetPath(_ storedPath: String, in library: URL?) -> String {
+        guard let library else { return storedPath }
+        let components = (storedPath as NSString).pathComponents
+        guard let marker = components.lastIndex(of: "StudyLibrary") else { return storedPath }
+        let relative = components.dropFirst(marker + 1)
+        guard !relative.isEmpty, relative.allSatisfy({ $0 != "." && $0 != ".." }) else { return storedPath }
+        let candidate = relative.reduce(library) { $0.appendingPathComponent($1) }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            return storedPath
+        }
+        return candidate.path
+    }
+
+    private func installStagedDirectory(_ staged: URL?, at destination: URL, previous: URL) throws {
+        let fm = FileManager.default
+        let hadPrevious = fm.fileExists(atPath: destination.path)
+        if hadPrevious {
+            try fm.moveItem(at: destination, to: previous)
         }
         do {
-            if hasSourceAttachments {
-                try fm.createDirectory(at: repository.attachmentStore.baseURL, withIntermediateDirectories: true)
-                try fm.moveItem(at: stagedAttachments, to: destAttachments)
+            if let staged {
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: staged, to: destination)
             }
-            if fm.fileExists(atPath: backupOldAttachments.path) {
-                try? fm.removeItem(at: backupOldAttachments)
+            if hadPrevious {
+                try? fm.removeItem(at: previous)
             }
         } catch {
-            if hadExistingAttachments && fm.fileExists(atPath: backupOldAttachments.path) && !fm.fileExists(atPath: destAttachments.path) {
-                try? fm.moveItem(at: backupOldAttachments, to: destAttachments)
+            if hadPrevious && !fm.fileExists(atPath: destination.path) {
+                try? fm.moveItem(at: previous, to: destination)
             }
             throw error
         }

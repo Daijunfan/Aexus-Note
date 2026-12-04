@@ -10,6 +10,7 @@ public struct InPageTaskInspectorPopover: View {
     public let onUpdate: (TaskMetadata) -> Void
     public let onDismiss: (() -> Void)?
 
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var metadata: TaskMetadata
     @State private var localCategories: [TaskCategory]
     @State private var pickerDate: Date
@@ -47,6 +48,7 @@ public struct InPageTaskInspectorPopover: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 12) {
             headerSection
             Divider()
@@ -58,6 +60,7 @@ public struct InPageTaskInspectorPopover: View {
         }
         .padding(14)
         .frame(width: 288)
+        .environment(\.locale, l10n.effectiveLocale)
         .onChange(of: categories) { _, updated in
             localCategories = updated
         }
@@ -67,23 +70,30 @@ public struct InPageTaskInspectorPopover: View {
 
     private var headerSection: some View {
         HStack {
-            Label("Task Details", systemImage: "checklist")
+            Label(L10n.t("任务详情", "Task Details"), systemImage: "checklist")
                 .font(.subheadline.weight(.semibold))
             Spacer()
             if metadata.hasVisibleChips {
-                Button("Reset") {
-                    var cleared = metadata
-                    cleared.categoryId = nil
-                    cleared.dueDate = nil
-                    cleared.hasTime = false
-                    cleared.priority = .none
-                    cleared.isFlagged = false
-                    commit(cleared)
-                    showDatePicker = false
+                Button {
+                    withAnimation(AexusMotion.snappySpring) {
+                        var cleared = metadata
+                        cleared.categoryId = nil
+                        cleared.dueDate = nil
+                        cleared.hasTime = false
+                        cleared.priority = .none
+                        cleared.isFlagged = false
+                        commit(cleared)
+                        showDatePicker = false
+                    }
+                } label: {
+                    Text(L10n.t("重置", "Reset"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
                 }
-                .font(.caption)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                .aexusPointingHand()
             }
             if let onDismiss {
                 Button {
@@ -93,7 +103,9 @@ public struct InPageTaskInspectorPopover: View {
                         .font(.subheadline)
                         .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 10))
+                .aexusPointingHand()
+                .help(L10n.t("关闭", "Close"))
             }
         }
     }
@@ -103,28 +115,34 @@ public struct InPageTaskInspectorPopover: View {
     private var categorySection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Category")
+                Text(L10n.t("分类", "Category"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if onCreateCategory != nil {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
+                        withAnimation(AexusMotion.snappySpring) {
                             showCreateCategory.toggle()
                         }
                     } label: {
-                        Label(showCreateCategory ? "Cancel" : "New", systemImage: showCreateCategory ? "xmark" : "plus")
-                            .font(.caption2.weight(.medium))
+                        Label(
+                            showCreateCategory ? L10n.t("取消", "Cancel") : L10n.t("新建", "New"),
+                            systemImage: showCreateCategory ? "xmark" : "plus"
+                        )
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
                     .foregroundStyle(Color.accentColor)
+                    .aexusPointingHand()
                 }
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     categoryPill(
-                        title: "None",
+                        title: L10n.t("无", "None"),
                         colorHex: nil,
                         isSelected: metadata.categoryId == nil
                     ) {
@@ -149,27 +167,40 @@ public struct InPageTaskInspectorPopover: View {
             }
 
             if showCreateCategory, let onCreateCategory {
+                let isNameEmpty = newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        TextField("Category name…", text: $newCategoryName)
+                        TextField(L10n.t("分类名称…", "Category name…"), text: $newCategoryName)
                             .textFieldStyle(.roundedBorder)
                             .font(.caption)
                             .onSubmit {
                                 createCategoryNow(using: onCreateCategory)
                             }
-                        Button("Add") {
+                        Button {
                             createCategoryNow(using: onCreateCategory)
+                        } label: {
+                            Text(L10n.t("添加", "Add"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isNameEmpty ? AexusTokens.tertiaryInk : Color.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .fill(isNameEmpty ? AexusTokens.subtleControlFill : Color.accentColor)
+                                )
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(newCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs))
+                        .disabled(isNameEmpty)
+                        .aexusPointingHand(!isNameEmpty)
                     }
 
                     HStack(spacing: 6) {
                         ForEach(Self.presetColors, id: \.self) { hex in
                             let color = Self.swiftUIColor(fromHex: hex)
                             Button {
-                                newCategoryColorHex = hex
+                                withAnimation(AexusMotion.snappySpring) {
+                                    newCategoryColorHex = hex
+                                }
                             } label: {
                                 Circle()
                                     .fill(color)
@@ -179,14 +210,17 @@ public struct InPageTaskInspectorPopover: View {
                                             .strokeBorder(Color.primary, lineWidth: newCategoryColorHex == hex ? 2 : 0)
                                     )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.9, cornerRadius: 8))
+                            .aexusPointingHand()
                         }
                     }
 
                     HStack(spacing: 6) {
                         ForEach(Self.presetIcons, id: \.self) { icon in
                             Button {
-                                newCategoryIcon = icon
+                                withAnimation(AexusMotion.snappySpring) {
+                                    newCategoryIcon = icon
+                                }
                             } label: {
                                 Image(systemName: icon)
                                     .font(.caption)
@@ -196,14 +230,15 @@ public struct InPageTaskInspectorPopover: View {
                                             .fill(newCategoryIcon == icon ? Color.accentColor.opacity(0.18) : Color.clear)
                                     )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 5, showHoverBackground: newCategoryIcon != icon))
+                            .aexusPointingHand()
                         }
                     }
                 }
                 .padding(8)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.04))
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                        .fill(AexusTokens.subtleControlFill)
                 )
             }
         }
@@ -217,7 +252,11 @@ public struct InPageTaskInspectorPopover: View {
         action: @escaping () -> Void
     ) -> some View {
         let tint: Color = colorHex.map(Self.swiftUIColor(fromHex:)) ?? .secondary
-        Button(action: action) {
+        Button {
+            withAnimation(AexusMotion.snappySpring) {
+                action()
+            }
+        } label: {
             HStack(spacing: 4) {
                 if colorHex != nil {
                     Circle()
@@ -228,18 +267,19 @@ public struct InPageTaskInspectorPopover: View {
                     .font(.caption.weight(isSelected ? .semibold : .regular))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 8.5)
             .padding(.vertical, 4)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isSelected ? tint.opacity(0.20) : Color.primary.opacity(0.06))
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                    .fill(isSelected ? tint.opacity(0.20) : AexusTokens.subtleControlFill)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(isSelected ? tint.opacity(0.75) : Color.clear, lineWidth: 1)
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                    .strokeBorder(isSelected ? tint.opacity(0.75) : AexusTokens.hairline, lineWidth: isSelected ? 1 : 0.65)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !isSelected))
+        .aexusPointingHand()
     }
 
     // MARK: - Due Date Section
@@ -247,44 +287,52 @@ public struct InPageTaskInspectorPopover: View {
     private var dueDateSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Due Date")
+                Text(L10n.t("截止日期", "Due Date"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button(showDatePicker ? "Hide Calendar" : "Calendar…") {
-                    withAnimation(.easeInOut(duration: 0.15)) {
+                Button {
+                    withAnimation(AexusMotion.snappySpring) {
                         showDatePicker.toggle()
                     }
+                } label: {
+                    Text(showDatePicker ? L10n.t("收起日历", "Hide Calendar") : L10n.t("选择日期…", "Calendar…"))
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
                 }
-                .font(.caption2)
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
                 .foregroundStyle(Color.accentColor)
+                .aexusPointingHand()
             }
 
             HStack(spacing: 6) {
-                quickDatePill("Today", isSelected: isDueDateMatching(daysFromToday: 0)) {
+                quickDatePill(L10n.t("今天", "Today"), isSelected: isDueDateMatching(daysFromToday: 0)) {
                     applyQuickDate(daysFromToday: 0)
                 }
-                quickDatePill("Tomorrow", isSelected: isDueDateMatching(daysFromToday: 1)) {
+                quickDatePill(L10n.t("明天", "Tomorrow"), isSelected: isDueDateMatching(daysFromToday: 1)) {
                     applyQuickDate(daysFromToday: 1)
                 }
-                quickDatePill("Next Week", isSelected: isDueDateMatching(daysFromToday: 7)) {
+                quickDatePill(L10n.t("下周", "Next Week"), isSelected: isDueDateMatching(daysFromToday: 7)) {
                     applyQuickDate(daysFromToday: 7)
                 }
                 if metadata.dueDate != nil {
                     Button {
-                        var next = metadata
-                        next.dueDate = nil
-                        next.hasTime = false
-                        commit(next)
-                        showDatePicker = false
+                        withAnimation(AexusMotion.snappySpring) {
+                            var next = metadata
+                            next.dueDate = nil
+                            next.hasTime = false
+                            commit(next)
+                            showDatePicker = false
+                        }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .help("Clear due date")
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 8))
+                    .aexusPointingHand()
+                    .help(L10n.t("清除截止日期", "Clear due date"))
                 }
             }
 
@@ -308,7 +356,7 @@ public struct InPageTaskInspectorPopover: View {
 
             if metadata.dueDate != nil {
                 HStack(spacing: 8) {
-                    Toggle("Include Time", isOn: Binding(
+                    Toggle(L10n.t("包含时间", "Include Time"), isOn: Binding(
                         get: { metadata.hasTime },
                         set: { enabled in
                             var next = metadata
@@ -357,21 +405,26 @@ public struct InPageTaskInspectorPopover: View {
 
     @ViewBuilder
     private func quickDatePill(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            withAnimation(AexusMotion.snappySpring) {
+                action()
+            }
+        } label: {
             Text(title)
                 .font(.caption.weight(isSelected ? .semibold : .regular))
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 8.5)
                 .padding(.vertical, 4)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? Color.accentColor.opacity(0.20) : Color.primary.opacity(0.06))
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                        .fill(isSelected ? Color.accentColor.opacity(0.20) : AexusTokens.subtleControlFill)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isSelected ? Color.accentColor.opacity(0.7) : Color.clear, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                        .strokeBorder(isSelected ? Color.accentColor.opacity(0.7) : AexusTokens.hairline, lineWidth: isSelected ? 1 : 0.65)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !isSelected))
+        .aexusPointingHand()
     }
 
     // MARK: - Priority & Flagged
@@ -379,7 +432,7 @@ public struct InPageTaskInspectorPopover: View {
     private var priorityAndFlagSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Priority")
+                Text(L10n.t("优先级", "Priority"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
@@ -388,9 +441,11 @@ public struct InPageTaskInspectorPopover: View {
                         let isSelected = metadata.priority == level
                         let tint = Self.swiftUIColor(fromHex: level.colorHex)
                         Button {
-                            var next = metadata
-                            next.priority = level
-                            commit(next)
+                            withAnimation(AexusMotion.snappySpring) {
+                                var next = metadata
+                                next.priority = level
+                                commit(next)
+                            }
                         } label: {
                             Text(Self.priorityLabel(level))
                                 .font(.caption.weight(isSelected ? .semibold : .regular))
@@ -398,15 +453,16 @@ public struct InPageTaskInspectorPopover: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 5)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(isSelected ? tint.opacity(0.18) : Color.primary.opacity(0.06))
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .fill(isSelected ? tint.opacity(0.18) : AexusTokens.subtleControlFill)
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(isSelected ? tint.opacity(0.75) : Color.clear, lineWidth: 1)
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .strokeBorder(isSelected ? tint.opacity(0.75) : AexusTokens.hairline, lineWidth: isSelected ? 1 : 0.65)
                                 )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !isSelected))
+                        .aexusPointingHand()
                     }
                 }
             }
@@ -419,12 +475,13 @@ public struct InPageTaskInspectorPopover: View {
                     commit(next)
                 }
             )) {
-                Label("Flagged", systemImage: metadata.isFlagged ? "flag.fill" : "flag")
+                Label(L10n.t("旗标", "Flagged"), systemImage: metadata.isFlagged ? "flag.fill" : "flag")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(metadata.isFlagged ? Color.orange : Color.primary)
             }
             .toggleStyle(.switch)
             .controlSize(.small)
+            .aexusPointingHand()
         }
     }
 
@@ -478,12 +535,7 @@ public struct InPageTaskInspectorPopover: View {
     }
 
     private static func priorityLabel(_ priority: TaskPriority) -> String {
-        switch priority {
-        case .none: return "None"
-        case .low: return "! Low"
-        case .medium: return "!! Med"
-        case .high: return "!!! High"
-        }
+        priority.localizedBadgeLabel
     }
 
     private static func swiftUIColor(fromHex hex: String) -> Color {

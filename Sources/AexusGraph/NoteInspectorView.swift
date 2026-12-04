@@ -31,6 +31,7 @@ public struct NoteInspectorView: View {
     public let onGenerateMindMap: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     // Collapsible section states
     @State private var isOutlineExpanded: Bool = true
@@ -48,6 +49,8 @@ public struct NoteInspectorView: View {
     @State private var newTagDraft: String = ""
     @State private var expandedDiffVersionIds: Set<UUID> = []
     @State private var hoveredDrawioBacklinkId: String? = nil
+    @State private var hoveredCrossLinkId: UUID? = nil
+    @State private var hoveredLinkKey: String? = nil
     @State private var isCompileToDrawioHovered: Bool = false
     @FocusState private var isTagInputFocused: Bool
 
@@ -163,13 +166,14 @@ public struct NoteInspectorView: View {
     // MARK: - Body
 
     public var body: some View {
+        let _ = l10n.language
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 12) {
                 inspectorHeader
 
                 // 1. Outline (TOC)
                 InspectorSection(
-                    title: "Outline",
+                    title: L10n.t("大纲", "Outline"),
                     systemImage: "list.bullet.indent",
                     badge: stats.headingCount > 0 ? "\(stats.headingCount)" : nil,
                     isExpanded: $isOutlineExpanded
@@ -179,7 +183,7 @@ public struct NoteInspectorView: View {
 
                 // 2. Stats & Progress
                 InspectorSection(
-                    title: "Stats & Progress",
+                    title: L10n.t("统计与进度", "Stats & Progress"),
                     systemImage: "chart.bar.doc.horizontal",
                     badge: nil,
                     isExpanded: $isStatsExpanded
@@ -189,7 +193,7 @@ public struct NoteInspectorView: View {
 
                 // 3. Tags
                 InspectorSection(
-                    title: "Tags",
+                    title: L10n.t("标签", "Tags"),
                     systemImage: "number",
                     badge: uniqueDisplayTags.isEmpty ? nil : "\(uniqueDisplayTags.count)",
                     isExpanded: $isTagsExpanded
@@ -199,7 +203,7 @@ public struct NoteInspectorView: View {
 
                 // 4. Links & Backlinks
                 InspectorSection(
-                    title: "Links & Backlinks",
+                    title: L10n.t("双向链接", "Links & Backlinks"),
                     systemImage: "link",
                     badge: (visibleOutgoingLinks.count + visibleBacklinks.count) > 0 ? "\(visibleOutgoingLinks.count + visibleBacklinks.count)" : nil,
                     isExpanded: $isLinksExpanded
@@ -207,9 +211,9 @@ public struct NoteInspectorView: View {
                     linksContent
                 }
 
-                // 4.2 Connected Studios (Study · Block Pages · Mind Maps)
+                // 4.2 Connected Studios (Reader · Pages · Mind Maps)
                 InspectorSection(
-                    title: "Connected Studios",
+                    title: L10n.t("跨模块关联", "Connected Studios"),
                     systemImage: "sparkles.rectangle.stack",
                     badge: crossLinks.isEmpty ? nil : "\(crossLinks.count)",
                     isExpanded: $isConnectedStudiosExpanded
@@ -217,9 +221,9 @@ public struct NoteInspectorView: View {
                     connectedStudiosContent
                 }
 
-                // 4.5 Draw.io Diagrams Backlinks & Spotlight Jump
+                // 4.5 Node Flow Backlinks & Spotlight Jump
                 InspectorSection(
-                    title: "Draw.io Diagrams",
+                    title: L10n.t("节点流图", "Node Flow"),
                     systemImage: "flowchart",
                     badge: drawioBacklinks.isEmpty ? nil : "\(drawioBacklinks.count)",
                     isExpanded: $isDrawioExpanded
@@ -229,7 +233,7 @@ public struct NoteInspectorView: View {
 
                 // 5. Mini Local Graph
                 InspectorSection(
-                    title: "Local Graph",
+                    title: L10n.t("局部拓扑", "Local Topology"),
                     systemImage: "circle.hexagongrid.fill",
                     badge: nil,
                     isExpanded: $isMiniGraphExpanded
@@ -239,7 +243,7 @@ public struct NoteInspectorView: View {
 
                 // 6. Version History
                 InspectorSection(
-                    title: "Version History",
+                    title: L10n.t("版本历史", "Version History"),
                     systemImage: "clock.arrow.circlepath",
                     badge: versions.isEmpty ? nil : "\(versions.count)",
                     isExpanded: $isHistoryExpanded
@@ -271,10 +275,10 @@ public struct NoteInspectorView: View {
                 .frame(width: 9, height: 9)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled Note" : note.title)
+                Text(note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.t("未命名笔记", "Untitled Note") : note.title)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
-                Text(folder?.name ?? "Notes")
+                Text(folder?.name ?? L10n.t("笔记", "Notes"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -286,13 +290,13 @@ public struct NoteInspectorView: View {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(GraphTheme.accentYellow)
-                    .help("Pinned Note")
+                    .help(L10n.t("已置顶笔记", "Pinned Note"))
             }
             if note.isLocked {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(GraphTheme.accentYellow)
-                    .help("Locked Note")
+                    .help(L10n.t("已锁定笔记", "Locked Note"))
             }
         }
         .padding(.horizontal, 10)
@@ -309,9 +313,9 @@ public struct NoteInspectorView: View {
     @ViewBuilder
     private var outlineContent: some View {
         if isLockedRedacted {
-            emptyHint(icon: "lock.shield", text: "Unlock this note to browse its outline.")
+            emptyHint(icon: "lock.shield", text: L10n.t("解锁此笔记即可浏览大纲目录。", "Unlock this note to browse its outline."))
         } else if outlineItems.isEmpty {
-            emptyHint(icon: "text.alignleft", text: "Add Title, Heading, or Subheading styles to generate a table of contents.")
+            emptyHint(icon: "text.alignleft", text: L10n.t("使用标题、大标题或小标题样式即可自动生成大纲目录。", "Add Title, Heading, or Subheading styles to generate a table of contents."))
         } else {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(outlineItems) { item in
@@ -364,7 +368,7 @@ public struct NoteInspectorView: View {
                                 Image(systemName: "arrow.right.to.line.compact")
                                     .font(.system(size: 9))
                                     .foregroundStyle(.tertiary)
-                                    .help("Section collapsed in editor")
+                                    .help(L10n.t("该章节在编辑器中已折叠", "Section collapsed in editor"))
                             }
                         }
                         .padding(.horizontal, 5)
@@ -398,13 +402,13 @@ public struct NoteInspectorView: View {
     private var statsContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             if isLockedRedacted {
-                emptyHint(icon: "lock.shield", text: "Unlock this note to view word count and checklist progress.")
+                emptyHint(icon: "lock.shield", text: L10n.t("解锁此笔记即可查看字数统计与清单进度。", "Unlock this note to view word count and checklist progress."))
             } else {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                    statTile(title: "Words", value: "\(stats.wordCount)")
-                    statTile(title: "Characters", value: "\(stats.characterCount)")
-                    statTile(title: "Reading", value: stats.readingTimeLabel)
-                    statTile(title: "Links", value: "\(visibleOutgoingLinks.count + visibleBacklinks.count)")
+                    statTile(title: L10n.t("词数", "Words"), value: "\(stats.wordCount)")
+                    statTile(title: L10n.t("字符", "Characters"), value: "\(stats.characterCount)")
+                    statTile(title: L10n.t("阅读", "Reading"), value: stats.localizedReadingTimeLabel)
+                    statTile(title: L10n.t("链接", "Links"), value: "\(visibleOutgoingLinks.count + visibleBacklinks.count)")
                 }
 
                 // Checklist Completion Bar
@@ -412,9 +416,9 @@ public struct NoteInspectorView: View {
                 if progress.total > 0 {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
-                            Label("Checklist", systemImage: progress.isComplete ? "checkmark.circle.fill" : "checklist")
+                            Label(L10n.t("待办清单", "Checklist"), systemImage: progress.isComplete ? "checkmark.circle.fill" : "checklist")
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(progress.isComplete ? .green : .secondary)
+                                .foregroundStyle(progress.isComplete ? Color.green : Color.secondary)
                             Spacer()
                             Text("\(progress.completed)/\(progress.total) (\(progress.percentage)%)")
                                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
@@ -441,8 +445,8 @@ public struct NoteInspectorView: View {
 
             // Created & Edited Timestamps
             VStack(alignment: .leading, spacing: 4) {
-                timestampRow(label: "Edited", date: note.updatedAt)
-                timestampRow(label: "Created", date: note.createdAt)
+                timestampRow(label: L10n.t("编辑于", "Edited"), date: note.updatedAt)
+                timestampRow(label: L10n.t("创建于", "Created"), date: note.createdAt)
             }
         }
     }
@@ -496,7 +500,7 @@ public struct NoteInspectorView: View {
     @ViewBuilder
     private var tagsContent: some View {
         if isLockedRedacted {
-            emptyHint(icon: "lock.shield", text: "Unlock this note to view or edit tags.")
+            emptyHint(icon: "lock.shield", text: L10n.t("解锁此笔记即可查看或编辑标签。", "Unlock this note to view or edit tags."))
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 InspectorFlowLayout(spacing: 6) {
@@ -514,7 +518,7 @@ public struct NoteInspectorView: View {
                             }
                             .buttonStyle(.plain)
                             .drawioPointingHand()
-                            .help("Remove #\(tag)")
+                            .help(L10n.t("移除标签 #\(tag)", "Remove #\(tag)"))
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -535,7 +539,7 @@ public struct NoteInspectorView: View {
                             HStack(spacing: 3) {
                                 Image(systemName: "plus")
                                     .font(.system(size: 9.5, weight: .semibold))
-                                Text("Add tag")
+                                Text(L10n.t("添加标签", "Add tag"))
                                     .font(.system(size: 11, weight: .medium))
                             }
                             .foregroundStyle(.secondary)
@@ -556,7 +560,7 @@ public struct NoteInspectorView: View {
                         Text("#")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(GraphTheme.accentYellow)
-                        TextField("tag-name", text: $newTagDraft)
+                        TextField(L10n.t("标签名", "tag-name"), text: $newTagDraft)
                             .textFieldStyle(.plain)
                             .font(.system(size: 11.5))
                             .focused($isTagInputFocused)
@@ -632,7 +636,7 @@ public struct NoteInspectorView: View {
             // Outgoing links
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Label("Outgoing", systemImage: "arrow.up.right")
+                    Label(L10n.t("出链", "Outgoing"), systemImage: "arrow.up.right")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -642,7 +646,7 @@ public struct NoteInspectorView: View {
                 }
 
                 if visibleOutgoingLinks.isEmpty {
-                    Text("No outgoing links. Type [[Note Title]] to connect notes.")
+                    Text(L10n.t("暂无出链，输入 [[笔记标题]] 即可建立双向链接。", "No outgoing links. Type [[Note Title]] to connect notes."))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 2)
@@ -667,7 +671,7 @@ public struct NoteInspectorView: View {
             // Incoming backlinks
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Label("Backlinks", systemImage: "arrow.down.left")
+                    Label(L10n.t("反链", "Backlinks"), systemImage: "arrow.down.left")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -677,7 +681,7 @@ public struct NoteInspectorView: View {
                 }
 
                 if visibleBacklinks.isEmpty {
-                    Text("No other notes link here yet.")
+                    Text(L10n.t("暂无其他笔记链接到此笔记。", "No other notes link here yet."))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                         .padding(.vertical, 2)
@@ -685,7 +689,7 @@ public struct NoteInspectorView: View {
                     ForEach(visibleBacklinks) { link in
                         let sourceNote = notesById[link.sourceNoteId]
                         linkCard(
-                            title: sourceNote?.title ?? "Untitled Note",
+                            title: sourceNote?.title ?? L10n.t("未命名笔记", "Untitled Note"),
                             folderId: sourceNote?.folderId,
                             snippet: link.contextSnippet,
                             directionIcon: "arrow.down.left"
@@ -708,23 +712,26 @@ public struct NoteInspectorView: View {
         let folder = folderId.flatMap { foldersById[$0] }
         let colorHex = folderId.map { GraphTheme.resolvedFolderColorHex(folderId: $0, explicitHex: folder?.colorHex) }
             ?? GraphTheme.accentYellowHex
-        let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled Note" : title
+        let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.t("未命名笔记", "Untitled Note") : title
         let trimmedSnippet = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cardKey = "\(directionIcon):\(displayTitle):\(folderId?.uuidString ?? "none")"
+        let isHovered = (hoveredLinkKey == cardKey)
+        let folderAccent = GraphTheme.swiftUIColor(hex: colorHex)
 
         return Button(action: action) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 3.5) {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(GraphTheme.swiftUIColor(hex: colorHex))
-                        .frame(width: 6.5, height: 6.5)
+                        .fill(folderAccent)
+                        .frame(width: 7, height: 7)
                     Text(displayTitle)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Image(systemName: directionIcon)
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(GraphTheme.accentYellow)
+                        .foregroundStyle(isHovered ? folderAccent : GraphTheme.accentYellow)
                 }
                 if !trimmedSnippet.isEmpty {
                     Text(trimmedSnippet)
@@ -734,20 +741,33 @@ public struct NoteInspectorView: View {
                         .multilineTextAlignment(.leading)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isHovered
+                            ? folderAccent.opacity(colorScheme == .dark ? 0.14 : 0.08)
+                            : AexusTokens.subtleControlFill.opacity(colorScheme == .dark ? 0.55 : 0.72)
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isHovered ? folderAccent.opacity(0.42) : AexusTokens.hairline,
+                        lineWidth: 0.85
+                    )
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 8))
         .drawioPointingHand()
+        .onHover { hovering in
+            withAnimation(AexusMotion.microHover) {
+                if hovering { hoveredLinkKey = cardKey }
+                else if hoveredLinkKey == cardKey { hoveredLinkKey = nil }
+            }
+        }
     }
 
     // MARK: - 5. Mini Local Graph
@@ -777,12 +797,12 @@ public struct NoteInspectorView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "circle.hexagongrid.fill")
                         .font(.system(size: 11.5, weight: .semibold))
-                    Text("Open Full Graph")
+                    Text(L10n.t("在笔记拓扑中打开", "Open in Note Topology"))
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 .foregroundStyle(GraphTheme.accentYellow)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 6.5)
+                .padding(.vertical, 7)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(GraphTheme.accentYellow.opacity(colorScheme == .dark ? 0.16 : 0.13))
@@ -792,7 +812,7 @@ public struct NoteInspectorView: View {
                         .strokeBorder(GraphTheme.accentYellow.opacity(0.35), lineWidth: 1)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 7))
             .drawioPointingHand()
         }
     }
@@ -802,14 +822,14 @@ public struct NoteInspectorView: View {
     @ViewBuilder
     private var versionHistoryContent: some View {
         if isLockedRedacted {
-            emptyHint(icon: "lock.shield", text: "Unlock this note to save snapshots or restore version history.")
+            emptyHint(icon: "lock.shield", text: L10n.t("解锁此笔记即可保存快照或恢复历史版本。", "Unlock this note to save snapshots or restore version history."))
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Button(action: onSaveVersionSnapshot) {
                     HStack(spacing: 5) {
                         Image(systemName: "camera.aperture")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("Save Snapshot")
+                        Text(L10n.t("保存快照", "Save Snapshot"))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .foregroundStyle(.primary)
@@ -828,7 +848,7 @@ public struct NoteInspectorView: View {
                 .drawioPointingHand()
 
                 if sortedVersions.isEmpty {
-                    emptyHint(icon: "clock", text: "No snapshots saved yet. Save a snapshot before major edits.")
+                    emptyHint(icon: "clock", text: L10n.t("暂无历史快照。在大幅修改前可先保存快照。", "No snapshots saved yet. Save a snapshot before major edits."))
                 } else {
                     VStack(spacing: 6) {
                         ForEach(sortedVersions) { version in
@@ -856,7 +876,7 @@ public struct NoteInspectorView: View {
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.primary)
                     HStack(spacing: 5) {
-                        Text(version.reason.isEmpty ? "Snapshot" : version.reason)
+                        Text(version.reason.isEmpty ? L10n.t("快照", "Snapshot") : version.reason)
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -866,20 +886,20 @@ public struct NoteInspectorView: View {
                                     .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                                     .foregroundStyle(GraphTheme.accentYellow)
                             } else {
-                                Text("Identical")
+                                Text(L10n.t("无变更", "Identical"))
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(.tertiary)
                             }
                         } else if isExactMatch {
-                            Text("Identical")
+                            Text(L10n.t("无变更", "Identical"))
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.tertiary)
                         } else if wordDelta != 0 {
-                            Text(wordDelta > 0 ? "+\(wordDelta)w" : "\(wordDelta)w")
+                            Text(wordDelta > 0 ? L10n.t("+\(wordDelta) 词", "+\(wordDelta)w") : L10n.t("\(wordDelta) 词", "\(wordDelta)w"))
                                 .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(GraphTheme.accentYellow)
                         } else {
-                            Text("Modified")
+                            Text(L10n.t("已修改", "Modified"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(GraphTheme.accentYellow)
                         }
@@ -899,7 +919,7 @@ public struct NoteInspectorView: View {
                     }
                 } label: {
                     HStack(spacing: 2) {
-                        Text("Diff")
+                        Text(L10n.t("对比", "Diff"))
                         Image(systemName: isDiffExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 8.5, weight: .semibold))
                     }
@@ -911,13 +931,13 @@ public struct NoteInspectorView: View {
                 }
                 .buttonStyle(.plain)
                 .drawioPointingHand()
-                .help("Compare snapshot against current note")
+                .help(L10n.t("将此快照与当前笔记进行对比", "Compare snapshot against current note"))
 
                 // 1-click Restore button
                 Button {
                     onRestoreVersion(version)
                 } label: {
-                    Text("Restore")
+                    Text(L10n.t("恢复", "Restore"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(GraphTheme.accentYellow)
                         .padding(.horizontal, 7)
@@ -926,7 +946,7 @@ public struct NoteInspectorView: View {
                 }
                 .buttonStyle(.plain)
                 .drawioPointingHand()
-                .help("Restore note to this snapshot")
+                .help(L10n.t("将笔记恢复为此快照", "Restore note to this snapshot"))
             }
 
             if let diff = expandedDiff {
@@ -948,7 +968,7 @@ public struct NoteInspectorView: View {
     private func versionDiffPreview(_ diff: VersionDiffResult) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             if !diff.hasChanges {
-                Text("Matches current note content.")
+                Text(L10n.t("与当前笔记内容一致。", "Matches current note content."))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .padding(6)
@@ -1028,21 +1048,15 @@ public struct NoteInspectorView: View {
     }
 
     private var inspectorBackground: Color {
-        colorScheme == .dark
-            ? Color(red: 0.125, green: 0.125, blue: 0.135)
-            : Color(red: 0.968, green: 0.965, blue: 0.955)
+        AexusTokens.sidebarSurface
     }
 
     private var cardBackground: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.045)
-            : Color.white.opacity(0.82)
+        AexusTokens.elevatedCard
     }
 
     private var cardBorderColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.08)
-            : Color.black.opacity(0.07)
+        AexusTokens.hairline
     }
 
     // MARK: - Connected Studios (MarginNote Study / Notion Block Pages / XMind Mind Maps)
@@ -1052,17 +1066,22 @@ public struct NoteInspectorView: View {
         VStack(alignment: .leading, spacing: 7) {
             if !crossLinks.isEmpty {
                 ForEach(crossLinks) { item in
+                    let isCrossHovered = (hoveredCrossLinkId == item.id)
                     Button {
                         onOpenCrossLink?(item)
                     } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: item.iconName)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(GraphTheme.accentYellow)
-                                .frame(width: 16)
+                        HStack(spacing: 8) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(GraphTheme.accentYellow.opacity(0.14))
+                                    .frame(width: 24, height: 24)
+                                Image(systemName: item.iconName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(GraphTheme.accentYellow)
+                            }
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(item.title)
-                                    .font(.system(size: 11.5, weight: .medium))
+                                    .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                                 if !item.subtitle.isEmpty {
@@ -1075,37 +1094,50 @@ public struct NoteInspectorView: View {
                             Spacer(minLength: 4)
                             Image(systemName: "arrow.up.forward.app")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(isCrossHovered ? GraphTheme.accentYellow : Color.secondary)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 6.5)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.035))
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(
+                                    isCrossHovered
+                                        ? GraphTheme.accentYellow.opacity(colorScheme == .dark ? 0.14 : 0.09)
+                                        : AexusTokens.subtleControlFill.opacity(colorScheme == .dark ? 0.55 : 0.72)
+                                )
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    isCrossHovered ? GraphTheme.accentYellow.opacity(0.42) : AexusTokens.hairline,
+                                    lineWidth: 0.85
+                                )
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 8))
                     .drawioPointingHand()
+                    .onHover { hovering in
+                        withAnimation(AexusMotion.microHover) {
+                            if hovering { hoveredCrossLinkId = item.id }
+                            else if hoveredCrossLinkId == item.id { hoveredCrossLinkId = nil }
+                        }
+                    }
                 }
             } else {
-                emptyHint(icon: "sparkles.rectangle.stack", text: "Transform or link this note across Study Studio, Block Pages, or Mind Maps.")
+                emptyHint(icon: "sparkles.rectangle.stack", text: L10n.t("将此笔记跨模块关联至精读、块页面或思维导图。", "Transform or link this note across Reader, Pages, or Mind Map."))
             }
 
             if !isLockedRedacted {
                 VStack(spacing: 5) {
                     if let onGenerateMindMap {
-                        studioActionButton(title: "Generate Mind Map (⌘8)", icon: "arrow.triangle.branch", action: onGenerateMindMap)
+                        studioActionButton(title: L10n.t("生成思维导图 (⌘8)", "Generate Mind Map (⌘8)"), icon: "arrow.triangle.branch", action: onGenerateMindMap)
                     }
                     if let onConvertToBlockPage {
-                        studioActionButton(title: "Open in Block Pages (⌘7)", icon: "square.grid.2x2", action: onConvertToBlockPage)
+                        studioActionButton(title: L10n.t("在块页面中打开 (⌘7)", "Open in Pages (⌘7)"), icon: "square.grid.2x2", action: onConvertToBlockPage)
                     }
                     if let onSendToStudyStudio {
-                        studioActionButton(title: "Open in Study Studio (⌘6)", icon: "book.pages", action: onSendToStudyStudio)
+                        studioActionButton(title: L10n.t("在精读中打开 (⌘6)", "Open in Reader (⌘6)"), icon: "book.pages", action: onSendToStudyStudio)
                     }
                 }
                 .padding(.top, 2)
@@ -1127,29 +1159,29 @@ public struct NoteInspectorView: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5.5)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(GraphTheme.accentYellow.opacity(colorScheme == .dark ? 0.12 : 0.09))
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .fill(GraphTheme.accentYellow.opacity(colorScheme == .dark ? 0.13 : 0.10))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(GraphTheme.accentYellow.opacity(0.28), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .strokeBorder(GraphTheme.accentYellow.opacity(0.30), lineWidth: 0.85)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 7.5, showHoverBackground: true))
         .drawioPointingHand()
     }
 
-    // MARK: - Draw.io Reverse Backlinks & Vector Preview Cards
+    // MARK: - Node Flow Reverse Backlinks & Vector Preview Cards
 
     @ViewBuilder
     private var drawioBacklinksContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             if drawioBacklinks.isEmpty {
-                emptyHint(icon: "flowchart", text: "This note is not yet bound to any Draw.io node.")
+                emptyHint(icon: "flowchart", text: L10n.t("此笔记尚未绑定到任何节点流图图形。", "This note is not yet bound to any Node Flow shape."))
             } else {
                 ForEach(drawioBacklinks) { item in
                     let isHovered = (hoveredDrawioBacklinkId == item.id)
@@ -1175,7 +1207,7 @@ public struct NoteInspectorView: View {
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    Text("\(item.pageName) · \(item.cellLabel.isEmpty ? "Node" : item.cellLabel)")
+                                    Text("\(item.pageName) · \(item.cellLabel.isEmpty ? L10n.t("节点", "Node") : item.cellLabel)")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -1184,7 +1216,6 @@ public struct NoteInspectorView: View {
                                 Image(systemName: "scope")
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(accent)
-                                    .scaleEffect(isHovered ? 1.08 : 1.0)
                             }
                         }
                         .padding(7.5)
@@ -1219,7 +1250,7 @@ public struct NoteInspectorView: View {
                             }
                         }
                     }
-                    .help("跳转至 Draw.io 画布并聚光灯聚焦此节点")
+                    .help(L10n.t("跳转至节点流图画布并聚焦此图形", "Jump to Node Flow canvas and highlight this shape"))
                 }
             }
 
@@ -1228,7 +1259,7 @@ public struct NoteInspectorView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "wand.and.stars")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("将此笔记大纲生成 Draw.io 架构图")
+                        Text(L10n.t("将此笔记大纲生成节点流图", "Generate Node Flow from Outline"))
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .foregroundStyle(colorScheme == .dark ? Color(red: 0.98, green: 0.64, blue: 0.22) : Color(red: 0.82, green: 0.42, blue: 0.02))
@@ -1266,15 +1297,17 @@ private struct InspectorSection<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
+    @State private var isHeaderHovered: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                withAnimation(AexusMotion.snappySpring) {
                     isExpanded.toggle()
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 6.5) {
                     Image(systemName: systemImage)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(GraphTheme.accentYellow)
@@ -1284,42 +1317,54 @@ private struct InspectorSection<Content: View>: View {
                         .foregroundStyle(.primary)
                     if let badge {
                         Text(badge)
-                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5.5)
+                            .padding(.horizontal, 6)
                             .padding(.vertical, 1)
-                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                            .background(Capsule().fill(AexusTokens.subtleControlFill))
                     }
                     Spacer()
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .foregroundStyle(isHeaderHovered ? .secondary : .tertiary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 10.5)
+                .padding(.vertical, 8.5)
+                .background(isHeaderHovered ? AexusTokens.hoverFill : Color.clear)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .drawioPointingHand()
+            .onHover { hovering in
+                withAnimation(AexusMotion.microHover) {
+                    isHeaderHovered = hovering
+                }
+            }
 
             if isExpanded {
-                Divider()
-                    .opacity(0.55)
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(height: 0.75)
                     .padding(.horizontal, 8)
                 content()
                     .padding(10)
+                    .transition(.opacity)
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(colorScheme == .dark ? Color.white.opacity(0.045) : Color.white.opacity(0.84))
+            RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                .fill(AexusTokens.elevatedCard)
         )
+        .clipShape(RoundedRectangle(cornerRadius: 10.5, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07),
-                    lineWidth: 1
-                )
+            RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                .strokeBorder(AexusTokens.hairline, lineWidth: 0.85)
+        )
+        .shadow(
+            color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.03),
+            radius: 4,
+            y: 1.5
         )
     }
 }

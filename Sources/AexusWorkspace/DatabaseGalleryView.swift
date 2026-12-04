@@ -13,6 +13,7 @@ public struct DatabaseGalleryView: View {
     public let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var isAddingCard = false
     @State private var newCardTitle = ""
@@ -49,6 +50,7 @@ public struct DatabaseGalleryView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: compact ? 10 : 14) {
                 if !compact {
@@ -79,7 +81,7 @@ public struct DatabaseGalleryView: View {
 
     private var galleryHeaderBar: some View {
         HStack {
-            Text("\(items.count) \(items.count == 1 ? "card" : "cards")")
+            Text(L10n.t("\(items.count) 张卡片", "\(items.count) \(items.count == 1 ? "card" : "cards")"))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -90,7 +92,7 @@ public struct DatabaseGalleryView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .bold))
-                    Text("New Card")
+                    Text(L10n.t("新建卡片", "New Card"))
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(accentColor)
@@ -110,7 +112,7 @@ public struct DatabaseGalleryView: View {
             if isAddingCard {
                 let canAdd = !newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("New Card")
+                    Text(L10n.t("新建卡片", "New Card"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
@@ -118,7 +120,7 @@ public struct DatabaseGalleryView: View {
                         #if canImport(AppKit)
                         WorkspaceCommitTextField(
                             text: $newCardTitle,
-                            placeholder: "Card title…",
+                            placeholder: L10n.t("卡片标题…", "Card title…"),
                             font: .systemFont(ofSize: 13, weight: .regular),
                             focusToken: newCardFocusToken,
                             onFocusChange: { isNewCardInputFocused = $0 },
@@ -131,7 +133,7 @@ public struct DatabaseGalleryView: View {
                         )
                         .frame(height: 19)
                         #else
-                        TextField("Card title…", text: $newCardTitle)
+                        TextField(L10n.t("卡片标题…", "Card title…"), text: $newCardTitle)
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
                             .onSubmit { createCard() }
@@ -146,12 +148,13 @@ public struct DatabaseGalleryView: View {
                     )
 
                     HStack {
-                        Button("Cancel") {
+                        Button(L10n.t("取消", "Cancel")) {
                             newCardTitle = ""
                             isAddingCard = false
                             isNewCardInputFocused = false
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                         .font(.caption)
                         .workspacePointingHand()
 
@@ -160,7 +163,7 @@ public struct DatabaseGalleryView: View {
                         Button {
                             createCard()
                         } label: {
-                            Text("Add Card")
+                            Text(L10n.t("添加卡片", "Add Card"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(canAdd ? Color.white : .secondary)
                                 .padding(.horizontal, 11)
@@ -195,7 +198,7 @@ public struct DatabaseGalleryView: View {
                         Image(systemName: "plus.circle")
                             .font(.system(size: 22, weight: .light))
                             .foregroundStyle(accentColor)
-                        Text("New Card")
+                        Text(L10n.t("新建卡片", "New Card"))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(isHoveringNewCardSlot ? .primary : .secondary)
                     }
@@ -244,6 +247,7 @@ private struct GalleryItemCard: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering = false
 
     private var column: KanbanColumn? {
@@ -261,6 +265,7 @@ private struct GalleryItemCard: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 0) {
             coverBanner
 
@@ -306,7 +311,7 @@ private struct GalleryItemCard: View {
                             Circle()
                                 .fill(stageColor)
                                 .frame(width: 6, height: 6)
-                            Text(col.name)
+                            Text(col.localizedDisplayName)
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(stageColor)
                                 .lineLimit(1)
@@ -317,7 +322,7 @@ private struct GalleryItemCard: View {
                     }
 
                     if item.priority != .none {
-                        Text("\(item.priority.badgeText) \(item.priority.displayName)")
+                        Text("\(item.priority.badgeText) \(item.priority.localizedDisplayName)")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(item.priority.swiftUIColor)
                             .padding(.horizontal, 6)
@@ -355,47 +360,49 @@ private struct GalleryItemCard: View {
                     lineWidth: 1
                 )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10.5, style: .continuous))
         .shadow(
-            color: Color.black.opacity(colorScheme == .dark ? 0.25 : (isHovering ? 0.08 : 0.04)),
-            radius: isHovering ? 6 : 3,
+            color: Color.black.opacity(colorScheme == .dark ? 0.26 : (isHovering ? 0.09 : 0.04)),
+            radius: isHovering ? 8 : 3,
             x: 0,
-            y: 1
+            y: isHovering ? 3 : 1
         )
-        .contentShape(Rectangle())
+        .offset(y: isHovering ? -1.5 : 0)
+        .scaleEffect(isHovering ? 1.01 : 1.0)
+        .contentShape(RoundedRectangle(cornerRadius: 10.5, style: .continuous))
         .workspacePointingHand()
         .onTapGesture {
             store.openItemDetail(item)
         }
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
+            withAnimation(AexusMotion.microHover) {
                 isHovering = hovering
             }
         }
         .contextMenu {
-            Button("Open Details") { store.openItemDetail(item) }
-            Button(item.isCompleted ? "Mark Incomplete" : "Mark Completed") {
+            Button(L10n.t("打开详情", "Open Details")) { store.openItemDetail(item) }
+            Button(item.isCompleted ? L10n.t("标记为未完成", "Mark Incomplete") : L10n.t("标记为已完成", "Mark Completed")) {
                 store.toggleItemCompleted(id: item.id)
             }
-            Button(item.isFlagged ? "Remove Flag" : "Flag Item") {
+            Button(item.isFlagged ? L10n.t("取消标旗", "Remove Flag") : L10n.t("标旗项目", "Flag Item")) {
                 var updated = item
                 updated.isFlagged.toggle()
                 store.saveItem(updated)
             }
-            Menu("Move to Stage") {
+            Menu(L10n.t("移动至阶段", "Move to Stage")) {
                 ForEach(database.sortedColumns) { col in
-                    Button(col.name) {
+                    Button(col.localizedDisplayName) {
                         store.moveItemToColumn(itemId: item.id, columnId: col.id)
                     }
                 }
             }
             if let noteId = item.linkedNoteId {
-                Button("Open Linked Note") {
+                Button(L10n.t("打开关联笔记", "Open Linked Note")) {
                     store.onOpenLinkedNote?(noteId)
                 }
             }
             Divider()
-            Button("Delete Card", role: .destructive) {
+            Button(L10n.t("删除卡片", "Delete Card"), role: .destructive) {
                 store.deleteItem(id: item.id)
             }
         }
@@ -420,7 +427,7 @@ private struct GalleryItemCard: View {
                 HStack(spacing: 3) {
                     Image(systemName: "flag.fill")
                         .font(.system(size: 9))
-                    Text("Flagged")
+                    Text(L10n.t("已标旗", "Flagged"))
                         .font(.system(size: 9.5, weight: .semibold))
                 }
                 .foregroundStyle(.white)
@@ -444,7 +451,7 @@ private struct GalleryItemCard: View {
     private var propertyChipsSection: some View {
         let populated = cardProperties.compactMap { schema -> PopulatedCardProperty? in
             guard let val = item.propertyValues[schema.id] else { return nil }
-            let display = val.displayText(schema: schema).trimmingCharacters(in: .whitespacesAndNewlines)
+            let display = val.localizedDisplayText(schema: schema).trimmingCharacters(in: .whitespacesAndNewlines)
             if display.isEmpty { return nil }
             return PopulatedCardProperty(schema: schema, value: val)
         }
@@ -494,7 +501,7 @@ private struct GalleryItemCard: View {
             .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
         case .date(let d):
             if let d {
-                Text("\(schema.name): \(NotionSurfaceStyle.shortDateText(d))")
+                Text(L10n.t("\(schema.name)：\(NotionSurfaceStyle.shortDateText(d))", "\(schema.name): \(NotionSurfaceStyle.shortDateText(d))"))
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
@@ -502,14 +509,14 @@ private struct GalleryItemCard: View {
                     .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
             }
         case .number(let num):
-            Text("\(schema.name): \(NotionSurfaceStyle.formatNumber(num))")
+            Text(L10n.t("\(schema.name)：\(NotionSurfaceStyle.formatNumber(num))", "\(schema.name): \(NotionSurfaceStyle.formatNumber(num))"))
                 .font(.system(size: 10, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
         default:
-            Text("\(schema.name): \(value.displayText(schema: schema))")
+            Text(L10n.t("\(schema.name)：\(value.localizedDisplayText(schema: schema))", "\(schema.name): \(value.localizedDisplayText(schema: schema))"))
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -531,7 +538,7 @@ private struct GalleryItemCard: View {
                 Image(systemName: "checklist")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
-                Text("\(completed)/\(total) subtasks")
+                Text(L10n.t("\(completed)/\(total) 项子任务", "\(completed)/\(total) subtasks"))
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -582,7 +589,7 @@ private struct GalleryItemCard: View {
                         HStack(spacing: 3) {
                             Image(systemName: "doc.text")
                                 .font(.system(size: 9.5))
-                            Text("Note")
+                            Text(L10n.t("笔记", "Note"))
                                 .font(.system(size: 10.5, weight: .medium))
                         }
                         .foregroundStyle(accentColor)

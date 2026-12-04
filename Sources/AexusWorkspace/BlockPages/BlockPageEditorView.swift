@@ -74,12 +74,15 @@ public struct BlockPageEditorView: View {
     private let externalBinding: Binding<BlockPage>?
     private let externalValue: BlockPage?
     private let externalOnChange: ((BlockPage) -> Void)?
+    private var requestedBlock = Binding<UUID?>.constant(nil)
 
     public let repository: BlockPageRepository?
     public let workspaceStore: WorkspaceStore?
     public let availablePages: [BlockPage]
+    private let childPages: [BlockWorkspaceBreadcrumb]?
     public let availableNotes: [(id: UUID, title: String)]
     public let accentColor: Color
+    public let uiZoomScale: CGFloat
     public let isReadOnly: Bool
 
     public let onOpenSubpage: ((UUID) -> Void)?
@@ -88,19 +91,21 @@ public struct BlockPageEditorView: View {
     public let onOpenLinkedNote: ((UUID) -> Void)?
     public let onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)?
     public let onOpenMindMap: ((UUID) -> Void)?
+    public let onOpenTemplates: (() -> Void)?
     public let inlineDatabaseBuilder: ((UUID) -> AnyView)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @StateObject private var slashKeyboard = SlashMenuKeyboardController()
 
     @State private var localDraftPage: BlockPage
-    @State private var isHeaderHovered: Bool = false
     @State private var isIconPickerOpen: Bool = false
     @State private var isCoverPickerOpen: Bool = false
-    @State private var isStyleMenuOpen: Bool = false
+    @State private var isHeaderHovered: Bool = false
     @State private var isPropertiesExpanded: Bool = false
     @State private var newPropertyKey: String = ""
     @State private var newPropertyValue: String = ""
+    @State private var viewportWidth: CGFloat = 1000
 
     @State private var focusedBlockId: UUID? = nil
     @FocusState private var isTitleFocused: Bool
@@ -115,6 +120,9 @@ public struct BlockPageEditorView: View {
     @State private var isOutlinePinnedOpen: Bool = false
     @State private var activeHeadingId: UUID? = nil
     @State private var highlightedBlockId: UUID? = nil
+    @State private var revealTargetId: UUID?
+    @State private var temporarilyExpandedToggleIds: Set<UUID> = []
+    @State private var highlightTask: Task<Void, Never>?
 
     // Drag Reorder State
     @State private var draggingBlockId: UUID? = nil
@@ -129,8 +137,10 @@ public struct BlockPageEditorView: View {
         repository: BlockPageRepository? = nil,
         workspaceStore: WorkspaceStore? = nil,
         availablePages: [BlockPage] = [],
+        childPages: [BlockWorkspaceBreadcrumb]? = nil,
         availableNotes: [(id: UUID, title: String)] = [],
         accentColor: Color = Color(wsHex: "#E5A900"),
+        uiZoomScale: CGFloat = 1.0,
         isReadOnly: Bool = false,
         onOpenSubpage: ((UUID) -> Void)? = nil,
         onNavigateToPage: ((UUID) -> Void)? = nil,
@@ -139,6 +149,7 @@ public struct BlockPageEditorView: View {
         onOpenLinkedNote: ((UUID) -> Void)? = nil,
         onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)? = nil,
         onOpenMindMap: ((UUID) -> Void)? = nil,
+        onOpenTemplates: (() -> Void)? = nil,
         inlineDatabaseBuilder: ((UUID) -> AnyView)? = nil,
         inlineDatabaseRenderer: ((UUID) -> AnyView)? = nil
     ) {
@@ -148,8 +159,10 @@ public struct BlockPageEditorView: View {
         self.repository = repository
         self.workspaceStore = workspaceStore
         self.availablePages = availablePages
+        self.childPages = childPages
         self.availableNotes = availableNotes
         self.accentColor = accentColor
+        self.uiZoomScale = min(1.4, max(0.8, uiZoomScale))
         self.isReadOnly = isReadOnly
         self.onOpenSubpage = onOpenSubpage ?? onNavigateToPage
         self.onCreateSubpage = onCreateSubpage
@@ -157,6 +170,7 @@ public struct BlockPageEditorView: View {
         self.onOpenLinkedNote = onOpenLinkedNote
         self.onOpenStudyExcerpt = onOpenStudyExcerpt
         self.onOpenMindMap = onOpenMindMap
+        self.onOpenTemplates = onOpenTemplates
         self.inlineDatabaseBuilder = inlineDatabaseBuilder ?? inlineDatabaseRenderer
         self._localDraftPage = State(initialValue: page.wrappedValue)
     }
@@ -168,8 +182,10 @@ public struct BlockPageEditorView: View {
         repository: BlockPageRepository? = nil,
         workspaceStore: WorkspaceStore? = nil,
         availablePages: [BlockPage] = [],
+        childPages: [BlockWorkspaceBreadcrumb]? = nil,
         availableNotes: [(id: UUID, title: String)] = [],
         accentColor: Color = Color(wsHex: "#E5A900"),
+        uiZoomScale: CGFloat = 1.0,
         isReadOnly: Bool = false,
         onOpenSubpage: ((UUID) -> Void)? = nil,
         onNavigateToPage: ((UUID) -> Void)? = nil,
@@ -178,6 +194,7 @@ public struct BlockPageEditorView: View {
         onOpenLinkedNote: ((UUID) -> Void)? = nil,
         onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)? = nil,
         onOpenMindMap: ((UUID) -> Void)? = nil,
+        onOpenTemplates: (() -> Void)? = nil,
         inlineDatabaseBuilder: ((UUID) -> AnyView)? = nil,
         inlineDatabaseRenderer: ((UUID) -> AnyView)? = nil
     ) {
@@ -187,8 +204,10 @@ public struct BlockPageEditorView: View {
         self.repository = repository
         self.workspaceStore = workspaceStore
         self.availablePages = availablePages
+        self.childPages = childPages
         self.availableNotes = availableNotes
         self.accentColor = accentColor
+        self.uiZoomScale = min(1.4, max(0.8, uiZoomScale))
         self.isReadOnly = isReadOnly
         self.onOpenSubpage = onOpenSubpage ?? onNavigateToPage
         self.onCreateSubpage = onCreateSubpage
@@ -196,12 +215,19 @@ public struct BlockPageEditorView: View {
         self.onOpenLinkedNote = onOpenLinkedNote
         self.onOpenStudyExcerpt = onOpenStudyExcerpt
         self.onOpenMindMap = onOpenMindMap
+        self.onOpenTemplates = onOpenTemplates
         self.inlineDatabaseBuilder = inlineDatabaseBuilder ?? inlineDatabaseRenderer
         self._localDraftPage = State(initialValue: page)
     }
 
     private var activePage: BlockPage {
         externalBinding?.wrappedValue ?? localDraftPage
+    }
+
+    internal func revealingBlock(_ request: Binding<UUID?>) -> Self {
+        var view = self
+        view.requestedBlock = request
+        return view
     }
 
     private func commitMutation(_ mutate: (inout BlockPage) -> Void) {
@@ -236,67 +262,96 @@ public struct BlockPageEditorView: View {
     // MARK: - Body
 
     public var body: some View {
+        let _ = l10n.language
         let page = activePage
         let headings = page.headings
         let pageStats = page.stats
-        let contentMaxWidth: CGFloat = page.isFullWidth ? .infinity : 780
+        let leftGutterOffset: CGFloat = isReadOnly ? 0 : 46
+        let contentMaxWidth: CGFloat = page.isFullWidth ? .infinity : (708 + leftGutterOffset)
+        let hasCover = (page.coverStyle != nil && !(page.coverStyle?.isEmpty ?? true))
+        let hasHeroIcon = BlockPageIconBadge.hasExplicitHeroIcon(page.icon)
 
         ZStack(alignment: .topTrailing) {
             ScrollViewReader { scrollProxy in
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 0) {
-                        // 1. Optional Editorial Cover Banner
+                        // 1. Full-Bleed Editorial Cover Banner (Native Notion)
                         if let cover = page.coverStyle, !cover.isEmpty {
                             BlockPageCoverBannerView(
                                 coverStyle: cover,
-                                height: 152,
+                                height: 176,
                                 isEditable: !isReadOnly
                             ) { nextCover in
                                 commitMutation { $0.coverStyle = nextCover }
                             }
+                            .zIndex(0)
                         }
 
-                        // 2. Centered / Full-Width Page Column
+                        // 2. Centered 708pt / Full-Width Native Notion Editorial Column
                         VStack(alignment: .leading, spacing: 0) {
-                            pageHeroHeader(page: page)
-                                .padding(.top, page.coverStyle != nil ? -26 : 30)
+                            pageHeroHeader(page: page, hasCover: hasCover, hasHeroIcon: hasHeroIcon)
+                                .padding(.leading, leftGutterOffset)
+                                .padding(.top, hasCover ? (hasHeroIcon ? -38 : 28) : 64)
 
                             if !page.userVisibleProperties.isEmpty || isPropertiesExpanded || page.linkedNoteId != nil {
                                 pagePropertiesSection(page: page)
-                                    .padding(.top, 10)
+                                    .padding(.leading, leftGutterOffset)
+                                    .padding(.top, 12)
                             }
 
-                            let directSubpages = availablePages.filter {
+                            let directSubpages = childPages ?? availablePages.filter {
                                 $0.parentPageId == page.id && !$0.isDeleted && !$0.isTemplate && !$0.isSyncedSource
+                            }.map {
+                                BlockWorkspaceBreadcrumb(destination: .page(.init(kind: .notion, id: $0.id)),
+                                                         title: $0.localizedDisplayTitle, icon: $0.icon)
                             }
                             if !directSubpages.isEmpty {
                                 childSubpagesStrip(subpages: directSubpages)
-                                    .padding(.top, 10)
+                                    .padding(.leading, leftGutterOffset)
+                                    .padding(.top, 12)
                             }
 
-                            Rectangle()
-                                .fill(BlockEditorTheme.subtleBorder(colorScheme))
-                                .frame(height: 0.5)
-                                .padding(.vertical, 14)
-
-                            // 3. Interactive Root Block Stack
+                            // 3. Interactive Root Block Stack (clean 14pt breathing room, zero divider line)
                             blockStackList(page: page, headings: headings, scrollProxy: scrollProxy)
+                                .padding(.top, 14)
 
-                            // 4. Trailing Empty Click-to-Append Area
+                            // 4. Native Notion Click-Anywhere Empty Canvas (no "+ 添加块" footer bar!)
                             if !isReadOnly {
-                                bottomAppendZone
+                                bottomAppendZone(page: page)
+                                    .padding(.leading, leftGutterOffset)
                             }
                         }
-                        .padding(.horizontal, page.isFullWidth ? 44 : 52)
+                        .padding(.leading, page.isFullWidth ? 24 : 26)
+                        .padding(.trailing, page.isFullWidth ? 44 : 72)
                         .padding(.trailing, !headings.isEmpty && isOutlinePinnedOpen ? 236 : 0)
                         .frame(maxWidth: contentMaxWidth, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .center)
+                        .zIndex(1)
                     }
-                    .padding(.bottom, 84)
+                    .padding(.bottom, 64)
                 }
                 .background(BlockEditorTheme.pageCanvas(colorScheme))
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { viewportWidth = geo.size.width }
+                            .onChange(of: geo.size.width) { _, w in viewportWidth = w }
+                    }
+                )
+                .onChange(of: requestedBlock.wrappedValue, initial: true) { _, id in
+                    if let id, !prepareReveal(id) {
+                        requestedBlock.wrappedValue = nil
+                    }
+                }
+                .onChange(of: revealTargetId, initial: true) { _, id in
+                    guard let id else { return }
+                    // Let this update install the expanded rows and their scroll anchors first.
+                    DispatchQueue.main.async {
+                        revealLaidOutBlock(id, proxy: scrollProxy)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
-                    if !headings.isEmpty {
+                    if !headings.isEmpty && (isOutlinePinnedOpen || viewportWidth >= 920) {
                         BlockPageOutlineRail(
                             headings: headings,
                             stats: pageStats,
@@ -304,9 +359,9 @@ public struct BlockPageEditorView: View {
                             isPinnedOpen: $isOutlinePinnedOpen,
                             accentColor: accentColor
                         ) { targetId in
-                            jumpToHeading(targetId, proxy: scrollProxy)
+                            jumpToHeading(targetId)
                         }
-                        .padding(.top, page.coverStyle != nil ? 168 : 24)
+                        .padding(.top, hasCover ? 192 : 24)
                         .padding(.trailing, 14)
                     }
                 }
@@ -319,6 +374,7 @@ public struct BlockPageEditorView: View {
         }
         .onDisappear {
             slashKeyboard.tearDown()
+            highlightTask?.cancel()
             flushPendingSaveImmediately()
         }
         .onChange(of: externalValue) { _, incoming in
@@ -331,163 +387,136 @@ public struct BlockPageEditorView: View {
         }
     }
 
-    // MARK: - Hero Icon, Page Controls & Large Title
+    // MARK: - 100% Native Notion Hero Icon (Optional), Hover Action Bar & 40pt Bold Title
 
-    private func pageHeroHeader(page: BlockPage) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .bottom, spacing: 12) {
+    private func pageHeroHeader(page: BlockPage, hasCover: Bool, hasHeroIcon: Bool) -> some View {
+        let isUntitledBlank = page.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasHeroIcon && !hasCover
+        let isHoverBarActive = !isReadOnly && (isHeaderHovered || isIconPickerOpen || isCoverPickerOpen)
+        let hoverBarOpacity: Double = isHoverBarActive ? 1.0 : (isUntitledBlank ? 0.52 : 0.0)
+        let titleFontSize = (page.isSmallText ? 32 : 40) * uiZoomScale
+
+        return VStack(alignment: .leading, spacing: 6) {
+            // 1. Optional Hero Icon — ONLY shown when the user explicitly chose an emoji/custom icon!
+            if hasHeroIcon {
                 Button {
                     guard !isReadOnly else { return }
                     isIconPickerOpen.toggle()
                 } label: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(BlockEditorTheme.elevatedSurface(colorScheme))
-                            .frame(width: 54, height: 54)
-                            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.08), radius: 6, x: 0, y: 2)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.75)
-                            )
-
-                        BlockPageIconBadge(icon: page.icon, size: 28, accentColor: accentColor)
-                    }
+                    BlockPageIconBadge(
+                        icon: page.icon,
+                        size: hasCover ? 68 : 56,
+                        accentColor: BlockEditorTheme.notionInk(colorScheme)
+                    )
+                    .frame(width: hasCover ? 78 : 66, height: hasCover ? 78 : 66)
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .popover(isPresented: $isIconPickerOpen, arrowEdge: .bottom) {
-                    BlockPageIconPickerPopover(currentIcon: page.icon, accentColor: accentColor) { chosen in
-                        commitMutation { $0.icon = chosen }
-                        isIconPickerOpen = false
-                    }
-                }
-                .help("Click to change page icon")
-
-                if !isReadOnly {
-                    headerQuickActionStrip(page: page)
-                        .opacity(isHeaderHovered || isCoverPickerOpen || isStyleMenuOpen ? 1 : 0.55)
-                }
-
-                Spacer()
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 10, showHoverBackground: !isReadOnly))
+                .aexusPointingHand(!isReadOnly)
+                .help(L10n.t("点击更换或移除页面图标", "Click to change or remove page icon"))
+                .padding(.bottom, 4)
             }
 
-            // Editable Hero Page Title
+            // 2. Native Notion Hover Action Strip right above the title (fixed height -> zero jump)
+            if !isReadOnly {
+                HStack(spacing: 4) {
+                    Button {
+                        isIconPickerOpen.toggle()
+                    } label: {
+                        Label(hasHeroIcon ? L10n.t("更换图标", "Change Icon") : L10n.t("添加图标", "Add Icon"), systemImage: "face.smiling")
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(BlockEditorTheme.notionSecondaryInk(colorScheme))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 4, showHoverBackground: true))
+                    .aexusPointingHand()
+                    .popover(isPresented: $isIconPickerOpen, arrowEdge: .bottom) {
+                        BlockPageIconPickerPopover(currentIcon: page.icon, accentColor: BlockEditorTheme.notionBlue) { chosen in
+                            commitMutation { $0.icon = chosen }
+                            isIconPickerOpen = false
+                        }
+                    }
+
+                    Button {
+                        isCoverPickerOpen.toggle()
+                    } label: {
+                        Label(hasCover ? L10n.t("更换封面", "Change Cover") : L10n.t("添加封面", "Add Cover"), systemImage: "photo")
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(BlockEditorTheme.notionSecondaryInk(colorScheme))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 4, showHoverBackground: true))
+                    .aexusPointingHand()
+                    .popover(isPresented: $isCoverPickerOpen, arrowEdge: .bottom) {
+                        BlockCoverPickerPopover(currentCover: page.coverStyle) { selected in
+                            commitMutation { $0.coverStyle = selected }
+                            isCoverPickerOpen = false
+                        }
+                    }
+
+                    Button {
+                        withAnimation(AexusMotion.snappySpring) { isPropertiesExpanded.toggle() }
+                    } label: {
+                        Label(isPropertiesExpanded ? L10n.t("收起属性", "Hide Properties") : L10n.t("添加属性", "Add Property"), systemImage: "plus")
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(BlockEditorTheme.notionSecondaryInk(colorScheme))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 4, showHoverBackground: true))
+                    .aexusPointingHand()
+                }
+                .frame(height: 24, alignment: .leading)
+                .opacity(hoverBarOpacity)
+                .allowsHitTesting(hoverBarOpacity > 0.05)
+                .animation(.easeOut(duration: 0.14), value: hoverBarOpacity)
+            }
+
+            // 3. Native Notion 40pt Bold Title with Ultra-Light Placeholder
             let titleBinding = Binding<String>(
                 get: { page.title },
                 set: { updatedTitle in
                     commitMutation { $0.title = updatedTitle }
                 }
             )
-            TextField("Untitled", text: titleBinding)
-                .textFieldStyle(.plain)
-                .font(.system(
-                    size: page.isSmallText ? 28 : 33,
-                    weight: .bold,
-                    design: page.fontStyle.swiftUIDesign
-                ))
-                .foregroundStyle(.primary)
-                .focused($isTitleFocused)
-                .disabled(isReadOnly)
-                .onSubmit {
-                    if let first = page.blocks.first {
-                        focusedBlockId = first.id
-                    } else {
-                        let starter = PageBlock.paragraph("")
-                        commitMutation { $0.blocks = [starter] }
-                        focusedBlockId = starter.id
-                    }
+            ZStack(alignment: .topLeading) {
+                if page.title.isEmpty {
+                    Text(L10n.t("新页面", "New Page"))
+                        .font(.system(size: titleFontSize, weight: .bold, design: page.fontStyle.swiftUIDesign))
+                        .tracking(-0.8 * uiZoomScale)
+                        .foregroundStyle(BlockEditorTheme.notionTitlePlaceholderInk(colorScheme))
+                        .allowsHitTesting(false)
                 }
+
+                TextField("", text: titleBinding, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(
+                        size: titleFontSize,
+                        weight: .bold,
+                        design: page.fontStyle.swiftUIDesign
+                    ))
+                    .tracking(-0.8 * uiZoomScale)
+                    .foregroundStyle(BlockEditorTheme.notionInk(colorScheme))
+                    .focused($isTitleFocused)
+                    .disabled(isReadOnly)
+                    .accessibilityLabel(L10n.t("页面标题", "Page Title"))
+                    .task(id: page.id) {
+                        if !isReadOnly && page.title.isEmpty { isTitleFocused = true }
+                    }
+                    .onSubmit {
+                        if let first = page.blocks.first {
+                            focusedBlockId = first.id
+                        } else {
+                            let starter = PageBlock.paragraph("")
+                            commitMutation { $0.blocks = [starter] }
+                            focusedBlockId = starter.id
+                        }
+                    }
+            }
         }
+        .contentShape(Rectangle())
         .onHover { isHeaderHovered = $0 }
-    }
-
-    private func headerQuickActionStrip(page: BlockPage) -> some View {
-        HStack(spacing: 6) {
-            if page.coverStyle == nil {
-                Button {
-                    isCoverPickerOpen.toggle()
-                } label: {
-                    headerChipLabel("Add cover", systemImage: "photo")
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $isCoverPickerOpen, arrowEdge: .bottom) {
-                    BlockCoverPickerPopover(currentCover: nil) { next in
-                        commitMutation { $0.coverStyle = next ?? "paper" }
-                        isCoverPickerOpen = false
-                    }
-                }
-            }
-
-            Button {
-                withAnimation(.snappy(duration: 0.18)) {
-                    isPropertiesExpanded.toggle()
-                }
-            } label: {
-                headerChipLabel("Properties", systemImage: "slider.horizontal.3")
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                withAnimation(.snappy(duration: 0.20)) {
-                    commitMutation { $0.isFullWidth.toggle() }
-                }
-            } label: {
-                headerChipLabel(
-                    page.isFullWidth ? "Standard width" : "Full width",
-                    systemImage: page.isFullWidth ? "arrow.right.and.line.vertical.and.arrow.left" : "arrow.left.and.line.vertical.and.arrow.right"
-                )
-            }
-            .buttonStyle(.plain)
-
-            Menu {
-                Section("Typography") {
-                    ForEach(BlockPageFontStyle.allCases) { style in
-                        Button {
-                            commitMutation { $0.fontStyle = style }
-                        } label: {
-                            HStack {
-                                Text(style.displayName)
-                                if page.fontStyle == style {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button {
-                    commitMutation { $0.isSmallText.toggle() }
-                } label: {
-                    HStack {
-                        Text("Small Text")
-                        if page.isSmallText {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-                Button {
-                    commitMutation { $0.isFavorite.toggle() }
-                } label: {
-                    Label(page.isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: page.isFavorite ? "star.slash" : "star")
-                }
-            } label: {
-                headerChipLabel("Style", systemImage: "textformat")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-        }
-    }
-
-    private func headerChipLabel(_ text: String, systemImage: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: systemImage)
-                .font(.system(size: 11, weight: .medium))
-            Text(text)
-                .font(.system(size: 11.5, weight: .medium))
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(BlockEditorTheme.hoverFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     // MARK: - Page Properties & Linked Note Strip
@@ -495,9 +524,9 @@ public struct BlockPageEditorView: View {
     private func pagePropertiesSection(page: BlockPage) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let noteId = page.linkedNoteId {
-                let noteTitle = availableNotes.first(where: { $0.id == noteId })?.title ?? "Linked Apple Note"
+                let noteTitle = availableNotes.first(where: { $0.id == noteId })?.title ?? L10n.t("关联笔记", "Linked Note")
                 HStack(spacing: 8) {
-                    Text("Linked Note")
+                    Text(L10n.t("关联笔记", "Linked Note"))
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                         .frame(width: 110, alignment: .leading)
@@ -508,7 +537,7 @@ public struct BlockPageEditorView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "note.text")
                                 .font(.system(size: 11, weight: .semibold))
-                            Text(noteTitle.isEmpty ? "Untitled Note" : noteTitle)
+                            Text(noteTitle.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : noteTitle)
                                 .font(.system(size: 12, weight: .medium))
                             Image(systemName: "arrow.up.right")
                                 .font(.system(size: 9.5, weight: .bold))
@@ -519,6 +548,8 @@ public struct BlockPageEditorView: View {
                         .background(accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
+                    .aexusPointingHand()
+                    .help(L10n.t("打开关联笔记", "Open Linked Note"))
                 }
             }
 
@@ -536,7 +567,7 @@ public struct BlockPageEditorView: View {
                             commitMutation { $0.properties[entry.key] = newVal }
                         }
                     )
-                    TextField("Empty", text: valBinding)
+                    TextField(L10n.t("空", "Empty"), text: valBinding)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .disabled(isReadOnly)
@@ -550,6 +581,8 @@ public struct BlockPageEditorView: View {
                                 .foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
+                        .aexusPointingHand()
+                        .help(L10n.t("移除此属性", "Remove Property"))
                     }
                 }
                 .padding(.vertical, 2)
@@ -557,24 +590,35 @@ public struct BlockPageEditorView: View {
 
             if isPropertiesExpanded && !isReadOnly {
                 HStack(spacing: 8) {
-                    TextField("Property name", text: $newPropertyKey)
+                    TextField(L10n.t("属性名", "Property name"), text: $newPropertyKey)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
                         .frame(width: 130)
 
-                    TextField("Value", text: $newPropertyValue)
+                    TextField(L10n.t("属性值", "Property value"), text: $newPropertyValue)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
                         .onSubmit {
                             addCustomProperty()
                         }
 
-                    Button("Add") {
+                    let canAddProp = !newPropertyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button {
                         addCustomProperty()
+                    } label: {
+                        Text(L10n.t("添加", "Add"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(canAddProp ? Color.white : Color.secondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                canAddProp ? accentColor : AexusTokens.subtleControlFill,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(newPropertyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                    .aexusPointingHand(canAddProp)
+                    .disabled(!canAddProp)
                 }
                 .padding(.top, 4)
             }
@@ -597,40 +641,47 @@ public struct BlockPageEditorView: View {
         newPropertyValue = ""
     }
 
-    private func childSubpagesStrip(subpages: [BlockPage]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("SUBPAGES")
-                .font(.system(size: 10.5, weight: .bold))
-                .tracking(0.6)
+    private func childSubpagesStrip(subpages: [BlockWorkspaceBreadcrumb]) -> some View {
+        let chips = HStack(spacing: 8) {
+            ForEach(subpages) { sub in
+                Button {
+                    guard case .page(let reference) = sub.destination else { return }
+                    switch reference.kind {
+                    case .notes: onOpenLinkedNote?(reference.id)
+                    case .notion: onOpenSubpage?(reference.id)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        BlockPageIconBadge(icon: sub.icon, size: 14, accentColor: accentColor)
+                        Text(sub.title)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(BlockEditorTheme.elevatedSurface(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.75)
+                    )
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 8, showHoverBackground: true))
+                .aexusPointingHand()
+                .accessibilityLabel(sub.title)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.t("子页面", "Sub-pages"))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(subpages) { sub in
-                        Button {
-                            onOpenSubpage?(sub.id)
-                        } label: {
-                            HStack(spacing: 6) {
-                                BlockPageIconBadge(icon: sub.icon, size: 14, accentColor: accentColor)
-                                Text(sub.displayTitle)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(BlockEditorTheme.elevatedSurface(colorScheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.7)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            ViewThatFits(in: .horizontal) {
+                chips.fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal, showsIndicators: false) { chips }
             }
         }
     }
@@ -658,7 +709,7 @@ public struct BlockPageEditorView: View {
 
         let callbacks = makeCallbacks(page: page, headings: headings, scrollProxy: scrollProxy)
 
-        return VStack(alignment: .leading, spacing: 5) {
+        return LazyVStack(alignment: .leading, spacing: 5) {
             ForEach(page.blocks) { block in
                 VStack(alignment: .leading, spacing: 4) {
                     BlockItemRowView(
@@ -668,11 +719,6 @@ public struct BlockPageEditorView: View {
                         callbacks: callbacks,
                         focusedBlockId: $focusedBlockId,
                         activeSlashAnchorId: slashAnchorBlockId
-                    )
-                    .id(block.id)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(highlightedBlockId == block.id ? accentColor.opacity(0.18) : Color.clear)
                     )
                     .overlay(alignment: .top) {
                         if dropTargetBlockId == block.id && draggingBlockId != block.id {
@@ -720,54 +766,83 @@ public struct BlockPageEditorView: View {
         }
     }
 
-    private var bottomAppendZone: some View {
-        HStack(spacing: 8) {
-            Button {
-                let appended = PageBlock.paragraph("")
-                commitMutation { $0.blocks.append(appended) }
-                focusedBlockId = appended.id
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Click to add a block, or type '/' for commands")
-                        .font(.system(size: 12.5))
-                }
-                .foregroundStyle(.tertiary)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                let cols = PageBlock.columnList(columnCount: 2)
-                commitMutation { $0.blocks.append(cols) }
-            } label: {
-                Label("2 Columns", systemImage: "rectangle.split.2x1")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(BlockEditorTheme.hoverFill(colorScheme), in: RoundedRectangle(cornerRadius: 6))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                let dbBlock = PageBlock.inlineDatabase(nil, title: "Project Database")
-                commitMutation { $0.blocks.append(dbBlock) }
-            } label: {
-                Label("Inline DB", systemImage: "tablecells")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(BlockEditorTheme.hoverFill(colorScheme), in: RoundedRectangle(cornerRadius: 6))
-            }
-            .buttonStyle(.plain)
+    private func bottomAppendZone(page: BlockPage) -> some View {
+        let isCompletelyEmpty = page.blocks.count <= 1 && page.blocks.allSatisfy {
+            $0.type == .paragraph && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        .padding(.leading, 40)
-        .padding(.top, 6)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            if isCompletelyEmpty {
+                // Native Notion subtle borderless empty-page quick starters (vanish on first keystroke)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L10n.t("开始使用", "Get Started"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(BlockEditorTheme.notionInk(colorScheme).opacity(0.38))
+
+                    HStack(spacing: 14) {
+                        if let onOpenTemplates {
+                            emptyStarterLink(L10n.t("从模板开始", "Templates"), systemImage: "sparkles") {
+                                onOpenTemplates()
+                            }
+                        }
+                        emptyStarterLink(L10n.t("嵌入数据库", "Embed Database"), systemImage: "tablecells") {
+                            commitMutation { $0.blocks = [.inlineDatabase(nil, title: L10n.t("未命名数据库", "Untitled Database"))] }
+                        }
+                        emptyStarterLink(L10n.t("待办清单", "To-do List"), systemImage: "checkmark.square") {
+                            let todo = PageBlock(type: .todo, text: "")
+                            commitMutation { $0.blocks = [todo] }
+                            focusedBlockId = todo.id
+                        }
+                        emptyStarterLink(L10n.t("标注块", "Callout"), systemImage: "lightbulb") {
+                            let callout = PageBlock(type: .callout, text: "", colorTone: .blue)
+                            commitMutation { $0.blocks = [callout] }
+                            focusedBlockId = callout.id
+                        }
+                        emptyStarterLink(L10n.t("双栏布局", "2 Columns"), systemImage: "rectangle.split.2x1") {
+                            commitMutation { $0.blocks = [.columnList(columnCount: 2)] }
+                        }
+                    }
+                }
+                .padding(.top, 56)
+                .transition(.opacity)
+            }
+
+            // Native Notion behavior: clicking blank space below content focuses or appends a paragraph
+            Color.clear
+                .frame(maxWidth: .infinity, minHeight: 220)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    focusOrAppendTrailingParagraph()
+                }
+        }
+    }
+
+    private func emptyStarterLink(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .regular))
+                Text(title)
+                    .font(.system(size: 13, weight: .regular))
+            }
+            .foregroundStyle(BlockEditorTheme.notionInk(colorScheme).opacity(0.45))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 4, showHoverBackground: true))
+        .aexusPointingHand()
+    }
+
+    private func focusOrAppendTrailingParagraph() {
+        if let last = activePage.blocks.last,
+           last.type == .paragraph,
+           last.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            focusedBlockId = last.id
+            return
+        }
+        let appended = PageBlock.paragraph("")
+        commitMutation { $0.blocks.append(appended) }
+        focusedBlockId = appended.id
     }
 
     // MARK: - Slash Menu Execution & Callback Wiring
@@ -814,7 +889,7 @@ public struct BlockPageEditorView: View {
                     page.blocks = BlockTreeEngine.updateBlock(id: blockId, in: page.blocks) { b in
                         b.type = .subpageLink
                         b.targetPageId = sub.id
-                        b.text = sub.displayTitle
+                        b.text = sub.localizedDisplayTitle
                     }
                 }
                 return
@@ -859,13 +934,15 @@ public struct BlockPageEditorView: View {
     }
 
     private func refreshSyncedStateFromRepositoryIfNewer() {
-        guard let repo = repository,
+        // When driven by a live BlockWorkspaceStore binding, in-memory state is already authoritative —
+        // avoid a synchronous SQLite fetch on every page switch.
+        guard externalBinding == nil,
+              let repo = repository,
               let persisted = try? repo.fetchPage(id: activePage.id),
               persisted.updatedAt > activePage.updatedAt.addingTimeInterval(0.001) else {
             return
         }
         localDraftPage = persisted
-        externalBinding?.wrappedValue = persisted
         externalOnChange?(persisted)
     }
 
@@ -883,23 +960,58 @@ public struct BlockPageEditorView: View {
             commitMutation { page in
                 page.blocks = BlockTreeEngine.updateBlock(id: blockId, in: page.blocks) { b in
                     let inner = PageBlock.paragraph(b.ownPlainText)
-                    b = .syncedBlock(sourceId: localSourceId, blocks: [inner], title: "Synced Block")
+                    b = .syncedBlock(sourceId: localSourceId, blocks: [inner], title: L10n.t("同步块", "Synced Block"))
                 }
             }
         }
     }
 
-    private func jumpToHeading(_ headingId: UUID, proxy: ScrollViewProxy) {
+    private func jumpToHeading(_ headingId: UUID) {
         activeHeadingId = headingId
-        withAnimation(.snappy(duration: 0.25)) {
-            proxy.scrollTo(headingId, anchor: .top)
-            highlightedBlockId = headingId
+        if revealTargetId == headingId { return }
+        _ = prepareReveal(headingId)
+    }
+
+    private func prepareReveal(_ blockId: UUID) -> Bool {
+        let entries = BlockTreeEngine.flattenBlocks(activePage.blocks)
+        guard var entry = entries.first(where: { $0.block.id == blockId }) else { return false }
+        let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.block.id, $0) })
+        var expanded: Set<UUID> = []
+        while let parentId = entry.parentBlockId, let parent = byId[parentId] {
+            if parent.block.type == .toggle && !parent.block.isExpanded {
+                expanded.insert(parentId)
+            }
+            entry = parent
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
-            if highlightedBlockId == headingId {
-                withAnimation(.easeOut(duration: 0.3)) {
-                    highlightedBlockId = nil
-                }
+        temporarilyExpandedToggleIds = expanded
+        revealTargetId = blockId
+        return true
+    }
+
+    private func revealLaidOutBlock(_ id: UUID, proxy: ScrollViewProxy) {
+        guard revealTargetId == id else { return }
+        let isDeepLink = requestedBlock.wrappedValue == id
+        highlightTask?.cancel()
+        if isDeepLink {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo(id, anchor: .center)
+            }
+            highlightedBlockId = id
+            requestedBlock.wrappedValue = nil
+        } else {
+            withAnimation(.snappy(duration: 0.25)) {
+                proxy.scrollTo(id, anchor: .top)
+                highlightedBlockId = id
+            }
+        }
+        revealTargetId = nil
+        highlightTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(isDeepLink ? 2_400 : 1_100))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.3)) {
+                highlightedBlockId = nil
             }
         }
     }
@@ -913,6 +1025,7 @@ public struct BlockPageEditorView: View {
             pageId: page.id,
             fontDesign: page.fontStyle.swiftUIDesign,
             isSmallText: page.isSmallText,
+            uiZoomScale: uiZoomScale,
             accentColor: accentColor,
             isReadOnly: isReadOnly,
             allHeadings: headings,
@@ -920,6 +1033,9 @@ public struct BlockPageEditorView: View {
             workspaceStore: workspaceStore,
             availablePages: availablePages,
             availableNotes: availableNotes,
+            temporarilyExpandedToggleIds: temporarilyExpandedToggleIds,
+            highlightedBlockId: highlightedBlockId,
+            onCloseTemporaryToggle: { temporarilyExpandedToggleIds.remove($0) },
             inlineDatabaseBuilder: inlineDatabaseBuilder,
             slashMenuBuilder: { anchorId in
                 AnyView(
@@ -1074,7 +1190,7 @@ public struct BlockPageEditorView: View {
                 }
             },
             onScrollToHeading: { hid in
-                jumpToHeading(hid, proxy: scrollProxy)
+                jumpToHeading(hid)
             },
             onOpenSubpage: onOpenSubpage,
             onCreateSubpage: onCreateSubpage,

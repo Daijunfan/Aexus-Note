@@ -332,45 +332,84 @@ window.ICON_SERVICE_PATH = null;
   }
 
   // =========================================================================
-  // 4. Crisp SVG Overlay Badge Generator (Note Pill + Checklist Progress + Heatmap)
+  // 4. Bilingual Helpers & Crisp Light/Dark SVG Link Badge Generator
   // =========================================================================
-  function createBadgeDataUri(meta, heatmapMode) {
-    var hasChecklist = meta && meta.checklistTotal > 0;
+  function normalizeLangCode(code) {
+    var raw = String(code || '').trim().toLowerCase();
+    if (raw.indexOf('en') === 0) return 'en';
+    if (raw.indexOf('zh') === 0) return 'zh';
+    return 'zh';
+  }
+
+  function isEnglishLang() {
+    return Boolean(window.AexusDrawioBridge && window.AexusDrawioBridge.language === 'en');
+  }
+
+  function L(zh, en) {
+    return isEnglishLang() ? en : zh;
+  }
+
+  function estimateBadgeTextWidth(text) {
+    var s = String(text || '');
+    var px = 0;
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      px += (code > 0x2E7F) ? 10.6 : 6.1;
+    }
+    return px;
+  }
+
+  function createBadgeDataUri(meta, heatmapMode, isDark) {
+    var dark = Boolean(isDark);
+    var hasChecklist = Boolean(meta && meta.checklistTotal > 0);
     var pct = hasChecklist ? Math.round((meta.checklistDone / meta.checklistTotal) * 100) : -1;
-    var badgeText = 'Note';
-    if (meta && meta.isLocked && meta.snippet === 'Locked Note') {
-      badgeText = 'Locked';
-    } else if (hasChecklist) {
-      badgeText = meta.checklistDone + '/' + meta.checklistTotal;
-    } else if (meta && meta.hasMath) {
-      badgeText = '∑ Note';
-    } else if (meta && meta.wordCount > 0) {
-      badgeText = meta.wordCount + 'w';
+    var badgeText = L('笔记', 'Note');
+    var isLockedBadge = Boolean(meta && meta.isLocked && (meta.isRedacted || meta.snippet === 'Locked Note'));
+    if (isLockedBadge) {
+      badgeText = L('锁定', 'Locked');
+    } else if (heatmapMode) {
+      if (hasChecklist) {
+        badgeText = meta.checklistDone + '/' + meta.checklistTotal;
+      } else if (meta && meta.wordCount > 0) {
+        badgeText = meta.wordCount + 'w';
+      }
     }
 
-    var bg = '#1E293B';
-    var border = '#475569';
-    var dotColor = (meta && meta.folderColorHex) ? meta.folderColorHex : '#F08705';
+    var accentColor = (meta && meta.folderColorHex) ? meta.folderColorHex : (dark ? '#F59E0B' : '#EA580C');
+    var bg = dark ? '#27272A' : '#FFFFFF';
+    var bgOpacity = dark ? '0.94' : '0.96';
+    var border = dark ? '#52525B' : '#CBD5E1';
+    var textColor = dark ? '#F4F4F5' : '#1E293B';
 
     if (heatmapMode) {
+      textColor = '#F8FAFC';
       if (hasChecklist && pct === 100) {
-        bg = '#065F46'; border = '#10B981'; dotColor = '#34D399';
+        bg = '#065F46'; border = '#10B981'; accentColor = '#34D399';
       } else if (hasChecklist && pct > 0) {
-        bg = '#92400E'; border = '#F59E0B'; dotColor = '#FBBF24';
-      } else if (meta && meta.wordCount < 5) {
-        bg = '#334155'; border = '#94A3B8'; dotColor = '#CBD5E1';
+        bg = '#92400E'; border = '#F59E0B'; accentColor = '#FBBF24';
+      } else if (!meta || meta.wordCount < 5) {
+        bg = '#334155'; border = '#94A3B8'; accentColor = '#CBD5E1';
+      } else {
+        bg = '#1E293B'; border = '#475569';
       }
-    } else if (hasChecklist && pct === 100) {
-      dotColor = '#10B981';
     }
 
-    var width = Math.max(46, 22 + badgeText.length * 6.6);
+    var textW = estimateBadgeTextWidth(badgeText);
+    var width = Math.max(46, Math.ceil(23 + textW + 6));
     var height = 19;
+
+    // Crisp mini note-link icon (left side of pill)
+    var iconMarkup = isLockedBadge
+      ? '<rect x="7.2" y="8.8" width="6.0" height="5.0" rx="1.1" fill="' + accentColor + '"/>' +
+        '<path d="M8.6 8.8V7.2a1.6 1.6 0 0 1 3.2 0v1.6" fill="none" stroke="' + accentColor + '" stroke-width="1.15" stroke-linecap="round"/>'
+      : '<path d="M7.3 5.0h4.2l2.0 2.0v6.9a1 1 0 0 1-1 1H7.3a1 1 0 0 1-1-1V6.0a1 1 0 0 1 1-1z" fill="' + accentColor + '" fill-opacity="0.18" stroke="' + accentColor + '" stroke-width="1.1" stroke-linejoin="round"/>' +
+        '<path d="M8.4 9.7h3.2M8.4 12.0h2.2" stroke="' + accentColor + '" stroke-width="1.0" stroke-linecap="round"/>';
+
     var svg =
       '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' +
-      '<rect x="0.75" y="0.75" width="' + (width - 1.5) + '" height="' + (height - 1.5) + '" rx="9" fill="' + bg + '" fill-opacity="0.92" stroke="' + border + '" stroke-width="1"/>' +
-      '<circle cx="9.5" cy="9.5" r="3.6" fill="' + dotColor + '"/>' +
-      '<text x="16.5" y="13.2" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="10" font-weight="600">' +
+      '<rect x="0.75" y="0.75" width="' + (width - 1.5) + '" height="' + (height - 1.5) + '" rx="9.0" fill="' + bg + '" fill-opacity="' + bgOpacity + '" stroke="' + border + '" stroke-width="1"/>' +
+      iconMarkup +
+      '<text x="17.4" y="13.2" fill="' + textColor + '" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="9.8" font-weight="600">' +
       escapeHtml(badgeText) +
       '</text></svg>';
     return {
@@ -386,9 +425,12 @@ window.ICON_SERVICE_PATH = null;
   var Bridge = {
     ui: null,
     diagramId: null,
+    language: normalizeLangCode((typeof urlParams !== 'undefined' && urlParams['lang']) || (typeof mxLanguage !== 'undefined' && mxLanguage) || 'zh'),
     autoBindNewNodes: true,
     heatmapMode: false,
-    chromeStyle: 'compactClean',
+    chromeStyle: 'freeformClean',
+    toolMode: 'select',
+    advancedShapesOpen: false,
     showGrid: true,
     gridSize: 10,
     noteMetadataMap: {},
@@ -398,7 +440,15 @@ window.ICON_SERVICE_PATH = null;
     _snapshotTimer: null,
     _pendingAfterIME: false,
     _activeHighlights: [],
+    _centerAnimRafId: null,
     _pinchInstalledForContainer: null,
+    _freeformKeysInstalled: false,
+    _spacePanActive: false,
+    _toolBeforeSpace: null,
+    _connectSourceCellId: null,
+    _insertCascadeStep: 0,
+    _autoFitCanvas: false,
+    _snapshotDirty: false,
 
     _markPendingBoundNoteId: function (nid) {
       if (!nid) return;
@@ -448,15 +498,144 @@ window.ICON_SERVICE_PATH = null;
         ui.editor.graph.mathEnabled = true;
       }
 
+      this._modernizeCanvasConstantsAndDotGrid(ui);
       this._injectCustomStyles();
       this.setChromeStyle(this.chromeStyle);
       this._installTrackpadPinchZoom(ui);
+      this._installFreeformKeyboardShortcuts(ui);
       this._installGraphListeners(ui);
       this._installContextMenuItems(ui);
       this._interceptSaveAndExport(ui);
 
       postMessageToNative('ready', {
-        version: '32.7.4'
+        version: '32.7.4',
+        chromeStyle: this.chromeStyle
+      });
+      this._emitChromeState();
+    },
+
+    _modernizeCanvasConstantsAndDotGrid: function (ui) {
+      var self = this;
+      if (typeof mxConstants !== 'undefined') {
+        mxConstants.VERTEX_SELECTION_COLOR = '#007AFF';
+        mxConstants.EDGE_SELECTION_COLOR = '#007AFF';
+        mxConstants.VERTEX_SELECTION_STROKEWIDTH = 1.6;
+        mxConstants.EDGE_SELECTION_STROKEWIDTH = 1.8;
+        mxConstants.VERTEX_SELECTION_DASHED = false;
+        mxConstants.EDGE_SELECTION_DASHED = false;
+        mxConstants.HANDLE_FILLCOLOR = '#FFFFFF';
+        mxConstants.HANDLE_STROKECOLOR = '#007AFF';
+        mxConstants.HANDLE_SIZE = 7;
+        mxConstants.LABEL_HANDLE_SIZE = 5;
+        mxConstants.GUIDE_COLOR = '#0A84FF';
+        mxConstants.GUIDE_STROKEWIDTH = 1;
+        mxConstants.OUTLINE_COLOR = '#007AFF';
+        mxConstants.OUTLINE_STROKEWIDTH = 2;
+        mxConstants.VALID_COLOR = '#34C759';
+        mxConstants.CONNECT_HANDLE_FILL = '#007AFF';
+      }
+
+      var graph = ui && ui.editor && ui.editor.graph;
+      if (graph) {
+        graph.defaultPageBackgroundColor = 'light-dark(#FAF9F6, #19191B)';
+        if (graph.view) {
+          graph.view.gridColor = '#D2D0C8';
+        }
+      }
+
+      if (typeof mxGraphView !== 'undefined' && mxGraphView.prototype && !mxGraphView.prototype._aexusDotGridPatched) {
+        var origCreateSvgGrid = mxGraphView.prototype.createSvgGrid;
+        mxGraphView.prototype._aexusDotGridPatched = true;
+        mxGraphView.prototype.createSvgGrid = function (color, scaleFactor) {
+          if (self.chromeStyle === 'classicFull' && typeof origCreateSvgGrid === 'function') {
+            return origCreateSvgGrid.apply(this, arguments);
+          }
+          var step = this.getGridLineDistance(scaleFactor);
+          var tileSize = this.gridSteps * step;
+          var isDark = (typeof Editor !== 'undefined' && typeof Editor.isDarkMode === 'function') ? Editor.isDarkMode() : false;
+          var minorFill = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(28,28,30,0.11)';
+          var majorFill = isDark ? 'rgba(255,255,255,0.20)' : 'rgba(28,28,30,0.21)';
+          var circles = [];
+          for (var iy = 0; iy < this.gridSteps; iy++) {
+            for (var ix = 0; ix < this.gridSteps; ix++) {
+              var cx = Math.round(ix * step * 10) / 10;
+              var cy = Math.round(iy * step * 10) / 10;
+              var isMajor = (ix === 0 && iy === 0);
+              var r = isMajor ? 1.35 : 0.85;
+              var fill = isMajor ? majorFill : minorFill;
+              circles.push('<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + fill + '"/>');
+            }
+          }
+          var scheme = isDark ? 'dark' : 'light';
+          return '<svg style="color-scheme:' + scheme + ';" width="' + tileSize + '" height="' + tileSize +
+            '" viewBox="0 0 ' + tileSize + ' ' + tileSize + '" xmlns="http://www.w3.org/2000/svg">' +
+            circles.join('') + '</svg>';
+        };
+      }
+    },
+
+    _installFreeformKeyboardShortcuts: function (ui) {
+      if (this._freeformKeysInstalled) return;
+      this._freeformKeysInstalled = true;
+      var self = this;
+
+      window.addEventListener('keydown', function (e) {
+        if (inIMEProtectionWindow() || e.isComposing || e.keyCode === 229) return;
+        var graph = ui && ui.editor && ui.editor.graph;
+        if (!graph) return;
+        var inText = graph.isEditing() || isHtmlTextInputFocused();
+        if (inText) return;
+
+        // Space hold -> temporary Freeform grab-hand panning
+        if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          if (!self._spacePanActive) {
+            self._spacePanActive = true;
+            self._toolBeforeSpace = self.toolMode;
+            self._applyToolModeInternal('pan', false);
+          }
+          e.preventDefault();
+          return;
+        }
+
+        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+
+        if (e.key === 'Escape' && self.toolMode !== 'select') {
+          self.setToolMode('select');
+          return;
+        }
+
+        // Single-key tool switching ONLY when selection is empty so typing on a selected node still starts inline label edit
+        if (graph.isSelectionEmpty()) {
+          var k = (e.key || '').toLowerCase();
+          if (k === 'v') {
+            self.setToolMode('select');
+            e.preventDefault();
+          } else if (k === 'h') {
+            self.setToolMode('pan');
+            e.preventDefault();
+          } else if (k === 'c') {
+            self.setToolMode('connect');
+            e.preventDefault();
+          }
+        }
+      }, false);
+
+      window.addEventListener('keyup', function (e) {
+        if (e.code === 'Space' && self._spacePanActive) {
+          self._spacePanActive = false;
+          var restore = self._toolBeforeSpace || 'select';
+          self._toolBeforeSpace = null;
+          self._applyToolModeInternal(restore, true);
+        }
+      }, false);
+
+      window.addEventListener('blur', function () {
+        if (self._spacePanActive) {
+          self._spacePanActive = false;
+          var restore = self._toolBeforeSpace || 'select';
+          self._toolBeforeSpace = null;
+          self._applyToolModeInternal(restore, true);
+        }
       });
     },
 
@@ -469,9 +648,9 @@ window.ICON_SERVICE_PATH = null;
         ':root, :root.geSystemColors {',
         '  --ge-panel-color: #F9F8F5 !important;',
         '  --toolbar-color: #F9F8F5 !important;',
-        '  --workspace-color: #F3F2EE !important;',
+        '  --workspace-color: #FAF9F6 !important;',
         '  --inactive-color: #EBE9E3 !important;',
-        '  --border-color: rgba(28, 28, 30, 0.10) !important;',
+        '  --border-color: rgba(28, 28, 30, 0.09) !important;',
         '  --dialog-color: #FAF9F6 !important;',
         '  --card-color: #FFFFFF !important;',
         '  --field-color: #FFFFFF !important;',
@@ -480,7 +659,7 @@ window.ICON_SERVICE_PATH = null;
         '  --ge-dark-panel-color: #202022 !important;',
         '  --dark-toolbar-color: #202022 !important;',
         '  --dark-header-color: #202022 !important;',
-        '  --dark-color: #18181A !important;',
+        '  --dark-color: #19191B !important;',
         '  --dark-border-color: rgba(255, 255, 255, 0.09) !important;',
         '  --dark-dialog-color: #262629 !important;',
         '  --dark-card-color: #2C2C30 !important;',
@@ -488,28 +667,123 @@ window.ICON_SERVICE_PATH = null;
         '  --dark-soft-color: #323236 !important;',
         '  --dark-soft-hover-color: #3A3A3F !important;',
         '}',
-        '.geMenubarContainer {',
-        '  border-bottom: 1px solid light-dark(rgba(28, 28, 30, 0.09), rgba(255, 255, 255, 0.08)) !important;',
-        '}',
-        '.geEditor.geClassic > .geToolbarContainer {',
-        '  border-top: none !important;',
-        '  border-bottom: 1px solid light-dark(rgba(28, 28, 30, 0.09), rgba(255, 255, 255, 0.08)) !important;',
-        '}',
         '.mxCellEditor {',
         '  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;',
         '}',
         '.mxPopupMenu {',
-        '  border-radius: 9px !important;',
-        '  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08) !important;',
-        '  padding: 4px !important;',
+        '  border-radius: 11px !important;',
+        '  border: 1px solid light-dark(rgba(0,0,0,0.09), rgba(255,255,255,0.12)) !important;',
+        '  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.06) !important;',
+        '  padding: 5px !important;',
+        '  backdrop-filter: blur(18px);',
         '  overflow: hidden;',
         '}',
         '.geDialog, .mxWindow {',
-        '  border-radius: 10px !important;',
-        '  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.10) !important;',
+        '  border-radius: 12px !important;',
+        '  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.22), 0 2px 8px rgba(0, 0, 0, 0.08) !important;',
         '  overflow: hidden;',
         '}',
-        '/* Compact Clean Mode (Default): Hide duplicate 32x36 orange app icon & duplicate filename bar, slim menubar 60px -> 30px */',
+        '/* ===================================================================== */',
+        '/* FREEFORM CLEAN MODE (Default): Figma / Apple Freeform Pure Canvas     */',
+        '/* 100% eliminates web menubar, toolbar, format sidebar, and tab footer! */',
+        '/* ===================================================================== */',
+        'body[data-aexus-chrome="freeformClean"].geEditor {',
+        '  grid-template-rows: 0 0 1fr 0 !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"]:not([data-aexus-shapes-drawer="open"]).geEditor {',
+        '  grid-template-columns: 0 0 1fr 0 !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"] .geAppIcon,',
+        'body[data-aexus-chrome="freeformClean"] .geFilenameContainer,',
+        'body[data-aexus-chrome="freeformClean"] .geButtonContainer,',
+        'body[data-aexus-chrome="freeformClean"] .geNotification-button,',
+        'body[data-aexus-chrome="freeformClean"].geEditor > .geMenubarContainer,',
+        'body[data-aexus-chrome="freeformClean"].geEditor > .geToolbarContainer,',
+        'body[data-aexus-chrome="freeformClean"].geEditor > .geSidebarContainer.geFormatContainer,',
+        'body[data-aexus-chrome="freeformClean"].geEditor > .geTabContainer,',
+        'body[data-aexus-chrome="freeformClean"] .geFooterContainer,',
+        'body[data-aexus-chrome="freeformClean"] .geStatus {',
+        '  display: none !important;',
+        '  width: 0 !important;',
+        '  height: 0 !important;',
+        '  min-width: 0 !important;',
+        '  min-height: 0 !important;',
+        '  margin: 0 !important;',
+        '  padding: 0 !important;',
+        '  border: none !important;',
+        '  overflow: hidden !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"]:not([data-aexus-shapes-drawer="open"]).geEditor > .geSidebarContainer:not(.geFormatContainer),',
+        'body[data-aexus-chrome="freeformClean"]:not([data-aexus-shapes-drawer="open"]).geEditor > .geHsplit {',
+        '  display: none !important;',
+        '  width: 0 !important;',
+        '  min-width: 0 !important;',
+        '  margin: 0 !important;',
+        '  border: none !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"][data-aexus-shapes-drawer="open"].geEditor > .geSidebarContainer:not(.geFormatContainer) {',
+        '  width: 224px !important;',
+        '  top: 0 !important;',
+        '  bottom: 0 !important;',
+        '  border-right: 1px solid light-dark(rgba(28, 28, 30, 0.09), rgba(255, 255, 255, 0.09)) !important;',
+        '  background-color: light-dark(#F9F8F5, #202022) !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"][data-aexus-shapes-drawer="open"].geEditor > .geHsplit {',
+        '  display: none !important;',
+        '  width: 0 !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"].geEditor > .geDiagramContainer {',
+        '  top: 0 !important;',
+        '  right: 0 !important;',
+        '  bottom: 0 !important;',
+        '  margin: 0 !important;',
+        '  border: none !important;',
+        '  outline: none !important;',
+        '  scrollbar-width: none !important;',
+        '  background-color: light-dark(#FAF9F6, #19191B) !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"]:not([data-aexus-shapes-drawer="open"]).geEditor > .geDiagramContainer {',
+        '  left: 0 !important;',
+        '}',
+        'body[data-aexus-chrome="freeformClean"] .geDiagramContainer::-webkit-scrollbar {',
+        '  width: 0 !important;',
+        '  height: 0 !important;',
+        '  display: none !important;',
+        '}',
+        'body.geDarkMode[data-aexus-chrome="freeformClean"].geEditor > .geDiagramContainer {',
+        '  background-color: #19191B !important;',
+        '}',
+        'body:not(.geDarkMode)[data-aexus-chrome="freeformClean"].geEditor > .geDiagramContainer {',
+        '  background-color: #FAF9F6 !important;',
+        '}',
+        '/* Tool Mode Cursors */',
+        'body[data-aexus-tool="pan"] .geDiagramContainer,',
+        'body[data-aexus-tool="pan"] .geDiagramContainer svg {',
+        '  cursor: grab !important;',
+        '}',
+        'body[data-aexus-tool="pan"]:active .geDiagramContainer,',
+        'body[data-aexus-tool="pan"]:active .geDiagramContainer svg {',
+        '  cursor: grabbing !important;',
+        '}',
+        'body[data-aexus-tool="connect"] .geDiagramContainer {',
+        '  cursor: crosshair !important;',
+        '}',
+        '/* Subtle macOS-style scrollbars inside pure canvas */',
+        '.geDiagramContainer::-webkit-scrollbar {',
+        '  width: 7px;',
+        '  height: 7px;',
+        '}',
+        '.geDiagramContainer::-webkit-scrollbar-track {',
+        '  background: transparent;',
+        '}',
+        '.geDiagramContainer::-webkit-scrollbar-thumb {',
+        '  background: rgba(128, 128, 134, 0.22);',
+        '  border-radius: 4px;',
+        '}',
+        '.geDiagramContainer::-webkit-scrollbar-thumb:hover {',
+        '  background: rgba(128, 128, 134, 0.38);',
+        '}',
+        '/* Legacy Modes Preserved for Explicit Override */',
         'body[data-aexus-chrome="compactClean"] .geAppIcon,',
         'body[data-aexus-chrome="compactClean"] .geFilenameContainer,',
         'body[data-aexus-chrome="compactClean"] .geButtonContainer {',
@@ -519,12 +793,6 @@ window.ICON_SERVICE_PATH = null;
         '  height: 30px !important;',
         '  margin-top: 0 !important;',
         '}',
-        'body[data-aexus-chrome="compactClean"].geEditor > .geMenubarContainer > .geMenubar {',
-        '  top: 0 !important;',
-        '  height: 30px !important;',
-        '  padding-left: 8px !important;',
-        '}',
-        '/* Minimal Floating Mode: Hide menubar completely, keep sleek single 36px shape/style toolbar */',
         'body[data-aexus-chrome="minimalFloating"] .geAppIcon,',
         'body[data-aexus-chrome="minimalFloating"] .geFilenameContainer,',
         'body[data-aexus-chrome="minimalFloating"].geEditor > .geMenubarContainer {',
@@ -532,30 +800,111 @@ window.ICON_SERVICE_PATH = null;
         '  height: 0 !important;',
         '  margin: 0 !important;',
         '}',
-        'body[data-aexus-chrome="minimalFloating"].geEditor > .geToolbarContainer:not(.geVerticalToolbar) {',
-        '  height: 36px !important;',
-        '  padding-left: 10px !important;',
+        '/* Gentle 0.8s Return Landing Highlight Halo */',
+        '@keyframes aexusReturnHaloPulse {',
+        '  0%   { opacity: 0; stroke-width: 8px; }',
+        '  18%  { opacity: 0.96; stroke-width: 5px; }',
+        '  64%  { opacity: 0.82; stroke-width: 4px; }',
+        '  100% { opacity: 0; stroke-width: 2px; }',
+        '}',
+        '.aexus-return-halo {',
+        '  filter: drop-shadow(0 0 8px rgba(0, 122, 255, 0.52));',
+        '  animation: aexusReturnHaloPulse 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;',
+        '  pointer-events: none;',
         '}'
       ].join('\n');
       document.head.appendChild(style);
     },
 
+    _enforceFreeformInfiniteCanvas: function (ui) {
+      if (!ui || this.chromeStyle !== 'freeformClean') return;
+      try {
+        ui.menubarHeight = 0;
+        ui.toolbarHeight = 0;
+        ui.footerHeight = 0;
+        ui.tabContainerHeight = 0;
+        ui.formatWidth = 0;
+        ui.hsplitPosition = this.advancedShapesOpen ? 224 : 0;
+        var g = ui.editor && ui.editor.graph;
+        if (g) {
+          g.defaultPageVisible = false;
+          if (g.pageVisible || g.pageBreaksVisible || g.preferPageSize) {
+            if (typeof ui.setPageVisible === 'function') {
+              ui.setPageVisible(false);
+            }
+            g.pageVisible = false;
+            g.pageBreaksVisible = false;
+            g.preferPageSize = false;
+          }
+          if (g.view) {
+            if (g.view.backgroundPageShape) {
+              try { g.view.backgroundPageShape.destroy(); } catch (_bp) {}
+              g.view.backgroundPageShape = null;
+            }
+            if (typeof g.view.validateBackground === 'function') {
+              g.view.validateBackground();
+            }
+            if (typeof g.view.validateBackgroundStyles === 'function') {
+              g.view.validateBackgroundStyles();
+            }
+          }
+          g.sizeDidChange();
+        }
+      } catch (_e) {}
+    },
+
     setChromeStyle: function (styleName) {
-      var valid = (styleName === 'minimalFloating' || styleName === 'classicFull') ? styleName : 'compactClean';
+      var valid = 'freeformClean';
+      if (styleName === 'classicFull' || styleName === 'compactClean' || styleName === 'minimalFloating' || styleName === 'freeformClean') {
+        valid = styleName;
+      }
       this.chromeStyle = valid;
       if (document.body) {
         document.body.setAttribute('data-aexus-chrome', valid);
+        document.body.setAttribute('data-aexus-shapes-drawer', this.advancedShapesOpen ? 'open' : 'closed');
         if (valid === 'compactClean') {
           document.body.classList.add('geCompactMode');
         } else {
           document.body.classList.remove('geCompactMode');
         }
       }
-      if (this.ui && typeof this.ui.refresh === 'function') {
+      if (this.ui) {
         try {
-          this.ui.refresh();
+          if (valid === 'freeformClean') {
+            this._enforceFreeformInfiniteCanvas(this.ui);
+          }
+          if (typeof this.ui.refresh === 'function') {
+            this.ui.refresh(true);
+          }
+          if (valid === 'freeformClean') {
+            this._enforceFreeformInfiniteCanvas(this.ui);
+          } else if (this.ui.editor && this.ui.editor.graph) {
+            var g = this.ui.editor.graph;
+            if (g.view && typeof g.view.validateBackgroundStyles === 'function') {
+              g.view.validateBackgroundStyles();
+            }
+            g.sizeDidChange();
+          }
         } catch (_e) {}
       }
+      this._emitChromeState();
+    },
+
+    _currentZoomPercent: function () {
+      var g = this.ui && this.ui.editor && this.ui.editor.graph;
+      var sc = (g && g.view && typeof g.view.scale === 'number') ? g.view.scale : 1;
+      return Math.max(10, Math.min(400, Math.round(sc * 100)));
+    },
+
+    _emitChromeState: function () {
+      postMessageToNative('chromeStateChanged', {
+        diagramId: this.diagramId,
+        chromeStyle: this.chromeStyle,
+        toolMode: this.toolMode,
+        advancedShapesOpen: Boolean(this.advancedShapesOpen),
+        zoomPercent: this._currentZoomPercent(),
+        showGrid: Boolean(this.showGrid)
+      });
     },
 
     setGridPreferences: function (showGrid, gridSize) {
@@ -595,6 +944,7 @@ window.ICON_SERVICE_PATH = null;
       if (!graph || !container || this._pinchInstalledForContainer === container) return;
       this._pinchInstalledForContainer = container;
 
+      var self = this;
       var pinchActive = false;
       var baseScale = 1;
       var targetScale = 1;
@@ -611,6 +961,7 @@ window.ICON_SERVICE_PATH = null;
         var nextScale = Math.min(4.0, Math.max(0.15, Math.round(targetScale * 1000) / 1000));
         if (Math.abs(nextScale - prevScale) < 0.0008) return;
 
+        self._autoFitCanvas = false;
         if (typeof ui.setFitWindowEnabled === 'function') {
           ui.setFitWindowEnabled(false);
         }
@@ -721,6 +1072,7 @@ window.ICON_SERVICE_PATH = null;
       var ui = this.ui;
       var target = pg || (ui && ui.currentPage);
       if (!target) return;
+      this._snapshotDirty = true;
       if (ui && target === ui.currentPage) {
         if (typeof target.setDiagramModified === 'function') {
           target.setDiagramModified(true);
@@ -786,12 +1138,17 @@ window.ICON_SERVICE_PATH = null;
       var ui = this.ui;
       if (!ui) return false;
       options = options || {};
+      this._autoFitCanvas = false;
 
       if (this._snapshotTimer) {
         clearTimeout(this._snapshotTimer);
         this._snapshotTimer = null;
       }
+      this._snapshotDirty = false;
 
+      if (typeof options.language === 'string' && options.language.length > 0) {
+        this.setLanguage(options.language);
+      }
       if (typeof options.autoBindNewNodes === 'boolean') {
         this.autoBindNewNodes = options.autoBindNewNodes;
       }
@@ -868,8 +1225,12 @@ window.ICON_SERVICE_PATH = null;
         this.autoBindAllUnboundPrimaryVertices();
       }
 
+      this._connectSourceCellId = null;
+      this._insertCascadeStep = 0;
       if (typeof options.chromeStyle === 'string') {
         this.setChromeStyle(options.chromeStyle);
+      } else {
+        this.setChromeStyle(this.chromeStyle);
       }
       if (typeof options.showGrid === 'boolean' || typeof options.gridSize === 'number') {
         this.setGridPreferences(options.showGrid, options.gridSize);
@@ -881,19 +1242,106 @@ window.ICON_SERVICE_PATH = null;
       this.refreshAllCellOverlays();
       this._emitSelectionState();
       this._emitPagesChanged();
+      this._emitChromeState();
 
-      if (options.spotlightCellId || options.spotlightNoteId) {
+      if (options.focusAndSelectCellId) {
+        var returnSelf = this;
+        var haloMs = (typeof options.haloDurationMs === 'number' && options.haloDurationMs > 0)
+          ? options.haloDurationMs
+          : 820;
+        setTimeout(function () {
+          if (returnSelf.diagramId !== diagramId) return;
+          if (returnSelf.chromeStyle === 'freeformClean') {
+            returnSelf.fitCanvas();
+          }
+          returnSelf.focusAndSelectCell(options.targetPageId, options.focusAndSelectCellId, haloMs);
+        }, 80);
+      } else if (options.spotlightCellId || options.spotlightNoteId) {
         var self = this;
         setTimeout(function () {
-          self.spotlightTarget(options.targetPageId, options.spotlightCellId, options.spotlightNoteId);
+          if (self.diagramId !== diagramId) return;
+          var exactShape = Boolean(options.targetPageId && options.spotlightCellId);
+          self.spotlightTarget(options.targetPageId, options.spotlightCellId, options.spotlightNoteId, exactShape);
+        }, 80);
+      } else if (this.chromeStyle === 'freeformClean') {
+        var bridge = this;
+        setTimeout(function () {
+          if (bridge.diagramId === diagramId) bridge.fitCanvas();
         }, 80);
       }
 
       return true;
     },
 
+    setLanguage: function (langCode) {
+      var next = normalizeLangCode(langCode);
+      var changed = (this.language !== next);
+      this.language = next;
+      if (document.documentElement) {
+        document.documentElement.lang = (next === 'en') ? 'en' : 'zh-Hans';
+      }
+      if (typeof mxClient !== 'undefined') {
+        mxClient.language = next;
+      }
+
+      // Live-update Draw.io internal mxResources dictionary (context menu items, dialogs) with ZERO WebView reload!
+      if (changed && typeof mxResources !== 'undefined' && typeof mxUtils !== 'undefined' && typeof mxUtils.get === 'function') {
+        var base = (typeof window.RESOURCE_BASE === 'string' && window.RESOURCE_BASE) ? window.RESOURCE_BASE : 'resources/dia';
+        var ext = (typeof mxResources.extension === 'string' && mxResources.extension) ? mxResources.extension : '.txt';
+        var defaultUrl = base + ext;
+        var specialUrl = (next === 'zh') ? (base + '_zh' + ext) : null;
+        var self = this;
+        var syncActionLabels = function () {
+          try {
+            var actionsObj = self.ui && self.ui.actions && self.ui.actions.actions;
+            if (actionsObj) {
+              for (var key in actionsObj) {
+                if (!Object.prototype.hasOwnProperty.call(actionsObj, key)) continue;
+                var act = actionsObj[key];
+                if (!act || typeof act.label !== 'string') continue;
+                var localized = mxResources.get(key, null, null);
+                if (localized && localized !== key) {
+                  act.label = localized;
+                }
+              }
+            }
+          } catch (_e) {}
+        };
+
+        mxUtils.get(defaultUrl, function (req) {
+          if (self.language !== next) return;
+          try {
+            if (req && typeof req.getText === 'function') {
+              mxResources.parse(req.getText());
+            }
+          } catch (_e) {}
+          if (specialUrl) {
+            mxUtils.get(specialUrl, function (req2) {
+              if (self.language !== next) return;
+              try {
+                if (req2 && typeof req2.getText === 'function') {
+                  mxResources.parse(req2.getText());
+                }
+              } catch (_e2) {}
+              syncActionLabels();
+            }, function () {
+              syncActionLabels();
+            });
+          } else {
+            syncActionLabels();
+          }
+        }, function () {});
+      }
+
+      this.refreshAllCellOverlays();
+      return this.language;
+    },
+
     setDiagramPreferences: function (prefs) {
       if (!prefs) return;
+      if (typeof prefs.language === 'string' && prefs.language.length > 0) {
+        this.setLanguage(prefs.language);
+      }
       if (typeof prefs.autoBindNewNodes === 'boolean') {
         this.autoBindNewNodes = prefs.autoBindNewNodes;
       }
@@ -902,15 +1350,30 @@ window.ICON_SERVICE_PATH = null;
         this.refreshAllCellOverlays();
       }
       if (typeof prefs.darkMode === 'boolean' && this.ui && typeof this.ui.setDarkMode === 'function') {
-        if (Editor.isDarkMode() !== prefs.darkMode) {
+        var darkChanged = (Editor.isDarkMode() !== prefs.darkMode);
+        if (darkChanged) {
           this.ui.setDarkMode(prefs.darkMode);
         }
+        if (this.chromeStyle === 'freeformClean') {
+          this._enforceFreeformInfiniteCanvas(this.ui);
+        } else if (this.ui.editor && this.ui.editor.graph) {
+          if (this.ui.editor.graph.view && typeof this.ui.editor.graph.view.validateBackgroundStyles === 'function') {
+            this.ui.editor.graph.view.validateBackgroundStyles();
+          }
+        }
+        if (darkChanged) {
+          this.refreshAllCellOverlays();
+        }
+      }
+      if (typeof prefs.advancedShapesOpen === 'boolean') {
+        this.setAdvancedShapesDrawerVisible(prefs.advancedShapesOpen);
       }
       if (typeof prefs.chromeStyle === 'string') {
         this.setChromeStyle(prefs.chromeStyle);
       }
       if (typeof prefs.showGrid === 'boolean' || typeof prefs.gridSize === 'number') {
         this.setGridPreferences(prefs.showGrid, prefs.gridSize);
+        this._emitChromeState();
       }
     },
 
@@ -1360,14 +1823,54 @@ window.ICON_SERVICE_PATH = null;
 
       ui.addListener('pageSelected', function () {
         if (self.isApplyingExternalSync) return;
+        self._enforceFreeformInfiniteCanvas(ui);
         self.refreshAllCellOverlays();
         self._emitSelectionState();
         self._emitPagesChanged();
+        if (self._autoFitCanvas) self.fitCanvas();
       });
+
+      if (graph.view && typeof graph.view.addListener === 'function') {
+        var emitZoom = function () {
+          postMessageToNative('zoomChanged', {
+            diagramId: self.diagramId,
+            zoomPercent: self._currentZoomPercent()
+          });
+        };
+        graph.view.addListener(mxEvent.SCALE, emitZoom);
+        graph.view.addListener(mxEvent.SCALE_AND_TRANSLATE, emitZoom);
+      }
 
       graph.getSelectionModel().addListener(mxEvent.CHANGE, function () {
         if (self.isApplyingExternalSync) return;
         self._emitSelectionState();
+      });
+
+      graph.addListener(mxEvent.DOUBLE_CLICK, function (_sender, evt) {
+        var mouseEvt = evt.getProperty('event');
+        var cell = evt.getProperty('cell');
+        if (!cell) return;
+
+        var resolved = self._resolveBoundCellForInteraction(cell);
+        if (!resolved) return;
+
+        // Bound shape: consume default inline text editing and jump immediately to bound Note!
+        evt.consume();
+        if (mouseEvt) {
+          mxEvent.consume(mouseEvt);
+        }
+        if (graph.isEditing() && !self.isComposing()) {
+          graph.stopEditing(false);
+        }
+        graph.setSelectionCell(resolved.cell);
+        var pageMeta = self._currentPageMeta();
+        postMessageToNative('openBoundNote', {
+          diagramId: self.diagramId,
+          pageId: pageMeta.pageId,
+          cellId: resolved.cell.id,
+          noteId: resolved.noteId,
+          shapeLabel: getCellEffectivePlainTitle(graph, resolved.cell)
+        });
       });
 
       graph.addListener(mxEvent.CLICK, function (_sender, evt) {
@@ -1381,6 +1884,37 @@ window.ICON_SERVICE_PATH = null;
               noteId: nid,
               cellId: cell.id
             });
+            return;
+          }
+        }
+        if (self.toolMode === 'connect' && (!mouseEvt || (!mouseEvt.altKey && !mouseEvt.metaKey))) {
+          if (cell && model.isVertex(cell)) {
+            if (!self._connectSourceCellId || self._connectSourceCellId === cell.id) {
+              self._connectSourceCellId = cell.id;
+              graph.setSelectionCell(cell);
+            } else {
+              var srcCell = model.getCell(self._connectSourceCellId);
+              if (srcCell && model.isVertex(srcCell) && srcCell !== cell) {
+                var edgeParent = graph.getDefaultParent();
+                var edgeStyle = 'edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.8;endArrow=block;endFill=1;';
+                model.beginUpdate();
+                var createdEdge;
+                try {
+                  createdEdge = graph.insertEdge(edgeParent, null, '', srcCell, cell, edgeStyle);
+                } finally {
+                  model.endUpdate();
+                }
+                self._connectSourceCellId = null;
+                self.setToolMode('select');
+                if (createdEdge) {
+                  graph.setSelectionCell(createdEdge);
+                }
+              } else {
+                self._connectSourceCellId = cell.id;
+              }
+            }
+          } else {
+            self._connectSourceCellId = null;
           }
         }
       });
@@ -1420,38 +1954,113 @@ window.ICON_SERVICE_PATH = null;
       });
     },
 
+    _resolveBoundCellForInteraction: function (cell) {
+      if (!cell || !this.ui || !this.ui.editor || !this.ui.editor.graph) return null;
+      var model = this.ui.editor.graph.getModel();
+      if (!model.isVertex(cell)) return null;
+
+      var directNid = getCellNoteId(cell);
+      if (directNid && this._hasLiveBoundNote(directNid)) {
+        return { cell: cell, noteId: directNid };
+      }
+
+      var parent = cell.parent;
+      if (parent && model.isVertex(parent) && parent.id !== '0' && parent.id !== '1') {
+        var style = String(cell.style || '');
+        var isSubPart = isTextCaptionCellStyle(style) || style.indexOf('part=1') !== -1;
+        if (isSubPart) {
+          var parentNid = getCellNoteId(parent);
+          if (parentNid && this._hasLiveBoundNote(parentNid)) {
+            return { cell: parent, noteId: parentNid };
+          }
+        }
+      }
+      return null;
+    },
+
+    editCellLabel: function (cellId) {
+      if (!this.ui || !this.ui.editor || !this.ui.editor.graph) return false;
+      var graph = this.ui.editor.graph;
+      var model = graph.getModel();
+      var cell = cellId ? model.getCell(cellId) : graph.getSelectionCell();
+      if (!cell) return false;
+
+      var target = cell;
+      if (!graph.isCellEditable(target)) {
+        var caps = getSortedChildCaptionCells(target);
+        if (caps.length > 0 && graph.isCellEditable(caps[0])) {
+          target = caps[0];
+        } else {
+          return false;
+        }
+      }
+      graph.setSelectionCell(target);
+      if (graph.container && typeof graph.container.focus === 'function') {
+        try { graph.container.focus(); } catch (_e) {}
+      }
+      graph.startEditingAtCell(target);
+      return true;
+    },
+
     _emitSelectionState: function () {
       if (!this.ui || !this.ui.editor || !this.ui.editor.graph) return;
       var graph = this.ui.editor.graph;
+      var model = graph.getModel();
       var cells = graph.getSelectionCells() || [];
       var pageMeta = this._currentPageMeta();
       var pagesList = this._serializePagesList();
+      var zoomPct = this._currentZoomPercent();
       if (cells.length === 0) {
         postMessageToNative('selectionChanged', {
           diagramId: this.diagramId,
           selectionCount: 0,
           cellId: null,
           noteId: null,
+          hasLiveBoundNote: false,
           plainTitle: '',
           pageId: pageMeta.pageId,
           pageName: pageMeta.pageName,
           pages: pagesList,
-          isVertex: false
+          isVertex: false,
+          isEdge: false,
+          zoomPercent: zoomPct
         });
         return;
       }
       var primary = cells[0];
       var nid = getCellNoteId(primary);
+      var hasLiveBound = Boolean(nid && this._hasLiveBoundNote(nid));
+      var st = graph.getCellStyle(primary) || {};
+      var fillHex = (typeof st.fillColor === 'string' && st.fillColor !== 'none') ? st.fillColor : '#FFFFFF';
+      var strokeHex = (typeof st.strokeColor === 'string' && st.strokeColor !== 'none') ? st.strokeColor : '#CBD5E1';
+      var strokeW = parseFloat(st.strokeWidth || '1.6') || 1.6;
+      var isDashed = String(st.dashed || '0') === '1';
+      var isRounded = String(st.rounded || '1') !== '0';
+      var edgeRouting = 'orthogonal';
+      if (String(st.curved || '0') === '1') {
+        edgeRouting = 'curved';
+      } else if (!st.edgeStyle || st.edgeStyle === 'none') {
+        edgeRouting = 'straight';
+      }
       postMessageToNative('selectionChanged', {
         diagramId: this.diagramId,
         selectionCount: cells.length,
         cellId: primary.id,
         noteId: nid,
+        hasLiveBoundNote: hasLiveBound,
         plainTitle: getCellEffectivePlainTitle(graph, primary),
         pageId: pageMeta.pageId,
         pageName: pageMeta.pageName,
         pages: pagesList,
-        isVertex: graph.getModel().isVertex(primary)
+        isVertex: model.isVertex(primary),
+        isEdge: model.isEdge(primary),
+        fillColor: fillHex,
+        strokeColor: strokeHex,
+        strokeWidth: strokeW,
+        isDashed: isDashed,
+        isRounded: isRounded,
+        edgeRouting: edgeRouting,
+        zoomPercent: zoomPct
       });
     },
 
@@ -1484,19 +2093,22 @@ window.ICON_SERVICE_PATH = null;
       if (ui.editor && ui.editor.graph && ui.editor.graph.isEditing() && !this.isComposing()) {
         ui.editor.graph.stopEditing(false);
       }
+      var nextIdx = Array.isArray(ui.pages) ? (ui.pages.length + 1) : 2;
       var trimmed = (typeof name === 'string') ? name.trim() : '';
+      var defaultTitle = trimmed.length > 0 ? trimmed : L('第 ' + nextIdx + ' 页', 'Page ' + nextIdx);
       var pageObj = null;
-      if (trimmed.length > 0 && typeof ui.createPage === 'function' && typeof ui.createPageId === 'function') {
-        pageObj = ui.insertPage(ui.createPage(trimmed, ui.createPageId()));
+      if (typeof ui.createPage === 'function' && typeof ui.createPageId === 'function') {
+        pageObj = ui.insertPage(ui.createPage(defaultTitle, ui.createPageId()));
       } else {
         pageObj = ui.insertPage();
-        if (pageObj && trimmed.length > 0 && typeof pageObj.setName === 'function') {
-          pageObj.setName(trimmed);
+        if (pageObj && typeof pageObj.setName === 'function') {
+          pageObj.setName(defaultTitle);
         }
       }
       if (pageObj && ui.currentPage !== pageObj && typeof ui.selectPage === 'function') {
         ui.selectPage(pageObj);
       }
+      this._enforceFreeformInfiniteCanvas(ui);
       this._emitSelectionState();
       this._emitPagesChanged();
       this.scheduleSnapshotSync(true);
@@ -1509,8 +2121,9 @@ window.ICON_SERVICE_PATH = null;
       if (ui.editor && ui.editor.graph && ui.editor.graph.isEditing() && !this.isComposing()) {
         ui.editor.graph.stopEditing(false);
       }
-      var baseName = ui.currentPage.getName() || 'Page';
-      var copyPage = ui.duplicatePage(ui.currentPage, baseName + ' Copy');
+      var baseName = ui.currentPage.getName() || L('第 1 页', 'Page 1');
+      var copyPage = ui.duplicatePage(ui.currentPage, baseName + L(' 副本', ' Copy'));
+      this._enforceFreeformInfiniteCanvas(ui);
       this._emitSelectionState();
       this._emitPagesChanged();
       this.scheduleSnapshotSync(true);
@@ -1571,7 +2184,7 @@ window.ICON_SERVICE_PATH = null;
     },
 
     // -----------------------------------------------------------------------
-    // 5.3 Rich Right-Click Context Menu Fusion Items
+    // 5.3 Rich Right-Click Context Menu Fusion Items (Universal & Bilingual)
     // -----------------------------------------------------------------------
     _installContextMenuItems: function (ui) {
       var self = this;
@@ -1585,51 +2198,67 @@ window.ICON_SERVICE_PATH = null;
         menu.addSeparator();
         var noteId = getCellNoteId(target);
         var hasLiveBoundNote = self._hasLiveBoundNote(noteId);
+        var shapeTitle = getCellEffectivePlainTitle(graph, target);
+        var pageMeta = self._currentPageMeta();
+
         if (hasLiveBoundNote) {
-          menu.addItem('在右侧分屏打开关联笔记 (Split Studio)', null, function () {
+          menu.addItem(L('打开关联笔记 (双击)', 'Open Bound Note (Double-Click)'), null, function () {
+            postMessageToNative('openBoundNote', {
+              diagramId: self.diagramId,
+              pageId: pageMeta.pageId,
+              cellId: target.id,
+              noteId: noteId,
+              shapeLabel: shapeTitle
+            });
+          });
+          menu.addItem(L('在右侧分屏预览笔记', 'Open Note in Split Preview'), null, function () {
             postMessageToNative('openNoteInSplitStudio', {
               diagramId: self.diagramId,
               noteId: noteId,
               cellId: target.id
             });
           });
-          menu.addItem('全屏跳转至关联笔记 (Open in Editor)', null, function () {
-            postMessageToNative('jumpToFullNoteEditor', {
+          menu.addItem(L('更换绑定笔记…', 'Change Bound Note…'), null, function () {
+            postMessageToNative('requestPickExistingNoteForCell', {
               diagramId: self.diagramId,
-              noteId: noteId,
-              cellId: target.id
+              cellId: target.id,
+              plainTitle: shapeTitle
             });
           });
-          menu.addItem('投射笔记摘要与 LaTeX 公式至节点卡片', null, function () {
+          menu.addItem(L('解除笔记绑定', 'Unbind Note'), null, function () {
+            self.unbindCell(target.id);
+          });
+          menu.addItem(L('编辑文字 (F2)', 'Edit Text (F2)'), null, function () {
+            self.editCellLabel(target.id);
+          });
+          menu.addSeparator();
+          menu.addItem(L('投射笔记摘要与公式到形状', 'Project Note Summary & Math'), null, function () {
             postMessageToNative('requestProjectNoteSpec', {
               diagramId: self.diagramId,
               noteId: noteId,
               cellId: target.id
             });
           });
-          menu.addItem('将笔记大纲展开为下游子节点', null, function () {
+          menu.addItem(L('将笔记大纲展开为子节点', 'Expand Note Outline to Nodes'), null, function () {
             postMessageToNative('expandNoteOutlineDownstream', {
               diagramId: self.diagramId,
               noteId: noteId,
               cellId: target.id
             });
           });
-          menu.addItem('解除此节点的笔记绑定 (保留笔记)', null, function () {
-            self.unbindCell(target.id);
-          });
         } else {
-          menu.addItem('为此节点创建并绑定新笔记', null, function () {
-            self.createAndBindNoteForCell(target.id);
-          });
-          menu.addItem('绑定到已有笔记…', null, function () {
+          menu.addItem(L('绑定笔记…', 'Bind Note…'), null, function () {
             postMessageToNative('requestPickExistingNoteForCell', {
               diagramId: self.diagramId,
               cellId: target.id,
-              plainTitle: getCellEffectivePlainTitle(graph, target)
+              plainTitle: shapeTitle
             });
           });
+          menu.addItem(L('新建并绑定笔记', 'Create & Bind New Note'), null, function () {
+            self.createAndBindNoteForCell(target.id);
+          });
           if (noteId) {
-            menu.addItem('清除失效笔记绑定', null, function () {
+            menu.addItem(L('清除失效绑定', 'Clear Broken Binding'), null, function () {
               self.unbindCell(target.id);
             });
           }
@@ -1678,6 +2307,7 @@ window.ICON_SERVICE_PATH = null;
       var graph = this.ui.editor.graph;
       var model = graph.getModel();
       var cells = model.cells || {};
+      var isDark = (typeof Editor !== 'undefined' && typeof Editor.isDarkMode === 'function') ? Editor.isDarkMode() : false;
 
       for (var id in cells) {
         if (!Object.prototype.hasOwnProperty.call(cells, id)) continue;
@@ -1697,29 +2327,29 @@ window.ICON_SERVICE_PATH = null;
         if (!nid) continue;
 
         var meta = this.noteMetadataMap[nid] || null;
-        // Render overlay ONLY when a live non-deleted note exists in `noteMetadataMap`.
+        var isPending = Boolean(this._pendingCreatedNoteIds && this._pendingCreatedNoteIds[nid]);
+        // Render overlay when a live non-deleted note exists in `noteMetadataMap` OR was just freshly bound locally.
         // Never mutate `cell.value` here so freshly created/cloned/expanded nodes preserve their `aexusNoteId`
         // while awaiting the async `nodesCreated` -> `syncNoteMetadataOverlays` IPC round-trip!
-        if (!meta || meta.isDeleted) continue;
+        if (meta && meta.isDeleted) continue;
+        if (!meta && !isPending) continue;
 
-        var badge = createBadgeDataUri(meta, this.heatmapMode);
+        var badge = createBadgeDataUri(meta, this.heatmapMode, isDark);
         var tooltipParts = [];
         if (meta) {
-          tooltipParts.push(meta.title || 'Untitled Note');
+          tooltipParts.push(meta.title || L('无标题笔记', 'Untitled Note'));
           if (meta.folderName) tooltipParts.push('📁 ' + meta.folderName);
           if (meta.checklistTotal > 0) tooltipParts.push('✓ ' + meta.checklistDone + '/' + meta.checklistTotal);
           if (meta.tags && meta.tags.length > 0) tooltipParts.push('#' + meta.tags.join(' #'));
-          if (meta.snippet) tooltipParts.push(meta.snippet.slice(0, 80));
-        } else {
-          tooltipParts.push('Click to edit linked Note in Split Studio');
         }
+        tooltipParts.push(L('点击图标或双击形状打开笔记（⌥点击分屏预览）', 'Click badge or double-click shape to open note (⌥-click for split preview)'));
 
         var overlay = new mxCellOverlay(
           new mxImage(badge.url, badge.width, badge.height),
           tooltipParts.join(' · '),
           mxConstants.ALIGN_RIGHT,
           mxConstants.ALIGN_TOP,
-          new mxPoint(-Math.round(badge.width / 2) + 4, 8),
+          new mxPoint(-Math.round(badge.width / 2) - 8, -13),
           'pointer'
         );
         overlay._isAexusNoteOverlay = true;
@@ -1727,12 +2357,26 @@ window.ICON_SERVICE_PATH = null;
           overlay.addListener(mxEvent.CLICK, function (_sender, evt) {
             var me = evt.getProperty('event');
             if (me) mxEvent.consume(me);
-            graph.setSelectionCell(model.getCell(boundCellId));
-            postMessageToNative('openNoteInSplitStudio', {
-              diagramId: self.diagramId,
-              noteId: boundNoteId,
-              cellId: boundCellId
-            });
+            var targetCell = model.getCell(boundCellId);
+            if (targetCell) {
+              graph.setSelectionCell(targetCell);
+            }
+            if (me && me.altKey) {
+              postMessageToNative('openNoteInSplitStudio', {
+                diagramId: self.diagramId,
+                noteId: boundNoteId,
+                cellId: boundCellId
+              });
+            } else {
+              var pgMeta = self._currentPageMeta();
+              postMessageToNative('openBoundNote', {
+                diagramId: self.diagramId,
+                pageId: pgMeta.pageId,
+                cellId: boundCellId,
+                noteId: boundNoteId,
+                shapeLabel: targetCell ? getCellEffectivePlainTitle(graph, targetCell) : ''
+              });
+            }
           });
         })(cell.id, nid);
 
@@ -1921,6 +2565,7 @@ window.ICON_SERVICE_PATH = null;
 
     scheduleSnapshotSync: function (immediate) {
       var self = this;
+      this._snapshotDirty = true;
       if (!immediate && this.isComposing()) {
         this._pendingAfterIME = true;
         return;
@@ -1932,11 +2577,15 @@ window.ICON_SERVICE_PATH = null;
       var delay = immediate ? 0 : 300;
       this._snapshotTimer = setTimeout(function () {
         self._snapshotTimer = null;
-        self.flushSnapshotNow();
+        self.flushSnapshotNow(false, false, true);
       }, delay);
     },
 
-    flushSnapshotNow: function (silentPost, keepActiveEditor) {
+    restoreSnapshotDirty: function (diagramId) {
+      if (this.diagramId === diagramId) this._snapshotDirty = true;
+    },
+
+    flushSnapshotNow: function (silentPost, keepActiveEditor, onlyWhenChanged) {
       if (this._snapshotTimer) {
         clearTimeout(this._snapshotTimer);
         this._snapshotTimer = null;
@@ -1946,6 +2595,7 @@ window.ICON_SERVICE_PATH = null;
       if (graph && graph.isEditing() && !this.isComposing() && !keepActiveEditor) {
         graph.stopEditing(false);
       }
+      if (onlyWhenChanged && !this._snapshotDirty) return null;
       var extracted = this._extractAllBindingsAndEdges();
       var xmlString = extracted.xmlNode ? mxUtils.getXml(extracted.xmlNode) : this.ui.getFileData(true);
       var svgPreview = this.captureCurrentSvgPreview();
@@ -1959,6 +2609,7 @@ window.ICON_SERVICE_PATH = null;
         bindings: extracted.bindings,
         directedEdges: extracted.edges
       };
+      this._snapshotDirty = false;
       if (!silentPost) {
         postMessageToNative('diagramSnapshot', payload);
       }
@@ -2555,14 +3206,21 @@ window.ICON_SERVICE_PATH = null;
       var cell = cellId ? graph.getModel().getCell(cellId) : graph.getSelectionCell();
       if (!cell || !graph.getModel().isVertex(cell)) return false;
 
+      var prevNid = getCellNoteId(cell);
       var normId = String(noteId).toUpperCase();
       var currentRaw = getCellRawLabel(graph, cell);
       var nextLabel = currentRaw;
-      if (!getCellEffectivePlainTitle(graph, cell) && noteTitle) {
+      var cellStyle = String(cell.style || '');
+      var isGroupContainer = (cellStyle.indexOf('group') !== -1 || cellStyle.indexOf('container=1') !== -1)
+        && Array.isArray(cell.children) && cell.children.length > 0;
+      if (!isGroupContainer && !getCellEffectivePlainTitle(graph, cell) && noteTitle) {
         nextLabel = '<b>' + escapeHtml(noteTitle) + '</b>';
       }
       stampCellNoteIdSilently(cell, normId, nextLabel);
       this._markPendingBoundNoteId(normId);
+      if (prevNid && prevNid !== normId && this._pendingCreatedNoteIds && !this._collectAllBoundNoteIdsAcrossAllPages()[prevNid]) {
+        delete this._pendingCreatedNoteIds[prevNid];
+      }
       this._markPageDirty(this.ui.currentPage);
       graph.view.invalidate(cell, false, false);
       graph.view.validate();
@@ -2793,26 +3451,198 @@ window.ICON_SERVICE_PATH = null;
     },
 
     // -----------------------------------------------------------------------
-    // 5.7 Cross-Page Spotlight Jump & 120Hz Topological Walkthrough Engine
+    // 5.7 Cross-Page Spotlight Jump, Smooth Return Landing & 120Hz Walkthrough
     // -----------------------------------------------------------------------
-    spotlightTarget: function (pageId, cellId, noteId) {
+    _smoothCenterCell: function (graph, target) {
+      if (!graph || !target || !graph.container || !graph.view) return false;
+      var container = graph.container;
+      var cw = container.clientWidth || 0;
+      var ch = container.clientHeight || 0;
+      if (cw <= 16 || ch <= 16) return false;
+
+      var state = graph.view.getState(target);
+      if (!state) {
+        graph.scrollCellToVisible(target, true);
+        return true;
+      }
+
+      var hasScroll = (typeof mxUtils !== 'undefined' && typeof mxUtils.hasScrollbars === 'function')
+        ? mxUtils.hasScrollbars(container)
+        : (container.scrollWidth > cw + 2 || container.scrollHeight > ch + 2);
+
+      // Keep the user's framed diagram steady when the target shape is already
+      // comfortably inside the visible viewport (clearing top/bottom floating pills).
+      var screenLeft = state.x - (hasScroll ? container.scrollLeft : 0);
+      var screenTop = state.y - (hasScroll ? container.scrollTop : 0);
+      var screenRight = screenLeft + state.width;
+      var screenBottom = screenTop + state.height;
+      var padLeft = Math.min(48, Math.floor(cw * 0.12));
+      var padRight = Math.min(48, Math.floor(cw * 0.12));
+      var padTop = Math.min(68, Math.floor(ch * 0.15));
+      var padBottom = Math.min(72, Math.floor(ch * 0.16));
+      if (screenLeft >= padLeft &&
+          screenRight <= (cw - padRight) &&
+          screenTop >= padTop &&
+          screenBottom <= (ch - padBottom)) {
+        return false;
+      }
+
+      if (hasScroll) {
+        var centerX = state.x + state.width * 0.5;
+        var centerY = state.y + state.height * 0.5;
+        var maxLeft = Math.max(0, container.scrollWidth - cw);
+        var maxTop = Math.max(0, container.scrollHeight - ch);
+        var targetLeft = Math.max(0, Math.min(maxLeft, Math.round(centerX - cw * 0.5)));
+        var targetTop = Math.max(0, Math.min(maxTop, Math.round(centerY - ch * 0.5)));
+        if (typeof container.scrollTo === 'function') {
+          try {
+            container.scrollTo({ left: targetLeft, top: targetTop, behavior: 'smooth' });
+            return true;
+          } catch (_e) {}
+        }
+        container.scrollLeft = targetLeft;
+        container.scrollTop = targetTop;
+        return true;
+      } else {
+        var sc = graph.view.scale || 1;
+        var startTx = graph.view.translate.x;
+        var startTy = graph.view.translate.y;
+        var worldCenterX = (state.x + state.width * 0.5) / sc - startTx;
+        var worldCenterY = (state.y + state.height * 0.5) / sc - startTy;
+        var endTx = (cw * 0.5) / sc - worldCenterX;
+        var endTy = (ch * 0.5) / sc - worldCenterY;
+        if (Math.abs(endTx - startTx) < 0.5 && Math.abs(endTy - startTy) < 0.5) return false;
+
+        if (this._centerAnimRafId != null) {
+          window.cancelAnimationFrame(this._centerAnimRafId);
+          this._centerAnimRafId = null;
+        }
+        var self = this;
+        var startedAt = performance.now();
+        var duration = 220;
+        var tick = function (now) {
+          var t = Math.min(1, (now - startedAt) / duration);
+          var ease = 1 - Math.pow(1 - t, 3);
+          graph.view.setTranslate(startTx + (endTx - startTx) * ease, startTy + (endTy - startTy) * ease);
+          if (t < 1) {
+            self._centerAnimRafId = window.requestAnimationFrame(tick);
+          } else {
+            self._centerAnimRafId = null;
+          }
+        };
+        this._centerAnimRafId = window.requestAnimationFrame(tick);
+        return true;
+      }
+    },
+
+    focusAndSelectCell: function (pageId, cellId, haloDurationMs) {
+      var ui = this.ui;
+      if (!ui || !ui.editor || !ui.editor.graph || !cellId) return false;
+      this._ensureAllPageRootsMaterialized();
+
+      if (pageId && this._currentPageMeta().pageId !== pageId) {
+        var explicitPage = (ui.pages || []).find(function (candidate) { return candidate.getId() === pageId; });
+        if (explicitPage) {
+          ui.selectPage(explicitPage);
+        }
+      }
+
+      var graph = ui.editor.graph;
+      var model = graph.getModel();
+      var target = model.getCell(cellId);
+
+      // Search across all pages if not on the current page
+      if (!target && Array.isArray(ui.pages) && ui.pages.length > 1) {
+        for (var p = 0; p < ui.pages.length; p++) {
+          var pg = ui.pages[p];
+          if (!pg || pg === ui.currentPage || !pg.root) continue;
+          var sub = [];
+          this._collectSubtreeFromCell(pg.root, sub);
+          for (var s = 0; s < sub.length; s++) {
+            if (sub[s] && sub[s].id === cellId) {
+              ui.selectPage(pg);
+              target = model.getCell(cellId);
+              break;
+            }
+          }
+          if (target) break;
+        }
+      }
+
+      if (!target) return false;
+
+      // Expand any collapsed ancestor groups/swimlanes
+      var anc = model.getParent(target);
+      while (anc && anc !== model.getRoot()) {
+        if (model.isCollapsed(anc)) {
+          model.setCollapsed(anc, false);
+        }
+        anc = model.getParent(anc);
+      }
+
+      if (graph.view && graph.view.scale < 0.55) {
+        this._autoFitCanvas = false;
+        graph.zoomTo(1.0);
+      }
+      graph.setSelectionCell(target);
+
+      var self = this;
+      var runCenterAndHalo = function () {
+        if (!self.ui || !self.ui.editor || !self.ui.editor.graph) return;
+        if (self._smoothCenterCell(graph, target)) {
+          self._autoFitCanvas = false;
+        }
+
+        while (self._activeHighlights.length > 0) {
+          var oldH = self._activeHighlights.pop();
+          try { oldH.destroy(); } catch (_e) {}
+        }
+
+        var isDark = (typeof Editor !== 'undefined' && typeof Editor.isDarkMode === 'function') ? Editor.isDarkMode() : false;
+        var haloColor = isDark ? '#0A84FF' : '#007AFF';
+        var highlight = new mxCellHighlight(graph, haloColor, 5, true);
+        var state = graph.view.getState(target);
+        if (state) {
+          highlight.highlight(state);
+          if (highlight.shape && highlight.shape.node) {
+            highlight.shape.node.classList.add('aexus-return-halo');
+          }
+          self._activeHighlights.push(highlight);
+          var durationMs = (typeof haloDurationMs === 'number' && haloDurationMs >= 200) ? haloDurationMs : 820;
+          setTimeout(function () {
+            var idx = self._activeHighlights.indexOf(highlight);
+            if (idx !== -1) self._activeHighlights.splice(idx, 1);
+            try { highlight.destroy(); } catch (_e) {}
+          }, durationMs);
+        }
+      };
+
+      if (graph.container && graph.container.clientWidth > 16 && graph.container.clientHeight > 16) {
+        runCenterAndHalo();
+      } else {
+        setTimeout(runCenterAndHalo, 60);
+      }
+
+      this._emitSelectionState();
+      return true;
+    },
+
+    spotlightTarget: function (pageId, cellId, noteId, preferReadableZoom) {
       var ui = this.ui;
       if (!ui || !ui.editor || !ui.editor.graph) return false;
       this._ensureAllPageRootsMaterialized();
 
-      if (pageId && Array.isArray(ui.pages)) {
-        for (var i = 0; i < ui.pages.length; i++) {
-          if (ui.pages[i].getId() === pageId && ui.pages[i] !== ui.currentPage) {
-            ui.selectPage(ui.pages[i]);
-            break;
-          }
-        }
+      if (pageId && this._currentPageMeta().pageId !== pageId) {
+        var page = (ui.pages || []).find(function (candidate) { return candidate.getId() === pageId; });
+        if (!page) return false;
+        ui.selectPage(page);
       }
 
       var graph = ui.editor.graph;
       var model = graph.getModel();
       var normNid = noteId ? String(noteId).toUpperCase() : null;
       var target = cellId ? model.getCell(cellId) : null;
+      if (pageId && cellId && !target) return false;
 
       if (!target && normNid) {
         var cells = model.cells || {};
@@ -2825,7 +3655,7 @@ window.ICON_SERVICE_PATH = null;
       }
 
       // Search across inactive pages when target lives on another page!
-      if (!target && Array.isArray(ui.pages) && ui.pages.length > 1) {
+      if (!target && !pageId && Array.isArray(ui.pages) && ui.pages.length > 1) {
         for (var p = 0; p < ui.pages.length; p++) {
           var pg = ui.pages[p];
           if (!pg || pg === ui.currentPage || !pg.root) continue;
@@ -2869,8 +3699,45 @@ window.ICON_SERVICE_PATH = null;
       highlight.highlight(graph.view.getState(target));
       this._activeHighlights.push(highlight);
 
+      var viewportObserver = null;
+      var readableFitTimer = null;
+      if (preferReadableZoom) {
+        this._autoFitCanvas = false;
+        var needsReadableFit = graph.view.scale < 0.5;
+        var revealInViewport = function () {
+          if (!highlight.shape || graph.getSelectionCell() !== target) return;
+          if (needsReadableFit) {
+            clearTimeout(readableFitTimer);
+            readableFitTimer = setTimeout(function () {
+              needsReadableFit = false;
+              if (highlight.shape && graph.getSelectionCell() === target && graph.view.scale < 0.5 && !graph.isEditing()) {
+                ui.fitDiagramToWindow(1, new mxRectangle(18, 18, 18, 18), false, false);
+              }
+            }, 100);
+          }
+          var state = graph.view.getState(target);
+          if (!state || !state.shape || !state.shape.node || graph.isEditing()) return;
+          var container = graph.container;
+          var box = state.shape.node.getBoundingClientRect();
+          var viewport = container.getBoundingClientRect();
+          if (box.width <= container.clientWidth && box.height <= container.clientHeight &&
+              (box.left < viewport.left || box.top < viewport.top ||
+               box.right > viewport.left + container.clientWidth ||
+               box.bottom > viewport.top + container.clientHeight)) {
+            graph.scrollCellToVisible(target, true);
+          }
+        };
+        if (typeof ResizeObserver === 'function') {
+          viewportObserver = new ResizeObserver(revealInViewport);
+          viewportObserver.observe(graph.container);
+        }
+        revealInViewport();
+      }
+
       var self = this;
       setTimeout(function () {
+        if (viewportObserver) viewportObserver.disconnect();
+        clearTimeout(readableFitTimer);
         var idx = self._activeHighlights.indexOf(highlight);
         if (idx !== -1) self._activeHighlights.splice(idx, 1);
         try { highlight.destroy(); } catch (_e) {}
@@ -2977,6 +3844,367 @@ window.ICON_SERVICE_PATH = null;
       return true;
     },
 
+    // -----------------------------------------------------------------------
+    // 5.7b Freeform Tool Modes, Quick Stencil Shapes, Semantic Styles & Alignment
+    // -----------------------------------------------------------------------
+    _applyToolModeInternal: function (mode, emitState) {
+      var valid = (mode === 'pan' || mode === 'connect') ? mode : 'select';
+      this.toolMode = valid;
+      if (valid !== 'connect') {
+        this._connectSourceCellId = null;
+      }
+      if (document.body) {
+        document.body.setAttribute('data-aexus-tool', valid);
+      }
+      var graph = this.ui && this.ui.editor && this.ui.editor.graph;
+      if (graph && graph.panningHandler) {
+        if (valid === 'pan') {
+          graph.panningHandler.useLeftButtonForPanning = true;
+          graph.panningHandler.ignoreCell = true;
+        } else {
+          graph.panningHandler.useLeftButtonForPanning = false;
+          graph.panningHandler.ignoreCell = false;
+        }
+      }
+      if (emitState !== false) {
+        this._emitChromeState();
+      }
+      return true;
+    },
+
+    setToolMode: function (mode) {
+      return this._applyToolModeInternal(mode, true);
+    },
+
+    setAdvancedShapesDrawerVisible: function (visible) {
+      this.advancedShapesOpen = Boolean(visible);
+      if (document.body) {
+        document.body.setAttribute('data-aexus-shapes-drawer', this.advancedShapesOpen ? 'open' : 'closed');
+      }
+      if (this.ui && this.chromeStyle === 'freeformClean') {
+        this.ui.hsplitPosition = this.advancedShapesOpen ? 224 : 0;
+        if (typeof this.ui.refresh === 'function') {
+          try { this.ui.refresh(true); } catch (_e) {}
+        }
+        if (this.ui.editor && this.ui.editor.graph) {
+          this.ui.editor.graph.sizeDidChange();
+        }
+      }
+      this._emitChromeState();
+      return this.advancedShapesOpen;
+    },
+
+    toggleAdvancedShapesDrawer: function () {
+      return this.setAdvancedShapesDrawerVisible(!this.advancedShapesOpen);
+    },
+
+    fitCanvas: function () {
+      var ui = this.ui;
+      if (!ui) return false;
+      if (this.chromeStyle !== 'freeformClean') {
+        var action = ui.actions.get('fitWindow');
+        if (action) action.funct();
+      } else {
+        var graph = ui.editor.graph;
+        if (graph.isEditing() || graph.container.clientWidth <= 48 || graph.container.clientHeight <= 48) {
+          return false;
+        }
+        ui.setFitWindowEnabled(false);
+        ui.fitDiagramToWindow(1.1, new mxRectangle(36, 72, 36, 80), false, true);
+        this._autoFitCanvas = true;
+      }
+      this._emitChromeState();
+      return true;
+    },
+
+    setZoomScale: function (scale) {
+      var graph = this.ui && this.ui.editor && this.ui.editor.graph;
+      if (!graph || !graph.view) return false;
+      var clamped = Math.max(0.2, Math.min(4.0, Number(scale) || 1.0));
+      this._autoFitCanvas = false;
+      if (this.ui && typeof this.ui.setFitWindowEnabled === 'function') {
+        this.ui.setFitWindowEnabled(false);
+      }
+      graph.zoomTo(clamped);
+      this._emitChromeState();
+      return true;
+    },
+
+    insertQuickShape: function (shapeKind, options) {
+      if (!this.ui || !this.ui.editor || !this.ui.editor.graph) return null;
+      var graph = this.ui.editor.graph;
+      var model = graph.getModel();
+      var parent = graph.getDefaultParent();
+      options = options || {};
+
+      if (graph.isEditing() && !this.isComposing()) {
+        graph.stopEditing(false);
+      }
+
+      // Smart Edge: connect 2+ selected vertices directly, or insert an unbound orthogonal connector
+      if (shapeKind === 'smartEdge') {
+        var selVertices = (graph.getSelectionCells() || []).filter(function (c) {
+          return c && model.isVertex(c);
+        });
+        var edgeStyle = 'edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#475569;strokeWidth=1.8;endArrow=block;endFill=1;';
+        if (selVertices.length >= 2) {
+          var createdEdges = [];
+          model.beginUpdate();
+          try {
+            for (var si = 0; si < selVertices.length - 1; si++) {
+              createdEdges.push(graph.insertEdge(parent, null, '', selVertices[si], selVertices[si + 1], edgeStyle));
+            }
+          } finally {
+            model.endUpdate();
+          }
+          if (createdEdges.length > 0) {
+            graph.setSelectionCells(createdEdges);
+          }
+          this.setToolMode('select');
+          return createdEdges.length > 0 ? createdEdges[0].id : null;
+        }
+        // Otherwise toggle into interactive 2-click / drag connect mode!
+        this.setToolMode(this.toolMode === 'connect' ? 'select' : 'connect');
+        return 'connect-mode';
+      }
+
+      var isDark = (typeof Editor !== 'undefined' && Editor.isDarkMode && Editor.isDarkMode());
+      var presets = {
+        roundedCard: {
+          w: 188, h: 68, title: L('核心模块', 'Core Module'),
+          style: 'rounded=1;arcSize=16;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#262629' : '#FFFFFF') +
+            ';strokeColor=' + (isDark ? '#52525B' : '#CBD5E1') + ';fontColor=' + (isDark ? '#F4F4F5' : '#1E293B') +
+            ';strokeWidth=1.6;fontSize=13;fontFamily=PingFang SC;spacing=8;'
+        },
+        rectangle: {
+          w: 180, h: 64, title: L('处理单元', 'Process'),
+          style: 'rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#27272A' : '#F8FAFC') +
+            ';strokeColor=#64748B;fontColor=' + (isDark ? '#F8FAFC' : '#0F172A') +
+            ';strokeWidth=1.6;fontSize=13;fontFamily=PingFang SC;spacing=8;'
+        },
+        pill: {
+          w: 168, h: 52, title: L('起止 / 阶段', 'Start / Stage'),
+          style: 'rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#172554' : '#EFF6FF') +
+            ';strokeColor=#3B82F6;fontColor=' + (isDark ? '#DBEAFE' : '#1E3A8A') +
+            ';strokeWidth=1.8;fontSize=13;fontFamily=PingFang SC;spacing=10;'
+        },
+        diamond: {
+          w: 150, h: 86, title: L('条件分支', 'Decision'),
+          style: 'rhombus;whiteSpace=wrap;html=1;rounded=1;arcSize=12;fillColor=' + (isDark ? '#451A03' : '#FFFBEB') +
+            ';strokeColor=#F59E0B;fontColor=' + (isDark ? '#FEF3C7' : '#78350F') +
+            ';strokeWidth=1.8;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        circle: {
+          w: 88, h: 88, title: L('状态点', 'State'),
+          style: 'ellipse;whiteSpace=wrap;html=1;aspect=fixed;fillColor=' + (isDark ? '#064E3B' : '#ECFDF5') +
+            ';strokeColor=#10B981;fontColor=' + (isDark ? '#D1FAE5' : '#064E3B') +
+            ';strokeWidth=1.8;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        database: {
+          w: 126, h: 88, title: L('数据存储', 'Database'),
+          style: 'shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=' +
+            (isDark ? '#2E1065' : '#F5F3FF') + ';strokeColor=#8B5CF6;fontColor=' + (isDark ? '#EDE9FE' : '#4C1D95') +
+            ';strokeWidth=1.8;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        text: {
+          w: 156, h: 38, title: L('文本批注', 'Text Label'),
+          style: 'text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=14;fontStyle=1;fontColor=' +
+            (isDark ? '#E4E4E7' : '#334155') + ';fontFamily=PingFang SC;'
+        },
+        container: {
+          w: 320, h: 210, title: L('系统子域 / 分组泳道', 'Group / Swimlane'),
+          style: 'swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=10;startSize=30;fillColor=' +
+            (isDark ? '#27272A' : '#F1F5F9') + ';swimlaneFillColor=' + (isDark ? '#1E1E21' : '#FFFFFF') +
+            ';strokeColor=#94A3B8;fontColor=' + (isDark ? '#F4F4F5' : '#0F172A') +
+            ';strokeWidth=1.6;fontSize=13;fontStyle=1;fontFamily=PingFang SC;'
+        },
+        parallelogram: {
+          w: 176, h: 62, title: L('数据输入 / 输出', 'Data I/O'),
+          style: 'shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fixedSize=1;rounded=1;fillColor=' +
+            (isDark ? '#134E4A' : '#F0FDFA') + ';strokeColor=#14B8A6;fontColor=' + (isDark ? '#CCFBF1' : '#134E4A') +
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        hexagon: {
+          w: 172, h: 66, title: L('核心算子 / 服务', 'Service / Operator'),
+          style: 'shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;size=18;rounded=1;fillColor=' +
+            (isDark ? '#500724' : '#FDF2F8') + ';strokeColor=#EC4899;fontColor=' + (isDark ? '#FCE7F3' : '#831843') +
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        cloud: {
+          w: 178, h: 96, title: L('云端集群 / API', 'Cloud / API'),
+          style: 'ellipse;shape=cloud;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#0C4A6E' : '#F0F9FF') +
+            ';strokeColor=#0284C7;fontColor=' + (isDark ? '#E0F2FE' : '#0C4A6E') +
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        document: {
+          w: 162, h: 78, title: L('规范文档 / 产物', 'Document'),
+          style: 'shape=document;whiteSpace=wrap;html=1;boundedLbl=1;fillColor=' + (isDark ? '#431407' : '#FFF7ED') +
+            ';strokeColor=#EA580C;fontColor=' + (isDark ? '#FFEDD5' : '#7C2D12') +
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        actor: {
+          w: 44, h: 76, title: L('智能体 / 用户', 'Actor / User'),
+          style: 'shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;fillColor=' +
+            (isDark ? '#1E3A8A' : '#EFF6FF') + ';strokeColor=#2563EB;fontColor=' + (isDark ? '#F4F4F5' : '#1E293B') +
+            ';strokeWidth=1.8;fontSize=12;fontFamily=PingFang SC;'
+        },
+        queue: {
+          w: 186, h: 60, title: L('消息队列 / 总线', 'Queue / Bus'),
+          style: 'shape=process;whiteSpace=wrap;html=1;backgroundOutline=1;rounded=1;fillColor=' +
+            (isDark ? '#422006' : '#FEFCE8') + ';strokeColor=#CA8A04;fontColor=' + (isDark ? '#FEF08A' : '#713F12') +
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+        },
+        callout: {
+          w: 182, h: 82, title: L('关键设计批注', 'Callout Note'),
+          style: 'shape=callout;whiteSpace=wrap;html=1;perimeter=calloutPerimeter;rounded=1;size=22;position=0.25;fillColor=' +
+            (isDark ? '#422006' : '#FEF9C3') + ';strokeColor=#EAB308;fontColor=' + (isDark ? '#FEF9C3' : '#713F12') +
+            ';strokeWidth=1.5;fontSize=12;fontFamily=PingFang SC;'
+        }
+      };
+
+      var spec = presets[shapeKind] || presets.roundedCard;
+      var sc = graph.view.scale || 1;
+      var tr = graph.view.translate || { x: 0, y: 0 };
+      var c = graph.container;
+      var scrollLeft = (c && c.scrollLeft) || 0;
+      var scrollTop = (c && c.scrollTop) || 0;
+      var cw = (c && c.clientWidth) || 900;
+      var ch = (c && c.clientHeight) || 640;
+
+      var cascade = (this._insertCascadeStep % 6) * 22;
+      this._insertCascadeStep++;
+
+      var worldCenterX = (scrollLeft + cw * 0.5) / sc - tr.x;
+      var worldCenterY = (scrollTop + ch * 0.46) / sc - tr.y;
+      var x = Math.round((worldCenterX - spec.w * 0.5 + cascade) / 10) * 10;
+      var y = Math.round((worldCenterY - spec.h * 0.5 + cascade) / 10) * 10;
+
+      var titleText = (typeof options.title === 'string' && options.title.trim().length > 0)
+        ? options.title.trim()
+        : spec.title;
+      var labelHtml = (shapeKind === 'text' || shapeKind === 'container')
+        ? escapeHtml(titleText)
+        : ('<b>' + escapeHtml(titleText) + '</b>');
+
+      var inserted = null;
+      model.beginUpdate();
+      try {
+        inserted = graph.insertVertex(parent, null, labelHtml, x, y, spec.w, spec.h, spec.style);
+      } finally {
+        model.endUpdate();
+      }
+
+      if (inserted) {
+        this.setToolMode('select');
+        graph.setSelectionCell(inserted);
+        graph.scrollCellToVisible(inserted, true);
+      }
+      return inserted ? inserted.id : null;
+    },
+
+    applyStylePreset: function (preset) {
+      if (!this.ui || !this.ui.editor || !this.ui.editor.graph || !preset) return false;
+      var graph = this.ui.editor.graph;
+      var model = graph.getModel();
+      var cells = graph.getSelectionCells() || [];
+      if (cells.length === 0) return false;
+
+      var vertices = [];
+      var edges = [];
+      for (var i = 0; i < cells.length; i++) {
+        if (model.isVertex(cells[i])) vertices.push(cells[i]);
+        else if (model.isEdge(cells[i])) edges.push(cells[i]);
+      }
+
+      model.beginUpdate();
+      try {
+        if (vertices.length > 0) {
+          if (preset.fillColor) graph.setCellStyles(mxConstants.STYLE_FILLCOLOR, preset.fillColor, vertices);
+          if (preset.strokeColor) graph.setCellStyles(mxConstants.STYLE_STROKECOLOR, preset.strokeColor, vertices);
+          if (preset.fontColor) graph.setCellStyles(mxConstants.STYLE_FONTCOLOR, preset.fontColor, vertices);
+        }
+        if (edges.length > 0 && preset.strokeColor) {
+          graph.setCellStyles(mxConstants.STYLE_STROKECOLOR, preset.strokeColor, edges);
+          graph.setCellStyles(mxConstants.STYLE_FONTCOLOR, preset.strokeColor, edges);
+        }
+      } finally {
+        model.endUpdate();
+      }
+      this._emitSelectionState();
+      this.scheduleSnapshotSync(true);
+      return true;
+    },
+
+    updateSelectionStyle: function (patch) {
+      if (!this.ui || !this.ui.editor || !this.ui.editor.graph || !patch) return false;
+      var graph = this.ui.editor.graph;
+      var model = graph.getModel();
+      var cells = graph.getSelectionCells() || [];
+      if (cells.length === 0) return false;
+
+      model.beginUpdate();
+      try {
+        if (typeof patch.strokeWidth === 'number') {
+          graph.setCellStyles(mxConstants.STYLE_STROKEWIDTH, String(patch.strokeWidth), cells);
+        }
+        if (typeof patch.isDashed === 'boolean') {
+          graph.setCellStyles(mxConstants.STYLE_DASHED, patch.isDashed ? '1' : '0', cells);
+          if (patch.isDashed) {
+            graph.setCellStyles('dashPattern', '6 4', cells);
+          }
+        }
+        if (typeof patch.isRounded === 'boolean') {
+          graph.setCellStyles(mxConstants.STYLE_ROUNDED, patch.isRounded ? '1' : '0', cells);
+        }
+        if (typeof patch.edgeRouting === 'string') {
+          var edges = cells.filter(function (c) { return model.isEdge(c); });
+          var targets = edges.length > 0 ? edges : cells;
+          if (patch.edgeRouting === 'orthogonal') {
+            graph.setCellStyles(mxConstants.STYLE_EDGESTYLE, 'orthogonalEdgeStyle', targets);
+            graph.setCellStyles('curved', '0', targets);
+            graph.setCellStyles(mxConstants.STYLE_ROUNDED, '1', targets);
+          } else if (patch.edgeRouting === 'curved') {
+            graph.setCellStyles(mxConstants.STYLE_EDGESTYLE, 'orthogonalEdgeStyle', targets);
+            graph.setCellStyles('curved', '1', targets);
+          } else if (patch.edgeRouting === 'straight') {
+            graph.setCellStyles(mxConstants.STYLE_EDGESTYLE, null, targets);
+            graph.setCellStyles('curved', '0', targets);
+          }
+        }
+      } finally {
+        model.endUpdate();
+      }
+      this._emitSelectionState();
+      this.scheduleSnapshotSync(true);
+      return true;
+    },
+
+    alignOrDistributeSelection: function (action) {
+      if (!this.ui || !this.ui.editor || !this.ui.editor.graph) return false;
+      var graph = this.ui.editor.graph;
+      var cells = graph.getSelectionCells() || [];
+      if (cells.length < 2) return false;
+
+      switch (action) {
+        case 'left': graph.alignCells(mxConstants.ALIGN_LEFT, cells); break;
+        case 'center': graph.alignCells(mxConstants.ALIGN_CENTER, cells); break;
+        case 'right': graph.alignCells(mxConstants.ALIGN_RIGHT, cells); break;
+        case 'top': graph.alignCells(mxConstants.ALIGN_TOP, cells); break;
+        case 'middle': graph.alignCells(mxConstants.ALIGN_MIDDLE, cells); break;
+        case 'bottom': graph.alignCells(mxConstants.ALIGN_BOTTOM, cells); break;
+        case 'distributeH':
+          if (typeof graph.distributeCells === 'function') graph.distributeCells(true, cells);
+          break;
+        case 'distributeV':
+          if (typeof graph.distributeCells === 'function') graph.distributeCells(false, cells);
+          break;
+        default:
+          return false;
+      }
+      this.scheduleSnapshotSync(true);
+      return true;
+    },
+
     _deleteToLineStartInActiveInput: function () {
       var el = document.activeElement;
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.selectionStart === 'number') {
@@ -3045,17 +4273,21 @@ window.ICON_SERVICE_PATH = null;
           }
           return true;
         case 'zoomIn':
+          this._autoFitCanvas = false;
           if (ui.actions.get('zoomIn')) ui.actions.get('zoomIn').funct();
           return true;
         case 'zoomOut':
+          this._autoFitCanvas = false;
           if (ui.actions.get('zoomOut')) ui.actions.get('zoomOut').funct();
           return true;
         case 'resetZoom':
+          this._autoFitCanvas = false;
           if (ui.actions.get('resetView')) ui.actions.get('resetView').funct();
           return true;
         case 'fitWindow':
-          if (ui.actions.get('fitWindow')) ui.actions.get('fitWindow').funct();
-          return true;
+          return this.fitCanvas();
+        case 'refitCanvas':
+          return this._autoFitCanvas && this.chromeStyle === 'freeformClean' && this.fitCanvas();
         case 'find':
           if (ui.actions.get('findReplace')) ui.actions.get('findReplace').funct();
           return true;
@@ -3097,6 +4329,20 @@ window.ICON_SERVICE_PATH = null;
         case 'exportPdf':
           this._exportPdfToNative();
           return true;
+        case 'toggleShapesDrawer':
+          this.toggleAdvancedShapesDrawer();
+          return true;
+        case 'selectTool':
+          this.setToolMode('select');
+          return true;
+        case 'panTool':
+          this.setToolMode('pan');
+          return true;
+        case 'connectTool':
+          this.setToolMode('connect');
+          return true;
+        case 'editCellLabel':
+          return this.editCellLabel(null);
         default:
           return false;
       }

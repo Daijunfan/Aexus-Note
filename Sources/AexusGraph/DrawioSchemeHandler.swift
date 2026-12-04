@@ -1,6 +1,7 @@
 import Foundation
 import WebKit
 import os
+import AexusCore
 
 /// Thread-safe custom `WKURLSchemeHandler` serving the complete offline `jgraph/drawio` v32.7.4 webapp
 /// over `aexus-drawio://app/...` with HTTP 200 status codes, symlink-resolved path-traversal guards,
@@ -152,13 +153,12 @@ public final class DrawioSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
         let resolvedLanguage: String = {
             let trimmed = languageCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if trimmed.isEmpty {
-                return "zh"
+                return L10n.isEnglish ? "en" : "zh"
             }
             if trimmed.lowercased() == "system" {
-                let preferred = Locale.preferredLanguages.first?.lowercased() ?? "zh"
-                return preferred.hasPrefix("zh") ? "zh" : "en"
+                return L10n.isEnglish ? "en" : "zh"
             }
-            return trimmed
+            return trimmed.lowercased().hasPrefix("en") ? "en" : "zh"
         }()
 
         var components = URLComponents()
@@ -186,7 +186,10 @@ public final class DrawioSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
             URLQueryItem(name: "lang", value: resolvedLanguage),
             URLQueryItem(name: "dark", value: isDark ? "1" : "0")
         ]
-        return components.url ?? URL(string: "aexus-drawio://app/index.html?offline=1&splash=0")!
+        if let resolved = components.url {
+            return resolved
+        }
+        return URL(fileURLWithPath: "/index.html")
     }
 
     public func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
@@ -223,7 +226,7 @@ public final class DrawioSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
                 url: requestURL,
                 statusCode: 500,
                 mimeType: "text/html; charset=utf-8",
-                data: Data("<html><body><h3>Draw.io offline engine missing</h3></body></html>".utf8),
+                data: Data("<html><body><h3>Node Flow offline engine missing</h3></body></html>".utf8),
                 isHeadRequest: isHeadRequest,
                 isImmutable: false,
                 attachDocumentCSP: true

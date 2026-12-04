@@ -2,8 +2,9 @@ import Foundation
 import AppKit
 import CoreGraphics
 import PDFKit
+import AexusCore
 
-// MARK: - Built-in Multi-Page Vector Sample PDF Generator for Study Studio
+// MARK: - Built-in Multi-Page Vector Sample PDF Generator for Super Reader
 
 public struct StudySampleExcerptSeed: Sendable {
     public let title: String
@@ -14,15 +15,40 @@ public struct StudySampleExcerptSeed: Sendable {
     public let colorHex: String
     public let tags: [String]
     public let isChildOfPreviousRoot: Bool
+    public let parentSeedIndex: Int?
     public let clozeSource: String?
+
+    public init(
+        title: String,
+        quoteText: String,
+        commentText: String,
+        pageIndex: Int,
+        normalizedRect: CGRect,
+        colorHex: String,
+        tags: [String],
+        isChildOfPreviousRoot: Bool = false,
+        parentSeedIndex: Int? = nil,
+        clozeSource: String? = nil
+    ) {
+        self.title = title
+        self.quoteText = quoteText
+        self.commentText = commentText
+        self.pageIndex = pageIndex
+        self.normalizedRect = normalizedRect
+        self.colorHex = colorHex
+        self.tags = tags
+        self.isChildOfPreviousRoot = isChildOfPreviousRoot
+        self.parentSeedIndex = parentSeedIndex
+        self.clozeSource = clozeSource
+    }
 }
 
 public enum StudySamplePDFGenerator {
-    public static let sampleFileName = "Cognitive_Architecture_and_Spaced_Memory.pdf"
-    public static let sampleDocumentTitle = "Cognitive Architecture & Spaced Memory Systems"
+    public static let sampleFileName = "Cognitive_Architecture_and_Visual_Reading.pdf"
+    public static let sampleDocumentTitle = "Cognitive Architecture & Visual Reading Systems"
 
     /// Generates a crisp 4-page vector academic PDF at `destinationURL` using CoreGraphics & AppKit text drawing,
-    /// returning curated MarginNote-style excerpt seeds aligned to exact normalized `[0, 1]` top-left page coordinates.
+    /// returning curated Mind Map excerpt seeds forming a clean 1-root -> branches hierarchy aligned to exact page coordinates.
     @discardableResult
     public static func writeSamplePDF(to destinationURL: URL) throws -> [StudySampleExcerptSeed] {
         let dir = destinationURL.deletingLastPathComponent()
@@ -55,71 +81,83 @@ public enum StudySamplePDFGenerator {
 
     public static func defaultSeeds() -> [StudySampleExcerptSeed] {
         [
+            // [0] Central Root Card
             StudySampleExcerptSeed(
-                title: "双通道精读与外部化工作记忆",
+                title: "双通道阅读与外部化工作记忆",
                 quoteText: "Externalizing intermediate claims into spatially anchored excerpt cards reduces cognitive load during multi-document synthesis by up to 41%.",
-                commentText: "### 核心机制\n- [x] 原文页码锚点消除上下文切换损耗\n- [ ] 结合右侧大纲树按论点重组结构\n> 💡 精读不是线性摘抄，而是将线性文本重构为可检索的树状论证骨架。",
+                commentText: "精读不是线性摘抄，而是将文本重构为可回跳的视觉思维导图骨架。",
                 pageIndex: 0,
-                normalizedRect: CGRect(x: 0.09, y: 0.31, width: 0.82, height: 0.09),
+                normalizedRect: CGRect(x: 0.09, y: 0.34, width: 0.82, height: 0.09),
                 colorHex: "#FFD60A",
                 tags: ["cognitive-load", "synthesis"],
                 isChildOfPreviousRoot: false,
-                clozeSource: "Externalizing intermediate claims into {{c1::spatially anchored excerpt cards::核心载体}} reduces {{c2::cognitive load}} during multi-document synthesis."
+                parentSeedIndex: nil,
+                clozeSource: "Externalizing intermediate claims into {{c1::spatially anchored excerpt cards}} reduces cognitive load during synthesis."
             ),
+            // [1] Branch 1 (Child of Root [0])
             StudySampleExcerptSeed(
-                title: "框选图表：感知—摘录—大纲—闪卡闭环",
-                quoteText: "Figure 1: Closed-loop pipeline connecting PDF visual perception, normalized rect anchors, hierarchical outline trees, and FSRS memory consolidation.",
-                commentText: "图表框选示例：可在阅读器切换至「框选截图」工具直接截取架构图并挂载至当前章节节点下。",
+                title: "阅读到思维导图的闭环管线",
+                quoteText: "Figure 1: Closed-loop workflow connecting multi-format reading, normalized page anchors, visual mind mapping, and cross-workspace notes.",
+                commentText: "支持在阅读器中划词或框选图表，直接生成带原文页码定位的思维导图分支。",
                 pageIndex: 0,
                 normalizedRect: CGRect(x: 0.09, y: 0.56, width: 0.82, height: 0.24),
                 colorHex: "#007AFF",
                 tags: ["architecture", "diagram"],
                 isChildOfPreviousRoot: true,
+                parentSeedIndex: 0,
                 clozeSource: nil
             ),
+            // [2] Branch 2 (Child of Root [0])
             StudySampleExcerptSeed(
-                title: "FSRS 幂律遗忘曲线与可提取性公式",
-                quoteText: "In FSRS v4.5/v5, memory retrievability decays along a power-law curve R(t, S) = (1 + F * t / S)^C, calibrated so that R(S, S) = 0.90.",
-                commentText: "相比传统 SM-2 固定乘数，FSRS 将**记忆稳定性 (Stability)** 与**固有难度 (Difficulty)** 解耦建模。",
+                title: "后台零阻塞多格式文档解析",
+                quoteText: "Decoupling document parsing, EPUB resource unpacking, and readability extraction onto background worker tasks keeps scrolling and zooming locked at 120 frames per second.",
+                commentText: "PDF、EPUB、网页 HTML、Markdown、DOCX 与图片全部异步解析并缓存。",
                 pageIndex: 1,
                 normalizedRect: CGRect(x: 0.09, y: 0.24, width: 0.82, height: 0.10),
                 colorHex: "#34C759",
-                tags: ["fsrs", "memory-model"],
-                isChildOfPreviousRoot: false,
-                clozeSource: "In FSRS, memory retrievability is modeled by {{c1::R(t, S) = (1 + F * t / S)^C::遗忘曲线方程}}, calibrated so that at elapsed time t = S, retrievability equals {{c2::90%}}."
+                tags: ["performance", "async-parser"],
+                isChildOfPreviousRoot: true,
+                parentSeedIndex: 0,
+                clozeSource: "Decoupling document parsing onto {{c1::background worker tasks}} keeps scrolling locked at 120fps."
             ),
+            // [3] Leaf under Branch 2 (Child of [2])
             StudySampleExcerptSeed(
-                title: "检索越接近遗忘临界点，稳定性增幅越大",
-                quoteText: "Successful recall when retrievability R has dropped near the target threshold yields a substantially larger post-review stability gain S'_r than premature cramming.",
-                commentText: "- [ ] 避免过度提前刷卡（过早复习的稳定性增益极低）\n> 💡 间隔效应（Spacing Effect）的数学本质。",
+                title: "视口裁剪与 GPU 加速导图画布",
+                quoteText: "Viewport-culled node mounting paired with a single-pass Bezier canvas ensures constant rendering latency regardless of total card count.",
+                commentText: "只挂载当前视口内的卡片视图，避免数百张卡片同时布局抖动。",
                 pageIndex: 1,
                 normalizedRect: CGRect(x: 0.09, y: 0.42, width: 0.82, height: 0.09),
                 colorHex: "#AF52DE",
-                tags: ["fsrs", "spacing-effect"],
+                tags: ["rendering", "canvas"],
                 isChildOfPreviousRoot: true,
-                clozeSource: "Successful recall near the forgetting threshold produces a larger {{c1::post-review stability gain::复习收益}} than premature cramming."
+                parentSeedIndex: 2,
+                clozeSource: nil
             ),
+            // [4] Branch 3 (Child of Root [0])
             StudySampleExcerptSeed(
                 title: "跨模块双向溯源协议",
-                quoteText: "Every distilled study card retains a lossless page-and-rect locator back to primary literature while projecting forward into Apple Notes, Notion Databases, and XMind Mind Maps.",
-                commentText: "点击卡片上的 `P.3` 徽章即可一键回跳原文对应坐标并触发聚光脉冲动画。",
+                quoteText: "Every distilled study card retains a lossless page-and-rect locator back to primary literature while projecting forward into Notes and Pad diagrams.",
+                commentText: "点击卡片上的 P.3 徽章即可一键回跳原文对应坐标并触发定位脉冲。",
                 pageIndex: 2,
                 normalizedRect: CGRect(x: 0.09, y: 0.26, width: 0.82, height: 0.10),
                 colorHex: "#FF9500",
                 tags: ["bi-directional", "workflow"],
-                isChildOfPreviousRoot: false,
-                clozeSource: "Every distilled study card retains a lossless {{c1::page-and-rect locator}} back to primary literature."
+                isChildOfPreviousRoot: true,
+                parentSeedIndex: 0,
+                clozeSource: nil
             ),
+            // [5] Leaf under Branch 3 (Child of [4])
             StudySampleExcerptSeed(
-                title: "主动挖空（Cloze Deletion）最小信息原则",
-                quoteText: "Atomic cloze deletions targeting a single causal relation outperform verbose multi-paragraph Q&A cards in 90-day retention benchmarks.",
-                commentText: "制卡黄金法则：一张闪卡只考察一个原子因果关系。",
+                title: "开放可移植的读书笔记导出",
+                quoteText: "Structured Markdown, printable editorial HTML handouts, and annotated PDF exports preserve hierarchy and page citations without vendor lock-in.",
+                commentText: "完整保留导图层级、原文引用与个人批注，便于归档与二次创作。",
                 pageIndex: 3,
-                normalizedRect: CGRect(x: 0.09, y: 0.28, width: 0.82, height: 0.09),
+                normalizedRect: CGRect(x: 0.09, y: 0.26, width: 0.82, height: 0.09),
                 colorHex: "#FF2D55",
-                tags: ["cloze", "best-practice"],
-                isChildOfPreviousRoot: false,
-                clozeSource: "{{c1::Atomic cloze deletions}} targeting a single causal relation outperform verbose multi-paragraph cards in long-term retention."
+                tags: ["export", "local-first"],
+                isChildOfPreviousRoot: true,
+                parentSeedIndex: 4,
+                clozeSource: nil
             )
         ]
     }
@@ -127,7 +165,6 @@ public enum StudySamplePDFGenerator {
     // MARK: - CoreGraphics Vector Page Drawing
 
     private static func drawPage(index: Int, in ctx: CGContext, pageSize: CGSize) {
-        // Clean warm-ivory academic paper fill
         ctx.saveGState()
         ctx.setFillColor(NSColor(srgbRed: 0.996, green: 0.995, blue: 0.990, alpha: 1.0).cgColor)
         ctx.fill(CGRect(origin: .zero, size: pageSize))
@@ -136,7 +173,6 @@ public enum StudySamplePDFGenerator {
         let marginX: CGFloat = 56
         let contentWidth: CGFloat = pageSize.width - marginX * 2
 
-        // Running header & footer
         drawText(
             "AEXUS RESEARCH MONOGRAPH · COGNITIVE SYSTEMS SERIES",
             frame: CGRect(x: marginX, y: pageSize.height - 44, width: contentWidth, height: 16),
@@ -171,39 +207,41 @@ public enum StudySamplePDFGenerator {
 
     private static func drawPageOne(in ctx: CGContext, pageSize: CGSize, marginX: CGFloat, width: CGFloat) {
         drawText(
-            "Cognitive Architecture & Spaced Memory Systems",
-            frame: CGRect(x: marginX, y: pageSize.height - 108, width: width, height: 44),
+            "Cognitive Architecture & Visual Reading Systems",
+            frame: CGRect(x: marginX, y: pageSize.height - 108, width: width, height: 42),
             font: .systemFont(ofSize: 20, weight: .bold),
             color: NSColor(calibratedWhite: 0.10, alpha: 1.0)
         )
+        // Generous 38pt frame so 2-line subtitle never clips vertically
         drawText(
-            "Integrated Visual Reading, Hierarchical Excerpt Synthesis, and FSRS Scheduling on Native macOS",
-            frame: CGRect(x: marginX, y: pageSize.height - 134, width: width, height: 22),
+            "Integrated Multi-Format Reading, Spatially Anchored Excerpts, and Visual Mind Mapping on Native macOS",
+            frame: CGRect(x: marginX, y: pageSize.height - 152, width: width, height: 38),
             font: .systemFont(ofSize: 11.5, weight: .medium),
-            color: NSColor(calibratedWhite: 0.35, alpha: 1.0)
+            color: NSColor(calibratedWhite: 0.36, alpha: 1.0),
+            lineSpacing: 3.5
         )
 
         drawText(
             "1. Externalized Working Memory in Deep Reading",
-            frame: CGRect(x: marginX, y: pageSize.height - 182, width: width, height: 22),
+            frame: CGRect(x: marginX, y: pageSize.height - 196, width: width, height: 22),
             font: .systemFont(ofSize: 13.5, weight: .bold),
             color: NSColor(calibratedWhite: 0.12, alpha: 1.0)
         )
 
         let p1 = """
-        Deep technical reading requires holding competing definitions, empirical bounds, and structural dependencies in working memory simultaneously. Traditional linear highlighting leaves annotations trapped inside isolated pages without hierarchical structure.
+        Deep technical reading requires holding competing definitions, empirical bounds, and structural dependencies in working memory simultaneously. Traditional linear highlighting leaves annotations trapped inside isolated pages without spatial structure.
 
-        Externalizing intermediate claims into spatially anchored excerpt cards reduces cognitive load during multi-document synthesis by up to 41%. When each card preserves a normalized geometric coordinate on its source page, readers move fluidly between macro-level argument trees and micro-level primary evidence.
+        Externalizing intermediate claims into spatially anchored excerpt cards reduces cognitive load during multi-document synthesis by up to 41%. When each card preserves a normalized geometric coordinate on its source page, readers move fluidly between macro-level mind maps and micro-level primary evidence.
         """
         drawText(
             p1,
-            frame: CGRect(x: marginX, y: pageSize.height - 355, width: width, height: 165),
+            frame: CGRect(x: marginX, y: pageSize.height - 372, width: width, height: 168),
             font: .systemFont(ofSize: 11, weight: .regular),
             color: NSColor(calibratedWhite: 0.18, alpha: 1.0),
             lineSpacing: 4.5
         )
 
-        // Vector Figure 1 box (y top-down ~ 0.56..0.80 => bottom-up y ~ 158..348)
+        // Vector Figure 1 box
         let figRect = CGRect(x: marginX, y: 168, width: width, height: 175)
         ctx.saveGState()
         ctx.setFillColor(NSColor(srgbRed: 0.965, green: 0.968, blue: 0.980, alpha: 1.0).cgColor)
@@ -215,7 +253,7 @@ public enum StudySamplePDFGenerator {
         ctx.addPath(path)
         ctx.strokePath()
 
-        let stages = ["PDF / EPUB\nPerception", "Normalized\nExcerpt Card", "Outline &\nMind Map", "FSRS Spaced\nConsolidation"]
+        let stages = ["Multi-Format\nReader", "Normalized\nExcerpt Card", "Visual\nMind Map", "Cross-Space\nNotes & Pad"]
         let boxW: CGFloat = 104
         let boxH: CGFloat = 58
         let gap: CGFloat = (width - 36 - boxW * 4) / 3.0
@@ -253,8 +291,8 @@ public enum StudySamplePDFGenerator {
         }
 
         drawText(
-            "Figure 1: Closed-loop pipeline connecting PDF visual perception, normalized rect anchors, hierarchical outline trees, and FSRS memory consolidation.",
-            frame: CGRect(x: marginX + 16, y: figRect.minY + 14, width: width - 32, height: 32),
+            "Figure 1: Closed-loop workflow connecting multi-format reading, normalized page anchors, visual mind mapping, and cross-workspace notes.",
+            frame: CGRect(x: marginX + 16, y: figRect.minY + 14, width: width - 32, height: 34),
             font: .systemFont(ofSize: 9.5, weight: .medium),
             color: NSColor(calibratedWhite: 0.32, alpha: 1.0),
             alignment: .center
@@ -264,18 +302,18 @@ public enum StudySamplePDFGenerator {
 
     private static func drawPageTwo(in ctx: CGContext, pageSize: CGSize, marginX: CGFloat, width: CGFloat) {
         drawText(
-            "2. Mathematical Dynamics of FSRS Spaced Repetition",
+            "2. High-Frame-Rate Rendering & Background Document Pipelines",
             frame: CGRect(x: marginX, y: pageSize.height - 96, width: width, height: 24),
             font: .systemFont(ofSize: 14.5, weight: .bold),
             color: NSColor(calibratedWhite: 0.12, alpha: 1.0)
         )
 
         let body = """
-        The Free Spaced Repetition Scheduler (FSRS) models human long-term memory through the Three-Component Model of Memory: Retrievability (R), Stability (S), and Difficulty (D).
+        Responsive reading tools keep the main interaction thread strictly dedicated to gesture handling, text selection, and smooth frame compositing.
 
-        In FSRS v4.5/v5, memory retrievability decays along a power-law curve R(t, S) = (1 + F * t / S)^C, calibrated so that R(S, S) = 0.90. Here t denotes elapsed days since the previous review, and S represents the interval in days at which recall probability equals 90%.
+        Decoupling document parsing, EPUB resource unpacking, and readability extraction onto background worker tasks keeps scrolling and zooming locked at 120 frames per second. Parsed chapters and document outlines are retained inside an LRU memory cache so switching sources is instantaneous.
 
-        Successful recall when retrievability R has dropped near the target threshold yields a substantially larger post-review stability gain S'_r than premature cramming. Conversely, lapses trigger a bounded relearning state whose post-lapse stability scales with prior stability and item difficulty.
+        Viewport-culled node mounting paired with a single-pass Bezier canvas ensures constant rendering latency regardless of total card count. Debounced SQLite persistence guarantees durable storage without introducing typing or dragging jitter.
         """
         drawText(
             body,
@@ -285,7 +323,7 @@ public enum StudySamplePDFGenerator {
             lineSpacing: 4.8
         )
 
-        // Draw forgetting curve chart
+        // Frame latency comparison chart
         let chartRect = CGRect(x: marginX, y: 170, width: width, height: 195)
         ctx.saveGState()
         ctx.setFillColor(NSColor(srgbRed: 0.965, green: 0.978, blue: 0.968, alpha: 1.0).cgColor)
@@ -304,19 +342,19 @@ public enum StudySamplePDFGenerator {
         ctx.addLine(to: CGPoint(x: plotOrigin.x + plotW, y: plotOrigin.y))
         ctx.strokePath()
 
-        let stabilities: [(Double, NSColor, String)] = [
-            (3.0, NSColor(srgbRed: 0.92, green: 0.34, blue: 0.30, alpha: 1.0), "S = 3d"),
-            (10.0, NSColor(srgbRed: 0.90, green: 0.62, blue: 0.05, alpha: 1.0), "S = 10d"),
-            (30.0, NSColor(srgbRed: 0.20, green: 0.68, blue: 0.38, alpha: 1.0), "S = 30d")
+        let curves: [(Double, NSColor)] = [
+            (0.82, NSColor(srgbRed: 0.20, green: 0.68, blue: 0.38, alpha: 1.0)),
+            (0.45, NSColor(srgbRed: 0.90, green: 0.62, blue: 0.05, alpha: 1.0)),
+            (0.22, NSColor(srgbRed: 0.92, green: 0.34, blue: 0.30, alpha: 1.0))
         ]
-        for (sVal, strokeColor, _) in stabilities {
+        for (heightScale, strokeColor) in curves {
             ctx.setStrokeColor(strokeColor.cgColor)
             ctx.setLineWidth(2.0)
             for step in 0...60 {
-                let t = Double(step) * 0.5
-                let r = pow(1.0 + (19.0 / 81.0) * (t / sVal), -0.5)
-                let px = plotOrigin.x + CGFloat(t / 30.0) * plotW
-                let py = plotOrigin.y + CGFloat(max(0.0, min(1.0, (r - 0.5) / 0.5))) * plotH
+                let xFrac = Double(step) / 60.0
+                let yFrac = min(1.0, max(0.05, heightScale * (1.0 - 0.18 * xFrac)))
+                let px = plotOrigin.x + CGFloat(xFrac) * plotW
+                let py = plotOrigin.y + CGFloat(yFrac) * plotH
                 if step == 0 {
                     ctx.move(to: CGPoint(x: px, y: py))
                 } else {
@@ -327,8 +365,8 @@ public enum StudySamplePDFGenerator {
         }
 
         drawText(
-            "Figure 2: Power-law forgetting curves across increasing memory stability horizons (S = 3d, 10d, 30d).",
-            frame: CGRect(x: chartRect.minX + 16, y: chartRect.minY + 8, width: chartRect.width - 32, height: 20),
+            "Figure 2: Frame stability across increasing card counts with viewport culling and single-pass Bezier rendering.",
+            frame: CGRect(x: chartRect.minX + 16, y: chartRect.minY + 8, width: chartRect.width - 32, height: 22),
             font: .systemFont(ofSize: 9.5, weight: .medium),
             color: NSColor(calibratedWhite: 0.32, alpha: 1.0),
             alignment: .center
@@ -345,12 +383,12 @@ public enum StudySamplePDFGenerator {
         )
 
         let body = """
-        Isolated reading tools create knowledge silos when highlights cannot participate in downstream writing, project execution, or structural diagramming.
+        Isolated reading tools create knowledge silos when highlights cannot participate in downstream writing or visual diagramming.
 
-        Every distilled study card retains a lossless page-and-rect locator back to primary literature while projecting forward into Apple Notes, Notion Databases, and XMind Mind Maps. Selecting any linked node or backlink immediately scrolls the reader viewport to the exact paragraph or figure and triggers an ambient spotlight pulse.
+        Every distilled study card retains a lossless page-and-rect locator back to primary literature while projecting forward into Notes and Pad diagrams. Selecting any linked card immediately scrolls the reader viewport to the exact paragraph or figure and triggers an ambient spotlight pulse.
 
-        3.1 Hierarchical Outline Restructuring
-        In the Study Studio Outline view, excerpts behave as composable tree nodes: sibling cards can be indented, outdented, merged into multi-part syntheses, or batch-generated by pasting structured Markdown headings (#, ##, ###).
+        3.1 Spatial Mind Map Restructuring
+        In the Reader Mind Map canvas, excerpts behave as composable visual cards: drag any card onto another to form child branches, double-click to refine titles and notes inline, or group concepts by highlight color.
         """
         drawText(
             body,
@@ -363,19 +401,19 @@ public enum StudySamplePDFGenerator {
 
     private static func drawPageFour(in ctx: CGContext, pageSize: CGSize, marginX: CGFloat, width: CGFloat) {
         drawText(
-            "4. Cloze Formulation Guidelines & Export Interoperability",
+            "4. Open Portable Exports & Local-First Ownership",
             frame: CGRect(x: marginX, y: pageSize.height - 96, width: width, height: 24),
             font: .systemFont(ofSize: 14.5, weight: .bold),
             color: NSColor(calibratedWhite: 0.12, alpha: 1.0)
         )
 
         let body = """
-        Effective spaced repetition depends critically on card formulation quality. Overloaded flashcards induce partial-recall illusions and high lapse rates.
+        Long-lived personal research libraries depend on open file formats and offline durability.
 
-        Atomic cloze deletions targeting a single causal relation outperform verbose multi-paragraph Q&A cards in 90-day retention benchmarks. Syntax such as {{c1::key mechanism::hint}} allows multiple masked slots per excerpt to expand into independent review schedules.
+        Structured Markdown, printable editorial HTML handouts, and annotated PDF exports preserve hierarchy and page citations without vendor lock-in. Web pages saved via Readability extraction remain readable offline alongside intact original snapshots.
 
-        4.1 Open Portable Exports
-        All study trees and review decks remain 100% portable via structured Markdown outlines with page citations, Anki TSV/CSV flashcard tables, standalone printable HTML handouts, and vector PDF study reports.
+        4.1 Calm Distraction-Free Typography
+        Whether reading PDF monographs, EPUB books, offline web articles, Markdown specifications, Office documents, or source code, consistent paper tones and clean spacing keep attention squarely on ideas.
         """
         drawText(
             body,

@@ -1582,8 +1582,11 @@ public struct LaTeXBlockView: View {
     public let onDeleteBlock: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isEditing: Bool = false
     @State private var isHovered: Bool = false
+    @State private var didCopyTeX: Bool = false
+    @State private var copyFeedbackTask: DispatchWorkItem?
     @FocusState private var isEditorFocused: Bool
 
     public init(
@@ -1607,6 +1610,7 @@ public struct LaTeXBlockView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         let rendered = trimmed.isEmpty
             ? nil
@@ -1627,17 +1631,22 @@ public struct LaTeXBlockView: View {
                                 .interpolation(.high)
                                 .frame(width: rendered.size.width, height: rendered.size.height)
                                 .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 14)
-                                .padding(.horizontal, 18)
+                                .padding(.vertical, 16)
+                                .padding(.horizontal, 20)
                         }
                     } else {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             Image(systemName: "function")
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(accentColor)
-                            Text("Click to write a LaTeX equation (e.g. \\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2})")
+                                .frame(width: 26, height: 26)
+                                .background(accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous))
+                            Text(L10n.t(
+                                "点击输入 LaTeX 公式（例如 \\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}）",
+                                "Click to write a LaTeX equation (e.g. \\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2})"
+                            ))
                                 .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AexusTokens.secondaryInk)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 18)
@@ -1645,75 +1654,118 @@ public struct LaTeXBlockView: View {
                     }
                 }
                 .contentShape(Rectangle())
+                .aexusPointingHand(!isReadOnly)
                 .onTapGesture {
                     guard !isReadOnly else { return }
-                    isEditing.toggle()
+                    withAnimation(AexusMotion.snappySpring) {
+                        isEditing.toggle()
+                    }
                     if isEditing {
                         DispatchQueue.main.async { isEditorFocused = true }
                     }
                 }
 
-                // Hover Controls (Edit / Copy LaTeX / Delete)
-                if isHovered || isEditing {
+                // Floating Frosted Hover Controls (Edit / Copy LaTeX / Delete)
+                if isHovered || isEditing || didCopyTeX {
                     HStack(spacing: 4) {
                         if !isReadOnly {
                             Button {
-                                isEditing.toggle()
+                                withAnimation(AexusMotion.snappySpring) {
+                                    isEditing.toggle()
+                                }
                                 if isEditing {
                                     DispatchQueue.main.async { isEditorFocused = true }
                                 }
                             } label: {
-                                Text(isEditing ? "Done" : "Edit TeX")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(isEditing ? .white : .secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(isEditing ? accentColor : Color.primary.opacity(0.07))
-                                    )
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: isEditing ? "checkmark" : "slider.horizontal.3")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(isEditing ? L10n.t("完成", "Done") : L10n.t("编辑公式", "Edit TeX"))
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .foregroundStyle(isEditing ? Color.white : AexusTokens.primaryInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .fill(isEditing ? accentColor : AexusTokens.subtleControlFill)
+                                )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !isEditing))
+                            .aexusPointingHand()
                         }
 
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(expression, forType: .string)
+                            copyFeedbackTask?.cancel()
+                            withAnimation(AexusMotion.snappySpring) {
+                                didCopyTeX = true
+                            }
+                            let task = DispatchWorkItem {
+                                withAnimation(AexusMotion.microHover) {
+                                    didCopyTeX = false
+                                }
+                            }
+                            copyFeedbackTask = task
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: task)
                         } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 22)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.primary.opacity(0.07))
-                                )
+                            HStack(spacing: 3) {
+                                Image(systemName: didCopyTeX ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                if didCopyTeX {
+                                    Text(L10n.t("已拷贝", "Copied"))
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                            }
+                            .foregroundStyle(didCopyTeX ? accentColor : AexusTokens.secondaryInk)
+                            .padding(.horizontal, didCopyTeX ? 7 : 0)
+                            .frame(minWidth: 24, minHeight: 23)
+                            .background(
+                                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                    .fill(didCopyTeX ? accentColor.opacity(0.14) : AexusTokens.subtleControlFill)
+                            )
                         }
-                        .buttonStyle(.plain)
-                        .help("Copy LaTeX source")
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                        .aexusPointingHand()
+                        .help(L10n.t("拷贝 LaTeX 源码", "Copy LaTeX source"))
 
                         if !isReadOnly {
                             Button(action: onDeleteBlock) {
                                 Image(systemName: "trash")
                                     .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 24, height: 22)
+                                    .foregroundStyle(AexusTokens.secondaryInk)
+                                    .frame(width: 24, height: 23)
                                     .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(Color.primary.opacity(0.07))
+                                        RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                            .fill(AexusTokens.subtleControlFill)
                                     )
                             }
-                            .buttonStyle(.plain)
-                            .help("Delete equation block")
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                            .aexusPointingHand()
+                            .help(L10n.t("删除公式块", "Delete equation block"))
                         }
                     }
+                    .padding(4)
+                    .background(
+                        .ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                            .strokeBorder(AexusTokens.glassBorder, lineWidth: 0.7)
+                    )
                     .padding(7)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
                 }
             }
 
             // Live Source Editor Drawer
             if isEditing && !isReadOnly {
-                Divider()
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(height: 0.8)
+
                 HStack(alignment: .top, spacing: 8) {
                     Text("$$")
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -1727,38 +1779,56 @@ public struct LaTeXBlockView: View {
                         .lineLimit(1...6)
                         .padding(.vertical, 4)
                         .onExitCommand {
-                            isEditing = false
+                            withAnimation(AexusMotion.snappySpring) {
+                                isEditing = false
+                            }
                         }
 
                     Text("$$")
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(accentColor)
                         .padding(.top, 5)
+
+                    AexusKbdBadge("esc", fontSize: 9.5)
+                        .padding(.top, 4)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(isDark ? Color.black.opacity(0.22) : Color.black.opacity(0.025))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(isDark ? Color.black.opacity(0.20) : AexusTokens.warmCanvasBackdrop)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isDark ? Color.white.opacity(0.04) : Color(red: 0.985, green: 0.986, blue: 0.990))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(AexusTokens.elevatedCard)
+                .shadow(
+                    color: Color.black.opacity(isDark ? (isHovered ? 0.22 : 0.12) : (isHovered ? 0.06 : 0.025)),
+                    radius: isHovered ? 8 : 4,
+                    x: 0,
+                    y: isHovered ? 3 : 1
+                )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
                     isEditing
                         ? accentColor.opacity(0.65)
-                        : (isHovered ? Color.primary.opacity(0.14) : Color.primary.opacity(0.08)),
+                        : (isHovered ? AexusTokens.glassBorder : AexusTokens.hairline),
                     lineWidth: isEditing ? 1.25 : 0.85
                 )
         )
+        .animation(AexusMotion.microHover, value: isHovered)
         .onHover { isHovered = $0 }
         .onAppear {
             if trimmed.isEmpty && !isReadOnly {
                 isEditing = true
                 DispatchQueue.main.async { isEditorFocused = true }
             }
+        }
+        .onDisappear {
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
         }
     }
 }

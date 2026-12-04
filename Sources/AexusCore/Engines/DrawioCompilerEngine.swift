@@ -201,8 +201,10 @@ public enum DrawioCompilerEngine {
         }
 
         var visited = Set<UUID>()
-        while !queue.isEmpty {
-            let current = queue.removeFirst()
+        var queueIndex = 0
+        while queueIndex < queue.count {
+            let current = queue[queueIndex]
+            queueIndex += 1
             guard visited.insert(current).inserted else { continue }
             let r = rankById[current] ?? 0
             rankById[current] = r
@@ -532,8 +534,10 @@ public enum DrawioCompilerEngine {
         var orderedIds: [UUID] = []
         var queue = uniqueNoteIds.filter { (inDegree[$0] ?? 0) == 0 }
         var visited = Set<UUID>()
-        while !queue.isEmpty {
-            let curr = queue.removeFirst()
+        var queueIndex = 0
+        while queueIndex < queue.count {
+            let curr = queue[queueIndex]
+            queueIndex += 1
             guard visited.insert(curr).inserted else { continue }
             orderedIds.append(curr)
             for (dst, _) in outgoing[curr] ?? [] {
@@ -750,6 +754,7 @@ public enum DrawioCompilerEngine {
             var pendingObjectNoteId: UUID? = nil
             var pendingObjectLabel: String = ""
             var collected: [DrawioDirectedNoteEdge] = []
+            var seenEdges = Set<DrawioDirectedNoteEdge>()
 
             private func flushPage() {
                 for raw in currentPageRawEdges {
@@ -761,7 +766,7 @@ public enum DrawioCompilerEngine {
                         targetNoteId: tNote,
                         label: DrawioLabelSanitizer.plainTitle(from: raw.label)
                     )
-                    if !collected.contains(edge) {
+                    if seenEdges.insert(edge).inserted {
                         collected.append(edge)
                     }
                 }
@@ -951,6 +956,14 @@ public enum DrawioCompilerEngine {
     /// and Inspector backlink cards render publication-grade previews even before `WKWebView` snapshots fire.
     /// When `isDark == true`, renders a harmonized `#1E1E22` dark-paper surface with dark-tinted cards and crisp light strokes/labels.
     public static func generatePreviewSVG(fromXML xml: String, isDark: Bool = false) -> String? {
+        guard !xml.isEmpty else { return nil }
+        let cached = AexusRenderCache.shared.cachedPreviewSVG(forXML: xml, isDark: isDark) {
+            generatePreviewSVGUncached(fromXML: xml, isDark: isDark) ?? ""
+        }
+        return cached.isEmpty ? nil : cached
+    }
+
+    private static func generatePreviewSVGUncached(fromXML xml: String, isDark: Bool) -> String? {
         guard let data = xml.data(using: .utf8), !data.isEmpty else { return nil }
         struct ParsedBox {
             let id: String

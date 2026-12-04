@@ -123,6 +123,204 @@ public struct NoteNavigationHistory: Equatable, Sendable {
     }
 }
 
+// MARK: - Rich Cross-Surface Return Context (Node Flow -> Note Multi-Hop Back Navigation)
+
+/// Origin context captured when jumping from a Node Flow (Draw.io) shape to a bound Note.
+public struct DiagramReturnTarget: Equatable, Hashable, Codable, Sendable {
+    public let diagramId: UUID
+    public let diagramTitle: String
+    public let cellId: String
+    public let shapeLabel: String
+    public let pageId: String?
+
+    public init(
+        diagramId: UUID,
+        diagramTitle: String,
+        cellId: String,
+        shapeLabel: String,
+        pageId: String? = nil
+    ) {
+        self.diagramId = diagramId
+        self.diagramTitle = diagramTitle
+        self.cellId = cellId
+        self.shapeLabel = shapeLabel
+        self.pageId = pageId
+    }
+
+    /// Concise display label combining diagram title and shape label without redundant duplication.
+    public var displayLabel: String {
+        let title = diagramTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shape = shapeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty && !shape.isEmpty && title != shape {
+            return "\(title) / \(shape)"
+        }
+        if !title.isEmpty { return title }
+        if !shape.isEmpty { return shape }
+        return L10n.t("节点流图", "Node Flow")
+    }
+}
+
+/// Single step in the cross-surface return stack (either a Node Flow shape origin or an intermediate Note hop).
+public enum NavigationReturnTarget: Equatable, Hashable, Sendable {
+    case diagram(DiagramReturnTarget)
+    case note(noteId: UUID, title: String)
+
+    public var diagramTarget: DiagramReturnTarget? {
+        if case .diagram(let target) = self { return target }
+        return nil
+    }
+
+    public var noteId: UUID? {
+        if case .note(let id, _) = self { return id }
+        return nil
+    }
+
+    public var displayTitle: String {
+        switch self {
+        case .diagram(let target):
+            return target.displayLabel
+        case .note(_, let title):
+            let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return clean.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : clean
+        }
+    }
+}
+
+/// Pure, immutable-friendly LIFO return stack supporting Node Flow -> Note jumps
+/// and multi-hop Note -> Note navigation while preserving the origin Node Flow landing target.
+public struct NavigationReturnStack: Equatable, Sendable {
+    public private(set) var entries: [NavigationReturnTarget] = []
+    public let maxEntries: Int
+
+    public init(maxEntries: Int = 32) {
+        self.maxEntries = max(2, maxEntries)
+    }
+
+    public var isEmpty: Bool {
+        entries.isEmpty
+    }
+
+    public var count: Int {
+        entries.count
+    }
+
+    /// Immediate next destination popped by Back (`⌘[`).
+    public var top: NavigationReturnTarget? {
+        entries.last
+    }
+
+    /// Most recent Node Flow origin target still present on the stack (even after further note hops).
+    public var activeDiagramTarget: DiagramReturnTarget? {
+        for entry in entries.reversed() {
+            if case .diagram(let target) = entry {
+                return target
+            }
+        }
+        return nil
+    }
+
+    /// Number of intermediate note hops taken since the most recent Node Flow jump (`0` when directly on the landed note).
+    public var hopsSinceDiagram: Int {
+        var hops = 0
+        for entry in entries.reversed() {
+            switch entry {
+            case .diagram:
+                return hops
+            case .note:
+                hops += 1
+            }
+        }
+        return 0
+    }
+
+    /// Pushes a Node Flow return target when jumping from a shape to a bound Note.
+    public mutating func pushDiagram(_ target: DiagramReturnTarget) {
+        let wrapped = NavigationReturnTarget.diagram(target)
+        if entries.last == wrapped {
+            return
+        }
+        entries.append(wrapped)
+        trimToMaxEntries()
+    }
+
+    /// Records a note-to-note hop (e.g. clicking a wikilink after landing from Node Flow)
+    /// so Back steps through intermediate notes and then returns cleanly to Node Flow.
+    public mutating func pushNote(noteId: UUID, title: String) {
+        if case .note(let existingId, _) = entries.last, existingId == noteId {
+            entries[entries.count - 1] = .note(noteId: noteId, title: title)
+            return
+        }
+        entries.append(.note(noteId: noteId, title: title))
+        trimToMaxEntries()
+    }
+
+    /// Pops and returns the immediate top return destination.
+    @discardableResult
+    public mutating func pop() -> NavigationReturnTarget? {
+        entries.popLast()
+    }
+
+    /// Pops the most recent valid destination, skipping deleted note entries while preserving diagram targets.
+    @discardableResult
+    public mutating func popValid(validNoteIds: Set<UUID>) -> NavigationReturnTarget? {
+        while let last = entries.popLast() {
+            switch last {
+            case .diagram:
+                return last
+            case .note(let id, _):
+                if validNoteIds.contains(id) {
+                    return last
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Pops all intermediate note hops down to and including the nearest Node Flow origin target.
+    @discardableResult
+    public mutating func popToNearestDiagram() -> DiagramReturnTarget? {
+        guard let idx = entries.lastIndex(where: { $0.diagramTarget != nil }),
+              let target = entries[idx].diagramTarget else {
+            return nil
+        }
+        entries.removeSubrange(idx..<entries.count)
+        return target
+    }
+
+    /// Removes deleted note hops while preserving diagram return targets and deduplicating consecutive duplicates.
+    public mutating func prune(keepingNoteIds validNoteIds: Set<UUID>) {
+        guard !entries.isEmpty else { return }
+        var filtered: [NavigationReturnTarget] = []
+        filtered.reserveCapacity(entries.count)
+        for entry in entries {
+            switch entry {
+            case .diagram:
+                if filtered.last != entry {
+                    filtered.append(entry)
+                }
+            case .note(let id, _):
+                guard validNoteIds.contains(id) else { continue }
+                if case .note(let prevId, _) = filtered.last, prevId == id {
+                    continue
+                }
+                filtered.append(entry)
+            }
+        }
+        entries = filtered
+    }
+
+    /// Clears the entire return stack.
+    public mutating func clear() {
+        entries.removeAll(keepingCapacity: false)
+    }
+
+    private mutating func trimToMaxEntries() {
+        if entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
+        }
+    }
+}
+
 // MARK: - Quick Switcher Fuzzy Matcher (`⌘O`)
 
 /// Fast, deterministic fuzzy-ranking scorer for the `⌘O` Quick Switcher palette.

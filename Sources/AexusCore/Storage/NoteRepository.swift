@@ -31,14 +31,17 @@ public final class NoteRepository: @unchecked Sendable {
 
     private static let defaultFolderMetadataKey = "default_notes_folder_id"
     private static let settingsMetadataKey = "app_settings_json"
+    private let defaultFolderLock = NSLock()
+    private var cachedDefaultFolderId: UUID?
+    internal let incomingLinkRepairState = IncomingLinkRepairState()
 
-    private static func makeEncoder() -> JSONEncoder {
+    internal static func makeEncoder() -> JSONEncoder {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .secondsSince1970
         return enc
     }
 
-    private static func makeDecoder() -> JSONDecoder {
+    internal static func makeDecoder() -> JSONDecoder {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .secondsSince1970
         return dec
@@ -59,23 +62,72 @@ public final class NoteRepository: @unchecked Sendable {
     /// Returns (and lazily creates if missing) the root default "Notes" folder.
     @discardableResult
     public func defaultNotesFolder() throws -> Folder {
+        defaultFolderLock.lock()
+        let cachedId = cachedDefaultFolderId
+        defaultFolderLock.unlock()
+        if let cachedId, let existing = try fetchFolder(id: cachedId) {
+            return existing
+        }
+
         if let data = try database.metadataValue(forKey: Self.defaultFolderMetadataKey),
            let folderId = UUID(uuidString: String(data: data, encoding: .utf8) ?? ""),
            let existing = try fetchFolder(id: folderId) {
+            defaultFolderLock.lock()
+            cachedDefaultFolderId = existing.id
+            defaultFolderLock.unlock()
             return existing
         }
-        let existingFolders = try fetchAllFolders()
-        if let notesFolder = existingFolders.first(where: { $0.name == "Notes" && $0.parentId == nil }) {
-            try database.setMetadataValue(Data(notesFolder.id.uuidString.utf8), forKey: Self.defaultFolderMetadataKey)
-            return notesFolder
+        // Recheck under the writer transaction: separate repository instances may
+        // reach the cold path together, but only one may create the root folder.
+        let folder = try database.inTransaction { conn -> Folder in
+            let columns = "id, name, parent_id, icon, color_hex, sort_order, sort_preference, created_at, updated_at"
+            let metadata: Data? = try conn.queryOne(
+                "SELECT value FROM metadata WHERE key = ?;",
+                params: [.text(Self.defaultFolderMetadataKey)]
+            ) { $0.blob(0) ?? Data() }
+            if let metadata,
+               let id = UUID(uuidString: String(data: metadata, encoding: .utf8) ?? ""),
+               let existing = try conn.queryOne(
+                   "SELECT \(columns) FROM folders WHERE id = ?;",
+                   params: [.uuid(id)], map: Self.mapFolder
+               ) {
+                return existing
+            }
+
+            let existing = try conn.queryOne(
+                """
+                SELECT \(columns) FROM folders
+                WHERE name = 'Notes' AND parent_id IS NULL
+                ORDER BY sort_order ASC, created_at ASC LIMIT 1;
+                """,
+                map: Self.mapFolder
+            )
+            let resolved: Folder
+            if let existing {
+                resolved = existing
+            } else {
+                let order = try conn.scalarInt("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM folders;")
+                let now = Date()
+                resolved = Folder(name: "Notes", sortOrder: order, createdAt: now, updatedAt: now)
+                try Self.insertFolder(resolved, on: conn)
+            }
+            try conn.run(
+                """
+                INSERT INTO metadata(key, value) VALUES(?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+                """,
+                params: [.text(Self.defaultFolderMetadataKey), .blob(Data(resolved.id.uuidString.utf8))]
+            )
+            return resolved
         }
-        let created = try createFolder(name: "Notes", parentId: nil, icon: "folder")
-        try database.setMetadataValue(Data(created.id.uuidString.utf8), forKey: Self.defaultFolderMetadataKey)
-        return created
+        defaultFolderLock.lock()
+        cachedDefaultFolderId = folder.id
+        defaultFolderLock.unlock()
+        return folder
     }
 
     public func fetchFolder(id: UUID) throws -> Folder? {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.queryOne(
                 """
                 SELECT id, name, parent_id, icon, color_hex, sort_order, sort_preference, created_at, updated_at
@@ -88,7 +140,7 @@ public final class NoteRepository: @unchecked Sendable {
     }
 
     public func fetchAllFolders() throws -> [Folder] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT id, name, parent_id, icon, color_hex, sort_order, sort_preference, created_at, updated_at
@@ -142,39 +194,52 @@ public final class NoteRepository: @unchecked Sendable {
         var updated = folder
         updated.updatedAt = Date()
         try database.inTransaction { conn in
-            let existing = try conn.scalarInt("SELECT COUNT(*) FROM folders WHERE id = ?;", params: [.uuid(updated.id)]) > 0
-            guard existing else { throw RepositoryError.folderNotFound(updated.id) }
-
-            if let newParent = updated.parentId {
-                try Self.validateNoFolderCycle(folderId: updated.id, proposedParentId: newParent, on: conn)
-            }
-
-            try conn.run(
-                """
-                UPDATE folders
-                SET name = ?, parent_id = ?, icon = ?, color_hex = ?, sort_order = ?, sort_preference = ?, updated_at = ?
-                WHERE id = ?;
-                """,
-                params: [
-                    .text(updated.name),
-                    .optionalUUID(updated.parentId),
-                    .text(updated.icon),
-                    .optionalText(updated.colorHex),
-                    .int(Int64(updated.sortOrder)),
-                    .optionalText(updated.sortPreference?.rawValue),
-                    .date(updated.updatedAt),
-                    .uuid(updated.id)
-                ]
-            )
+            try Self.updateFolder(updated, on: conn)
         }
     }
 
-    public func moveFolder(id: UUID, newParentId: UUID?) throws {
-        guard var folder = try fetchFolder(id: id) else {
-            throw RepositoryError.folderNotFound(id)
+    private static func updateFolder(_ updated: Folder, on conn: DatabaseConnection) throws {
+        let existing = try conn.scalarInt(
+            "SELECT COUNT(*) FROM folders WHERE id = ?;", params: [.uuid(updated.id)]
+        ) > 0
+        guard existing else { throw RepositoryError.folderNotFound(updated.id) }
+
+        if let newParent = updated.parentId {
+            try Self.validateNoFolderCycle(folderId: updated.id, proposedParentId: newParent, on: conn)
         }
-        folder.parentId = newParentId
-        try updateFolder(folder)
+
+        try conn.run(
+            """
+            UPDATE folders
+            SET name = ?, parent_id = ?, icon = ?, color_hex = ?, sort_order = ?, sort_preference = ?, updated_at = ?
+            WHERE id = ?;
+            """,
+            params: [
+                .text(updated.name),
+                .optionalUUID(updated.parentId),
+                .text(updated.icon),
+                .optionalText(updated.colorHex),
+                .int(Int64(updated.sortOrder)),
+                .optionalText(updated.sortPreference?.rawValue),
+                .date(updated.updatedAt),
+                .uuid(updated.id)
+            ]
+        )
+    }
+
+    public func moveFolder(id: UUID, newParentId: UUID?) throws {
+        try database.inTransaction { conn in
+            guard var folder = try conn.queryOne(
+                "SELECT id, name, parent_id, icon, color_hex, sort_order, sort_preference, created_at, updated_at FROM folders WHERE id = ?;",
+                params: [.uuid(id)],
+                map: Self.mapFolder
+            ) else {
+                throw RepositoryError.folderNotFound(id)
+            }
+            folder.parentId = newParentId
+            folder.updatedAt = Date()
+            try Self.updateFolder(folder, on: conn)
+        }
     }
 
     public func deleteFolder(id: UUID) throws {
@@ -198,25 +263,88 @@ public final class NoteRepository: @unchecked Sendable {
                 params: [.optionalUUID(target.parentId), .date(now), .uuid(id)]
             )
 
-            // Soft-delete notes inside this folder and move their folder_id to defaultFolder so FK holds.
-            let affectedNoteIds = try conn.query(
-                "SELECT id FROM notes WHERE folder_id = ?;",
+            // Soft-delete notes and block pages inside this folder (including nested subpages whose
+            // own folder_id may be NULL) and move their folder_id to defaultFolder so FK holds.
+            let affectedNotes: [UUID] = try conn.query(
+                """
+                WITH RECURSIVE descendants(kind, id) AS (
+                    SELECT 'notes', id FROM notes WHERE folder_id = ?1
+                    UNION SELECT 'notion', id FROM block_pages WHERE folder_id = ?1 AND is_template = 0
+                    UNION SELECT 'notes', n.id FROM descendants d JOIN notes n ON n.parent_note_id = d.id
+                        WHERE d.kind = 'notes'
+                    UNION SELECT 'notion', p.id FROM descendants d JOIN block_pages p ON p.parent_note_id = d.id
+                        WHERE d.kind = 'notes' AND p.is_template = 0
+                    UNION SELECT 'notes', n.id FROM descendants d JOIN notes n ON n.parent_page_id = d.id
+                        WHERE d.kind = 'notion' AND n.parent_note_id IS NULL
+                    UNION SELECT 'notion', p.id FROM descendants d JOIN block_pages p ON p.parent_page_id = d.id
+                        WHERE d.kind = 'notion' AND p.parent_note_id IS NULL AND p.is_template = 0
+                )
+                SELECT id FROM descendants WHERE kind = 'notes';
+                """,
                 params: [.uuid(id)]
             ) { try $0.uuid(0) }
 
-            try conn.run(
+            let affectedBlockPages: [UUID] = try conn.query(
                 """
-                UPDATE notes
-                SET folder_id = ?, is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), is_pinned = 0, updated_at = ?
-                WHERE folder_id = ?;
+                WITH RECURSIVE descendants(kind, id) AS (
+                    SELECT 'notes', id FROM notes WHERE folder_id = ?1
+                    UNION SELECT 'notion', id FROM block_pages WHERE folder_id = ?1 AND is_template = 0
+                    UNION SELECT 'notes', n.id FROM descendants d JOIN notes n ON n.parent_note_id = d.id
+                        WHERE d.kind = 'notes'
+                    UNION SELECT 'notion', p.id FROM descendants d JOIN block_pages p ON p.parent_note_id = d.id
+                        WHERE d.kind = 'notes' AND p.is_template = 0
+                    UNION SELECT 'notes', n.id FROM descendants d JOIN notes n ON n.parent_page_id = d.id
+                        WHERE d.kind = 'notion' AND n.parent_note_id IS NULL
+                    UNION SELECT 'notion', p.id FROM descendants d JOIN block_pages p ON p.parent_page_id = d.id
+                        WHERE d.kind = 'notion' AND p.parent_note_id IS NULL AND p.is_template = 0
+                )
+                SELECT id FROM descendants WHERE kind = 'notion';
                 """,
-                params: [.uuid(defaultFolder.id), .date(now), .date(now), .uuid(id)]
+                params: [.uuid(id)]
+            ) { try $0.uuid(0) }
+
+            if !affectedNotes.isEmpty {
+                for start in stride(from: 0, to: affectedNotes.count, by: 450) {
+                    let slice = affectedNotes[start..<min(start + 450, affectedNotes.count)]
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                    var params: [SQLiteValue] = [.uuid(defaultFolder.id), .uuid(id), .date(now), .date(now)]
+                    params.append(contentsOf: slice.map { .uuid($0) })
+                    try conn.run(
+                        """
+                        UPDATE notes
+                        SET folder_id = ?, page_trash_root_id = CASE WHEN is_deleted = 0 THEN ? ELSE page_trash_root_id END,
+                            is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), is_pinned = 0, updated_at = ?
+                        WHERE id IN (\(placeholders));
+                        """,
+                        params: params
+                    )
+                }
+            }
+            if !affectedBlockPages.isEmpty {
+                for start in stride(from: 0, to: affectedBlockPages.count, by: 450) {
+                    let slice = affectedBlockPages[start..<min(start + 450, affectedBlockPages.count)]
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                    var params: [SQLiteValue] = [.uuid(defaultFolder.id), .uuid(id), .date(now)]
+                    params.append(contentsOf: slice.map { .uuid($0) })
+                    try conn.run(
+                        """
+                        UPDATE block_pages
+                        SET folder_id = ?, page_trash_root_id = CASE WHEN is_deleted = 0 THEN ? ELSE page_trash_root_id END,
+                            is_deleted = 1, updated_at = ?
+                        WHERE id IN (\(placeholders)) AND is_template = 0;
+                        """,
+                        params: params
+                    )
+                }
+            }
+            // Clear FK on any remaining template block pages referencing this folder.
+            try conn.run(
+                "UPDATE block_pages SET folder_id = NULL WHERE folder_id = ?;",
+                params: [.uuid(id)]
             )
 
-            for noteId in affectedNoteIds {
-                try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(noteId)])
-                try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(noteId)])
-            }
+            try Self.deleteUUIDsInBatches(table: "notes_fts", column: "note_id", ids: affectedNotes, on: conn)
+            try Self.deleteUUIDsInBatches(table: "note_tasks_index", column: "note_id", ids: affectedNotes, on: conn)
 
             try conn.run("DELETE FROM folders WHERE id = ?;", params: [.uuid(id)])
         }
@@ -224,46 +352,197 @@ public final class NoteRepository: @unchecked Sendable {
 
     // MARK: - Notes
 
+    /// O(1) existence check avoiding full-table `document_json` decoding on launch seed checks.
+    public func hasAnyNotes(includeDeleted: Bool = true) throws -> Bool {
+        try database.read { conn in
+            let sql = includeDeleted
+                ? "SELECT 1 FROM notes LIMIT 1;"
+                : "SELECT 1 FROM notes WHERE is_deleted = 0 LIMIT 1;"
+            return try conn.queryOne(sql) { _ in true } ?? false
+        }
+    }
+
+    /// Lightweight title lookup returning only the matching note's `UUID` without decoding `document_json`.
+    public func fetchNoteId(matchingTitle title: String, includeDeleted: Bool = false) throws -> UUID? {
+        try database.read { conn in
+            let sql = includeDeleted
+                ? "SELECT id FROM notes WHERE title = ? ORDER BY is_pinned DESC, updated_at DESC LIMIT 1;"
+                : "SELECT id FROM notes WHERE is_deleted = 0 AND title = ? ORDER BY is_pinned DESC, updated_at DESC LIMIT 1;"
+            return try conn.queryOne(sql, params: [.text(title)]) { try $0.uuid(0) }
+        }
+    }
+
     public func fetchAllNotes(includeDeleted: Bool = false) throws -> [Note] {
-        try database.perform { conn in
-            let sql: String
-            if includeDeleted {
-                sql = Self.selectNotesSQL + " ORDER BY is_pinned DESC, updated_at DESC;"
-            } else {
-                sql = Self.selectNotesSQL + " WHERE is_deleted = 0 ORDER BY is_pinned DESC, updated_at DESC;"
+        try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
+            try database.read { conn in
+                let decoder = Self.makeDecoder()
+                let sql: String
+                if includeDeleted {
+                    sql = Self.selectNotesSQL + " ORDER BY is_pinned DESC, updated_at DESC;"
+                } else {
+                    sql = Self.selectNotesSQL + " WHERE is_deleted = 0 ORDER BY is_pinned DESC, updated_at DESC;"
+                }
+                return try conn.query(sql) { try Self.mapNote($0, decoder: decoder) }
             }
-            return try conn.query(sql, map: Self.mapNote)
+        }
+    }
+
+    /// Loads graph metadata and the checklist documents used to compute progress.
+    public func fetchNotesForGraph() throws -> [Note] {
+        try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
+            try database.read { conn in
+                let decoder = Self.makeDecoder()
+                let sql = Self.noteSelectionSQL(
+                    document: "CASE WHEN has_checklist != 0 THEN document_json END",
+                    plainText: "''"
+                ) + " WHERE is_deleted = 0 AND is_locked = 0 ORDER BY is_pinned DESC, updated_at DESC;"
+                return try conn.query(sql) { try Self.mapNote($0, decoder: decoder) }
+            }
         }
     }
 
     public func fetchNotes(inFolder folderId: UUID, includeDeleted: Bool = false) throws -> [Note] {
-        try database.perform { conn in
-            let condition = includeDeleted ? "folder_id = ?" : "folder_id = ? AND is_deleted = 0"
-            return try conn.query(
-                Self.selectNotesSQL + " WHERE \(condition) ORDER BY is_pinned DESC, updated_at DESC;",
-                params: [.uuid(folderId)],
-                map: Self.mapNote
-            )
+        try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
+            try database.read { conn in
+                let decoder = Self.makeDecoder()
+                let condition = includeDeleted ? "folder_id = ?" : "folder_id = ? AND is_deleted = 0"
+                return try conn.query(
+                    Self.selectNotesSQL + " WHERE \(condition) ORDER BY is_pinned DESC, updated_at DESC;",
+                    params: [.uuid(folderId)]
+                ) { try Self.mapNote($0, decoder: decoder) }
+            }
         }
     }
 
+    /// Batch-fetches notes by primary key IDs (chunked safely under SQLite's parameter limit) so FTS5 search
+    /// decodes `document_json` ONLY for matched notes instead of scanning the entire `notes` table.
+    public func fetchNotes(ids: [UUID], includeDeleted: Bool = false) throws -> [Note] {
+        guard !ids.isEmpty else { return [] }
+        return try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
+            try database.readTransaction { conn in
+                let decoder = Self.makeDecoder()
+                var uniqueIds: [UUID] = []
+                uniqueIds.reserveCapacity(ids.count)
+                var seen = Set<UUID>()
+                for id in ids where seen.insert(id).inserted {
+                    uniqueIds.append(id)
+                }
+
+                let chunkSize = 450
+                var collected: [Note] = []
+                collected.reserveCapacity(uniqueIds.count)
+
+                var start = 0
+                while start < uniqueIds.count {
+                    let end = min(start + chunkSize, uniqueIds.count)
+                    let slice = uniqueIds[start..<end]
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                    let deletedFilter = includeDeleted ? "" : " AND is_deleted = 0"
+                    let params = slice.map { SQLiteValue.uuid($0) }
+                    let batch = try conn.query(
+                        Self.selectNotesSQL + " WHERE id IN (\(placeholders))\(deletedFilter);",
+                        params: params
+                    ) { try Self.mapNote($0, decoder: decoder) }
+                    collected.append(contentsOf: batch)
+                    start = end
+                }
+
+                collected.sort { lhs, rhs in
+                    if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+                    return lhs.updatedAt > rhs.updatedAt
+                }
+                return collected
+            }
+        }
+    }
+
+    /// Hydrates search winners without normalizing distinct SQLite TEXT primary keys.
+    internal func fetchNotesByRawIDs(
+        _ rawIDs: [String], includeDeleted: Bool = false
+    ) throws -> [String: Note] {
+        try Task.checkCancellation()
+        guard !rawIDs.isEmpty else { return [:] }
+        var seen = Set<String>()
+        let uniqueIDs = rawIDs.filter { seen.insert($0).inserted }
+        return try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
+            try database.readTransaction { conn in
+                var notesByRawID: [String: Note] = [:]
+                notesByRawID.reserveCapacity(uniqueIDs.count)
+                for start in stride(from: 0, to: uniqueIDs.count, by: 450) {
+                    try Task.checkCancellation()
+                    let end = min(start + 450, uniqueIDs.count)
+                    let rows = try Self.fetchNotesWithRawIdentity(
+                        rawIDs: Array(uniqueIDs[start..<end]), on: conn, includeDeleted: includeDeleted
+                    )
+                    for row in rows {
+                        notesByRawID[row.rawID] = row.note
+                    }
+                }
+                return notesByRawID
+            }
+        }
+    }
+
+    internal func fetchNotesMatchingSQLWhere(whereClause: String, params: [SQLiteValue]) throws -> [Note] {
+        try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
+            try database.read { conn in
+                let decoder = Self.makeDecoder()
+                let sql = """
+                SELECT n.id, n.folder_id, n.title, n.snippet, n.document_json, n.plain_text,
+                       n.is_pinned, n.is_locked, n.is_quick_note, n.is_deleted, n.deleted_at,
+                       n.created_at, n.updated_at, n.tags_json,
+                       n.has_checklist, n.has_attachments, n.has_tables, n.has_sketches,
+                       n.has_links, n.has_math, n.word_count, n.character_count, n.thumbnail_attachment_id,
+                       n.sort_order
+                FROM notes n
+                WHERE \(whereClause)
+                ORDER BY n.is_pinned DESC, n.updated_at DESC;
+                """
+                return try conn.query(sql, params: params) { try Self.mapNote($0, decoder: decoder) }
+            }
+        }
+    }
+
+    internal func fetchActiveNoteLinkTargets() throws -> [(id: UUID, title: String)] {
+        try database.read { try Self.fetchActiveNoteLinkTargets(on: $0) }
+    }
+
+    internal static func fetchActiveNoteLinkTargets(on conn: DatabaseConnection) throws -> [(id: UUID, title: String)] {
+        try conn.query("SELECT id, title FROM notes WHERE is_deleted = 0;") { (try $0.uuid(0), $0.string(1)) }
+    }
+
     public func fetchRecentlyDeletedNotes() throws -> [Note] {
-        try database.perform { conn in
-            try conn.query(
-                Self.selectNotesSQL + " WHERE is_deleted = 1 ORDER BY deleted_at DESC, updated_at DESC;",
-                map: Self.mapNote
-            )
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
+                Self.selectNotesSQL + " WHERE is_deleted = 1 ORDER BY deleted_at DESC, updated_at DESC;"
+            ) { try Self.mapNote($0, decoder: decoder) }
         }
     }
 
     public func fetchNote(id: UUID) throws -> Note? {
-        try database.perform { conn in
-            try conn.queryOne(
-                Self.selectNotesSQL + " WHERE id = ?;",
-                params: [.uuid(id)],
-                map: Self.mapNote
-            )
+        try database.read { try Self.fetchNote(id: id, on: $0) }
+    }
+
+    internal static func fetchNote(id: UUID, on conn: DatabaseConnection) throws -> Note? {
+        let decoder = makeDecoder()
+        return try conn.queryOne(selectNotesSQL + " WHERE id = ?;", params: [.uuid(id)]) {
+            try mapNote($0, decoder: decoder)
         }
+    }
+
+    /// Keeps SQLite TEXT primary keys distinct even when they decode to the same UUID.
+    internal static func fetchNotesWithRawIdentity(
+        rawIDs: [String], on conn: DatabaseConnection, includeDeleted: Bool = true
+    ) throws -> [(rawID: String, note: Note)] {
+        guard !rawIDs.isEmpty else { return [] }
+        let decoder = makeDecoder()
+        let placeholders = Array(repeating: "?", count: rawIDs.count).joined(separator: ",")
+        let deletedFilter = includeDeleted ? "" : " AND is_deleted = 0"
+        return try conn.query(
+            selectNotesSQL + " WHERE id IN (\(placeholders))\(deletedFilter) ORDER BY is_pinned DESC, updated_at DESC;",
+            params: rawIDs.map { .text($0) }
+        ) { (rawID: $0.string(0), note: try mapNote($0, decoder: decoder)) }
     }
 
     @discardableResult
@@ -272,7 +551,9 @@ public final class NoteRepository: @unchecked Sendable {
         title: String = "",
         document: NoteDocument? = nil,
         isPinned: Bool = false,
-        isQuickNote: Bool = false
+        isQuickNote: Bool = false,
+        placement: PageTreeDestination? = nil,
+        id: UUID = UUID()
     ) throws -> Note {
         let resolvedFolderId: UUID
         if let folderId {
@@ -287,22 +568,15 @@ public final class NoteRepository: @unchecked Sendable {
         } else if !title.isEmpty {
             initialDoc = NoteDocument(
                 schemaVersion: NoteDocument.currentSchemaVersion,
-                segments: [.richText(id: UUID(), paragraphs: [RichParagraph(style: .body, runs: [TextRun(text: title)])])]
+                segments: [.richText(id: UUID(), paragraphs: [RichParagraph(style: .title, runs: [TextRun(text: title)])])]
             )
         } else {
             initialDoc = .empty()
         }
 
-        let nextSortOrder: Int = try database.perform { conn in
-            try conn.scalarInt(
-                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notes WHERE folder_id = ? AND is_deleted = 0;",
-                params: [.uuid(resolvedFolderId)]
-            )
-        }
-
         let now = Date()
         let note = Note(
-            id: UUID(),
+            id: id,
             folderId: resolvedFolderId,
             title: title,
             snippet: "",
@@ -315,157 +589,224 @@ public final class NoteRepository: @unchecked Sendable {
             deletedAt: nil,
             createdAt: now,
             updatedAt: now,
-            sortOrder: nextSortOrder
+            sortOrder: try nextNoteSortOrder(in: resolvedFolderId)
         )
-        return try saveNote(note, preserveUpdatedAt: true)
+        return try saveNote(note, preserveUpdatedAt: true, placement: placement, duringEditing: false)
     }
 
     /// Saves or inserts an unlocked note, updating derived metrics, FTS5, and note links.
     /// If `note.isLocked` is true, plaintext content is NEVER persisted and FTS5 is deleted.
     @discardableResult
-    public func saveNote(_ note: Note, preserveUpdatedAt: Bool = false) throws -> Note {
+    public func saveNote(_ note: Note, preserveUpdatedAt: Bool = false, duringEditing: Bool = false) throws -> Note {
+        try saveNote(note, preserveUpdatedAt: preserveUpdatedAt, placement: nil, duringEditing: duringEditing)
+    }
+
+    private func saveNote(
+        _ note: Note, preserveUpdatedAt: Bool, placement: PageTreeDestination?, duringEditing: Bool,
+        removingLegacyTargetId: UUID? = nil, attachmentCopies: [Attachment]? = nil,
+        onCommit: ((Note) -> Void)? = nil, transactionConnection: DatabaseConnection? = nil,
+        indexOutgoingLinksInTransaction: Bool = false
+    ) throws -> Note {
         if note.isLocked {
             return try saveLockedMetadataOnly(note, preserveUpdatedAt: preserveUpdatedAt)
         }
 
-        var updated = note
-        if !preserveUpdatedAt {
-            updated.updatedAt = Date()
-        }
-
-        let allNotesSnapshot = try fetchAllNotes(includeDeleted: false)
-        let noteAttachments = try fetchAttachments(for: updated.id)
-        let metrics = LinkAndTagParser.analyze(document: updated.document, attachments: noteAttachments)
-        updated.title = metrics.title
-        updated.snippet = metrics.snippet
-        updated.plainText = metrics.plainText
-        updated.tags = metrics.tags
-        updated.hasChecklist = metrics.hasChecklist
-        updated.hasAttachments = metrics.hasAttachments
-        updated.hasTables = metrics.hasTables
-        updated.hasSketches = metrics.hasSketches
-        updated.hasLinks = metrics.hasLinks
-        updated.hasMath = metrics.hasMath
-        updated.wordCount = metrics.wordCount
-        updated.characterCount = metrics.characterCount
-        if updated.thumbnailAttachmentId == nil {
-            updated.thumbnailAttachmentId = metrics.thumbnailAttachmentId
-        }
-
-        let encoder = Self.makeEncoder()
-        let docData = try encoder.encode(updated.document)
-        let tagsData = try encoder.encode(updated.tags)
-        let tagsJSON = String(data: tagsData, encoding: .utf8) ?? "[]"
-        let combinedOCR = noteAttachments.compactMap(\.ocrText).joined(separator: "\n")
-        let outgoingLinks = LinkAndTagParser.extractLinks(
-            sourceNoteId: updated.id,
-            document: updated.document,
-            knownNotes: allNotesSnapshot
-        )
-
-        try database.inTransaction { conn in
-            let folderExists = try conn.scalarInt("SELECT COUNT(*) FROM folders WHERE id = ?;", params: [.uuid(updated.folderId)]) > 0
-            guard folderExists else { throw RepositoryError.folderNotFound(updated.folderId) }
-
-            // Refuse to silently overwrite an existing undecodable document_json with an empty fallback document.
-            if metrics.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               !metrics.hasTables,
-               !metrics.hasSketches,
-               !metrics.hasAttachments,
-               let existingBlob = (try conn.queryOne(
-                   "SELECT document_json FROM notes WHERE id = ? AND is_locked = 0;",
-                   params: [.uuid(updated.id)]
-               ) { $0.blob(0) }) ?? nil,
-               !existingBlob.isEmpty,
-               (try? Self.makeDecoder().decode(NoteDocument.self, from: existingBlob)) == nil {
-                throw RepositoryError.corruptedDocument(updated.id)
+        return try AexusPerfMetrics.shared.measure(.noteSave) {
+            var updated = note
+            if !preserveUpdatedAt {
+                updated.updatedAt = Date()
             }
 
-            try conn.run(
-                """
-                INSERT INTO notes (
-                    id, folder_id, title, snippet, document_json, plain_text,
-                    encrypted_payload, salt, is_pinned, is_locked, is_quick_note,
-                    is_deleted, deleted_at, created_at, updated_at, tags_json,
-                    has_checklist, has_attachments, has_tables, has_sketches,
-                    has_links, has_math, word_count, character_count, thumbnail_attachment_id,
-                    sort_order
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    folder_id = excluded.folder_id,
-                    title = excluded.title,
-                    snippet = excluded.snippet,
-                    document_json = excluded.document_json,
-                    plain_text = excluded.plain_text,
-                    encrypted_payload = NULL,
-                    salt = NULL,
-                    is_pinned = excluded.is_pinned,
-                    is_locked = 0,
-                    is_quick_note = excluded.is_quick_note,
-                    is_deleted = excluded.is_deleted,
-                    deleted_at = excluded.deleted_at,
-                    updated_at = excluded.updated_at,
-                    tags_json = excluded.tags_json,
-                    has_checklist = excluded.has_checklist,
-                    has_attachments = excluded.has_attachments,
-                    has_tables = excluded.has_tables,
-                    has_sketches = excluded.has_sketches,
-                    has_links = excluded.has_links,
-                    has_math = excluded.has_math,
-                    word_count = excluded.word_count,
-                    character_count = excluded.character_count,
-                    thumbnail_attachment_id = excluded.thumbnail_attachment_id,
-                    sort_order = excluded.sort_order;
-                """,
-                params: [
-                    .uuid(updated.id),
-                    .uuid(updated.folderId),
-                    .text(updated.title),
-                    .text(updated.snippet),
-                    .blob(docData),
-                    .text(updated.plainText),
-                    .bool(updated.isPinned),
-                    .bool(updated.isQuickNote),
-                    .bool(updated.isDeleted),
-                    .optionalDate(updated.deletedAt),
-                    .date(updated.createdAt),
-                    .date(updated.updatedAt),
-                    .text(tagsJSON),
-                    .bool(updated.hasChecklist),
-                    .bool(updated.hasAttachments),
-                    .bool(updated.hasTables),
-                    .bool(updated.hasSketches),
-                    .bool(updated.hasLinks),
-                    .bool(updated.hasMath),
-                    .int(Int64(updated.wordCount)),
-                    .int(Int64(updated.characterCount)),
-                    .optionalUUID(updated.thumbnailAttachmentId),
-                    .int(Int64(updated.sortOrder))
-                ]
-            )
+            let encoder = Self.makeEncoder()
+            var titleChangedOrNewlyActive = true
 
-            try Self.syncFTS(on: conn, note: updated, ocrText: combinedOCR)
-            try Self.replaceOutgoingLinks(outgoingLinks, for: updated.id, on: conn)
-            try Self.syncNoteTasksIndexOnConnection(
-                conn,
-                noteId: updated.id,
-                document: updated.document,
-                isDeleted: updated.isDeleted,
-                isLocked: updated.isLocked
-            )
-        }
-
-        // Re-resolve any existing unlocked notes that already link to this note's title.
-        let normalizedTitle = updated.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !normalizedTitle.isEmpty && !updated.isDeleted {
-            for candidate in allNotesSnapshot where candidate.id != updated.id && !candidate.isLocked && candidate.hasLinks {
-                if candidate.plainText.localizedCaseInsensitiveContains(normalizedTitle) {
-                    try? syncLinks(for: candidate)
+            let persist: (DatabaseConnection) throws -> Void = { conn in
+                let noteAttachments = try attachmentCopies ?? Self.fetchAttachments(for: updated.id, on: conn)
+                let metrics = LinkAndTagParser.analyze(document: updated.document, attachments: noteAttachments)
+                updated.title = metrics.title
+                updated.snippet = metrics.snippet
+                updated.plainText = metrics.plainText
+                updated.tags = metrics.tags
+                updated.hasChecklist = metrics.hasChecklist
+                updated.hasAttachments = metrics.hasAttachments
+                updated.hasTables = metrics.hasTables
+                updated.hasSketches = metrics.hasSketches
+                updated.hasLinks = metrics.hasLinks
+                updated.hasMath = metrics.hasMath
+                updated.wordCount = metrics.wordCount
+                updated.characterCount = metrics.characterCount
+                if updated.thumbnailAttachmentId == nil {
+                    updated.thumbnailAttachmentId = metrics.thumbnailAttachmentId
                 }
-            }
-        }
 
-        return updated
+                let docData = try encoder.encode(updated.document)
+                let tagsData = try encoder.encode(updated.tags)
+                let tagsJSON = String(data: tagsData, encoding: .utf8) ?? "[]"
+                let combinedOCR = noteAttachments.compactMap(\.ocrText).joined(separator: "\n")
+
+                if duringEditing {
+                    guard let existing = try conn.queryOne("""
+                        SELECT folder_id, sort_order, is_deleted, deleted_at, is_pinned, title FROM notes WHERE id = ?;
+                        """, params: [.uuid(updated.id)], map: { row in
+                            (try row.uuid(0), row.int(1), row.int(2) != 0, row.optionalDate(3), row.int(4) != 0, row.string(5))
+                        }) else { throw RepositoryError.noteNotFound(updated.id) }
+                    (updated.folderId, updated.sortOrder, updated.isDeleted, updated.deletedAt, updated.isPinned) = (
+                        existing.0, existing.1, existing.2, existing.3, existing.4
+                    )
+                    titleChangedOrNewlyActive = (existing.5 != updated.title)
+                } else if transactionConnection == nil {
+                    if let existing = try conn.queryOne(
+                        "SELECT title, is_deleted FROM notes WHERE id = ?;",
+                        params: [.uuid(updated.id)],
+                        map: { ($0.string(0), $0.int(1) != 0) }
+                    ) {
+                        titleChangedOrNewlyActive = (existing.0 != updated.title) || (existing.1 && !updated.isDeleted)
+                    } else {
+                        titleChangedOrNewlyActive = true
+                    }
+                }
+
+                let folderExists = try conn.scalarInt("SELECT COUNT(*) FROM folders WHERE id = ?;", params: [.uuid(updated.folderId)]) > 0
+                guard folderExists else { throw RepositoryError.folderNotFound(updated.folderId) }
+
+                // Refuse to silently overwrite an existing undecodable document_json with an empty fallback document.
+                if metrics.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !metrics.hasTables,
+                   !metrics.hasSketches,
+                   !metrics.hasAttachments,
+                   let existingBlob = (try conn.queryOne(
+                       "SELECT document_json FROM notes WHERE id = ? AND is_locked = 0;",
+                       params: [.uuid(updated.id)]
+                   ) { $0.blob(0) }) ?? nil,
+                   !existingBlob.isEmpty,
+                   (try? Self.makeDecoder().decode(NoteDocument.self, from: existingBlob)) == nil {
+                    throw RepositoryError.corruptedDocument(updated.id)
+                }
+
+                try conn.run(
+                    """
+                    INSERT INTO notes (
+                        id, folder_id, title, snippet, document_json, plain_text,
+                        encrypted_payload, salt, is_pinned, is_locked, is_quick_note,
+                        is_deleted, deleted_at, created_at, updated_at, tags_json,
+                        has_checklist, has_attachments, has_tables, has_sketches,
+                        has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+                        sort_order
+                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        folder_id = excluded.folder_id,
+                        title = excluded.title,
+                        snippet = excluded.snippet,
+                        document_json = excluded.document_json,
+                        plain_text = excluded.plain_text,
+                        encrypted_payload = NULL,
+                        salt = NULL,
+                        is_pinned = excluded.is_pinned,
+                        is_locked = 0,
+                        is_quick_note = excluded.is_quick_note,
+                        is_deleted = excluded.is_deleted,
+                        deleted_at = excluded.deleted_at,
+                        updated_at = excluded.updated_at,
+                        tags_json = excluded.tags_json,
+                        has_checklist = excluded.has_checklist,
+                        has_attachments = excluded.has_attachments,
+                        has_tables = excluded.has_tables,
+                        has_sketches = excluded.has_sketches,
+                        has_links = excluded.has_links,
+                        has_math = excluded.has_math,
+                        word_count = excluded.word_count,
+                        character_count = excluded.character_count,
+                        thumbnail_attachment_id = excluded.thumbnail_attachment_id,
+                        sort_order = excluded.sort_order;
+                    """,
+                    params: [
+                        .uuid(updated.id),
+                        .uuid(updated.folderId),
+                        .text(updated.title),
+                        .text(updated.snippet),
+                        .blob(docData),
+                        .text(updated.plainText),
+                        .bool(updated.isPinned),
+                        .bool(updated.isQuickNote),
+                        .bool(updated.isDeleted),
+                        .optionalDate(updated.deletedAt),
+                        .date(updated.createdAt),
+                        .date(updated.updatedAt),
+                        .text(tagsJSON),
+                        .bool(updated.hasChecklist),
+                        .bool(updated.hasAttachments),
+                        .bool(updated.hasTables),
+                        .bool(updated.hasSketches),
+                        .bool(updated.hasLinks),
+                        .bool(updated.hasMath),
+                        .int(Int64(updated.wordCount)),
+                        .int(Int64(updated.characterCount)),
+                        .optionalUUID(updated.thumbnailAttachmentId),
+                        .int(Int64(updated.sortOrder))
+                    ]
+                )
+
+                if let placement {
+                    let placed = try PageTreeRepository.placeNewLeaf(
+                        .init(kind: .notes, id: updated.id),
+                        in: placement,
+                        fallbackFolderId: updated.folderId,
+                        on: conn
+                    )
+                    updated.sortOrder = placed.sortOrder
+                    if let placedFolder = placed.folderId {
+                        updated.folderId = placedFolder
+                    }
+                }
+                for attachment in attachmentCopies ?? [] {
+                    try Self.upsertAttachment(attachment, on: conn)
+                }
+                try Self.syncFTS(on: conn, note: updated, ocrText: combinedOCR)
+                if transactionConnection == nil || indexOutgoingLinksInTransaction {
+                    if metrics.hasLinks {
+                        let targets = try Self.fetchActiveNoteLinkTargets(on: conn)
+                        let outgoingLinks = LinkAndTagParser.extractLinks(
+                            sourceNoteId: updated.id,
+                            document: updated.document,
+                            noteTargets: targets
+                        )
+                        try Self.replaceOutgoingLinks(outgoingLinks, for: updated.id, on: conn)
+                    } else {
+                        try conn.run("DELETE FROM note_links WHERE source_note_id = ?;", params: [.uuid(updated.id)])
+                    }
+                }
+                if let removingLegacyTargetId {
+                    _ = try Self.removeLegacyNoteConnection(from: updated.id, to: removingLegacyTargetId, on: conn)
+                }
+                try Self.syncNoteTasksIndexOnConnection(
+                    conn,
+                    noteId: updated.id,
+                    document: updated.document,
+                    isDeleted: updated.isDeleted,
+                    isLocked: updated.isLocked
+                )
+            }
+            if let transactionConnection {
+                try persist(transactionConnection)
+                return updated
+            }
+            try database.inTransaction(persist)
+            onCommit?(updated)
+            if titleChangedOrNewlyActive {
+                try refreshIncomingLinks(for: updated)
+            }
+            return updated
+        }
+    }
+
+    private func refreshIncomingLinks(for note: Note) throws {
+        let title = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !note.isDeleted else { return }
+        // Preserve the synchronous API's input errors and best-effort publication.
+        if case .failed(let stage, let error) = runIncomingLinkRefresh(noteID: note.id, titleHint: title),
+           stage == .incomingLinkInput {
+            throw error
+        }
     }
 
     // MARK: - Note Locking & Encryption
@@ -546,7 +887,7 @@ public final class NoteRepository: @unchecked Sendable {
         guard note.isLocked else {
             return note
         }
-        let payload = try database.perform { conn in
+        let payload = try database.read { conn in
             try conn.queryOne(
                 "SELECT encrypted_payload FROM notes WHERE id = ?;",
                 params: [.uuid(id)]
@@ -707,34 +1048,63 @@ public final class NoteRepository: @unchecked Sendable {
             updated.updatedAt = Date()
         }
         try database.inTransaction { conn in
+            let folderExists = try conn.scalarInt("SELECT COUNT(*) FROM folders WHERE id = ?;", params: [.uuid(updated.folderId)]) > 0
+            guard folderExists else { throw RepositoryError.folderNotFound(updated.folderId) }
+
             let exists = try conn.scalarInt("SELECT COUNT(*) FROM notes WHERE id = ?;", params: [.uuid(updated.id)]) > 0
-            guard exists else { throw RepositoryError.noteNotFound(updated.id) }
-            try conn.run(
-                """
-                UPDATE notes
-                SET folder_id = ?,
-                    is_pinned = ?,
-                    is_quick_note = ?,
-                    is_deleted = ?,
-                    deleted_at = ?,
-                    updated_at = ?,
-                    sort_order = ?,
-                    document_json = NULL,
-                    plain_text = '',
-                    snippet = ''
-                WHERE id = ?;
-                """,
-                params: [
-                    .uuid(updated.folderId),
-                    .bool(updated.isPinned),
-                    .bool(updated.isQuickNote),
-                    .bool(updated.isDeleted),
-                    .optionalDate(updated.deletedAt),
-                    .date(updated.updatedAt),
-                    .int(Int64(updated.sortOrder)),
-                    .uuid(updated.id)
-                ]
-            )
+            if exists {
+                try conn.run(
+                    """
+                    UPDATE notes
+                    SET folder_id = ?,
+                        is_pinned = ?,
+                        is_quick_note = ?,
+                        is_deleted = ?,
+                        deleted_at = ?,
+                        updated_at = ?,
+                        sort_order = ?,
+                        document_json = NULL,
+                        plain_text = '',
+                        snippet = ''
+                    WHERE id = ?;
+                    """,
+                    params: [
+                        .uuid(updated.folderId),
+                        .bool(updated.isPinned),
+                        .bool(updated.isQuickNote),
+                        .bool(updated.isDeleted),
+                        .optionalDate(updated.deletedAt),
+                        .date(updated.updatedAt),
+                        .int(Int64(updated.sortOrder)),
+                        .uuid(updated.id)
+                    ]
+                )
+            } else {
+                try conn.run(
+                    """
+                    INSERT INTO notes (
+                        id, folder_id, title, snippet, document_json, plain_text,
+                        encrypted_payload, salt, is_pinned, is_locked, is_quick_note,
+                        is_deleted, deleted_at, created_at, updated_at, tags_json,
+                        has_checklist, has_attachments, has_tables, has_sketches,
+                        has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+                        sort_order
+                    ) VALUES (?, ?, ?, '', NULL, '', NULL, NULL, ?, 1, ?, ?, ?, ?, ?, '[]', 0, 0, 0, 0, 0, 0, 0, 0, NULL, ?);
+                    """,
+                    params: [
+                        .uuid(updated.id),
+                        .uuid(updated.folderId),
+                        .text(updated.title),
+                        .bool(updated.isPinned),
+                        .bool(updated.isQuickNote),
+                        .bool(updated.isDeleted),
+                        .optionalDate(updated.deletedAt),
+                        .date(updated.createdAt),
+                        .date(updated.updatedAt),
+                        .int(Int64(updated.sortOrder))
+                    ]
+                )
+            }
             try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(updated.id)])
             try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(updated.id)])
         }
@@ -748,51 +1118,50 @@ public final class NoteRepository: @unchecked Sendable {
     // MARK: - Note Lifecycle Actions
 
     public func softDeleteNote(id: UUID) throws {
-        let now = Date()
-        try database.inTransaction { conn in
-            let changed = try conn.run(
-                "UPDATE notes SET is_deleted = 1, deleted_at = ?, is_pinned = 0, updated_at = ? WHERE id = ?;",
-                params: [.date(now), .date(now), .uuid(id)]
-            )
-            guard changed > 0 else { throw RepositoryError.noteNotFound(id) }
-            try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(id)])
-            try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(id)])
-        }
+        try PageTreeRepository(notes: self).trash(.init(kind: .notes, id: id))
     }
 
     public func restoreNote(id: UUID) throws {
-        let fallbackFolder = try defaultNotesFolder()
-        let now = Date()
-        guard var existing = try fetchNote(id: id) else {
+        try PageTreeRepository(notes: self).restore(.init(kind: .notes, id: id))
+    }
+
+    internal static func setPageTreeNoteDeleted(
+        _ deleted: Bool, id: UUID, trashRootId: UUID?, now: Date, on conn: DatabaseConnection
+    ) throws {
+        if deleted {
+            try conn.run("""
+                UPDATE notes SET is_deleted = 1, deleted_at = ?, is_pinned = 0, updated_at = ?, page_trash_root_id = ?
+                WHERE id = ?;
+                """, params: [.date(now), .date(now), .optionalUUID(trashRootId), .uuid(id)])
+            try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(id)])
+            try conn.run("DELETE FROM note_tasks_index WHERE note_id = ?;", params: [.uuid(id)])
+            return
+        }
+        guard var existing = try conn.queryOne(
+            Self.selectNotesSQL + " WHERE id = ?;", params: [.uuid(id)], map: Self.mapNote(_:)
+        ) else {
             throw RepositoryError.noteNotFound(id)
         }
-        let targetFolderId = (try fetchFolder(id: existing.folderId))?.id ?? fallbackFolder.id
-        let attachments = existing.isLocked ? [] : (try fetchAttachments(for: id))
-        let combinedOCR = attachments.compactMap(\.ocrText).joined(separator: "\n")
-
-        existing.folderId = targetFolderId
         existing.isDeleted = false
-        existing.deletedAt = nil
-        existing.updatedAt = now
-
-        // Update lifecycle flags directly without rewriting document_json (preserves corrupted blobs if any).
-        try database.inTransaction { conn in
-            try conn.run(
-                "UPDATE notes SET folder_id = ?, is_deleted = 0, deleted_at = NULL, updated_at = ? WHERE id = ?;",
-                params: [.uuid(targetFolderId), .date(now), .uuid(id)]
-            )
-            try Self.syncFTS(on: conn, note: existing, ocrText: combinedOCR)
-            try Self.syncNoteTasksIndexOnConnection(
-                conn,
-                noteId: existing.id,
-                document: existing.isLocked ? nil : existing.document,
-                isDeleted: false,
-                isLocked: existing.isLocked
-            )
-        }
-
+        try conn.run(
+            "UPDATE notes SET is_deleted = 0, deleted_at = NULL, updated_at = ?, page_trash_root_id = NULL WHERE id = ?;",
+            params: [.date(now), .uuid(id)]
+        )
+        let ocr = existing.isLocked ? [] : try conn.query(
+            "SELECT ocr_text FROM attachments WHERE note_id = ? AND ocr_text IS NOT NULL ORDER BY created_at;",
+            params: [.uuid(id)]
+        ) { $0.string(0) }
+        try Self.syncFTS(on: conn, note: existing, ocrText: ocr.joined(separator: "\n"))
+        try Self.syncNoteTasksIndexOnConnection(
+            conn, noteId: id, document: existing.isLocked ? nil : existing.document,
+            isDeleted: false, isLocked: existing.isLocked
+        )
         if !existing.isLocked {
-            try? syncLinks(for: existing)
+            let targets = try conn.query("SELECT id, title FROM notes WHERE is_deleted = 0;") {
+                (id: try $0.uuid(0), title: $0.string(1))
+            }
+            let links = LinkAndTagParser.extractLinks(sourceNoteId: id, document: existing.document, noteTargets: targets)
+            try Self.replaceOutgoingLinks(links, for: id, on: conn)
         }
     }
 
@@ -809,19 +1178,16 @@ public final class NoteRepository: @unchecked Sendable {
     @discardableResult
     public func purgeDeletedNotes(olderThanDays days: Int = 30, now: Date = Date()) throws -> Int {
         let cutoff = now.addingTimeInterval(-TimeInterval(max(0, days)) * 86_400)
-        let expiredIds = try database.perform { conn in
-            try conn.query(
+        let expiredIds: [UUID] = try database.inTransaction { conn in
+            let ids: [UUID] = try conn.query(
                 "SELECT id FROM notes WHERE is_deleted = 1 AND deleted_at IS NOT NULL AND deleted_at < ?;",
                 params: [.date(cutoff)]
             ) { try $0.uuid(0) }
-        }
-        guard !expiredIds.isEmpty else { return 0 }
-        try database.inTransaction { conn in
-            try DrawioRepository.stripDeletedNotesOnConnection(conn, noteIds: expiredIds)
-            for noteId in expiredIds {
-                try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(noteId)])
-                try conn.run("DELETE FROM notes WHERE id = ?;", params: [.uuid(noteId)])
-            }
+            guard !ids.isEmpty else { return [] }
+            try DrawioRepository.stripDeletedNotesOnConnection(conn, noteIds: ids)
+            try Self.deleteUUIDsInBatches(table: "notes_fts", column: "note_id", ids: ids, on: conn)
+            try Self.deleteUUIDsInBatches(table: "notes", column: "id", ids: ids, on: conn)
+            return ids
         }
         for noteId in expiredIds {
             try attachmentStore.deleteNoteDirectory(noteId: noteId)
@@ -834,42 +1200,132 @@ public final class NoteRepository: @unchecked Sendable {
         guard let source = try fetchNote(id: id) else {
             throw RepositoryError.noteNotFound(id)
         }
-        if source.isLocked {
+        let placement = try database.read { conn in
+            try PageTreeRepository.parent(of: .init(kind: .notes, id: id), on: conn)
+                .map(PageTreeDestination.page) ?? .folder(source.folderId)
+        }
+        let copyId = UUID()
+        var committedCopy: Note?
+        do {
+            let originals = try database.readTransaction { try Self.duplicateAttachmentSources(for: source, on: $0) }
+            let (copy, attachments) = try stageDuplicate(
+                source, id: copyId, rootTitle: "\(source.title) Copy",
+                folderId: source.folderId, sortOrder: source.sortOrder, now: Date(), originals: originals
+            )
+            return try saveNote(
+                copy, preserveUpdatedAt: true, placement: placement, duringEditing: false,
+                attachmentCopies: attachments, onCommit: { committedCopy = $0 }
+            )
+        } catch {
+            // A backlink refresh happens after the copy transaction and cannot invalidate its files.
+            if let committedCopy { return committedCopy }
+            try? attachmentStore.deleteNoteDirectory(noteId: copyId)
+            throw error
+        }
+    }
+
+    internal func duplicateTreeNote(
+        _ source: Note, id: UUID, rootTitle: String?, folderId: UUID, sortOrder: Int, now: Date,
+        references: PageTreeCopyReferences, on conn: DatabaseConnection
+    ) throws -> Note {
+        let originals = try Self.duplicateAttachmentSources(for: source, on: conn)
+        let (staged, attachments) = try stageDuplicate(
+            source, id: id, rootTitle: rootTitle, folderId: folderId, sortOrder: sortOrder, now: now, originals: originals
+        )
+        var copy = staged
+        references.remap(&copy.document)
+        return try saveNote(
+            copy, preserveUpdatedAt: true, placement: nil, duringEditing: false,
+            attachmentCopies: attachments, transactionConnection: conn
+        )
+    }
+
+    internal static func indexOutgoingLinks(_ notes: [Note], on conn: DatabaseConnection) throws {
+        guard !notes.isEmpty else { return }
+        let targets = try fetchActiveNoteLinkTargets(on: conn)
+        for note in notes {
+            let links = LinkAndTagParser.extractLinks(sourceNoteId: note.id, document: note.document, noteTargets: targets)
+            try replaceOutgoingLinks(links, for: note.id, on: conn)
+        }
+    }
+
+    private static func duplicateAttachmentSources(for source: Note, on conn: DatabaseConnection) throws -> [Attachment] {
+        guard !source.isLocked else {
             throw RepositoryError.invalidOperation("Unlock a locked note before duplicating it.")
         }
-        var copyDoc = source.document
-        if case .richText(let segId, var paragraphs)? = copyDoc.segments.first,
-           !paragraphs.isEmpty {
-            paragraphs[0].runs = [TextRun(text: "\(source.title) Copy")]
-            copyDoc.segments[0] = .richText(id: segId, paragraphs: paragraphs)
+        var originals = try fetchAttachments(for: source.id, on: conn)
+        var seen = Set(originals.map(\.id))
+        let referencedIds = source.document.referencedAttachmentIds.filter { seen.insert($0).inserted }
+        let referenced = try attachmentSources(ids: referencedIds, on: conn)
+        for id in referencedIds {
+            guard let attachment = referenced[id] else {
+                throw RepositoryError.invalidOperation("Cannot duplicate a note with an unavailable attachment (\(id)).")
+            }
+            originals.append(attachment)
         }
-        return try createNote(
-            inFolder: source.folderId,
-            title: "\(source.title) Copy",
-            document: copyDoc,
-            isPinned: false,
-            isQuickNote: source.isQuickNote
+        return originals
+    }
+
+    private static func attachmentSources(ids: [UUID], on conn: DatabaseConnection) throws -> [UUID: Attachment] {
+        guard !ids.isEmpty else { return [:] }
+        var attachments: [UUID: Attachment] = [:]
+        attachments.reserveCapacity(ids.count)
+        let chunkSize = 450
+        for start in stride(from: 0, to: ids.count, by: chunkSize) {
+            let batch = Array(ids[start..<min(start + chunkSize, ids.count)])
+            let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            let rows = try conn.query(
+                """
+                SELECT a.id, a.note_id, a.kind, a.filename, a.mime_type, a.ut_type_identifier,
+                       a.byte_size, a.relative_path, a.ocr_text, a.created_at
+                FROM attachments a JOIN notes n ON a.note_id = n.id
+                WHERE a.id IN (\(placeholders)) AND n.is_locked = 0;
+                """,
+                params: batch.map { .uuid($0) },
+                map: mapAttachment
+            )
+            for attachment in rows { attachments[attachment.id] = attachment }
+        }
+        return attachments
+    }
+
+    private func stageDuplicate(
+        _ source: Note, id: UUID, rootTitle: String?, folderId: UUID, sortOrder: Int, now: Date,
+        originals: [Attachment]
+    ) throws -> (Note, [Attachment]) {
+        var document = source.document
+        if let rootTitle, case .richText(let segmentId, var paragraphs)? = document.segments.first, !paragraphs.isEmpty {
+            paragraphs[0].runs = [TextRun(text: rootTitle)]
+            document.segments[0] = .richText(id: segmentId, paragraphs: paragraphs)
+        }
+        var attachmentIds: [UUID: UUID] = [:]
+        let attachments = try originals.map { original in
+            let copy = try attachmentStore.copyAttachment(original, toNote: id)
+            attachmentIds[original.id] = copy.id
+            return copy
+        }
+        document.remapAttachmentReferences(attachmentIds)
+        let copy = Note(
+            id: id, folderId: folderId, title: rootTitle ?? source.title, document: document,
+            isQuickNote: source.isQuickNote, createdAt: now, updatedAt: now,
+            thumbnailAttachmentId: source.thumbnailAttachmentId.flatMap { attachmentIds[$0] },
+            sortOrder: sortOrder
         )
+        return (copy, attachments)
+    }
+
+    private func nextNoteSortOrder(in folderId: UUID) throws -> Int {
+        try database.read { conn in
+            try conn.scalarInt(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notes WHERE folder_id = ? AND is_deleted = 0;",
+                params: [.uuid(folderId)]
+            )
+        }
     }
 
     @discardableResult
     public func moveNote(id: UUID, toFolder folderId: UUID) throws -> Int {
-        guard try fetchFolder(id: folderId) != nil else {
-            throw RepositoryError.folderNotFound(folderId)
-        }
-        let now = Date()
-        return try database.inTransaction { conn in
-            let nextSortOrder = try conn.scalarInt(
-                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM notes WHERE folder_id = ? AND is_deleted = 0 AND id != ?;",
-                params: [.uuid(folderId), .uuid(id)]
-            )
-            let changed = try conn.run(
-                "UPDATE notes SET folder_id = ?, sort_order = ?, updated_at = ? WHERE id = ?;",
-                params: [.uuid(folderId), .int(Int64(nextSortOrder)), .date(now), .uuid(id)]
-            )
-            guard changed > 0 else { throw RepositoryError.noteNotFound(id) }
-            return nextSortOrder
-        }
+        try PageTreeRepository(notes: self).move(.init(kind: .notes, id: id), to: .folder(folderId))
     }
 
     /// Atomically persists the manual sort order for active notes in `folderId` (optionally moving
@@ -893,15 +1349,21 @@ public final class NoteRepository: @unchecked Sendable {
             ) { try $0.uuid(0) }
             let existingSet = Set(existingInFolder)
 
-            var validMovingIds: Set<UUID> = []
-            for id in movingNoteIds where !existingSet.contains(id) {
-                let exists = try conn.scalarInt(
-                    "SELECT COUNT(*) FROM notes WHERE id = ? AND is_deleted = 0;",
-                    params: [.uuid(id)]
-                ) > 0
-                if exists {
-                    validMovingIds.insert(id)
-                }
+            let candidateMovingIds = Array(movingNoteIds).filter { !existingSet.contains($0) }
+            var existingMovingIds = Set<UUID>()
+            let chunkSize = 450
+            for start in stride(from: 0, to: candidateMovingIds.count, by: chunkSize) {
+                let batch = Array(candidateMovingIds[start..<min(start + chunkSize, candidateMovingIds.count)])
+                let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+                let ids: [UUID] = try conn.query(
+                    "SELECT id FROM notes WHERE is_deleted = 0 AND id IN (\(placeholders));",
+                    params: batch.map { .uuid($0) }
+                ) { try $0.uuid(0) }
+                existingMovingIds.formUnion(ids)
+            }
+            var validMovingIds = Set<UUID>()
+            for id in candidateMovingIds where existingMovingIds.contains(id) {
+                validMovingIds.insert(id)
             }
 
             let allowedIds = existingSet.union(validMovingIds)
@@ -950,24 +1412,24 @@ public final class NoteRepository: @unchecked Sendable {
 
     @discardableResult
     public func togglePin(id: UUID) throws -> Note {
-        guard var note = try fetchNote(id: id) else {
-            throw RepositoryError.noteNotFound(id)
-        }
-        note.isPinned.toggle()
-        note.updatedAt = Date()
-        try database.perform { conn in
+        try database.inTransaction { conn in
+            guard var note = try Self.fetchNote(id: id, on: conn) else {
+                throw RepositoryError.noteNotFound(id)
+            }
+            note.isPinned.toggle()
+            note.updatedAt = Date()
             try conn.run(
                 "UPDATE notes SET is_pinned = ?, updated_at = ? WHERE id = ?;",
                 params: [.bool(note.isPinned), .date(note.updatedAt), .uuid(id)]
             )
+            return note
         }
-        return note
     }
 
     // MARK: - Smart Folders
 
     public func fetchAllSmartFolders() throws -> [SmartFolder] {
-        try database.perform { conn in
+        try database.read { conn in
             let decoder = Self.makeDecoder()
             return try conn.query(
                 "SELECT id, name, icon, match_mode, rules_json, created_at, updated_at FROM smart_folders ORDER BY created_at ASC;"
@@ -1027,10 +1489,19 @@ public final class NoteRepository: @unchecked Sendable {
     // MARK: - Tags
 
     public func fetchAllTags() throws -> [(tag: String, count: Int)] {
-        let notes = try fetchAllNotes(includeDeleted: false)
+        let tagLists: [[String]] = try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
+                "SELECT tags_json FROM notes WHERE is_deleted = 0 AND is_locked = 0 AND tags_json != '[]';"
+            ) { row in
+                let raw = row.string(0)
+                guard !raw.isEmpty else { return [] }
+                return (try? decoder.decode([String].self, from: Data(raw.utf8))) ?? []
+            }
+        }
         var counts: [String: (display: String, count: Int)] = [:]
-        for note in notes where !note.isLocked {
-            for tag in note.tags {
+        for tags in tagLists {
+            for tag in tags {
                 let key = tag.lowercased()
                 if let existing = counts[key] {
                     counts[key] = (existing.display, existing.count + 1)
@@ -1050,16 +1521,45 @@ public final class NoteRepository: @unchecked Sendable {
         let cleanNew = newTag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
         guard !cleanOld.isEmpty, !cleanNew.isEmpty else { return 0 }
 
-        let notes = try fetchAllNotes(includeDeleted: false)
-        var updatedCount = 0
-        for var note in notes where !note.isLocked {
-            guard note.tags.contains(where: { $0.caseInsensitiveCompare(cleanOld) == .orderedSame }) else {
-                continue
+        let (updatedCount, retitled) = try database.inTransaction { conn in
+            let matchingIds = try Self.fetchNoteIdsContainingTag(cleanOld, on: conn)
+            var renamed: [Note] = []
+            var retitled: [Note] = []
+            for id in matchingIds {
+                guard var note = try Self.fetchNote(id: id, on: conn) else { continue }
+                note.document = Self.replacingTag(cleanOld, with: cleanNew, in: note.document)
+                let updated = try saveNote(
+                    note, preserveUpdatedAt: false, placement: nil, duringEditing: false,
+                    transactionConnection: conn
+                )
+                renamed.append(updated)
+                if updated.title != note.title { retitled.append(updated) }
             }
-            note.document = Self.replacingTag(cleanOld, with: cleanNew, in: note.document)
-            _ = try saveNote(note)
-            updatedCount += 1
+            try Self.indexOutgoingLinks(renamed, on: conn)
+
+            let folders = try conn.query("SELECT id, rules_json FROM smart_folders;") { row in
+                (try row.uuid(0), row.string(1))
+            }
+            let decoder = Self.makeDecoder()
+            let encoder = Self.makeEncoder()
+            for (id, json) in folders {
+                guard let rules = try? decoder.decode([SmartFolderRule].self, from: Data(json.utf8)) else { continue }
+                let updatedRules = rules.map { rule in
+                    guard case .tag(let tag) = rule,
+                          tag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
+                            .caseInsensitiveCompare(cleanOld) == .orderedSame else { return rule }
+                    return .tag(cleanNew)
+                }
+                guard updatedRules != rules else { continue }
+                let encoded = try encoder.encode(updatedRules)
+                try conn.run(
+                    "UPDATE smart_folders SET rules_json = ?, updated_at = ? WHERE id = ?;",
+                    params: [.text(String(decoding: encoded, as: UTF8.self)), .date(Date()), .uuid(id)]
+                )
+            }
+            return (renamed.count, retitled)
         }
+        for note in retitled { try? refreshIncomingLinks(for: note) }
         return updatedCount
     }
 
@@ -1068,65 +1568,266 @@ public final class NoteRepository: @unchecked Sendable {
         let cleanTag = tag.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
         guard !cleanTag.isEmpty else { return 0 }
 
-        let notes = try fetchAllNotes(includeDeleted: false)
-        var updatedCount = 0
-        for var note in notes where !note.isLocked {
-            guard note.tags.contains(where: { $0.caseInsensitiveCompare(cleanTag) == .orderedSame }) else {
-                continue
+        let (updatedCount, retitled) = try database.inTransaction { conn in
+            let matchingIds = try Self.fetchNoteIdsContainingTag(cleanTag, on: conn)
+            guard !matchingIds.isEmpty else { return (0, [Note]()) }
+            var modified: [Note] = []
+            var retitled: [Note] = []
+            for id in matchingIds {
+                guard var note = try Self.fetchNote(id: id, on: conn),
+                      !note.isLocked,
+                      note.tags.contains(where: { $0.caseInsensitiveCompare(cleanTag) == .orderedSame }) else {
+                    continue
+                }
+                let previousTitle = note.title
+                note.document = Self.replacingTag(cleanTag, with: nil, in: note.document)
+                let updated = try saveNote(
+                    note, preserveUpdatedAt: false, placement: nil, duringEditing: false,
+                    transactionConnection: conn
+                )
+                modified.append(updated)
+                if updated.title != previousTitle { retitled.append(updated) }
             }
-            note.document = Self.replacingTag(cleanTag, with: nil, in: note.document)
-            _ = try saveNote(note)
-            updatedCount += 1
+            try Self.indexOutgoingLinks(modified, on: conn)
+            return (modified.count, retitled)
         }
+        for note in retitled { try? refreshIncomingLinks(for: note) }
         return updatedCount
+    }
+
+    private static func fetchNoteIdsContainingTag(_ targetTag: String, on conn: DatabaseConnection) throws -> [UUID] {
+        let decoder = makeDecoder()
+        var ids: [UUID] = []
+        _ = try conn.query(
+            "SELECT id, tags_json FROM notes WHERE is_deleted = 0 AND is_locked = 0 AND tags_json != '[]';"
+        ) { row -> Void in
+            let raw = row.string(1)
+            guard let tags = try? decoder.decode([String].self, from: Data(raw.utf8)),
+                  tags.contains(where: { $0.caseInsensitiveCompare(targetTag) == .orderedSame }) else {
+                return
+            }
+            ids.append(try row.uuid(0))
+        }
+        return ids
     }
 
     // MARK: - Note Links & Backlinks
 
-    public func fetchOutgoingLinks(for noteId: UUID) throws -> [NoteLink] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
-                FROM note_links l
-                INNER JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
-                INNER JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0
-                WHERE l.source_note_id = ?;
-                """,
-                params: [.uuid(noteId)],
-                map: Self.mapNoteLink
+    // Earlier CLI versions stored whole-note references as generic entity links.
+    private static let noteTopology = """
+        SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
+        FROM (
+            SELECT source_note_id, target_note_id, target_title, context_snippet FROM note_links
+            UNION ALL
+            SELECT UPPER(c.source_id), UPPER(c.target_id), target.title, ''
+            FROM entity_cross_links c JOIN notes target ON target.id = UPPER(c.target_id)
+            WHERE c.source_kind = 'note' AND c.target_kind = 'note' AND c.relation_type = 'reference'
+              AND c.source_sub_id IS NULL AND c.target_sub_id IS NULL
+              AND c.source_id COLLATE NOCASE <> c.target_id
+              AND NOT EXISTS (
+                  SELECT 1 FROM note_links authored
+                  WHERE authored.source_note_id = UPPER(c.source_id) AND authored.target_note_id = UPPER(c.target_id)
+              )
+        ) l
+        JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
+        JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0
+        """
+
+    /// Batched inspector/editor context snapshot fetched in a single `DatabaseManager` roundtrip.
+    public struct NoteContextSnapshot: Sendable {
+        public let attachments: [Attachment]
+        public let backlinks: [NoteLink]
+        public let outgoingLinks: [NoteLink]
+        public let diagramBacklinks: [DrawioNoteBacklink]
+        public let crossLinks: [ResolvedCrossLinkSummary]
+
+        public init(
+            attachments: [Attachment],
+            backlinks: [NoteLink],
+            outgoingLinks: [NoteLink],
+            diagramBacklinks: [DrawioNoteBacklink],
+            crossLinks: [ResolvedCrossLinkSummary]
+        ) {
+            self.attachments = attachments
+            self.backlinks = backlinks
+            self.outgoingLinks = outgoingLinks
+            self.diagramBacklinks = diagramBacklinks
+            self.crossLinks = crossLinks
+        }
+    }
+
+    /// Fetches attachments, backlinks, outgoing links, Draw.io diagram backlinks, and resolved cross-links
+    /// in a single committed read snapshot to eliminate multi-roundtrip click latency.
+    public func fetchNoteContextSnapshot(
+        noteId: UUID,
+        unlockedNoteIds: Set<UUID> = [],
+        includeDrawio: Bool = true
+    ) throws -> NoteContextSnapshot {
+        try database.readTransaction { conn in
+            let attachments = try Self.fetchAttachments(for: noteId, on: conn)
+            let backlinks = try Self.fetchBacklinks(for: noteId, on: conn)
+            let outgoingLinks = try Self.fetchOutgoingLinks(for: noteId, on: conn)
+            let diagramBacklinks = includeDrawio
+                ? try DrawioRepository.fetchDiagramBacklinks(forNote: noteId, on: conn)
+                : []
+            let crossLinks = try CrossLinkRepository.resolvedBacklinks(
+                for: .note,
+                id: noteId,
+                unlockedNoteIds: unlockedNoteIds,
+                on: conn
+            )
+            return NoteContextSnapshot(
+                attachments: attachments,
+                backlinks: backlinks,
+                outgoingLinks: outgoingLinks,
+                diagramBacklinks: diagramBacklinks,
+                crossLinks: crossLinks
             )
         }
+    }
+
+    public func fetchOutgoingLinks(for noteId: UUID) throws -> [NoteLink] {
+        try database.read { conn in
+            try Self.fetchOutgoingLinks(for: noteId, on: conn)
+        }
+    }
+
+    private static func fetchOutgoingLinks(for noteId: UUID, on conn: DatabaseConnection) throws -> [NoteLink] {
+        try conn.query(
+            """
+            SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
+            FROM (
+                SELECT source_note_id, target_note_id, target_title, context_snippet
+                FROM note_links
+                WHERE source_note_id = ?1
+                UNION ALL
+                SELECT UPPER(c.source_id), UPPER(c.target_id), target.title, ''
+                FROM entity_cross_links c
+                JOIN notes target ON target.id = UPPER(c.target_id)
+                WHERE c.source_kind = 'note' AND UPPER(c.source_id) = UPPER(?1)
+                  AND c.target_kind = 'note' AND c.relation_type = 'reference'
+                  AND c.source_sub_id IS NULL AND c.target_sub_id IS NULL
+                  AND c.source_id COLLATE NOCASE <> c.target_id
+                  AND NOT EXISTS (
+                      SELECT 1 FROM note_links authored
+                      WHERE authored.source_note_id = UPPER(c.source_id) AND authored.target_note_id = UPPER(c.target_id)
+                  )
+            ) l
+            JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
+            JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0;
+            """,
+            params: [.uuid(noteId)],
+            map: Self.mapNoteLink
+        )
     }
 
     public func fetchBacklinks(for noteId: UUID) throws -> [NoteLink] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
-                FROM note_links l
-                INNER JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
-                INNER JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0
-                WHERE l.target_note_id = ?;
-                """,
-                params: [.uuid(noteId)],
-                map: Self.mapNoteLink
-            )
+        try database.read { conn in
+            try Self.fetchBacklinks(for: noteId, on: conn)
         }
     }
 
+    private static func fetchBacklinks(for noteId: UUID, on conn: DatabaseConnection) throws -> [NoteLink] {
+        try conn.query(
+            """
+            SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
+            FROM (
+                SELECT source_note_id, target_note_id, target_title, context_snippet
+                FROM note_links
+                WHERE target_note_id = ?1
+                UNION ALL
+                SELECT UPPER(c.source_id), UPPER(c.target_id), target.title, ''
+                FROM entity_cross_links c
+                JOIN notes target ON target.id = UPPER(c.target_id)
+                WHERE c.target_kind = 'note' AND UPPER(c.target_id) = UPPER(?1)
+                  AND c.source_kind = 'note' AND c.relation_type = 'reference'
+                  AND c.source_sub_id IS NULL AND c.target_sub_id IS NULL
+                  AND c.source_id COLLATE NOCASE <> c.target_id
+                  AND NOT EXISTS (
+                      SELECT 1 FROM note_links authored
+                      WHERE authored.source_note_id = UPPER(c.source_id) AND authored.target_note_id = UPPER(c.target_id)
+                  )
+            ) l
+            JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
+            JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0;
+            """,
+            params: [.uuid(noteId)],
+            map: Self.mapNoteLink
+        )
+    }
+
     public func fetchAllLinks() throws -> [NoteLink] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT l.source_note_id, l.target_note_id, l.target_title, l.context_snippet
-                FROM note_links l
-                INNER JOIN notes src ON src.id = l.source_note_id AND src.is_deleted = 0 AND src.is_locked = 0
-                INNER JOIN notes dst ON dst.id = l.target_note_id AND dst.is_deleted = 0 AND dst.is_locked = 0;
-                """,
-                map: Self.mapNoteLink
-            )
+        try database.read { conn in
+            try conn.query(Self.noteTopology, map: Self.mapNoteLink)
         }
+    }
+
+    /// Mutates the note document so its backlinks, text and connection stay in sync.
+    @discardableResult
+    public func setNoteConnection(from sourceId: UUID, to targetId: UUID, connected: Bool) throws -> Bool {
+        let outcome: (changed: Bool, refresh: Note?) = try database.inTransaction { conn in
+            guard var source = try Self.fetchNote(id: sourceId, on: conn), !source.isDeleted else {
+                throw RepositoryError.noteNotFound(sourceId)
+            }
+            guard !source.isLocked else { throw RepositoryError.lockedNoteRequiresPassword }
+            let existing = try Self.fetchOutgoingLinks(for: sourceId, on: conn)
+                .first { $0.targetNoteId == targetId }
+            let updated: NoteDocument
+            if connected {
+                guard let target = try Self.fetchNote(id: targetId, on: conn), !target.isDeleted else {
+                    throw RepositoryError.noteNotFound(targetId)
+                }
+                guard !target.isLocked else { throw RepositoryError.lockedNoteRequiresPassword }
+                guard existing == nil else { return (false, nil) }
+                updated = LinkAndTagParser.addingNoteLink(
+                    to: source.document, targetId: targetId, targetTitle: target.title, checkTextReferences: false
+                )
+            } else {
+                let title = existing?.targetTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let resolved = title.isEmpty ? nil : try Self.fetchActiveNoteLinkTargets(on: conn).first {
+                    $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == title.lowercased()
+                }
+                updated = LinkAndTagParser.removingNoteLink(
+                    from: source.document, targetId: targetId, targetTitle: resolved?.id == targetId ? title : ""
+                )
+            }
+            guard updated != source.document else {
+                if connected { return (false, nil) }
+                return (try Self.removeLegacyNoteConnection(from: sourceId, to: targetId, on: conn), nil)
+            }
+
+            let previousTitle = source.title
+            source.document = updated
+            let saved = try self.saveNote(
+                source, preserveUpdatedAt: false, placement: nil, duringEditing: true,
+                removingLegacyTargetId: connected ? nil : targetId,
+                transactionConnection: conn, indexOutgoingLinksInTransaction: true
+            )
+            return (true, saved.title != previousTitle ? saved : nil)
+        }
+        if let note = outcome.refresh {
+            try refreshIncomingLinks(for: note)
+        }
+        return outcome.changed
+    }
+
+    @discardableResult
+    public func removeLegacyNoteConnection(from sourceId: UUID, to targetId: UUID) throws -> Bool {
+        try database.inTransaction { conn in
+            try Self.removeLegacyNoteConnection(from: sourceId, to: targetId, on: conn)
+        }
+    }
+
+    private static func removeLegacyNoteConnection(from sourceId: UUID, to targetId: UUID, on conn: DatabaseConnection) throws -> Bool {
+        try conn.run(
+            """
+            DELETE FROM entity_cross_links
+            WHERE source_kind = 'note' AND UPPER(source_id) = ? AND source_sub_id IS NULL
+              AND target_kind = 'note' AND UPPER(target_id) = ? AND target_sub_id IS NULL
+              AND relation_type = 'reference';
+            """,
+            params: [.uuid(sourceId), .uuid(targetId)]
+        ) > 0
     }
 
     public func syncLinks(for note: Note) throws {
@@ -1136,11 +1837,11 @@ public final class NoteRepository: @unchecked Sendable {
             }
             return
         }
-        let allNotes = try fetchAllNotes(includeDeleted: false)
+        let targets = try fetchActiveNoteLinkTargets()
         let links = LinkAndTagParser.extractLinks(
             sourceNoteId: note.id,
             document: note.document,
-            knownNotes: allNotes
+            noteTargets: targets
         )
         try database.inTransaction { conn in
             try Self.replaceOutgoingLinks(links, for: note.id, on: conn)
@@ -1150,20 +1851,22 @@ public final class NoteRepository: @unchecked Sendable {
     // MARK: - Attachments
 
     public func fetchAttachments(for noteId: UUID) throws -> [Attachment] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at
-                FROM attachments WHERE note_id = ? ORDER BY created_at ASC;
-                """,
-                params: [.uuid(noteId)],
-                map: Self.mapAttachment
-            )
-        }
+        try database.read { try Self.fetchAttachments(for: noteId, on: $0) }
+    }
+
+    internal static func fetchAttachments(for noteId: UUID, on conn: DatabaseConnection) throws -> [Attachment] {
+        try conn.query(
+            """
+            SELECT id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at
+            FROM attachments WHERE note_id = ? ORDER BY created_at ASC;
+            """,
+            params: [.uuid(noteId)],
+            map: mapAttachment
+        )
     }
 
     public func fetchAllAttachments() throws -> [Attachment] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at
@@ -1174,40 +1877,67 @@ public final class NoteRepository: @unchecked Sendable {
         }
     }
 
+    func searchAttachments(
+        matching query: String,
+        ownerWhere: String,
+        params: [SQLiteValue],
+        substringAnchors: [String],
+        matchesTags: (([String]) -> Bool)?,
+        limit: Int
+    ) throws -> [(Attachment, String)] {
+        try database.read { conn in
+            try Task.checkCancellation()
+            var params = params
+            var textPrefilter = ""
+            let fields = ["a.filename", "a.mime_type", "a.ocr_text"]
+            if !substringAnchors.isEmpty {
+                let possibleMatches = substringAnchors.flatMap { _ in fields.map { "instr(\($0), ?) > 0" } }
+                textPrefilter = "AND (\(possibleMatches.joined(separator: " OR ")))"
+                params += substringAnchors.flatMap { anchor in fields.map { _ in .text(anchor) } }
+            } else if query.unicodeScalars.allSatisfy(\.isASCII) {
+                // Skip ASCII non-matches in SQLite. Unicode fields still use the shared localized matcher.
+                let possibleMatches = fields.map { field in
+                    "(instr(lower(\(field)), ?) > 0 OR length(\(field)) != length(CAST(\(field) AS BLOB)))"
+                }
+                textPrefilter = "AND (\(possibleMatches.joined(separator: " OR ")))"
+                params.append(contentsOf: fields.map { _ in .text(query.lowercased()) })
+            }
+            let decoder = Self.makeDecoder()
+            var results: [(Attachment, String)] = []
+            try conn.visitRows(
+                """
+                SELECT a.id, a.note_id, a.kind, a.filename, a.mime_type, a.ut_type_identifier,
+                       a.byte_size, a.relative_path, a.ocr_text, a.created_at, n.title, n.tags_json
+                FROM attachments a JOIN notes n ON n.id = a.note_id
+                WHERE \(ownerWhere) \(textPrefilter)
+                ORDER BY a.created_at DESC, a.id;
+                """,
+                params: params
+            ) { row in
+                try Task.checkCancellation()
+                guard results.count < limit else { return false }
+                let attachment = try Self.mapAttachment(row)
+                guard attachment.matchesSearch(query, noteTitle: nil) else { return true }
+                if let matchesTags {
+                    let tags = (try? decoder.decode([String].self, from: Data(row.string(11).utf8))) ?? []
+                    guard matchesTags(tags) else { return true }
+                }
+                results.append((attachment, row.string(10)))
+                return results.count < limit
+            }
+            return results
+        }
+    }
+
     public func saveAttachment(_ attachment: Attachment) throws {
         try database.inTransaction { conn in
             let isLocked = try conn.scalarInt(
                 "SELECT COALESCE(is_locked, 0) FROM notes WHERE id = ?;",
                 params: [.uuid(attachment.noteId)]
             ) != 0
-            let persistedOCR: String? = isLocked ? nil : attachment.ocrText
-
-            try conn.run(
-                """
-                INSERT INTO attachments (id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    kind = excluded.kind,
-                    filename = excluded.filename,
-                    mime_type = excluded.mime_type,
-                    ut_type_identifier = excluded.ut_type_identifier,
-                    byte_size = excluded.byte_size,
-                    relative_path = excluded.relative_path,
-                    ocr_text = excluded.ocr_text;
-                """,
-                params: [
-                    .uuid(attachment.id),
-                    .uuid(attachment.noteId),
-                    .text(attachment.kind.rawValue),
-                    .text(attachment.filename),
-                    .text(attachment.mimeType),
-                    .optionalText(attachment.utTypeIdentifier),
-                    .int(attachment.byteSize),
-                    .text(attachment.relativePath),
-                    .optionalText(persistedOCR),
-                    .date(attachment.createdAt)
-                ]
-            )
+            var savedAttachment = attachment
+            if isLocked { savedAttachment.ocrText = nil }
+            try Self.upsertAttachment(savedAttachment, on: conn)
             try conn.run(
                 "UPDATE notes SET has_attachments = 1 WHERE id = ? AND is_locked = 0;",
                 params: [.uuid(attachment.noteId)]
@@ -1215,7 +1945,37 @@ public final class NoteRepository: @unchecked Sendable {
         }
     }
 
-    public func updateAttachmentOCR(id attachmentId: UUID, ocrText: String) throws {
+    private static func upsertAttachment(_ attachment: Attachment, on conn: DatabaseConnection) throws {
+        try conn.run(
+            """
+            INSERT INTO attachments (id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                filename = excluded.filename,
+                mime_type = excluded.mime_type,
+                ut_type_identifier = excluded.ut_type_identifier,
+                byte_size = excluded.byte_size,
+                relative_path = excluded.relative_path,
+                ocr_text = excluded.ocr_text;
+            """,
+            params: [
+                .uuid(attachment.id),
+                .uuid(attachment.noteId),
+                .text(attachment.kind.rawValue),
+                .text(attachment.filename),
+                .text(attachment.mimeType),
+                .optionalText(attachment.utTypeIdentifier),
+                .int(attachment.byteSize),
+                .text(attachment.relativePath),
+                .optionalText(attachment.ocrText),
+                .date(attachment.createdAt)
+            ]
+        )
+    }
+
+    @discardableResult
+    public func updateAttachmentOCR(id attachmentId: UUID, ocrText: String) throws -> Bool {
         try database.inTransaction { conn in
             let changed = try conn.run(
                 """
@@ -1226,7 +1986,7 @@ public final class NoteRepository: @unchecked Sendable {
                 """,
                 params: [.text(ocrText), .uuid(attachmentId)]
             )
-            guard changed > 0 else { return }
+            guard changed > 0 else { return false }
 
             guard let noteId = try conn.queryOne(
                 "SELECT note_id FROM attachments WHERE id = ?;",
@@ -1240,7 +2000,7 @@ public final class NoteRepository: @unchecked Sendable {
                   ),
                   !note.isLocked,
                   !note.isDeleted else {
-                return
+                return true
             }
 
             let ocrPieces = try conn.query(
@@ -1248,11 +2008,12 @@ public final class NoteRepository: @unchecked Sendable {
                 params: [.uuid(noteId)]
             ) { $0.string(0) }
             try Self.syncFTS(on: conn, note: note, ocrText: ocrPieces.joined(separator: "\n"))
+            return true
         }
     }
 
     public func deleteAttachment(id: UUID) throws {
-        let attachment = try database.perform { conn in
+        let attachment = try database.read { conn in
             try conn.queryOne(
                 """
                 SELECT id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at
@@ -1304,13 +2065,26 @@ public final class NoteRepository: @unchecked Sendable {
     // MARK: - Versions
 
     public func fetchVersions(for noteId: UUID) throws -> [NoteVersion] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT id, note_id, title, document_json, plain_text, reason, created_at
                 FROM note_versions WHERE note_id = ? ORDER BY created_at DESC;
                 """,
                 params: [.uuid(noteId)],
+                map: Self.mapVersion
+            )
+        }
+    }
+
+    public func fetchVersion(id: UUID) throws -> NoteVersion? {
+        try database.read { conn in
+            try conn.queryOne(
+                """
+                SELECT id, note_id, title, document_json, plain_text, reason, created_at
+                FROM note_versions WHERE id = ?;
+                """,
+                params: [.uuid(id)],
                 map: Self.mapVersion
             )
         }
@@ -1356,7 +2130,7 @@ public final class NoteRepository: @unchecked Sendable {
 
     @discardableResult
     public func restoreVersion(_ version: NoteVersion) throws -> Note {
-        guard var current = try fetchNote(id: version.noteId) else {
+        guard let current = try fetchNote(id: version.noteId) else {
             throw RepositoryError.noteNotFound(version.noteId)
         }
         if current.isLocked {
@@ -1364,68 +2138,183 @@ public final class NoteRepository: @unchecked Sendable {
         }
         _ = try? createVersionSnapshot(for: current.id, reason: "Before Restore")
         let restoredDocument = try Self.makeDecoder().decode(NoteDocument.self, from: version.documentJSON)
-        current.document = restoredDocument
-        return try saveNote(current)
+
+        let (saved, shouldRefreshIncoming) = try database.inTransaction { conn in
+            guard var latest = try Self.fetchNote(id: version.noteId, on: conn) else {
+                throw RepositoryError.noteNotFound(version.noteId)
+            }
+            if latest.isLocked {
+                throw RepositoryError.invalidOperation("Cannot restore version history on a locked note.")
+            }
+            let previousTitle = latest.title
+            let wasDeleted = latest.isDeleted
+            latest.document = restoredDocument
+            let saved = try self.saveNote(
+                latest, preserveUpdatedAt: false, placement: nil, duringEditing: false,
+                transactionConnection: conn, indexOutgoingLinksInTransaction: true
+            )
+            let needsRefresh = previousTitle != saved.title || (wasDeleted && !saved.isDeleted)
+            return (saved, needsRefresh)
+        }
+        if shouldRefreshIncoming {
+            try refreshIncomingLinks(for: saved)
+        }
+        return saved
     }
 
     // MARK: - Templates
 
+    private struct TemplateContent: Codable {
+        let document: NoteDocument
+        let attachments: [Attachment]?
+    }
+
+    private static func decodeTemplateContent(_ data: Data, decoder: JSONDecoder) -> TemplateContent {
+        if let content = try? decoder.decode(TemplateContent.self, from: data) { return content }
+        let document = (try? decoder.decode(NoteDocument.self, from: data)) ?? .empty()
+        return TemplateContent(document: document, attachments: nil)
+    }
+
+    static func encodeTemplateContent(_ template: NoteTemplate) throws -> Data {
+        let encoder = makeEncoder()
+        if let files = template.attachments, !files.isEmpty {
+            return try encoder.encode(TemplateContent(document: template.document, attachments: files))
+        }
+        return try encoder.encode(template.document)
+    }
+
     public func fetchAllTemplates() throws -> [NoteTemplate] {
         try ensureBuiltInTemplatesSeeded()
-        return try database.perform { conn in
+        return try database.read { conn in
             let decoder = Self.makeDecoder()
             return try conn.query(
                 "SELECT id, name, icon, description, document_json, is_built_in FROM templates ORDER BY is_built_in DESC, name ASC;"
             ) { row in
-                let docData = row.blob(4) ?? Data()
-                let doc = (try? decoder.decode(NoteDocument.self, from: docData)) ?? .empty()
+                let content = Self.decodeTemplateContent(row.blob(4) ?? Data(), decoder: decoder)
                 return NoteTemplate(
                     id: try row.uuid(0),
                     name: row.string(1),
                     icon: row.string(2),
                     description: row.string(3),
-                    document: doc,
-                    isBuiltIn: row.bool(5)
+                    document: content.document,
+                    isBuiltIn: row.bool(5),
+                    attachments: content.attachments
                 )
             }
         }
     }
 
-    public func saveTemplate(_ template: NoteTemplate) throws {
-        let docData = try Self.makeEncoder().encode(template.document)
-        try database.perform { conn in
-            try conn.run(
-                """
-                INSERT INTO templates (id, name, icon, description, document_json, is_built_in)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    name = excluded.name,
-                    icon = excluded.icon,
-                    description = excluded.description,
-                    document_json = excluded.document_json,
-                    is_built_in = excluded.is_built_in;
-                """,
-                params: [
-                    .uuid(template.id),
-                    .text(template.name),
-                    .text(template.icon),
-                    .text(template.description),
-                    .blob(docData),
-                    .bool(template.isBuiltIn)
-                ]
-            )
+    @discardableResult
+    public func saveTemplate(_ template: NoteTemplate) throws -> NoteTemplate {
+        var saved = template
+        var addedFiles: [Attachment] = []
+        var attachmentIds: [UUID: UUID] = [:]
+        do {
+            let attachments = try templateAttachmentSources(template).map { source in
+                if source.noteId == template.id { return source }
+                let copy = try attachmentStore.copyAttachment(source, toTemplate: template.id)
+                addedFiles.append(copy)
+                attachmentIds[source.id] = copy.id
+                return copy
+            }
+            saved.document.remapAttachmentReferences(attachmentIds)
+            saved.attachments = attachments.isEmpty ? nil : attachments
+            let docData = try Self.encodeTemplateContent(saved)
+            let previousAttachments = try database.inTransaction { conn in
+                let previous = try Self.storedTemplateAttachments(id: saved.id, on: conn)
+                try conn.run(
+                    """
+                    INSERT INTO templates (id, name, icon, description, document_json, is_built_in)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        icon = excluded.icon,
+                        description = excluded.description,
+                        document_json = excluded.document_json,
+                        is_built_in = excluded.is_built_in;
+                    """,
+                    params: [
+                        .uuid(saved.id), .text(saved.name), .text(saved.icon), .text(saved.description),
+                        .blob(docData), .bool(saved.isBuiltIn)
+                    ]
+                )
+                return previous
+            }
+            let kept = Set(attachments.map(\.id))
+            for file in previousAttachments where !kept.contains(file.id) {
+                try? attachmentStore.deleteAttachmentFile(file)
+            }
+            return saved
+        } catch {
+            for file in addedFiles { try? attachmentStore.deleteAttachmentFile(file) }
+            throw error
         }
     }
 
     public func deleteTemplate(id: UUID) throws {
-        try database.perform { conn in
-            try conn.run("DELETE FROM templates WHERE id = ? AND is_built_in = 0;", params: [.uuid(id)])
+        let attachments = try database.inTransaction { conn in
+            let attachments = try Self.storedTemplateAttachments(id: id, on: conn)
+            let deleted = try conn.run("DELETE FROM templates WHERE id = ? AND is_built_in = 0;", params: [.uuid(id)])
+            return deleted > 0 ? attachments : []
         }
+        for file in attachments { try attachmentStore.deleteAttachmentFile(file) }
     }
 
     @discardableResult
     public func createNote(fromTemplate template: NoteTemplate, inFolder folderId: UUID? = nil) throws -> Note {
-        try createNote(inFolder: folderId, title: template.name, document: template.document)
+        let originals = try templateAttachmentSources(template)
+        guard !originals.isEmpty else {
+            return try createNote(inFolder: folderId, title: template.name, document: template.document)
+        }
+        let targetFolder = try folderId ?? defaultNotesFolder().id
+        let id = UUID()
+        let now = Date()
+        var committedNote: Note?
+        do {
+            var document = template.document
+            var attachmentIds: [UUID: UUID] = [:]
+            let attachments = try originals.map { source in
+                let copy = try attachmentStore.copyAttachment(source, toNote: id)
+                attachmentIds[source.id] = copy.id
+                return copy
+            }
+            document.remapAttachmentReferences(attachmentIds)
+            let note = Note(
+                id: id, folderId: targetFolder, title: template.name, document: document,
+                createdAt: now, updatedAt: now, sortOrder: try nextNoteSortOrder(in: targetFolder)
+            )
+            return try saveNote(
+                note, preserveUpdatedAt: true, placement: nil, duringEditing: false,
+                attachmentCopies: attachments, onCommit: { committedNote = $0 }
+            )
+        } catch {
+            if let committedNote { return committedNote }
+            try? attachmentStore.deleteNoteDirectory(noteId: id)
+            throw error
+        }
+    }
+
+    private static func storedTemplateAttachments(id: UUID, on conn: DatabaseConnection) throws -> [Attachment] {
+        try conn.queryOne("SELECT document_json FROM templates WHERE id = ?;", params: [.uuid(id)]) {
+            decodeTemplateContent($0.blob(0) ?? Data(), decoder: makeDecoder()).attachments ?? []
+        } ?? []
+    }
+
+    private func templateAttachmentSources(_ template: NoteTemplate) throws -> [Attachment] {
+        var seen = Set<UUID>()
+        let references = template.document.referencedAttachmentIds.filter { seen.insert($0).inserted }
+        guard !references.isEmpty else { return [] }
+        let owned = Dictionary(uniqueKeysWithValues: (template.attachments ?? []).map { ($0.id, $0) })
+        return try database.readTransaction { conn in
+            let missingIds = references.filter { owned[$0] == nil }
+            let fetched = try Self.attachmentSources(ids: missingIds, on: conn)
+            return try references.map { id in
+                guard let attachment = owned[id] ?? fetched[id] else {
+                    throw RepositoryError.invalidOperation("Template attachment is unavailable (\(id)).")
+                }
+                return attachment
+            }
+        }
     }
 
     // MARK: - Task Categories & In-Page Task Index
@@ -1504,7 +2393,7 @@ public final class NoteRepository: @unchecked Sendable {
     }
 
     public func fetchTaskCategories() throws -> [TaskCategory] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT id, name, icon, color_hex, sort_order, created_at, updated_at
@@ -1580,14 +2469,17 @@ public final class NoteRepository: @unchecked Sendable {
         let encoder = Self.makeEncoder()
         let decoder = Self.makeDecoder()
 
+        let idNeedle = id.uuidString
+
         try database.inTransaction { conn in
-            // Clear categoryId from unlocked notes' documents that reference this category.
+            // Clear categoryId from unlocked notes' documents that actually reference this category UUID.
             let candidateNotes: [(noteId: UUID, docBlob: Data?)] = try conn.query(
-                "SELECT id, document_json FROM notes WHERE is_locked = 0 AND document_json IS NOT NULL;"
+                "SELECT id, document_json FROM notes WHERE is_locked = 0 AND has_checklist = 1 AND document_json IS NOT NULL;"
             ) { (try $0.uuid(0), $0.blob(1)) }
 
             for entry in candidateNotes {
                 guard let blob = entry.docBlob,
+                      String(decoding: blob, as: UTF8.self).range(of: idNeedle, options: .caseInsensitive) != nil,
                       var doc = try? decoder.decode(NoteDocument.self, from: blob) else {
                     continue
                 }
@@ -1626,7 +2518,7 @@ public final class NoteRepository: @unchecked Sendable {
         folderId: UUID? = nil,
         includeCompleted: Bool = true
     ) throws -> [IndexedNoteTask] {
-        try database.perform { conn in
+        try database.read { conn in
             var conditions: [String] = ["n.is_deleted = 0", "n.is_locked = 0"]
             var params: [SQLiteValue] = []
             if let categoryId {
@@ -1737,7 +2629,7 @@ public final class NoteRepository: @unchecked Sendable {
     }
 
     private func ensureBuiltInTemplatesSeeded() throws {
-        let count = try database.perform { conn in
+        let count = try database.read { conn in
             try conn.scalarInt("SELECT COUNT(*) FROM templates WHERE is_built_in = 1;")
         }
         guard count < 6 else { return }
@@ -1946,7 +2838,7 @@ public final class NoteRepository: @unchecked Sendable {
         }
     }
 
-    private static func syncFTS(on conn: DatabaseConnection, note: Note, ocrText: String) throws {
+    internal static func syncFTS(on conn: DatabaseConnection, note: Note, ocrText: String) throws {
         try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(note.id)])
         guard !note.isLocked && !note.isDeleted else { return }
         let tagsText = note.tags.joined(separator: " ")
@@ -1962,11 +2854,52 @@ public final class NoteRepository: @unchecked Sendable {
         )
     }
 
-    private static func replaceOutgoingLinks(_ links: [NoteLink], for sourceNoteId: UUID, on conn: DatabaseConnection) throws {
-        try conn.run("DELETE FROM note_links WHERE source_note_id = ?;", params: [.uuid(sourceNoteId)])
-        for link in links {
-            let targetExists = try conn.scalarInt("SELECT COUNT(*) FROM notes WHERE id = ?;", params: [.uuid(link.targetNoteId)]) > 0
-            guard targetExists else { continue }
+    private static func deleteUUIDsInBatches(
+        table: String,
+        column: String,
+        ids: [UUID],
+        on conn: DatabaseConnection
+    ) throws {
+        guard !ids.isEmpty else { return }
+        let chunkSize = 450
+        var start = 0
+        while start < ids.count {
+            let end = min(start + chunkSize, ids.count)
+            let slice = ids[start..<end]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+            try conn.run(
+                "DELETE FROM \(table) WHERE \(column) IN (\(placeholders));",
+                params: slice.map { .uuid($0) }
+            )
+            start = end
+        }
+    }
+
+    internal static func replaceOutgoingLinks(
+        _ links: [NoteLink], for sourceNoteId: UUID, on conn: DatabaseConnection,
+        rawSourceID: String? = nil
+    ) throws {
+        let sourceKey = rawSourceID.map(SQLiteValue.text) ?? .uuid(sourceNoteId)
+        try conn.run("DELETE FROM note_links WHERE source_note_id = ?;", params: [sourceKey])
+        guard !links.isEmpty else { return }
+
+        let candidateIds = Array(Set(links.map(\.targetNoteId)))
+        var validTargetIds = Set<UUID>()
+        let chunkSize = 450
+        var start = 0
+        while start < candidateIds.count {
+            let end = min(start + chunkSize, candidateIds.count)
+            let slice = candidateIds[start..<end]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+            let found = try conn.query(
+                "SELECT id FROM notes WHERE id IN (\(placeholders));",
+                params: slice.map { .uuid($0) }
+            ) { try $0.uuid(0) }
+            validTargetIds.formUnion(found)
+            start = end
+        }
+
+        for link in links where validTargetIds.contains(link.targetNoteId) {
             try conn.run(
                 """
                 INSERT INTO note_links (source_note_id, target_note_id, target_title, context_snippet)
@@ -1976,7 +2909,7 @@ public final class NoteRepository: @unchecked Sendable {
                     context_snippet = excluded.context_snippet;
                 """,
                 params: [
-                    .uuid(link.sourceNoteId),
+                    rawSourceID.map(SQLiteValue.text) ?? .uuid(link.sourceNoteId),
                     .uuid(link.targetNoteId),
                     .text(link.targetTitle),
                     .text(link.contextSnippet)
@@ -1987,15 +2920,19 @@ public final class NoteRepository: @unchecked Sendable {
 
     // MARK: - SQL Mappers
 
-    private static let selectNotesSQL = """
-    SELECT id, folder_id, title, snippet, document_json, plain_text,
-           is_pinned, is_locked, is_quick_note, is_deleted, deleted_at,
-           created_at, updated_at, tags_json,
-           has_checklist, has_attachments, has_tables, has_sketches,
-           has_links, has_math, word_count, character_count, thumbnail_attachment_id,
-           sort_order
-    FROM notes
-    """
+    private static let selectNotesSQL = noteSelectionSQL(document: "document_json", plainText: "plain_text")
+
+    private static func noteSelectionSQL(document: String, plainText: String) -> String {
+        """
+        SELECT id, folder_id, title, snippet, \(document), \(plainText),
+               is_pinned, is_locked, is_quick_note, is_deleted, deleted_at,
+               created_at, updated_at, tags_json,
+               has_checklist, has_attachments, has_tables, has_sketches,
+               has_links, has_math, word_count, character_count, thumbnail_attachment_id,
+               sort_order
+        FROM notes
+        """
+    }
 
     private static func mapFolder(_ row: SQLiteRow) throws -> Folder {
         Folder(
@@ -2012,8 +2949,11 @@ public final class NoteRepository: @unchecked Sendable {
     }
 
     private static func mapNote(_ row: SQLiteRow) throws -> Note {
+        try mapNote(row, decoder: makeDecoder())
+    }
+
+    private static func mapNote(_ row: SQLiteRow, decoder: JSONDecoder) throws -> Note {
         let isLocked = row.bool(7)
-        let decoder = makeDecoder()
         let doc: NoteDocument
         if isLocked {
             doc = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
@@ -2023,8 +2963,13 @@ public final class NoteRepository: @unchecked Sendable {
             doc = .empty()
         }
 
-        let tagsData = Data(row.string(13).utf8)
-        let tags = isLocked ? [] : ((try? decoder.decode([String].self, from: tagsData)) ?? [])
+        let tagsRaw = row.string(13)
+        let tags: [String]
+        if isLocked || tagsRaw.isEmpty || tagsRaw == "[]" {
+            tags = []
+        } else {
+            tags = (try? decoder.decode([String].self, from: Data(tagsRaw.utf8))) ?? []
+        }
 
         return Note(
             id: try row.uuid(0),

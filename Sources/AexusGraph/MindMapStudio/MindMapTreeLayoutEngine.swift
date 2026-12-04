@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import CoreGraphics
 import AexusCore
 
@@ -102,6 +103,7 @@ public struct MindMapLayoutSnapshot: Equatable, Sendable {
     public let numberingByNodeId: [UUID: String]
     public let hiddenDescendantCount: [UUID: Int]
     public let hiddenNodeIds: Set<UUID>
+    public let parentNodeIds: Set<UUID>
     public let edges: [MindMapRoutedEdge]
     public let spines: [MindMapStructuralSpine]
     public let boundaries: [MindMapResolvedBoundary]
@@ -119,6 +121,7 @@ public struct MindMapLayoutSnapshot: Equatable, Sendable {
         numberingByNodeId: [UUID: String],
         hiddenDescendantCount: [UUID: Int],
         hiddenNodeIds: Set<UUID>,
+        parentNodeIds: Set<UUID> = [],
         edges: [MindMapRoutedEdge],
         spines: [MindMapStructuralSpine],
         boundaries: [MindMapResolvedBoundary],
@@ -135,6 +138,7 @@ public struct MindMapLayoutSnapshot: Equatable, Sendable {
         self.numberingByNodeId = numberingByNodeId
         self.hiddenDescendantCount = hiddenDescendantCount
         self.hiddenNodeIds = hiddenNodeIds
+        self.parentNodeIds = parentNodeIds
         self.edges = edges
         self.spines = spines
         self.boundaries = boundaries
@@ -164,6 +168,7 @@ public enum MindMapTreeLayoutEngine {
         let numberingStyle = XmindNumberingStyle(rawValue: doc.annotations.numberingStyleRaw) ?? .none
         let branchWeight = XmindBranchWeight(rawValue: doc.annotations.branchWeightRaw) ?? .regular
         let lineStyle = doc.annotations.lineStyleRaw
+        let floatingTopics = doc.floatingTopics
 
         // Build O(N) adjacency lookup
         let nodeById = Dictionary(uniqueKeysWithValues: doc.nodes.map { ($0.id, $0) })
@@ -201,9 +206,6 @@ public enum MindMapTreeLayoutEngine {
         }
 
         var countStack = Set<UUID>()
-        for n in doc.nodes {
-            _ = countAllDescendants(n.id, stack: &countStack)
-        }
 
         var walkVisited = Set<UUID>()
         func walkTree(_ node: MindMapNodeModel, depth: Int, path: [Int], ancestorCollapsed: Bool) {
@@ -217,18 +219,19 @@ public enum MindMapTreeLayoutEngine {
             }
             let kids = childrenMap[node.id] ?? []
             if node.isCollapsed && !kids.isEmpty {
-                hiddenDescendantCount[node.id] = totalDescendantsMemo[node.id] ?? kids.count
+                hiddenDescendantCount[node.id] = countAllDescendants(node.id, stack: &countStack)
             }
             let nextCollapsed = ancestorCollapsed || node.isCollapsed
             for (idx, child) in kids.enumerated() {
-                walkTree(child, depth: depth + 1, path: path + [idx + 1], ancestorCollapsed: nextCollapsed)
+                let childPath = numberingStyle == .none ? [] : path + [idx + 1]
+                walkTree(child, depth: depth + 1, path: childPath, ancestorCollapsed: nextCollapsed)
             }
         }
 
         if let root = nodeById[doc.rootNodeId] {
             walkTree(root, depth: 0, path: [], ancestorCollapsed: false)
         }
-        for floating in doc.floatingTopics {
+        for floating in floatingTopics {
             walkTree(floating, depth: 0, path: [], ancestorCollapsed: false)
         }
         for orphan in doc.nodes where !walkVisited.contains(orphan.id) {
@@ -261,7 +264,7 @@ public enum MindMapTreeLayoutEngine {
         if let root = nodeById[doc.rootNodeId] {
             assignColors(root, inheritedHex: palette[0], branchIdx: nil)
         }
-        for (idx, floating) in doc.floatingTopics.enumerated() {
+        for (idx, floating) in floatingTopics.enumerated() {
             assignColors(floating, inheritedHex: palette[(idx + 1) % palette.count], branchIdx: idx + 1)
         }
 
@@ -274,13 +277,19 @@ public enum MindMapTreeLayoutEngine {
                 isRoot: n.id == doc.rootNodeId,
                 depth: depth,
                 numberingPrefix: numberingByNodeId[n.id],
-                hiddenCount: hiddenDescendantCount[n.id] ?? 0
+                hiddenCount: hiddenDescendantCount[n.id] ?? 0,
+                hasChildren: childrenMap[n.id]?.isEmpty == false
             )
         }
 
+        var visibleChildrenByParent: [UUID: [MindMapNodeModel]] = [:]
+        visibleChildrenByParent.reserveCapacity(childrenMap.count)
+        for (id, children) in childrenMap {
+            guard let parent = nodeById[id], !parent.isCollapsed else { continue }
+            visibleChildrenByParent[id] = children.filter { !hiddenNodeIds.contains($0.id) }
+        }
         func visibleChildren(of id: UUID) -> [MindMapNodeModel] {
-            guard let parent = nodeById[id], !parent.isCollapsed else { return [] }
-            return (childrenMap[id] ?? []).filter { !hiddenNodeIds.contains($0.id) }
+            visibleChildrenByParent[id] ?? []
         }
 
         var centers: [UUID: CGPoint] = [:]
@@ -360,7 +369,7 @@ public enum MindMapTreeLayoutEngine {
 
         // Place detached floating topics (+ subtrees) cleanly outside or at explicit `floatingPosition`
         var mainBounds = computeBounds(centers: centers, sizes: sizes)
-        for (fIdx, floating) in doc.floatingTopics.enumerated() where !hiddenNodeIds.contains(floating.id) {
+        for (fIdx, floating) in floatingTopics.enumerated() where !hiddenNodeIds.contains(floating.id) {
             let defaultAnchor = CGPoint(
                 x: mainBounds.maxX + 180,
                 y: mainBounds.minY + CGFloat(fIdx) * 140
@@ -464,6 +473,7 @@ public enum MindMapTreeLayoutEngine {
             numberingByNodeId: numberingByNodeId,
             hiddenDescendantCount: hiddenDescendantCount,
             hiddenNodeIds: hiddenNodeIds,
+            parentNodeIds: Set(childrenMap.keys),
             edges: edges,
             spines: spines,
             boundaries: boundaries,
@@ -482,12 +492,18 @@ public enum MindMapTreeLayoutEngine {
         var gNodes: [GraphNode] = []
         var gEdges: [GraphEdge] = []
         let fallbackFolderId = document.folderId ?? UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        var childCountByParent: [UUID: Int] = [:]
+        for node in document.nodes {
+            if let parentId = node.parentId {
+                childCountByParent[parentId, default: 0] += 1
+            }
+        }
 
         for node in document.nodes where !snapshot.hiddenNodeIds.contains(node.id) {
             let center = snapshot.nodeCenters[node.id] ?? .zero
             let frame = snapshot.nodeFrames[node.id] ?? CGRect(x: center.x - 80, y: center.y - 24, width: 160, height: 48)
             let depth = snapshot.nodeDepths[node.id] ?? 0
-            let childrenCount = document.children(of: node.id).count
+            let childrenCount = childCountByParent[node.id] ?? 0
             let gNode = GraphNode(
                 id: node.id,
                 title: node.displayTitle,
@@ -519,12 +535,71 @@ public enum MindMapTreeLayoutEngine {
 
     // MARK: - Node Content Measurement
 
+    private struct TitleMetricKey: Hashable, Sendable {
+        let tier: UInt8
+        let maxTextWidth: Int
+        let text: String
+    }
+
+    private struct TitleMetricResult: Sendable {
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    private static let titleSingleLineCache = AexusLRUCache<TitleMetricKey, TitleMetricResult>(maxCount: 2_048)
+    private static let titleWrappedCache = AexusLRUCache<TitleMetricKey, CGFloat>(maxCount: 2_048)
+
+    private static func titleAttributes(tier: UInt8) -> [NSAttributedString.Key: Any] {
+        let font: NSFont
+        switch tier {
+        case 0: font = NSFont.systemFont(ofSize: 17.5, weight: .bold)
+        case 1: font = NSFont.systemFont(ofSize: 15.5, weight: .semibold)
+        default: font = NSFont.systemFont(ofSize: 15.0, weight: .medium)
+        }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byWordWrapping
+        return [.font: font, .paragraphStyle: style]
+    }
+
+    private static func measureSingleLineTitle(_ text: String, tier: UInt8) -> TitleMetricResult {
+        let key = TitleMetricKey(tier: tier, maxTextWidth: 0, text: text)
+        return titleSingleLineCache.getOrInsert(forKey: key) {
+            let attrs = titleAttributes(tier: tier)
+            let rect = (text as NSString).boundingRect(
+                with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs,
+                context: nil
+            )
+            return TitleMetricResult(width: ceil(rect.width), height: ceil(rect.height))
+        } ?? TitleMetricResult(width: CGFloat(text.count) * 14, height: 22)
+    }
+
+    private static func measureWrappedTitleHeight(_ text: String, tier: UInt8, columnWidth: CGFloat, singleLineHeight: CGFloat) -> CGFloat {
+        let bucketWidth = max(60, Int(floor(columnWidth)))
+        let key = TitleMetricKey(tier: tier, maxTextWidth: bucketWidth, text: text)
+        return titleWrappedCache.getOrInsert(forKey: key) {
+            let attrs = titleAttributes(tier: tier)
+            // Reserve 2pt safety slack so SwiftUI's line-breaker never spills onto an extra unmeasured line.
+            let measureWidth = max(56, CGFloat(bucketWidth) - 2)
+            let rect = (text as NSString).boundingRect(
+                with: CGSize(width: measureWidth, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs,
+                context: nil
+            )
+            let maxHeight = max(singleLineHeight, 18) * 4
+            return min(maxHeight, ceil(rect.height))
+        } ?? singleLineHeight
+    }
+
     public static func measureNodeSize(
         node: MindMapNodeModel,
         isRoot: Bool,
         depth: Int,
         numberingPrefix: String?,
-        hiddenCount: Int
+        hiddenCount: Int,
+        hasChildren: Bool = false
     ) -> CGSize {
         let fullTitle: String = {
             if let num = numberingPrefix, !num.isEmpty {
@@ -533,35 +608,53 @@ public enum MindMapTreeLayoutEngine {
             return node.displayTitle
         }()
 
-        let fontSize: CGFloat = isRoot ? 17.5 : (depth == 1 ? 15.0 : 14.0)
-        let estimatedTextW = estimateTextWidth(fullTitle, fontSize: fontSize)
+        let tier: UInt8 = isRoot ? 0 : (depth == 1 ? 1 : 2)
+        let singleLine = measureSingleLineTitle(fullTitle, tier: tier)
 
-        var horizontalExtras: CGFloat = isRoot ? 52 : (depth == 1 ? 38 : 32)
-        if node.marker != nil { horizontalExtras += 26 }
-        if node.stickerRaw != nil { horizontalExtras += 26 }
-        if !node.noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { horizontalExtras += 20 }
-        if node.hasCrossSpaceLink { horizontalExtras += 26 }
-        if hiddenCount > 0 { horizontalExtras += 26 }
+        // Exact horizontal chrome matching MindMapTopicNodeCardView padding + 5pt HStack spacings + slack.
+        var horizontalExtras: CGFloat = isRoot ? 44 : (depth == 1 ? 36 : 34)
+        if let marker = node.marker { horizontalExtras += (markerBadgeWidths[marker] ?? 26) + 5 }
+        if node.stickerRaw != nil { horizontalExtras += isRoot ? 24 : 22 }
+        if !node.noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { horizontalExtras += 18 }
+        let hasPageSource = node.sourcePageIndex != nil && node.linkedStudyExcerptId != nil
+        if hasPageSource {
+            horizontalExtras += 38
+        }
+        if node.linkedNoteId != nil || node.linkedBlockPageId != nil {
+            horizontalExtras += hasPageSource ? (companionProvenanceIconSize + 5) : 26
+        }
+        if hiddenCount > 0 { horizontalExtras += 30 }
+        else if !isRoot && hasChildren { horizontalExtras += expandedFoldBadgeWidth }
         if node.resolvedShape == .diamond { horizontalExtras += 34 }
         else if node.resolvedShape == .hexagon { horizontalExtras += 22 }
 
-        let minW: CGFloat = isRoot ? 156 : (depth == 1 ? 124 : 108)
-        let maxW: CGFloat = isRoot ? 320 : 284
-        let rawW = estimatedTextW + horizontalExtras
+        let minW: CGFloat = isRoot ? 156 : (depth == 1 ? 128 : 112)
+        let maxW: CGFloat = isRoot ? 360 : (depth == 1 ? 336 : 344)
+        let rawW = singleLine.width + horizontalExtras
         let width = max(minW, min(maxW, ceil(rawW)))
 
-        let textColumnW = max(56, width - horizontalExtras)
-        let lineCount = min(3, max(1, Int(ceil(estimatedTextW / textColumnW))))
+        let textColumnW = max(64, width - horizontalExtras)
+        let measuredTitleH: CGFloat
+        if singleLine.width <= textColumnW - 2 {
+            measuredTitleH = singleLine.height
+        } else {
+            measuredTitleH = measureWrappedTitleHeight(
+                fullTitle,
+                tier: tier,
+                columnWidth: textColumnW,
+                singleLineHeight: singleLine.height
+            )
+        }
 
-        var height: CGFloat = isRoot ? 52 : (depth == 1 ? 42 : 38)
-        if lineCount >= 2 {
-            height += CGFloat(lineCount - 1) * (fontSize + 5)
-        }
+        let verticalPadding: CGFloat = isRoot ? 24 : 18
+        let minCardHeight: CGFloat = isRoot ? 52 : (depth == 1 ? 42 : 38)
+        var height: CGFloat = max(minCardHeight, measuredTitleH + verticalPadding)
         if let quote = node.quoteText, !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            height += 24
-        }
-        if !node.labels.isEmpty || node.sourcePageIndex != nil || node.taskInfo != nil {
             height += 22
+        }
+        let showsTaskProgressInFooter = node.taskInfo != nil && node.marker?.impliedProgress == nil
+        if !node.labels.isEmpty || showsTaskProgressInFooter {
+            height += 23
         }
         if let eq = node.equationLatex, !eq.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             height += 20
@@ -570,21 +663,21 @@ public enum MindMapTreeLayoutEngine {
         return CGSize(width: width, height: ceil(height))
     }
 
-    private static func estimateTextWidth(_ text: String, fontSize: CGFloat) -> CGFloat {
-        var units: CGFloat = 0
-        for scalar in text.unicodeScalars {
-            if scalar.value >= 0x2E80 {
-                units += 1.02 // CJK / full-width glyph
-            } else if scalar.properties.isUppercase {
-                units += 0.66
-            } else if scalar == " " {
-                units += 0.30
-            } else {
-                units += 0.55
-            }
-        }
-        return ceil(units * fontSize)
-    }
+    static let companionProvenanceIconSize: CGFloat = 18
+
+    private static let markerBadgeWidths: [MindMapMarker: CGFloat] = {
+        let font = NSFont.systemFont(ofSize: 10.5, weight: .bold)
+        return Dictionary(uniqueKeysWithValues: MindMapMarker.allCases.map { marker in
+            let labelWidth = (marker.shortBadgeText as NSString).size(withAttributes: [.font: font]).width
+            return (marker, max(26, ceil(labelWidth + 12)))
+        })
+    }()
+
+    private static let expandedFoldBadgeWidth: CGFloat = {
+        let font = NSFont.systemFont(ofSize: 10, weight: .bold)
+        let labelWidth = ("−" as NSString).size(withAttributes: [.font: font]).width
+        return ceil(labelWidth + 12 + 5)
+    }()
 
     // MARK: - 1. Balanced Mind Map (Center Radial Left/Right)
 
@@ -988,24 +1081,50 @@ public enum MindMapTreeLayoutEngine {
         let pad: CGFloat = 10
         guard orderedIds.count > 1 else { return }
 
-        // O(N log N) Sweep-and-Prune collision separation along X axis (handles 1,000+ nodes in <3ms)
+        // Resolve UUID lookups once; retain the original sweep and pair update order.
+        var indexById: [UUID: Int] = [:]
+        var nodeIds: [UUID] = []
+        var nodeCenters: [CGPoint] = []
+        var nodeSizes: [CGSize] = []
+        var orderedIndices: [Int] = []
+        indexById.reserveCapacity(orderedIds.count)
+        nodeIds.reserveCapacity(orderedIds.count)
+        nodeCenters.reserveCapacity(orderedIds.count)
+        nodeSizes.reserveCapacity(orderedIds.count)
+        orderedIndices.reserveCapacity(orderedIds.count)
+        for id in orderedIds {
+            if let index = indexById[id] {
+                orderedIndices.append(index)
+                continue
+            }
+            let index = nodeIds.count
+            indexById[id] = index
+            nodeIds.append(id)
+            nodeCenters.append(centers[id] ?? .zero)
+            nodeSizes.append(sizes[id] ?? CGSize(width: 132, height: 42))
+            orderedIndices.append(index)
+        }
+
         for _ in 0..<6 {
-            let sortedByMinX = orderedIds.sorted { lhs, rhs in
-                let lx = (centers[lhs]?.x ?? 0) - (sizes[lhs]?.width ?? 132) * 0.5
-                let rx = (centers[rhs]?.x ?? 0) - (sizes[rhs]?.width ?? 132) * 0.5
+            let sortedByMinX = orderedIndices.sorted { lhs, rhs in
+                let lx = nodeCenters[lhs].x - nodeSizes[lhs].width * 0.5
+                let rx = nodeCenters[rhs].x - nodeSizes[rhs].width * 0.5
                 return lx < rx
             }
             var movedAny = false
             for i in 0..<sortedByMinX.count {
-                let idA = sortedByMinX[i]
-                guard let cA = centers[idA] else { continue }
-                let sA = sizes[idA] ?? CGSize(width: 132, height: 42)
+                let indexA = sortedByMinX[i]
+                let idA = nodeIds[indexA]
+                let cA = nodeCenters[indexA]
+                let sA = nodeSizes[indexA]
                 let maxXA = cA.x + sA.width * 0.5 + pad
 
+                // The outer snapshot stays fixed while pair updates accumulate.
                 for j in (i + 1)..<sortedByMinX.count {
-                    let idB = sortedByMinX[j]
-                    guard let cB = centers[idB] else { continue }
-                    let sB = sizes[idB] ?? CGSize(width: 132, height: 42)
+                    let indexB = sortedByMinX[j]
+                    let idB = nodeIds[indexB]
+                    let cB = nodeCenters[indexB]
+                    let sB = nodeSizes[indexB]
                     let minXB = cB.x - sB.width * 0.5
                     if minXB >= maxXA {
                         break
@@ -1022,22 +1141,22 @@ public enum MindMapTreeLayoutEngine {
                         if overlapY <= overlapX {
                             let signY: CGFloat = dy >= 0 ? 1 : -1
                             if idA == rootId {
-                                centers[idB]?.y += signY * overlapY
+                                nodeCenters[indexB].y += signY * overlapY
                             } else if idB == rootId {
-                                centers[idA]?.y -= signY * overlapY
+                                nodeCenters[indexA].y -= signY * overlapY
                             } else {
-                                centers[idA]?.y -= signY * overlapY * 0.5
-                                centers[idB]?.y += signY * overlapY * 0.5
+                                nodeCenters[indexA].y -= signY * overlapY * 0.5
+                                nodeCenters[indexB].y += signY * overlapY * 0.5
                             }
                         } else {
                             let signX: CGFloat = dx >= 0 ? 1 : -1
                             if idA == rootId {
-                                centers[idB]?.x += signX * overlapX
+                                nodeCenters[indexB].x += signX * overlapX
                             } else if idB == rootId {
-                                centers[idA]?.x -= signX * overlapX
+                                nodeCenters[indexA].x -= signX * overlapX
                             } else {
-                                centers[idA]?.x -= signX * overlapX * 0.5
-                                centers[idB]?.x += signX * overlapX * 0.5
+                                nodeCenters[indexA].x -= signX * overlapX * 0.5
+                                nodeCenters[indexB].x += signX * overlapX * 0.5
                             }
                         }
                         movedAny = true
@@ -1045,6 +1164,10 @@ public enum MindMapTreeLayoutEngine {
                 }
             }
             if !movedAny { break }
+        }
+
+        for index in nodeIds.indices {
+            centers[nodeIds[index]] = nodeCenters[index]
         }
     }
 
@@ -1366,7 +1489,9 @@ public enum MindMapTreeLayoutEngine {
             let braceX = isLeft ? (box.minX - 18) : (box.maxX + 18)
             let tipX = isLeft ? (braceX - 14) : (braceX + 14)
             let midY = box.midY
-            let pillW = max(92, min(200, estimateTextWidth(s.title, fontSize: 13) + 28))
+            let summaryFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            let summaryTitleW = ceil((s.title as NSString).size(withAttributes: [.font: summaryFont]).width)
+            let pillW = max(92, min(220, summaryTitleW + 28))
             let pillH: CGFloat = 30
             let pillX = isLeft ? (tipX - 8 - pillW) : (tipX + 8)
 

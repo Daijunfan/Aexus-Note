@@ -3,18 +3,26 @@ import SwiftUI
 import AppKit
 import AexusCore
 
-// MARK: - Study Studio Design Tokens (1:1 Aligned with AppleNotesTheme)
+// MARK: - Study Studio Design Tokens (Aligned with AexusDesignSystem & AppleNotesTheme)
+
+public typealias StudyL10n = AexusCore.L10n
 
 public struct StudyColorSwatch: Identifiable, Equatable, Hashable, Sendable {
     public var id: String { hex }
     public let key: String
     public let label: String
+    public let englishLabel: String
     public let hex: String
 
-    public init(key: String, label: String, hex: String) {
+    public init(key: String, label: String, englishLabel: String? = nil, hex: String) {
         self.key = key
         self.label = label
+        self.englishLabel = englishLabel ?? key.capitalized
         self.hex = hex
+    }
+
+    public var localizedLabel: String {
+        L10n.t(label, englishLabel)
     }
 
     public var color: Color {
@@ -23,55 +31,50 @@ public struct StudyColorSwatch: Identifiable, Equatable, Hashable, Sendable {
 }
 
 public enum StudyDesignTokens {
-    public static let defaultAccentHex: String = "#E5A900"
+    public static let defaultAccentHex: String = AexusTokens.defaultAccentHex
 
     /// Curated 8-color MarginNote & Apple Notes highlight palette.
     public static let highlightSwatches: [StudyColorSwatch] = [
-        StudyColorSwatch(key: "yellow", label: "明黄", hex: "#FFD60A"),
-        StudyColorSwatch(key: "green", label: "翠绿", hex: "#34C759"),
-        StudyColorSwatch(key: "blue", label: "晴蓝", hex: "#007AFF"),
-        StudyColorSwatch(key: "pink", label: "樱粉", hex: "#FF2D55"),
-        StudyColorSwatch(key: "purple", label: "薰紫", hex: "#AF52DE"),
-        StudyColorSwatch(key: "orange", label: "暖橙", hex: "#FF9500"),
-        StudyColorSwatch(key: "red", label: "绯红", hex: "#FF3B30"),
-        StudyColorSwatch(key: "teal", label: "青碧", hex: "#00C7BE")
+        StudyColorSwatch(key: "yellow", label: "明黄", englishLabel: "Yellow", hex: "#FFD60A"),
+        StudyColorSwatch(key: "green", label: "翠绿", englishLabel: "Green", hex: "#34C759"),
+        StudyColorSwatch(key: "blue", label: "晴蓝", englishLabel: "Blue", hex: "#007AFF"),
+        StudyColorSwatch(key: "pink", label: "樱粉", englishLabel: "Pink", hex: "#FF2D55"),
+        StudyColorSwatch(key: "purple", label: "薰紫", englishLabel: "Purple", hex: "#AF52DE"),
+        StudyColorSwatch(key: "orange", label: "暖橙", englishLabel: "Orange", hex: "#FF9500"),
+        StudyColorSwatch(key: "red", label: "绯红", englishLabel: "Red", hex: "#FF3B30"),
+        StudyColorSwatch(key: "teal", label: "青碧", englishLabel: "Teal", hex: "#00C7BE")
     ]
 
     public static func normalizedHighlightHex(_ raw: String?) -> String {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return "#FFD60A"
-        }
-        if let byKey = highlightSwatches.first(where: { $0.key.caseInsensitiveCompare(raw) == .orderedSame }) {
-            return byKey.hex
-        }
-        let withHash = raw.hasPrefix("#") ? raw.uppercased() : "#\(raw.uppercased())"
-        if Color.parseStudyHexRGBA(withHash) != nil {
-            return withHash
-        }
-        return "#FFD60A"
+        StudyHighlightPalette.normalizedOutlineHex(raw)
     }
 
     public static func swatchLabel(for hexOrKey: String) -> String {
         let normalized = normalizedHighlightHex(hexOrKey)
         if let match = highlightSwatches.first(where: { $0.hex.caseInsensitiveCompare(normalized) == .orderedSame }) {
-            return match.label
+            return match.localizedLabel
         }
         return normalized
     }
 
-    // MARK: - Dynamic Light Paper & Dark Surfaces
+    /// Subtle semantic tint color per document format for clean sidebar/header iconography.
+    public static func formatTint(for format: StudyDocumentFormat) -> Color {
+        switch format {
+        case .pdf: return Color(studyHex: "#E05252")
+        case .epub: return Color(studyHex: "#6C5CE7")
+        case .web: return Color(studyHex: "#007AFF")
+        case .html: return Color(studyHex: "#0A84FF")
+        case .markdown: return Color(studyHex: "#5E6AD2")
+        case .plainText: return Color(studyHex: "#6E7681")
+        case .richText: return Color(studyHex: "#00A39A")
+        case .image: return Color(studyHex: "#E59800")
+        }
+    }
 
-    public static let editorBackground = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.122, alpha: 1.0) // #1E1E1F
-            : NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: 1.0) // #FFFFFF
-    })
+    // MARK: - Dynamic Light Paper & Dark Surfaces (1:1 Harmonized with AexusTokens)
 
-    public static let canvasBackground = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(srgbRed: 0.110, green: 0.112, blue: 0.118, alpha: 1.0) // #1C1C1E
-            : NSColor(srgbRed: 0.984, green: 0.980, blue: 0.969, alpha: 1.0) // #FBF9F7
-    })
+    public static let editorBackground = AexusTokens.canvasPaper
+    public static let canvasBackground = AexusTokens.warmCanvasBackdrop
 
     public static let listBackground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isStudyDarkMode
@@ -79,60 +82,31 @@ public enum StudyDesignTokens {
             : NSColor(srgbRed: 0.992, green: 0.992, blue: 0.984, alpha: 1.0) // #FDFDFB
     })
 
-    public static let sidebarBackground = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(srgbRed: 0.125, green: 0.125, blue: 0.133, alpha: 1.0) // #202022
-            : NSColor(srgbRed: 0.976, green: 0.973, blue: 0.961, alpha: 1.0) // #F9F8F5
-    })
-
-    public static let cardBackground = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(srgbRed: 0.157, green: 0.157, blue: 0.169, alpha: 1.0) // #28282B
-            : NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: 1.0) // #FFFFFF
-    })
-
-    public static let secondarySurface = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(srgbRed: 0.173, green: 0.173, blue: 0.180, alpha: 1.0) // #2C2C2E
-            : NSColor(srgbRed: 0.949, green: 0.949, blue: 0.961, alpha: 1.0) // #F2F2F5
-    })
-
-    public static let hoverSurface = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(white: 1.0, alpha: 0.06)
-            : NSColor(white: 0.0, alpha: 0.04)
-    })
-
-    public static let subtleBorder = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(white: 1.0, alpha: 0.11)
-            : NSColor(white: 0.0, alpha: 0.08)
-    })
-
-    public static let hairlineDivider = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isStudyDarkMode
-            ? NSColor(white: 1.0, alpha: 0.10)
-            : NSColor(white: 0.0, alpha: 0.09)
-    })
+    public static let sidebarBackground = AexusTokens.sidebarSurface
+    public static let cardBackground = AexusTokens.elevatedCard
+    public static let secondarySurface = AexusTokens.subtleControlFill
+    public static let hoverSurface = AexusTokens.hoverFill
+    public static let subtleBorder = AexusTokens.hairline
+    public static let hairlineDivider = AexusTokens.hairline
 
     public static let treeGuideLine = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isStudyDarkMode
-            ? NSColor(white: 1.0, alpha: 0.11)
-            : NSColor(white: 0.0, alpha: 0.08)
+            ? NSColor(white: 1.0, alpha: 0.10)
+            : NSColor(white: 0.0, alpha: 0.07)
     })
 
-    public static let primaryText = Color(nsColor: .labelColor)
-    public static let secondaryText = Color(nsColor: .secondaryLabelColor)
-    public static let tertiaryText = Color(nsColor: .tertiaryLabelColor)
+    public static let primaryText = AexusTokens.primaryInk
+    public static let secondaryText = AexusTokens.secondaryInk
+    public static let tertiaryText = AexusTokens.tertiaryInk
 
     // MARK: - Contrast & Selection Helpers
 
     public static func selectedFill(accent: Color) -> Color {
-        accent.opacity(0.15)
+        AexusTokens.selectedFill(accent: accent)
     }
 
     public static func selectedBorder(accent: Color) -> Color {
-        accent.opacity(0.38)
+        AexusTokens.selectedBorder(accent: accent)
     }
 
     public static func contrastingForeground(forHex hex: String) -> Color {
@@ -167,26 +141,28 @@ public enum StudyDesignTokens {
         return Color(studyHex: accentHex)
     }
 
-    // MARK: - Motion Springs
+    // MARK: - Motion Springs (Aligned with AexusMotion)
 
-    public static let microSpring: Animation = .snappy(duration: 0.20)
-    public static let panelSpring: Animation = .spring(response: 0.28, dampingFraction: 0.84)
-    public static let cardFlySpring: Animation = .spring(response: 0.42, dampingFraction: 0.78)
+    public static let hoverAnimation: Animation = AexusMotion.microHover
+    public static let microSpring: Animation = AexusMotion.snappySpring
+    public static let panelSpring: Animation = AexusMotion.panelSpring
+    public static let cardFlySpring: Animation = AexusMotion.showcaseSpring
 
     // MARK: - Typography
 
     public static func panelHeaderFont(scale: CGFloat = 1.0) -> Font {
-        .system(size: 15.5 * scale, weight: .bold)
+        .system(size: 14.5 * scale, weight: .bold)
     }
 
     public static func sidebarSectionFont(scale: CGFloat = 1.0) -> Font {
-        .system(size: 12.5 * scale, weight: .bold)
+        .system(size: 12.0 * scale, weight: .semibold)
     }
 }
 
 // MARK: - Crisp 0.5pt Hairline Divider
 
 public struct StudyHairlineDivider: View {
+    static let thickness: CGFloat = 0.5
     public enum Axis {
         case horizontal
         case vertical
@@ -203,12 +179,124 @@ public struct StudyHairlineDivider: View {
         case .horizontal:
             Rectangle()
                 .fill(StudyDesignTokens.hairlineDivider)
-                .frame(height: 0.5)
+                .frame(height: Self.thickness)
         case .vertical:
             Rectangle()
                 .fill(StudyDesignTokens.hairlineDivider)
-                .frame(width: 0.5)
+                .frame(width: Self.thickness)
         }
+    }
+}
+
+// MARK: - Miniature Circular Reading Progress Ring
+
+public struct StudyCircularProgressRing: View {
+    public let progress: Double
+    public let size: CGFloat
+    public let lineWidth: CGFloat
+    public let accentColor: Color
+
+    public init(
+        progress: Double,
+        size: CGFloat = 18,
+        lineWidth: CGFloat = 2.2,
+        accentColor: Color
+    ) {
+        self.progress = min(1.0, max(0.0, progress))
+        self.size = size
+        self.lineWidth = lineWidth
+        self.accentColor = accentColor
+    }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .stroke(StudyDesignTokens.secondarySurface, lineWidth: lineWidth)
+
+            Circle()
+                .trim(from: 0, to: CGFloat(progress))
+                .stroke(
+                    accentColor,
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.22), value: progress)
+
+            if progress >= 0.995 {
+                Image(systemName: "checkmark")
+                    .font(.system(size: max(6.5, size * 0.42), weight: .bold))
+                    .foregroundStyle(accentColor)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+// MARK: - Reusable Tactile Hover Micro-Action Capsule
+
+public struct StudyMicroActionCapsule: View {
+    public let title: String?
+    public let systemImage: String
+    public let tintColor: Color?
+    public let isEnabled: Bool
+    public let tooltip: String
+    public let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    public init(
+        title: String? = nil,
+        systemImage: String,
+        tintColor: Color? = nil,
+        isEnabled: Bool = true,
+        tooltip: String = "",
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.systemImage = systemImage
+        self.tintColor = tintColor
+        self.isEnabled = isEnabled
+        self.tooltip = tooltip
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+                if let title, !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, title == nil ? 6 : 7.5)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(
+                        isHovered && isEnabled
+                            ? (tintColor?.opacity(0.20) ?? StudyDesignTokens.hoverSurface)
+                            : (tintColor?.opacity(0.12) ?? StudyDesignTokens.secondarySurface.opacity(0.88))
+                    )
+            )
+            .foregroundStyle(
+                !isEnabled
+                    ? StudyDesignTokens.tertiaryText.opacity(0.45)
+                    : (tintColor ?? StudyDesignTokens.primaryText.opacity(0.86))
+            )
+        }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 10, showHoverBackground: false))
+        .disabled(!isEnabled)
+        .onHover { hovering in
+            withAnimation(StudyDesignTokens.hoverAnimation) {
+                isHovered = hovering
+            }
+        }
+        .studyPointingHand(isEnabled)
+        .help(tooltip)
     }
 }
 
@@ -248,6 +336,67 @@ private struct StudyPointingHandModifier: ViewModifier {
 public extension View {
     func studyPointingHand(_ isEnabled: Bool = true) -> some View {
         modifier(StudyPointingHandModifier(isEnabled: isEnabled))
+    }
+}
+
+// MARK: - In-Memory Async Snapshot Image Cache (Eliminates Main-Thread Disk I/O in SwiftUI body)
+
+/// Non-blocking snapshot thumbnail view that never performs synchronous disk I/O inside SwiftUI body.
+public struct StudyAsyncSnapshotImageView: View {
+    public let path: String
+    public let height: CGFloat
+    public let cornerRadius: CGFloat
+
+    public init(path: String, height: CGFloat = 64, cornerRadius: CGFloat = 6) {
+        self.path = path
+        self.height = height
+        self.cornerRadius = cornerRadius
+    }
+
+    public var body: some View {
+        StudySnapshotImageContentView(
+            source: StudySnapshotImageCache.shared.source(forPath: path),
+            height: height,
+            cornerRadius: cornerRadius
+        )
+    }
+}
+
+private struct StudySnapshotImageContentView: View {
+    @ObservedObject var source: StudySnapshotImageSource
+    let height: CGFloat
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        let cache = StudySnapshotImageCache.shared
+        Group {
+            if let nsImg = source.image {
+                Image(nsImage: nsImg)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(height: height)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(StudyDesignTokens.secondarySurface)
+                    .frame(height: height)
+                    .frame(maxWidth: .infinity)
+                    .overlay(
+                        Image(systemName: "photo")
+                            .font(.system(size: 14, weight: .light))
+                            .foregroundStyle(StudyDesignTokens.tertiaryText)
+                    )
+                    .onAppear {
+                        cache.preloadIfNeeded(atPath: source.path)
+                    }
+            }
+        }
+        .onChange(of: source.path) { _, newPath in
+            if source.image == nil {
+                cache.preloadIfNeeded(atPath: newPath)
+            }
+        }
     }
 }
 
@@ -341,14 +490,15 @@ public enum StudyCommentNoteHelper {
         public let snippet: String
     }
 
-    public static let quickCommands: [QuickInsertCommand] = [
-        QuickInsertCommand(id: "todo", label: "待办", icon: "checkmark.square", snippet: "- [ ] "),
-        QuickInsertCommand(id: "callout", label: "提示框", icon: "lightbulb", snippet: "> 💡 "),
-        QuickInsertCommand(id: "heading", label: "小标题", icon: "number", snippet: "### "),
-        QuickInsertCommand(id: "quote", label: "引用", icon: "text.quote", snippet: "> "),
-        QuickInsertCommand(id: "cloze", label: "挖空", icon: "rectangle.dashed", snippet: "{{c1::核心概念}}"),
-        QuickInsertCommand(id: "divider", label: "分割线", icon: "minus", snippet: "\n---\n")
-    ]
+    public static var quickCommands: [QuickInsertCommand] {
+        [
+            QuickInsertCommand(id: "todo", label: L10n.t("待办", "To-Do"), icon: "checkmark.square", snippet: "- [ ] "),
+            QuickInsertCommand(id: "callout", label: L10n.t("提示框", "Callout"), icon: "lightbulb", snippet: "> 💡 "),
+            QuickInsertCommand(id: "heading", label: L10n.t("小标题", "Heading"), icon: "number", snippet: "### "),
+            QuickInsertCommand(id: "quote", label: L10n.t("引用", "Quote"), icon: "text.quote", snippet: "> "),
+            QuickInsertCommand(id: "divider", label: L10n.t("分割线", "Divider"), icon: "minus", snippet: "\n---\n")
+        ]
+    }
 
     public static func parse(_ raw: String) -> ParsedStudyComment {
         let trimmedAll = raw.trimmingCharacters(in: .whitespacesAndNewlines)

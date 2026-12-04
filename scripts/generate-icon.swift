@@ -38,27 +38,61 @@ func makeSquirclePath(in rect: CGRect, exponent: CGFloat = 5.0, steps: Int = 512
     return path
 }
 
-func drawLinearGradient(
-    in ctx: CGContext,
-    colors: [CGColor],
-    locations: [CGFloat],
-    start: CGPoint,
-    end: CGPoint
-) {
-    let space = CGColorSpaceCreateDeviceRGB()
-    guard let gradient = CGGradient(
-        colorsSpace: space,
-        colors: colors as CFArray,
-        locations: locations
+/// Detects the dark squircle bounding box inside the source artwork so outer white padding is cleanly stripped.
+func detectArtworkCropRect(in cgImage: CGImage) -> CGRect {
+    let w = cgImage.width
+    let h = cgImage.height
+    let bytesPerRow = w * 4
+    var pixels = [UInt8](repeating: 255, count: h * bytesPerRow)
+    guard let ctx = CGContext(
+        data: &pixels,
+        width: w,
+        height: h,
+        bitsPerComponent: 8,
+        bytesPerRow: bytesPerRow,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     ) else {
-        return
+        return CGRect(x: 0, y: 0, width: w, height: h)
     }
-    ctx.drawLinearGradient(gradient, start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+    var minX = w
+    var maxX = 0
+    var minY = h
+    var maxY = 0
+    for y in 0..<h {
+        let rowOffset = y * bytesPerRow
+        for x in 0..<w {
+            let idx = rowOffset + x * 4
+            if pixels[idx] < 200 || pixels[idx + 1] < 200 || pixels[idx + 2] < 200 {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+    }
+
+    guard maxX > minX, maxY > minY else {
+        return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
+    // Inset slightly (0.4% of bbox) to ensure anti-aliased white border pixels from JPEG never leak into the squircle edge.
+    let rawW = CGFloat(maxX - minX + 1)
+    let rawH = CGFloat(maxY - minY + 1)
+    let inset = max(2.0, min(rawW, rawH) * 0.004)
+    return CGRect(
+        x: CGFloat(minX) + inset,
+        y: CGFloat(minY) + inset,
+        width: rawW - inset * 2.0,
+        height: rawH - inset * 2.0
+    ).integral
 }
 
-// MARK: - Icon Renderer (1024x1024 Design Space, Bottom-Up CoreGraphics Coordinates)
+// MARK: - Icon Renderer (1024x1024 Design Space)
 
-func renderIcon(pixelSize: Int) -> Data? {
+func renderIcon(pixelSize: Int, croppedArtwork: CGImage) -> Data? {
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
         pixelsWide: pixelSize,
@@ -93,153 +127,29 @@ func renderIcon(pixelSize: Int) -> Data? {
     ctx.clear(CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
     ctx.scaleBy(x: scale, y: scale)
 
-    // Outer macOS icon grid bounds (824x824 centered inside 1024x1024)
-    let iconRect = CGRect(x: 100, y: 100, width: 824, height: 824)
-    let squirclePath = makeSquirclePath(in: iconRect)
+    // Full-bleed opaque 1024x1024 black canvas so macOS 26 Tahoe applies its native
+    // Liquid Glass squircle mask, bevel, and shadow without wrapping the icon in a legacy gray plate.
+    ctx.setFillColor(rgba(0x000000))
+    ctx.fill(CGRect(x: 0, y: 0, width: designSize, height: designSize))
 
-    // 1. Soft Neutral Ambient + Contact Drop Shadow behind squircle
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -14 * scale),
-        blur: max(1.5, 28.0 * scale),
-        color: rgba(0x000000, alpha: 0.24)
-    )
-    ctx.addPath(squirclePath)
-    ctx.setFillColor(rgba(0xFFFFFF))
-    ctx.fillPath()
-    ctx.restoreGState()
+    // Clip the cropped source artwork to a slightly inset squircle so the white outer corners
+    // of the source JPEG are completely discarded while the centered winged "N" stays full-res.
+    let artRect = CGRect(x: 44, y: 44, width: 936, height: 936)
+    let clipRect = artRect.insetBy(dx: 16, dy: 16)
+    let squirclePath = makeSquirclePath(in: clipRect)
 
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -4 * scale),
-        blur: max(0.8, 8.0 * scale),
-        color: rgba(0x000000, alpha: 0.12)
-    )
-    ctx.addPath(squirclePath)
-    ctx.setFillColor(rgba(0xFFFFFF))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // 2. Clip to Squircle Body
     ctx.saveGState()
     ctx.addPath(squirclePath)
     ctx.clip()
-
-    // Pure monochrome crisp white paper background (#FFFFFF -> #F3F3F5)
-    drawLinearGradient(
-        in: ctx,
-        colors: [rgba(0xFFFFFF), rgba(0xFAFAFB), rgba(0xF2F2F4)],
-        locations: [0.0, 0.55, 1.0],
-        start: CGPoint(x: 512, y: iconRect.maxY),
-        end: CGPoint(x: 512, y: iconRect.minY)
-    )
-
-    // 3. Clean Monochrome Ruled Lines across paper body
-    let ruleYPositions: [CGFloat] = [612, 522, 432, 342, 252]
-    let ruleWidth: CGFloat = pixelSize <= 32 ? 8.0 : 3.2
-    ctx.saveGState()
-    ctx.setStrokeColor(rgba(0xB4B4BA, alpha: 0.44))
-    ctx.setLineWidth(ruleWidth)
-    for y in ruleYPositions {
-        ctx.move(to: CGPoint(x: iconRect.minX, y: y))
-        ctx.addLine(to: CGPoint(x: iconRect.maxX, y: y))
-    }
-    ctx.strokePath()
+    ctx.draw(croppedArtwork, in: artRect)
     ctx.restoreGState()
-
-    // 4. Pure Monochrome Deep Black Top Header Cap (#2C2C2E -> #111113)
-    let headerBottomY: CGFloat = 716.0
-    let headerRect = CGRect(
-        x: iconRect.minX,
-        y: headerBottomY,
-        width: iconRect.width,
-        height: iconRect.maxY - headerBottomY
-    )
-    ctx.saveGState()
-    ctx.clip(to: headerRect)
-    drawLinearGradient(
-        in: ctx,
-        colors: [rgba(0x2E2E30), rgba(0x1B1B1D), rgba(0x101012)],
-        locations: [0.0, 0.45, 1.0],
-        start: CGPoint(x: 512, y: iconRect.maxY),
-        end: CGPoint(x: 512, y: headerBottomY)
-    )
-
-    // Subtle pure-white top specular edge inside black header cap
-    drawLinearGradient(
-        in: ctx,
-        colors: [rgba(0xFFFFFF, alpha: 0.16), rgba(0xFFFFFF, alpha: 0.0)],
-        locations: [0.0, 1.0],
-        start: CGPoint(x: 512, y: iconRect.maxY),
-        end: CGPoint(x: 512, y: iconRect.maxY - 26)
-    )
-    ctx.restoreGState()
-
-    // Crisp bottom seam under black header cap
-    ctx.saveGState()
-    ctx.setFillColor(rgba(0x000000, alpha: 0.20))
-    ctx.fill(CGRect(x: iconRect.minX, y: headerBottomY - 3, width: iconRect.width, height: 3))
-    ctx.restoreGState()
-
-    // 5. Minimalist Dashed Divider Line beneath black header cap
-    let stitchY = headerBottomY - 22.0
-    ctx.saveGState()
-    ctx.setStrokeColor(rgba(0xAEAEB2, alpha: 0.72))
-    ctx.setLineWidth(pixelSize <= 32 ? 7.0 : 3.5)
-    ctx.setLineCap(.round)
-    ctx.setLineDash(phase: 0, lengths: pixelSize <= 32 ? [24, 20] : [14, 12])
-    ctx.move(to: CGPoint(x: iconRect.minX + 36, y: stitchY))
-    ctx.addLine(to: CGPoint(x: iconRect.maxX - 36, y: stitchY))
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    // 6. Clean Balanced Monochrome Note Lines (no bottom-right badge or corner)
-    if pixelSize >= 32 {
-        ctx.saveGState()
-        // Bold dark title stroke on first line
-        ctx.setFillColor(rgba(0x1C1C1E, alpha: 0.78))
-        let titleBar = CGPath(roundedRect: CGRect(x: 196, y: 634, width: 380, height: 19), cornerWidth: 9.5, cornerHeight: 9.5, transform: nil)
-        ctx.addPath(titleBar)
-        ctx.fillPath()
-
-        // Balanced monochrome body lines
-        ctx.setFillColor(rgba(0x6E6E73, alpha: 0.34))
-        for (idx, w) in [(0, 560.0), (1, 490.0), (2, 530.0), (3, 360.0)] {
-            let y = 544.0 - CGFloat(idx) * 90.0
-            let bar = CGPath(roundedRect: CGRect(x: 196, y: y, width: w, height: 13.5), cornerWidth: 6.75, cornerHeight: 6.75, transform: nil)
-            ctx.addPath(bar)
-            ctx.fillPath()
-        }
-        ctx.restoreGState()
-    }
-
-    // 7. Subtle Neutral Inner Squircle Edge Rim for Light/Dark Finder contrast
-    ctx.saveGState()
-    ctx.addPath(squirclePath)
-    ctx.setStrokeColor(rgba(0x000000, alpha: 0.12))
-    ctx.setLineWidth(pixelSize <= 32 ? 12.0 : 3.0)
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    ctx.restoreGState() // End squircle clip
 
     return rep.representation(using: .png, properties: [:])
 }
 
 // MARK: - Main Entrypoint
 
-func resolveOutputPath() -> URL {
-    let args = CommandLine.arguments
-    if let outIdx = args.firstIndex(of: "--output"), outIdx + 1 < args.count {
-        let raw = args[outIdx + 1]
-        if raw.hasPrefix("/") {
-            return URL(fileURLWithPath: raw).standardizedFileURL
-        }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(raw)
-            .standardizedFileURL
-    }
-
+func resolveRepoRoot() -> URL {
     let scriptPath = #filePath
     let scriptURL: URL
     if scriptPath.hasPrefix("/") {
@@ -249,11 +159,38 @@ func resolveOutputPath() -> URL {
             .appendingPathComponent(scriptPath)
             .standardizedFileURL
     }
-    let repoRoot = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-    return repoRoot.appendingPathComponent("Resources/AppIcon.icns")
+    return scriptURL.deletingLastPathComponent().deletingLastPathComponent()
 }
 
-let outputURL = resolveOutputPath()
+func resolvePath(flag: String, defaultRelative: String) -> URL {
+    let args = CommandLine.arguments
+    if let idx = args.firstIndex(of: flag), idx + 1 < args.count {
+        let raw = args[idx + 1]
+        if raw.hasPrefix("/") {
+            return URL(fileURLWithPath: raw).standardizedFileURL
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(raw)
+            .standardizedFileURL
+    }
+    return resolveRepoRoot().appendingPathComponent(defaultRelative)
+}
+
+let sourceURL = resolvePath(flag: "--source", defaultRelative: "Resources/AppIconSource.jpeg")
+let outputURL = resolvePath(flag: "--output", defaultRelative: "Resources/AppIcon.icns")
+
+guard let sourceImage = NSImage(contentsOf: sourceURL),
+      let sourceCG = sourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    fputs("error: failed to load source icon artwork at \(sourceURL.path)\n", stderr)
+    exit(1)
+}
+
+let cropRect = detectArtworkCropRect(in: sourceCG)
+guard let croppedCG = sourceCG.cropping(to: cropRect) else {
+    fputs("error: failed to crop source icon artwork with rect \(cropRect)\n", stderr)
+    exit(1)
+}
+
 let fm = FileManager.default
 try fm.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
@@ -278,7 +215,7 @@ let specs: [(filename: String, pixels: Int)] = [
 ]
 
 for spec in specs {
-    guard let pngData = renderIcon(pixelSize: spec.pixels) else {
+    guard let pngData = renderIcon(pixelSize: spec.pixels, croppedArtwork: croppedCG) else {
         fputs("error: failed to render \(spec.filename)\n", stderr)
         exit(1)
     }
@@ -310,4 +247,4 @@ guard size > 0 else {
     exit(1)
 }
 
-print("Generated \(outputURL.path) (\(size) bytes)")
+print("Generated \(outputURL.path) (\(size) bytes) from \(sourceURL.path)")

@@ -15,7 +15,9 @@ public struct BlockPageOutlineRail: View {
     public let onSelectHeading: (UUID) -> Void
 
     @State private var isHovered: Bool = false
+    @State private var hoveredHeadingId: UUID? = nil
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(
         headings: [BlockHeadingOutlineItem],
@@ -38,6 +40,7 @@ public struct BlockPageOutlineRail: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         if !headings.isEmpty {
             ZStack(alignment: .topTrailing) {
                 if isExpanded {
@@ -49,7 +52,7 @@ public struct BlockPageOutlineRail: View {
                 }
             }
             .onHover { hovering in
-                withAnimation(.snappy(duration: 0.18)) {
+                withAnimation(AexusMotion.snappySpring) {
                     isHovered = hovering
                 }
             }
@@ -62,13 +65,14 @@ public struct BlockPageOutlineRail: View {
                 let isActive = (activeHeadingId == item.id) || (activeHeadingId == nil && item.id == headings.first?.id)
                 let tickWidth: CGFloat = item.level == 1 ? 18 : (item.level == 2 ? 13 : 9)
                 Capsule()
-                    .fill(isActive ? accentColor : Color.secondary.opacity(0.36))
+                    .fill(isActive ? accentColor : Color.secondary.opacity(0.38))
                     .frame(width: tickWidth, height: isActive ? 2.5 : 2)
             }
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 8)
         .contentShape(Rectangle())
+        .aexusPointingHand()
     }
 
     private var expandedPopoverCard: some View {
@@ -77,43 +81,46 @@ public struct BlockPageOutlineRail: View {
                 Image(systemName: "list.bullet.indent")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(accentColor)
-                Text("OUTLINE")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.6)
+                Text(L10n.t("目录大纲", "Outline"))
+                    .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) {
+                    withAnimation(AexusMotion.snappySpring) {
                         isPinnedOpen.toggle()
                     }
                 } label: {
                     Image(systemName: isPinnedOpen ? "pin.fill" : "pin")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(isPinnedOpen ? accentColor : .secondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .background(
-                            isPinnedOpen ? accentColor.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            isPinnedOpen ? accentColor.opacity(0.15) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
                 }
-                .buttonStyle(.plain)
-                .help(isPinnedOpen ? "Unpin outline" : "Pin outline open")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6, showHoverBackground: !isPinnedOpen))
+                .aexusPointingHand()
+                .help(isPinnedOpen ? L10n.t("取消固定大纲", "Unpin Outline") : L10n.t("固定展开大纲", "Pin Outline Open"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
 
-            Divider()
+            Rectangle()
+                .fill(AexusTokens.hairline)
+                .frame(height: 0.75)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(headings) { item in
                         let isActive = (activeHeadingId == item.id)
+                        let isRowHovered = (hoveredHeadingId == item.id)
                         Button {
                             onSelectHeading(item.id)
                         } label: {
                             HStack(spacing: 6) {
                                 Capsule()
-                                    .fill(isActive ? accentColor : Color.secondary.opacity(0.25))
+                                    .fill(isActive ? accentColor : (isRowHovered ? accentColor.opacity(0.65) : Color.secondary.opacity(0.25)))
                                     .frame(width: 2.5, height: 14)
 
                                 Text(item.title)
@@ -128,26 +135,42 @@ public struct BlockPageOutlineRail: View {
                             }
                             .padding(.leading, CGFloat(max(0, item.level - 1)) * 11 + 8)
                             .padding(.trailing, 8)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 5.5)
                             .background(
-                                isActive ? accentColor.opacity(colorScheme == .dark ? 0.18 : 0.11) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                    .fill(
+                                        isActive
+                                            ? accentColor.opacity(colorScheme == .dark ? 0.19 : 0.12)
+                                            : (isRowHovered ? AexusTokens.hoverFill : Color.clear)
+                                    )
                             )
-                            .contentShape(Rectangle())
+                            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 6.5))
+                        .aexusPointingHand()
+                        .onHover { hovering in
+                            withAnimation(AexusMotion.microHover) {
+                                if hovering {
+                                    hoveredHeadingId = item.id
+                                } else if hoveredHeadingId == item.id {
+                                    hoveredHeadingId = nil
+                                }
+                            }
+                        }
                     }
                 }
                 .padding(6)
             }
-            .frame(maxHeight: 260)
+            .frame(maxHeight: 264)
 
-            Divider()
+            Rectangle()
+                .fill(AexusTokens.hairline)
+                .frame(height: 0.75)
 
             HStack(spacing: 8) {
-                Text("\(stats.words) words")
+                Text(L10n.t("\(stats.words) 字", "\(stats.words) \(stats.words == 1 ? "word" : "words")"))
                 Text("·")
-                Text("\(max(1, stats.readingMinutes)) min read")
+                Text(L10n.t("约 \(max(1, stats.readingMinutes)) 分钟阅读", "\(max(1, stats.readingMinutes)) min read"))
                 if stats.todoTotal > 0 {
                     Spacer()
                     Text("\(stats.todoCompleted)/\(stats.todoTotal) ✓")
@@ -157,17 +180,18 @@ public struct BlockPageOutlineRail: View {
             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
             .foregroundStyle(.secondary)
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.vertical, 7.5)
         }
-        .frame(width: 228)
+        .frame(width: 232)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(BlockEditorTheme.elevatedSurface(colorScheme))
-                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.11), radius: 12, x: 0, y: 5)
+            .ultraThinMaterial,
+            in: RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)
         )
+        .clipShape(RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)
+                .strokeBorder(AexusTokens.glassBorder, lineWidth: 0.85)
         )
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.38 : 0.12), radius: 14, x: 0, y: 6)
     }
 }

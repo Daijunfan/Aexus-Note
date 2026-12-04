@@ -545,6 +545,7 @@ public struct MindMapAnnotationsPayload: Codable, Equatable, Hashable, Sendable 
     public var branchWeightRaw: String
     public var showDotGrid: Bool
     public var showMiniMap: Bool
+    public var directionRaw: String?
 
     public init(
         boundaries: [MindMapBoundary] = [],
@@ -556,7 +557,8 @@ public struct MindMapAnnotationsPayload: Codable, Equatable, Hashable, Sendable 
         numberingStyleRaw: String = "none",
         branchWeightRaw: String = "regular",
         showDotGrid: Bool = true,
-        showMiniMap: Bool = true
+        showMiniMap: Bool = true,
+        directionRaw: String? = nil
     ) {
         self.boundaries = boundaries
         self.summaries = summaries
@@ -568,12 +570,13 @@ public struct MindMapAnnotationsPayload: Codable, Equatable, Hashable, Sendable 
         self.branchWeightRaw = branchWeightRaw
         self.showDotGrid = showDotGrid
         self.showMiniMap = showMiniMap
+        self.directionRaw = directionRaw
     }
 
     private enum CodingKeys: String, CodingKey {
         case boundaries, summaries, relationships
         case lineStyleRaw, branchColorModeRaw, fontFamilyRaw, numberingStyleRaw, branchWeightRaw
-        case showDotGrid, showMiniMap
+        case showDotGrid, showMiniMap, directionRaw
     }
 
     public init(from decoder: Decoder) throws {
@@ -588,6 +591,7 @@ public struct MindMapAnnotationsPayload: Codable, Equatable, Hashable, Sendable 
         self.branchWeightRaw = (try? c.decode(String.self, forKey: .branchWeightRaw)) ?? "regular"
         self.showDotGrid = (try? c.decode(Bool.self, forKey: .showDotGrid)) ?? true
         self.showMiniMap = (try? c.decode(Bool.self, forKey: .showMiniMap)) ?? true
+        self.directionRaw = try? c.decodeIfPresent(String.self, forKey: .directionRaw)
     }
 }
 
@@ -1059,23 +1063,23 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
         var seen = Set<UUID>()
         nodes = nodes.filter { seen.insert($0.id).inserted }
 
-        if !nodes.contains(where: { $0.id == rootNodeId }) {
+        let indicesById = Dictionary(uniqueKeysWithValues: nodes.indices.map { (nodes[$0].id, $0) })
+        if indicesById[rootNodeId] == nil {
             if let firstRoot = nodes.first(where: { $0.parentId == nil }) {
                 rootNodeId = firstRoot.id
             } else {
                 rootNodeId = nodes[0].id
             }
         }
-        if let rIdx = indexOfNode(id: rootNodeId) {
+        if let rIdx = indicesById[rootNodeId] {
             nodes[rIdx].parentId = nil
             nodes[rIdx].floatingPosition = nil
             nodes[rIdx].isCollapsed = false
         }
 
-        let validIds = Set(nodes.map(\.id))
         for i in nodes.indices where nodes[i].id != rootNodeId {
             if let pid = nodes[i].parentId {
-                if pid == nodes[i].id || !validIds.contains(pid) {
+                if pid == nodes[i].id || indicesById[pid] == nil {
                     nodes[i].parentId = rootNodeId
                 }
             } else if nodes[i].floatingPosition == nil {
@@ -1094,7 +1098,7 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
                     nodes[i].parentId = rootNodeId
                     break
                 }
-                cursor = nodes.first(where: { $0.id == cur })?.parentId
+                cursor = indicesById[cur].flatMap { nodes[$0].parentId }
             }
         }
 

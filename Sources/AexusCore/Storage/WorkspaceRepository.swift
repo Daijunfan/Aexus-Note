@@ -60,23 +60,30 @@ public final class WorkspaceRepository: @unchecked Sendable {
 
     // MARK: - Database CRUD
 
+    /// O(1) existence check for `WorkspaceSeeder` avoiding JSON decode of all databases.
+    public func hasAnyDatabases() throws -> Bool {
+        try database.read { conn in
+            try conn.queryOne("SELECT 1 FROM workspace_databases LIMIT 1;") { _ in true } ?? false
+        }
+    }
+
     /// Fetches all workspace databases ordered by creation date.
     public func fetchDatabases() throws -> [WorkspaceDatabase] {
-        try database.perform { conn in
-            try conn.query(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 """
                 SELECT id, title, icon, color_hex, folder_id, columns_json, properties_json, views_json,
                        default_view, created_at, updated_at
                 FROM workspace_databases
                 ORDER BY created_at ASC;
-                """,
-                map: Self.mapDatabase
-            )
+                """
+            ) { try Self.mapDatabase($0, decoder: decoder) }
         }
     }
 
     public func fetchDatabase(id: UUID) throws -> WorkspaceDatabase? {
-        try database.perform { conn in
+        try database.read { conn in
             try Self.fetchDatabase(id: id, on: conn)
         }
     }
@@ -97,10 +104,19 @@ public final class WorkspaceRepository: @unchecked Sendable {
 
     @discardableResult
     public func saveDatabase(_ workspaceDatabase: WorkspaceDatabase) throws -> WorkspaceDatabase {
+        try saveDatabase(workspaceDatabase, parentPageId: nil)
+    }
+
+    @discardableResult
+    public func saveDatabase(_ workspaceDatabase: WorkspaceDatabase, parentPageId: UUID?) throws -> WorkspaceDatabase {
         var updated = workspaceDatabase
         updated.updatedAt = Date()
         try database.inTransaction { conn in
             try Self.upsertDatabase(updated, on: conn)
+            if let parentPageId {
+                try conn.run("UPDATE workspace_databases SET parent_page_id = ? WHERE id = ?;",
+                             params: [.uuid(parentPageId), .uuid(updated.id)])
+            }
         }
         return updated
     }
@@ -198,44 +214,144 @@ public final class WorkspaceRepository: @unchecked Sendable {
     // MARK: - Item CRUD
 
     public func fetchItems(databaseId: UUID) throws -> [WorkspaceItem] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT \(Self.itemSelectColumns)
-                FROM workspace_items
-                WHERE database_id = ?
-                ORDER BY sort_order ASC, created_at ASC;
-                """,
-                params: [.uuid(databaseId)],
-                map: Self.mapItem
+        try AexusPerfMetrics.shared.measure(.workspaceQuery) {
+            try database.read { try Self.fetchItems(databaseId: databaseId, on: $0) }
+        }
+    }
+
+    private static func fetchItems(databaseId: UUID, on conn: DatabaseConnection) throws -> [WorkspaceItem] {
+        let decoder = makeDecoder()
+        return try conn.query(
+            """
+            SELECT \(itemSelectColumns) FROM workspace_items WHERE database_id = ?
+            ORDER BY sort_order ASC, created_at ASC;
+            """,
+            params: [.uuid(databaseId)]
+        ) { try mapItem($0, decoder: decoder) }
+    }
+
+    internal struct TreeDatabaseCopies {
+        var sources: [(database: WorkspaceDatabase, owner: UUID, items: [WorkspaceItem])] = []
+        var databaseIds: [UUID: UUID] = [:]
+        var itemIds: [UUID: UUID] = [:]
+    }
+
+    internal static func prepareTreeDatabaseCopies(
+        pages: [PageTreeReference: PageTreeReference], on conn: DatabaseConnection
+    ) throws -> TreeDatabaseCopies {
+        var copies = TreeDatabaseCopies()
+        guard pages.keys.contains(where: { $0.kind == .notion }) else { return copies }
+        let ownership = try conn.query(
+            """
+            SELECT id, parent_page_id FROM workspace_databases
+            WHERE parent_page_id IS NOT NULL AND is_system_reminders = 0;
+            """
+        ) { (try $0.uuid(0), try $0.uuid(1)) }
+        for (id, owner) in ownership {
+            guard let copyOfOwner = pages[.init(kind: .notion, id: owner)],
+                  let database = try fetchDatabase(id: id, on: conn) else { continue }
+            let items = try fetchItems(databaseId: id, on: conn)
+            copies.sources.append((database, copyOfOwner.id, items))
+            copies.databaseIds[id] = UUID()
+            for item in items {
+                copies.itemIds[item.id] = UUID()
+            }
+        }
+        return copies
+    }
+
+    internal static func insertTreeDatabaseCopies(
+        _ copies: TreeDatabaseCopies, references: PageTreeCopyReferences, now: Date, on conn: DatabaseConnection
+    ) throws {
+        let encoder = makeEncoder()
+        for (source, owner, items) in copies.sources {
+            var database = source
+            database.id = copies.databaseIds[source.id]!
+            database.createdAt = now
+            database.updatedAt = now
+            try upsertDatabase(database, on: conn)
+
+            var config = try DatabaseAdvancedConfigRepository.fetchConfig(databaseId: source.id, on: conn)
+            config.updatedAt = now
+            for index in config.relations.indices {
+                let target = config.relations[index].targetDatabaseId
+                config.relations[index].targetDatabaseId = copies.databaseIds[target] ?? target
+            }
+            let relations = config.itemRelationsByKey
+            let spans = config.timelineSpansByKey
+            config.itemRelationsByKey = [:]
+            config.timelineSpansByKey = [:]
+            for var item in items {
+                let oldId = item.id
+                item.id = copies.itemIds[oldId]!
+                item.databaseId = database.id
+                item.createdAt = now
+                item.updatedAt = now
+                if let noteId = item.linkedNoteId,
+                   let copy = references.pages[.init(kind: .notes, id: noteId)] {
+                    item.linkedNoteId = copy.id
+                } else {
+                    // A link to an outside note stays readable without editing its original checklist.
+                    item.linkedChecklistItemId = nil
+                }
+                item.propertyValues = item.propertyValues.mapValues(references.remap)
+                for index in item.subtasks.indices { item.subtasks[index].id = UUID() }
+                try upsertItem(item, on: conn)
+
+                config.itemRelationsByKey[item.id.uuidString] = relations[oldId.uuidString]?.mapValues { targets in
+                    targets.map { target in UUID(uuidString: target).flatMap { copies.itemIds[$0] }?.uuidString ?? target }
+                }
+                config.timelineSpansByKey[item.id.uuidString] = spans[oldId.uuidString]
+            }
+            config.dependencies = config.dependencies.compactMap { edge in
+                guard let from = copies.itemIds[edge.fromItemId], let to = copies.itemIds[edge.toItemId] else { return nil }
+                var copy = edge
+                copy.id = UUID()
+                copy.fromItemId = from
+                copy.toItemId = to
+                return copy
+            }
+            for index in config.templates.indices {
+                config.templates[index].defaultPropertyValuesByKey =
+                    config.templates[index].defaultPropertyValuesByKey.mapValues(references.remap)
+            }
+            try conn.run(
+                "UPDATE workspace_databases SET parent_page_id = ?, advanced_config_json = ? WHERE id = ?;",
+                params: [.uuid(owner), .text(try encodeJSONString(config, encoder: encoder)), .uuid(database.id)]
             )
         }
     }
 
     public func fetchAllItems() throws -> [WorkspaceItem] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT \(Self.itemSelectColumns)
-                FROM workspace_items
-                ORDER BY sort_order ASC, created_at ASC;
-                """,
-                map: Self.mapItem
-            )
+        try AexusPerfMetrics.shared.measure(.workspaceQuery) {
+            try database.read { conn in
+                let decoder = Self.makeDecoder()
+                return try conn.query(
+                    """
+                    SELECT \(Self.itemSelectColumns)
+                    FROM workspace_items
+                    ORDER BY sort_order ASC, created_at ASC;
+                    """
+                ) { try Self.mapItem($0, decoder: decoder) }
+            }
         }
     }
 
     public func fetchItem(id: UUID) throws -> WorkspaceItem? {
-        try database.perform { conn in
+        try database.read { conn in
             try Self.fetchItem(id: id, on: conn)
         }
     }
 
     @discardableResult
-    public func saveItem(_ item: WorkspaceItem) throws -> WorkspaceItem {
-        var updated = item
-        updated.updatedAt = Date()
-        try database.inTransaction { conn in
+    public func saveItem(_ item: WorkspaceItem, completion: Bool? = nil) throws -> WorkspaceItem {
+        let now = Date()
+        return try database.inTransaction { conn in
+            if let completion {
+                return try Self.applyCompletionState(to: item, isCompleted: completion, now: now, on: conn)
+            }
+            var updated = item
+            updated.updatedAt = now
             let dbExists = try conn.scalarInt(
                 "SELECT COUNT(*) FROM workspace_databases WHERE id = ?;",
                 params: [.uuid(updated.databaseId)]
@@ -244,8 +360,8 @@ public final class WorkspaceRepository: @unchecked Sendable {
                 throw WorkspaceRepositoryError.databaseNotFound(updated.databaseId)
             }
             try Self.upsertItem(updated, on: conn)
+            return updated
         }
-        return updated
     }
 
     public func deleteItem(id: UUID) throws {
@@ -267,10 +383,22 @@ public final class WorkspaceRepository: @unchecked Sendable {
             guard let targetColumn = db.columns.first(where: { $0.id == columnId }) else {
                 throw WorkspaceRepositoryError.columnNotFound(columnId)
             }
+            guard !orderedItemIds.isEmpty else { return }
+
+            let allItemStates: [(id: UUID, columnId: UUID, sortOrder: Int, isCompleted: Bool, completedAt: Date?)] = try conn.query(
+                """
+                SELECT id, column_id, sort_order, is_completed, completed_at
+                FROM workspace_items
+                WHERE database_id = ?;
+                """,
+                params: [.uuid(databaseId)]
+            ) { row in
+                (try row.uuid(0), try row.uuid(1), row.int(2), row.bool(3), row.optionalDate(4))
+            }
+            var itemsById = Dictionary(uniqueKeysWithValues: allItemStates.map { ($0.id, $0) })
 
             for (index, itemId) in orderedItemIds.enumerated() {
-                guard var item = try Self.fetchItem(id: itemId, on: conn),
-                      item.databaseId == databaseId else {
+                guard var item = itemsById[itemId] else {
                     continue
                 }
                 let columnChanged = item.columnId != columnId
@@ -280,8 +408,22 @@ public final class WorkspaceRepository: @unchecked Sendable {
                     item.isCompleted = targetColumn.isCompletedStage
                     item.completedAt = targetColumn.isCompletedStage ? (item.completedAt ?? now) : nil
                 }
-                item.updatedAt = now
-                try Self.upsertItem(item, on: conn)
+                itemsById[itemId] = item
+                try conn.run(
+                    """
+                    UPDATE workspace_items
+                    SET column_id = ?, sort_order = ?, is_completed = ?, completed_at = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    params: [
+                        .uuid(item.columnId),
+                        .int(Int64(item.sortOrder)),
+                        .bool(item.isCompleted),
+                        .optionalDate(item.completedAt),
+                        .date(now),
+                        .uuid(itemId)
+                    ]
+                )
             }
         }
     }
@@ -291,41 +433,50 @@ public final class WorkspaceRepository: @unchecked Sendable {
     public func reorderDatabaseItemsPreservingColumns(databaseId: UUID, orderedItemIds: [UUID]) throws {
         let now = Date()
         try database.inTransaction { conn in
-            guard try Self.fetchDatabase(id: databaseId, on: conn) != nil else {
+            let dbExists = try conn.scalarInt(
+                "SELECT COUNT(*) FROM workspace_databases WHERE id = ?;",
+                params: [.uuid(databaseId)]
+            ) > 0
+            guard dbExists else {
                 throw WorkspaceRepositoryError.databaseNotFound(databaseId)
             }
+            guard !orderedItemIds.isEmpty else { return }
+
+            let allDbItems: [(id: UUID, sortOrder: Int, isCompleted: Bool)] = try conn.query(
+                """
+                SELECT id, sort_order, is_completed
+                FROM workspace_items
+                WHERE database_id = ?
+                ORDER BY sort_order ASC, created_at ASC;
+                """,
+                params: [.uuid(databaseId)]
+            ) { row in
+                (try row.uuid(0), row.int(1), row.bool(2))
+            }
+            let itemsById = Dictionary(uniqueKeysWithValues: allDbItems.map { ($0.id, $0) })
 
             var nextSortIndex = 0
             let explicitIdSet = Set(orderedItemIds)
             for itemId in orderedItemIds {
-                guard var item = try Self.fetchItem(id: itemId, on: conn),
-                      item.databaseId == databaseId else {
+                guard let item = itemsById[itemId] else {
                     continue
                 }
                 if item.sortOrder != nextSortIndex {
-                    item.sortOrder = nextSortIndex
-                    item.updatedAt = now
-                    try Self.upsertItem(item, on: conn)
+                    try conn.run(
+                        "UPDATE workspace_items SET sort_order = ?, updated_at = ? WHERE id = ?;",
+                        params: [.int(Int64(nextSortIndex)), .date(now), .uuid(itemId)]
+                    )
                 }
                 nextSortIndex += 1
             }
 
             if nextSortIndex > 0 {
-                let allOpenDbItems = try conn.query(
-                    """
-                    SELECT \(Self.itemSelectColumns)
-                    FROM workspace_items
-                    WHERE database_id = ? AND is_completed = 0
-                    ORDER BY sort_order ASC, created_at ASC;
-                    """,
-                    params: [.uuid(databaseId)],
-                    map: Self.mapItem
-                )
-                for var remaining in allOpenDbItems where !explicitIdSet.contains(remaining.id) {
+                for remaining in allDbItems where !remaining.isCompleted && !explicitIdSet.contains(remaining.id) {
                     if remaining.sortOrder != nextSortIndex {
-                        remaining.sortOrder = nextSortIndex
-                        remaining.updatedAt = now
-                        try Self.upsertItem(remaining, on: conn)
+                        try conn.run(
+                            "UPDATE workspace_items SET sort_order = ?, updated_at = ? WHERE id = ?;",
+                            params: [.int(Int64(nextSortIndex)), .date(now), .uuid(remaining.id)]
+                        )
                     }
                     nextSortIndex += 1
                 }
@@ -360,6 +511,11 @@ public final class WorkspaceRepository: @unchecked Sendable {
 
     @discardableResult
     public func toggleSubtask(itemId: UUID, subtaskId: UUID) throws -> WorkspaceItem {
+        try updateSubtaskCompletion(itemId: itemId, subtaskId: subtaskId, completion: nil)
+    }
+
+    @discardableResult
+    public func updateSubtaskCompletion(itemId: UUID, subtaskId: UUID, completion: Bool?) throws -> WorkspaceItem {
         let now = Date()
         return try database.inTransaction { conn in
             guard var item = try Self.fetchItem(id: itemId, on: conn) else {
@@ -368,7 +524,7 @@ public final class WorkspaceRepository: @unchecked Sendable {
             guard let idx = item.subtasks.firstIndex(where: { $0.id == subtaskId }) else {
                 throw WorkspaceRepositoryError.subtaskNotFound(subtaskId)
             }
-            item.subtasks[idx].isCompleted.toggle()
+            item.subtasks[idx].isCompleted = completion ?? !item.subtasks[idx].isCompleted
             item.updatedAt = now
             try Self.upsertItem(item, on: conn)
             return item
@@ -474,7 +630,7 @@ public final class WorkspaceRepository: @unchecked Sendable {
 
     /// Finds workspace items linked to a specific note checklist item (optionally scoped to a specific note).
     public func findItems(linkedChecklistItemId: UUID, linkedNoteId: UUID? = nil) throws -> [WorkspaceItem] {
-        try database.perform { conn in
+        try database.read { conn in
             if let linkedNoteId {
                 return try conn.query(
                     """
@@ -790,7 +946,10 @@ public final class WorkspaceRepository: @unchecked Sendable {
     }
 
     private static func mapDatabase(_ row: SQLiteRow) throws -> WorkspaceDatabase {
-        let decoder = makeDecoder()
+        try mapDatabase(row, decoder: makeDecoder())
+    }
+
+    private static func mapDatabase(_ row: SQLiteRow, decoder: JSONDecoder) throws -> WorkspaceDatabase {
         let id = try row.uuid(0)
         let title = row.string(1)
         let icon = row.string(2)
@@ -819,7 +978,10 @@ public final class WorkspaceRepository: @unchecked Sendable {
     }
 
     private static func mapItem(_ row: SQLiteRow) throws -> WorkspaceItem {
-        let decoder = makeDecoder()
+        try mapItem(row, decoder: makeDecoder())
+    }
+
+    private static func mapItem(_ row: SQLiteRow, decoder: JSONDecoder) throws -> WorkspaceItem {
         let id = try row.uuid(0)
         let databaseId = try row.uuid(1)
         let title = row.string(2)
@@ -918,8 +1080,7 @@ public enum WorkspaceSeeder {
         using repository: WorkspaceRepository,
         referenceDate: Date = Date()
     ) throws -> Bool {
-        let existing = try repository.fetchDatabases()
-        guard existing.isEmpty else {
+        guard try !repository.hasAnyDatabases() else {
             return false
         }
 

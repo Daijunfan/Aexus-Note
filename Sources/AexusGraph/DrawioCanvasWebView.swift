@@ -28,6 +28,14 @@ public struct DrawioRenamedNodeEvent: Equatable, Sendable {
     public let noteId: UUID
 }
 
+public struct DrawioOpenBoundNoteEvent: Equatable, Sendable {
+    public let diagramId: UUID?
+    public let pageId: String
+    public let cellId: String
+    public let noteId: UUID
+    public let shapeLabel: String
+}
+
 public struct DrawioSnapshotEvent: Sendable {
     public let diagramId: UUID
     public let xmlContent: String
@@ -77,6 +85,124 @@ public struct DrawioCanvasInsertNotePayload: Sendable {
     }
 }
 
+// MARK: - Freeform Clean Canvas Tool, Stencil, Semantic Style & Alignment Models
+
+public enum DrawioCanvasToolMode: String, CaseIterable, Identifiable, Sendable {
+    case select = "select"
+    case pan = "pan"
+    case connect = "connect"
+
+    public var id: String { rawValue }
+}
+
+public enum DrawioQuickShapeKind: String, CaseIterable, Identifiable, Sendable {
+    case roundedCard
+    case rectangle
+    case pill
+    case diamond
+    case circle
+    case database
+    case text
+    case container
+    case parallelogram
+    case hexagon
+    case cloud
+    case document
+    case actor
+    case queue
+    case callout
+    case smartEdge
+
+    public var id: String { rawValue }
+}
+
+public enum DrawioEdgeRoutingKind: String, CaseIterable, Identifiable, Sendable {
+    case orthogonal = "orthogonal"
+    case curved = "curved"
+    case straight = "straight"
+
+    public var id: String { rawValue }
+}
+
+public enum DrawioAlignAction: String, CaseIterable, Identifiable, Sendable {
+    case left
+    case center
+    case right
+    case top
+    case middle
+    case bottom
+    case distributeH
+    case distributeV
+
+    public var id: String { rawValue }
+}
+
+public struct DrawioSemanticStylePreset: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let fillHex: String
+    public let strokeHex: String
+    public let fontHex: String
+
+    public init(id: String, name: String, fillHex: String, strokeHex: String, fontHex: String) {
+        self.id = id
+        self.name = name
+        self.fillHex = fillHex
+        self.strokeHex = strokeHex
+        self.fontHex = fontHex
+    }
+
+    public static let curated: [DrawioSemanticStylePreset] = [
+        DrawioSemanticStylePreset(id: "paper", name: "纯白", fillHex: "#FFFFFF", strokeHex: "#CBD5E1", fontHex: "#1E293B"),
+        DrawioSemanticStylePreset(id: "ocean", name: "晴蓝", fillHex: "#EFF6FF", strokeHex: "#2563EB", fontHex: "#1E3A8A"),
+        DrawioSemanticStylePreset(id: "iris", name: "鸢紫", fillHex: "#F5F3FF", strokeHex: "#7C3AED", fontHex: "#4C1D95"),
+        DrawioSemanticStylePreset(id: "emerald", name: "翠绿", fillHex: "#ECFDF5", strokeHex: "#059669", fontHex: "#064E3B"),
+        DrawioSemanticStylePreset(id: "amber", name: "琥珀", fillHex: "#FFFBEB", strokeHex: "#D97706", fontHex: "#78350F"),
+        DrawioSemanticStylePreset(id: "coral", name: "绯红", fillHex: "#FFF1F2", strokeHex: "#E11D48", fontHex: "#881337"),
+        DrawioSemanticStylePreset(id: "teal", name: "青碧", fillHex: "#F0FDFA", strokeHex: "#0D9488", fontHex: "#134E4A"),
+        DrawioSemanticStylePreset(id: "slate", name: "石墨", fillHex: "#F1F5F9", strokeHex: "#475569", fontHex: "#0F172A")
+    ]
+
+    public var localizedName: String {
+        switch id {
+        case "paper": return L10n.t("纯白", "Paper")
+        case "ocean": return L10n.t("晴蓝", "Ocean")
+        case "iris": return L10n.t("鸢紫", "Iris")
+        case "emerald": return L10n.t("翠绿", "Emerald")
+        case "amber": return L10n.t("琥珀", "Amber")
+        case "coral": return L10n.t("绯红", "Coral")
+        case "teal": return L10n.t("青碧", "Teal")
+        case "slate": return L10n.t("石墨", "Slate")
+        default: return name
+        }
+    }
+}
+
+public struct DrawioSelectedStyleSummary: Equatable, Sendable {
+    public var fillHex: String
+    public var strokeHex: String
+    public var strokeWidth: Double
+    public var isDashed: Bool
+    public var isRounded: Bool
+    public var edgeRouting: DrawioEdgeRoutingKind
+
+    public init(
+        fillHex: String = "#FFFFFF",
+        strokeHex: String = "#CBD5E1",
+        strokeWidth: Double = 1.6,
+        isDashed: Bool = false,
+        isRounded: Bool = true,
+        edgeRouting: DrawioEdgeRoutingKind = .orthogonal
+    ) {
+        self.fillHex = fillHex
+        self.strokeHex = strokeHex
+        self.strokeWidth = strokeWidth
+        self.isDashed = isDashed
+        self.isRounded = isRounded
+        self.edgeRouting = edgeRouting
+    }
+}
+
 // MARK: - Leak-Free Weak WKScriptMessageHandler Proxy
 
 private final class WeakDrawioMessageHandler: NSObject, WKScriptMessageHandler {
@@ -89,8 +215,10 @@ private final class WeakDrawioMessageHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         let body = message.body
-        Task { @MainActor [weak target] in
-            target?.handleScriptMessage(body)
+        let senderWebView = message.webView
+        Task { @MainActor [weak target, weak senderWebView] in
+            guard let senderWebView else { return }
+            target?.handleScriptMessage(body, from: senderWebView)
         }
     }
 }
@@ -107,6 +235,7 @@ public final class AexusDrawioWKWebView: WKWebView {
     private var windowResponderObservation: NSKeyValueObservation?
     private var windowKeyObservers: [NSObjectProtocol] = []
     private var windowDidResignKey: Bool = false
+    private var viewportRefitTask: Task<Void, Never>?
 
     public override init(frame: CGRect, configuration: WKWebViewConfiguration) {
         super.init(frame: frame, configuration: configuration)
@@ -130,6 +259,18 @@ public final class AexusDrawioWKWebView: WKWebView {
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         installWindowFocusObservers()
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        let resized = frame.size != newSize
+        super.setFrameSize(newSize)
+        guard resized, isCanvasActive, canvasController != nil else { return }
+        viewportRefitTask?.cancel()
+        viewportRefitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(340))
+            guard !Task.isCancelled, let self, self.isCanvasActive else { return }
+            self.canvasController?.performCommand("refitCanvas")
+        }
     }
 
     @MainActor
@@ -354,6 +495,10 @@ public final class AexusDrawioWKWebView: WKWebView {
             }
         } else if flags == [.command, .shift] {
             switch key {
+            case "+", "=":
+                guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                canvasController?.performCommand("zoomIn")
+                return true
             case "z":
                 canvasController?.performCommand("redo")
                 return true
@@ -555,9 +700,18 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
     @Published public private(set) var activeDiagramId: UUID? = nil
     @Published public private(set) var selectedCellId: String? = nil
     @Published public private(set) var selectedNoteId: UUID? = nil
+    @Published public private(set) var hasSelectedLiveBoundNote: Bool = false
     @Published public private(set) var selectedCellTitle: String = ""
     @Published public private(set) var selectionCount: Int = 0
     @Published public private(set) var isSelectedVertex: Bool = false
+    @Published public private(set) var isSelectedEdge: Bool = false
+    @Published public private(set) var selectedStyle: DrawioSelectedStyleSummary = DrawioSelectedStyleSummary()
+    @Published public private(set) var activeToolMode: DrawioCanvasToolMode = .select
+    @Published public private(set) var zoomPercent: Int = 100
+    @Published public private(set) var liveCanvasHasNodes: Bool = false
+    @Published public var isFreeformCleanMode: Bool = true
+    @Published public var isAdvancedShapeDrawerVisible: Bool = false
+    @Published public var showCanvasGrid: Bool = true
     @Published public private(set) var currentPageId: String = "page-1"
     @Published public private(set) var currentPageName: String = "Page-1"
     @Published public private(set) var pages: [DrawioPageSummary] = []
@@ -583,22 +737,28 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
     public var onDiagramRenamedFromCanvas: ((UUID?, String) -> Void)?
     public var onDropDrawioFileURLs: (([URL]) -> Bool)?
     public var onOpenNoteInSplitStudio: ((UUID, String?) -> Void)?
+    public var onOpenBoundNote: ((DrawioOpenBoundNoteEvent) -> Void)?
     public var onJumpToFullNoteEditor: ((UUID) -> Void)?
     public var onRequestProjectNoteSpec: ((UUID, String) -> Void)?
     public var onExpandNoteOutlineDownstream: ((UUID, String) -> Void)?
     public var onRequestPickExistingNoteForCell: ((String, String) -> Void)?
     public var onSaveExportedFile: ((DrawioExportFileEvent) -> Void)?
     public var onManualSaveFeedback: (() -> Void)?
+    public var onCanvasActivityChanged: ((Bool) -> Void)?
+    public var makeSnapshotFailureReporter: (@MainActor (UUID, UUID) -> (@MainActor () -> Void))?
 
     fileprivate weak var webView: AexusDrawioWKWebView?
     private let schemeHandler = DrawioSchemeHandler()
     private var activePdfJobs: [ObjectIdentifier: OffscreenVectorPDFExportJob] = [:]
+    private var languageObserver: NSObjectProtocol?
 
     private struct PendingDiagramLoad {
         let diagram: DrawioDiagram
         let darkMode: Bool
         let spotlight: DrawioSpotlightTarget?
         let autoBindImportedVertices: Bool
+        let focusCellId: String?
+        let haloDurationMs: Int
     }
     private struct PendingCanvasInsert {
         let notes: [DrawioCanvasInsertNotePayload]
@@ -609,12 +769,62 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
     private var lastLoadedRequest: PendingDiagramLoad?
     private var pendingMetadataOverlays: [DrawioNoteOverlayMetadata]?
     private var pendingCanvasInserts: [PendingCanvasInsert] = []
+    private var pendingFocusOnActivate: (cellId: String, pageId: String?, haloDurationMs: Int)?
     private var cachedStudioPreferences: DrawioStudioPreferences?
     private var lastPushedDarkMode: Bool?
     private var currentLoadedLanguageCode: String?
+    private var snapshotLifecycleID = UUID()
+    private var snapshotMutationDispatchGeneration: UInt64 = 0
+    private var detachedSnapshotIsPersisted = false
+    private var currentSnapshotReceiptID: UUID?
+    private var currentSnapshotDiagramID: UUID?
+    private var persistedSnapshotReceiptID: UUID?
+
+    /// Opaque identity of the current native/bridge canvas lifetime.
+    public var snapshotLifecycleIdentifier: UUID { snapshotLifecycleID }
+
+    /// Retires captures and detached receipts belonging to the previous backing store.
+    public func invalidateSnapshotCapturesAfterStoreReplacement() {
+        snapshotLifecycleID = UUID()
+        detachedSnapshotIsPersisted = false
+    }
+
+    /// Tracks native bridge dispatches that may change the snapshot before capture returns.
+    @discardableResult
+    fileprivate func recordSnapshotMutationDispatch() -> UInt64 {
+        snapshotMutationDispatchGeneration &+= 1
+        return snapshotMutationDispatchGeneration
+    }
+
+    fileprivate func hasSnapshotMutationDispatchGeneration(_ generation: UInt64) -> Bool {
+        snapshotMutationDispatchGeneration == generation
+    }
+
+    /// Called synchronously by the snapshot consumer only after repository persistence succeeds.
+    public func acknowledgeSnapshotPersistence(diagramId: UUID) {
+        guard currentSnapshotDiagramID == diagramId else { return }
+        persistedSnapshotReceiptID = currentSnapshotReceiptID
+    }
 
     public override init() {
         super.init()
+        languageObserver = NotificationCenter.default.addObserver(
+            forName: .aexusLanguageDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let code = L10n.isEnglish ? "en" : "zh"
+                self.setLanguage(code)
+            }
+        }
+    }
+
+    deinit {
+        if let languageObserver {
+            NotificationCenter.default.removeObserver(languageObserver)
+        }
     }
 
     fileprivate func setCanvasFirstResponder(_ focused: Bool) {
@@ -623,10 +833,30 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         }
     }
 
+    fileprivate func isCurrentWebView(_ view: WKWebView) -> Bool {
+        self.webView === view
+    }
+
+    private func resetSelectionState() {
+        if selectionCount != 0 { selectionCount = 0 }
+        if selectedCellId != nil { selectedCellId = nil }
+        if selectedNoteId != nil { selectedNoteId = nil }
+        if hasSelectedLiveBoundNote { hasSelectedLiveBoundNote = false }
+        if !selectedCellTitle.isEmpty { selectedCellTitle = "" }
+        if isSelectedVertex { isSelectedVertex = false }
+        if isSelectedEdge { isSelectedEdge = false }
+    }
+
     fileprivate func attachWebView(_ view: AexusDrawioWKWebView, initialDark: Bool) {
+        snapshotLifecycleID = UUID()
+        detachedSnapshotIsPersisted = false
+        if let previous = self.webView, previous !== view {
+            detachWebView(previous)
+        }
         self.isEngineReady = false
         self.isHtmlTextInputFocused = false
         self.lastPushedDarkMode = nil
+        self.resetSelectionState()
         self.webView = view
         view.canvasController = self
         view.navigationDelegate = self
@@ -637,29 +867,38 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 diagram: last.diagram,
                 darkMode: initialDark,
                 spotlight: nil,
-                autoBindImportedVertices: false
+                autoBindImportedVertices: false,
+                focusCellId: nil,
+                haloDurationMs: 820
             )
         }
-        let langCode = cachedStudioPreferences?.canvasLanguage.resolvedCode ?? "zh"
+        let langCode = L10n.isEnglish ? "en" : "zh"
         currentLoadedLanguageCode = langCode
         let entryURL = DrawioSchemeHandler.makeEntryURL(isDark: initialDark, languageCode: langCode)
         view.load(URLRequest(url: entryURL))
     }
 
-    fileprivate func detachWebView(_ view: AexusDrawioWKWebView) {
+    fileprivate func detachWebView(_ view: AexusDrawioWKWebView, snapshotPersisted: Bool = false) {
         view.tearDownWindowFocusObservers()
-        if self.webView === view {
+        let wasCurrent = self.webView === view
+        if wasCurrent {
+            snapshotLifecycleID = UUID()
+            detachedSnapshotIsPersisted = snapshotPersisted
             self.isEngineReady = false
             self.isCanvasFirstResponder = false
             self.isHtmlTextInputFocused = false
             self.lastPushedDarkMode = nil
             self.currentLoadedLanguageCode = nil
+            self.resetSelectionState()
             self.webView = nil
         }
         view.canvasController = nil
         view.navigationDelegate = nil
         view.uiDelegate = nil
         view.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+        if wasCurrent {
+            onCanvasActivityChanged?(false)
+        }
     }
 
     fileprivate func makeSchemeHandler() -> DrawioSchemeHandler {
@@ -670,6 +909,8 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let drawioWeb = webView as? AexusDrawioWKWebView, drawioWeb === self.webView else { return }
+        snapshotLifecycleID = UUID()
+        detachedSnapshotIsPersisted = false
         isEngineReady = false
         isHtmlTextInputFocused = false
         let dark = lastPushedDarkMode ?? lastLoadedRequest?.darkMode ?? false
@@ -678,10 +919,12 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 diagram: last.diagram,
                 darkMode: dark,
                 spotlight: nil,
-                autoBindImportedVertices: false
+                autoBindImportedVertices: false,
+                focusCellId: nil,
+                haloDurationMs: 820
             )
         }
-        let langCode = cachedStudioPreferences?.canvasLanguage.resolvedCode ?? currentLoadedLanguageCode ?? "zh"
+        let langCode = L10n.isEnglish ? "en" : "zh"
         currentLoadedLanguageCode = langCode
         let entryURL = DrawioSchemeHandler.makeEntryURL(isDark: dark, languageCode: langCode)
         drawioWeb.load(URLRequest(url: entryURL))
@@ -693,15 +936,22 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         _ diagram: DrawioDiagram,
         darkMode: Bool,
         spotlight: DrawioSpotlightTarget? = nil,
-        autoBindImportedVertices: Bool = false
+        autoBindImportedVertices: Bool = false,
+        focusCellId: String? = nil,
+        haloDurationMs: Int = 820
     ) {
+        snapshotLifecycleID = UUID()
+        detachedSnapshotIsPersisted = false
         activeDiagramId = diagram.id
+        liveCanvasHasNodes = (diagram.nodeCount > 0 || diagram.edgeCount > 0)
         isHtmlTextInputFocused = false
         let loadSpec = PendingDiagramLoad(
             diagram: diagram,
             darkMode: darkMode,
             spotlight: spotlight,
-            autoBindImportedVertices: autoBindImportedVertices
+            autoBindImportedVertices: autoBindImportedVertices,
+            focusCellId: focusCellId,
+            haloDurationMs: haloDurationMs
         )
         lastLoadedRequest = loadSpec
         guard isEngineReady, let webView else {
@@ -709,63 +959,148 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
             return
         }
 
+        let langCode = L10n.isEnglish ? "en" : "zh"
+        currentLoadedLanguageCode = langCode
         var options: [String: Any] = [
             "title": diagram.title,
+            "language": langCode,
             "autoBindNewNodes": diagram.autoBindNewNodes,
             "heatmapMode": isHeatmapEnabled,
             "darkMode": darkMode,
-            "autoBindImportedVertices": autoBindImportedVertices
+            "autoBindImportedVertices": autoBindImportedVertices,
+            "chromeStyle": resolvedChromeStyleToken(from: cachedStudioPreferences?.chromeStyle)
         ]
         if let prefs = cachedStudioPreferences {
-            options["chromeStyle"] = prefs.chromeStyle.rawValue
             options["showGrid"] = prefs.showGrid
             options["gridSize"] = prefs.gridSize
+        } else {
+            options["showGrid"] = showCanvasGrid
         }
         if let cachedMeta = pendingMetadataOverlays {
             options["metadataOverlays"] = Self.serializeOverlayMetadata(cachedMeta)
         }
         lastPushedDarkMode = darkMode
-        if let spotlight, spotlight.diagramId == diagram.id {
+        if let focusCellId, !focusCellId.isEmpty {
+            if let pageId = spotlight?.pageId { options["targetPageId"] = pageId }
+            options["focusAndSelectCellId"] = focusCellId
+            options["haloDurationMs"] = haloDurationMs
+        } else if let spotlight, spotlight.diagramId == diagram.id {
             if let pageId = spotlight.pageId { options["targetPageId"] = pageId }
             if let cellId = spotlight.cellId { options["spotlightCellId"] = cellId }
             if let noteId = spotlight.noteId { options["spotlightNoteId"] = noteId.uuidString }
         }
 
-        callBridge(
-            on: webView,
-            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.loadDiagram(diagramId, xmlContent, options) : false;",
+        let targetWebView = webView
+        recordSnapshotMutationDispatch()
+        webView.callAsyncJavaScript(
+            "return window.AexusDrawioBridge ? window.AexusDrawioBridge.loadDiagram(diagramId, xmlContent, options) : false;",
             arguments: [
                 "diagramId": diagram.id.uuidString,
                 "xmlContent": diagram.xmlContent,
                 "options": options
+            ],
+            in: nil,
+            in: .page
+        ) { [weak self, weak targetWebView] result in
+            Task { @MainActor [weak self, weak targetWebView] in
+                guard let self, let targetWebView, targetWebView === self.webView else { return }
+                let succeeded: Bool
+                if case .success(let val) = result, let ok = val as? Bool, ok {
+                    succeeded = true
+                } else {
+                    succeeded = false
+                }
+                if !succeeded {
+                    if self.pendingLoad == nil && self.activeDiagramId == loadSpec.diagram.id {
+                        self.pendingLoad = loadSpec
+                    }
+                    self.isEngineReady = false
+                }
+            }
+        }
+    }
+
+    public func setLanguage(_ languageCode: String) {
+        let normalized = languageCode.lowercased().hasPrefix("en") ? "en" : "zh"
+        currentLoadedLanguageCode = normalized
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.setLanguage(langCode) : null;",
+            arguments: ["langCode": normalized]
+        )
+    }
+
+    public func editSelectedCellLabel(cellId: String? = nil) {
+        guard isEngineReady, let webView else { return }
+        if let window = webView.window, window.firstResponder !== webView {
+            window.makeFirstResponder(webView)
+        }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.editCellLabel(cellId) : false;",
+            arguments: ["cellId": cellId ?? NSNull()]
+        )
+    }
+
+    public func focusAndSelectCell(cellId: String, pageId: String? = nil, haloDurationMs: Int = 820) {
+        guard !cellId.isEmpty else { return }
+        guard isEngineReady, let webView else {
+            if let pending = pendingLoad {
+                pendingLoad = PendingDiagramLoad(
+                    diagram: pending.diagram,
+                    darkMode: pending.darkMode,
+                    spotlight: pageId.map { DrawioSpotlightTarget(diagramId: pending.diagram.id, pageId: $0, cellId: cellId) } ?? pending.spotlight,
+                    autoBindImportedVertices: pending.autoBindImportedVertices,
+                    focusCellId: cellId,
+                    haloDurationMs: haloDurationMs
+                )
+            } else {
+                pendingFocusOnActivate = (cellId: cellId, pageId: pageId, haloDurationMs: haloDurationMs)
+            }
+            return
+        }
+        if !webView.isCanvasActive || webView.isHidden {
+            pendingFocusOnActivate = (cellId: cellId, pageId: pageId, haloDurationMs: haloDurationMs)
+            return
+        }
+        pendingFocusOnActivate = nil
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.focusAndSelectCell(pageId, cellId, haloDurationMs) : false;",
+            arguments: [
+                "pageId": pageId ?? NSNull(),
+                "cellId": cellId,
+                "haloDurationMs": haloDurationMs
             ]
         )
     }
 
-    public func pushStudioPreferences(_ prefs: DrawioStudioPreferences) {
-        let nextLang = prefs.canvasLanguage.resolvedCode
-        let languageChanged = (currentLoadedLanguageCode != nil && currentLoadedLanguageCode != nextLang)
-        cachedStudioPreferences = prefs
+    fileprivate func consumePendingFocusOnActivate() {
+        guard let pending = pendingFocusOnActivate else { return }
+        pendingFocusOnActivate = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            self?.focusAndSelectCell(
+                cellId: pending.cellId,
+                pageId: pending.pageId,
+                haloDurationMs: pending.haloDurationMs
+            )
+        }
+    }
 
-        if languageChanged, let webView {
-            let dark = lastPushedDarkMode ?? lastLoadedRequest?.darkMode ?? false
-            flushSnapshotNow(keepActiveEditor: false) { [weak self, weak webView] in
-                guard let self, let webView, webView === self.webView else { return }
-                self.isEngineReady = false
-                self.isHtmlTextInputFocused = false
-                if self.pendingLoad == nil, let last = self.lastLoadedRequest {
-                    self.pendingLoad = PendingDiagramLoad(
-                        diagram: last.diagram,
-                        darkMode: dark,
-                        spotlight: nil,
-                        autoBindImportedVertices: false
-                    )
-                }
-                self.currentLoadedLanguageCode = nextLang
-                let entryURL = DrawioSchemeHandler.makeEntryURL(isDark: dark, languageCode: nextLang)
-                webView.load(URLRequest(url: entryURL))
-            }
-            return
+    public func pushStudioPreferences(_ prefs: DrawioStudioPreferences) {
+        cachedStudioPreferences = prefs
+        let nextLang: String
+        switch prefs.canvasLanguage {
+        case .system:
+            nextLang = L10n.isEnglish ? "en" : "zh"
+        case .zh:
+            nextLang = "zh"
+        case .en:
+            nextLang = "en"
+        }
+        if currentLoadedLanguageCode != nextLang {
+            setLanguage(nextLang)
         }
 
         pushPreferences(
@@ -791,8 +1126,13 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
             prefs["darkMode"] = darkMode
             lastPushedDarkMode = darkMode
         }
-        if let chromeStyle { prefs["chromeStyle"] = chromeStyle.rawValue }
-        if let showGrid { prefs["showGrid"] = showGrid }
+        if let chromeStyle {
+            prefs["chromeStyle"] = resolvedChromeStyleToken(from: chromeStyle)
+        }
+        if let showGrid {
+            showCanvasGrid = showGrid
+            prefs["showGrid"] = showGrid
+        }
         if let gridSize { prefs["gridSize"] = gridSize }
         guard !prefs.isEmpty else { return }
         callBridge(
@@ -927,7 +1267,9 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 diagram: diag,
                 darkMode: pending.darkMode,
                 spotlight: pending.spotlight,
-                autoBindImportedVertices: pending.autoBindImportedVertices
+                autoBindImportedVertices: pending.autoBindImportedVertices,
+                focusCellId: pending.focusCellId,
+                haloDurationMs: pending.haloDurationMs
             )
         }
         if let last = lastLoadedRequest {
@@ -937,7 +1279,9 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 diagram: diag,
                 darkMode: last.darkMode,
                 spotlight: last.spotlight,
-                autoBindImportedVertices: last.autoBindImportedVertices
+                autoBindImportedVertices: last.autoBindImportedVertices,
+                focusCellId: last.focusCellId,
+                haloDurationMs: last.haloDurationMs
             )
         }
         guard isEngineReady, let webView else { return }
@@ -960,7 +1304,9 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 diagram: diag,
                 darkMode: pending.darkMode,
                 spotlight: pending.spotlight,
-                autoBindImportedVertices: pending.autoBindImportedVertices
+                autoBindImportedVertices: pending.autoBindImportedVertices,
+                focusCellId: pending.focusCellId,
+                haloDurationMs: pending.haloDurationMs
             )
         }
         if let last = lastLoadedRequest {
@@ -970,7 +1316,9 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 diagram: diag,
                 darkMode: last.darkMode,
                 spotlight: last.spotlight,
-                autoBindImportedVertices: last.autoBindImportedVertices
+                autoBindImportedVertices: last.autoBindImportedVertices,
+                focusCellId: last.focusCellId,
+                haloDurationMs: last.haloDurationMs
             )
         }
         guard isEngineReady, let webView else { return }
@@ -1100,15 +1448,16 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         )
     }
 
-    public func spotlight(pageId: String? = nil, cellId: String? = nil, noteId: UUID? = nil) {
+    public func spotlight(pageId: String? = nil, cellId: String? = nil, noteId: UUID? = nil, preferReadableZoom: Bool = false) {
         guard isEngineReady, let webView else { return }
         callBridge(
             on: webView,
-            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.spotlightTarget(pageId, cellId, noteId) : false;",
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.spotlightTarget(pageId, cellId, noteId, preferReadableZoom) : false;",
             arguments: [
                 "pageId": pageId ?? NSNull(),
                 "cellId": cellId ?? NSNull(),
-                "noteId": noteId?.uuidString ?? NSNull()
+                "noteId": noteId?.uuidString ?? NSNull(),
+                "preferReadableZoom": preferReadableZoom
             ]
         )
     }
@@ -1120,6 +1469,121 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
             body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.runAutoLayout(dir) : false;",
             arguments: ["dir": direction.rawValue]
         )
+    }
+
+    private func resolvedChromeStyleToken(from style: DrawioEditorChromeStyle?) -> String {
+        if isFreeformCleanMode {
+            if style == .classicFull {
+                return DrawioEditorChromeStyle.classicFull.rawValue
+            }
+            return "freeformClean"
+        }
+        return (style ?? .compactClean).rawValue
+    }
+
+    // MARK: - Freeform Clean Dock, Stencil, Style & Alignment Commands
+
+    public func setToolMode(_ mode: DrawioCanvasToolMode) {
+        activeToolMode = mode
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.setToolMode(mode) : false;",
+            arguments: ["mode": mode.rawValue]
+        )
+    }
+
+    public func insertQuickShape(_ kind: DrawioQuickShapeKind, customTitle: String? = nil) {
+        guard isEngineReady, let webView else { return }
+        if kind != .smartEdge && !liveCanvasHasNodes {
+            liveCanvasHasNodes = true
+        }
+        var opts: [String: Any] = [:]
+        if let customTitle, !customTitle.isEmpty {
+            opts["title"] = customTitle
+        }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.insertQuickShape(shapeKind, options) : null;",
+            arguments: [
+                "shapeKind": kind.rawValue,
+                "options": opts
+            ]
+        )
+    }
+
+    public func applySemanticStylePreset(_ preset: DrawioSemanticStylePreset) {
+        guard isEngineReady, let webView else { return }
+        let dict: [String: Any] = [
+            "fillColor": preset.fillHex,
+            "strokeColor": preset.strokeHex,
+            "fontColor": preset.fontHex
+        ]
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.applyStylePreset(preset) : false;",
+            arguments: ["preset": dict]
+        )
+    }
+
+    public func updateSelectedStyle(
+        strokeWidth: Double? = nil,
+        isDashed: Bool? = nil,
+        isRounded: Bool? = nil,
+        edgeRouting: DrawioEdgeRoutingKind? = nil
+    ) {
+        guard isEngineReady, let webView else { return }
+        var patch: [String: Any] = [:]
+        if let strokeWidth { patch["strokeWidth"] = strokeWidth }
+        if let isDashed { patch["isDashed"] = isDashed }
+        if let isRounded { patch["isRounded"] = isRounded }
+        if let edgeRouting { patch["edgeRouting"] = edgeRouting.rawValue }
+        guard !patch.isEmpty else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.updateSelectionStyle(patch) : false;",
+            arguments: ["patch": patch]
+        )
+    }
+
+    public func alignOrDistribute(_ action: DrawioAlignAction) {
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.alignOrDistributeSelection(action) : false;",
+            arguments: ["action": action.rawValue]
+        )
+    }
+
+    public func setZoomScale(_ scale: Double) {
+        let clamped = max(0.2, min(4.0, scale))
+        zoomPercent = Int((clamped * 100.0).rounded())
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.setZoomScale(scale) : false;",
+            arguments: ["scale": clamped]
+        )
+    }
+
+    public func setAdvancedShapeDrawerVisible(_ visible: Bool) {
+        isAdvancedShapeDrawerVisible = visible
+        guard isEngineReady, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.setAdvancedShapesDrawerVisible(visible) : false;",
+            arguments: ["visible": visible]
+        )
+    }
+
+    public func toggleAdvancedShapeDrawer() {
+        setAdvancedShapeDrawerVisible(!isAdvancedShapeDrawerVisible)
+    }
+
+    public func toggleCanvasGrid() {
+        let next = !showCanvasGrid
+        showCanvasGrid = next
+        pushPreferences(showGrid: next)
     }
 
     public func performCommand(_ command: String) {
@@ -1139,11 +1603,12 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         guard let completion else {
             callBridge(
                 on: webView,
-                body: "return window.AexusDrawioBridge ? window.AexusDrawioBridge.flushSnapshotNow(false, keepActiveEditor) : null;",
+                body: "if (window.AexusDrawioBridge) window.AexusDrawioBridge.flushSnapshotNow(false, keepActiveEditor, true);",
                 arguments: ["keepActiveEditor": keepActiveEditor]
             )
             return
         }
+        recordSnapshotMutationDispatch()
         webView.callAsyncJavaScript(
             "return window.AexusDrawioBridge ? window.AexusDrawioBridge.flushSnapshotNow(true, keepActiveEditor) : null;",
             arguments: ["keepActiveEditor": keepActiveEditor],
@@ -1157,6 +1622,168 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 completion()
             }
         }
+    }
+
+    /// Captures a complete current snapshot and awaits its synchronous persistence consumer.
+    /// Existing Void flush callbacks retain their original best-effort behavior.
+    public func flushSnapshotChecked(
+        consumeSnapshot: @escaping @MainActor (DrawioSnapshotEvent) throws -> Void,
+        completion: @escaping @MainActor (Result<Void, Error>) -> Void
+    ) {
+        if activeDiagramId == nil, pendingLoad == nil, lastLoadedRequest == nil,
+           pendingCanvasInserts.isEmpty {
+            completion(.success(()))
+            return
+        }
+        if webView == nil, detachedSnapshotIsPersisted, pendingLoad == nil,
+           pendingCanvasInserts.isEmpty {
+            completion(.success(()))
+            return
+        }
+        guard isEngineReady, let webView, let expectedDiagramId = activeDiagramId else {
+            completion(.failure(DrawioSnapshotFlushError.canvasUnavailable))
+            return
+        }
+        guard pendingLoad == nil, pendingCanvasInserts.isEmpty else {
+            completion(.failure(DrawioSnapshotFlushError.canvasBusy))
+            return
+        }
+        let lifecycleID = snapshotLifecycleID
+        let dispatchGeneration = recordSnapshotMutationDispatch()
+        let gate = DrawioSnapshotFlushCompletion(completion)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            guard gate.isPending else { return }
+            self?.restoreSnapshotDirty(diagramId: expectedDiagramId)
+            gate.finish(.failure(DrawioSnapshotFlushError.timedOut))
+        }
+        webView.callAsyncJavaScript(
+            """
+            const bridge = window.AexusDrawioBridge;
+            if (!bridge || typeof bridge.flushSnapshotNow !== 'function' ||
+                typeof bridge.isComposing !== 'function' ||
+                !bridge.ui || !bridge.ui.editor || !bridge.ui.editor.graph) {
+                return {status: 'unavailable'};
+            }
+            if (String(bridge.diagramId).toUpperCase() !== expectedDiagramId) {
+                return {status: 'changed'};
+            }
+            if (bridge.isApplyingExternalSync) return {status: 'busy'};
+            if (bridge.isComposing()) return {status: 'composing'};
+            return {status: 'captured', payload: bridge.flushSnapshotNow(true, false)};
+            """,
+            arguments: ["expectedDiagramId": expectedDiagramId.uuidString],
+            in: nil,
+            in: .page
+        ) { [weak self, weak webView] result in
+            Task { @MainActor [weak self, weak webView] in
+                guard gate.isPending else { return }
+                guard let self, let webView else {
+                    gate.finish(.failure(DrawioSnapshotFlushError.captureUnconfirmed))
+                    return
+                }
+                let fail: (Error) -> Void = { error in
+                    self.restoreSnapshotDirty(diagramId: expectedDiagramId)
+                    gate.finish(.failure(error))
+                }
+                guard self.webView === webView,
+                      self.snapshotLifecycleID == lifecycleID,
+                      self.snapshotMutationDispatchGeneration == dispatchGeneration,
+                      self.activeDiagramId == expectedDiagramId else {
+                    fail(DrawioSnapshotFlushError.captureUnconfirmed)
+                    return
+                }
+                guard self.isEngineReady, self.pendingLoad == nil,
+                      self.pendingCanvasInserts.isEmpty else {
+                    fail(DrawioSnapshotFlushError.captureUnconfirmed)
+                    return
+                }
+                switch result {
+                case .failure(let error):
+                    fail(error)
+                case .success(let value):
+                    guard let response = value as? [String: Any],
+                          let status = response["status"] as? String else {
+                        fail(DrawioSnapshotFlushError.malformedSnapshot)
+                        return
+                    }
+                    switch status {
+                    case "unavailable":
+                        fail(DrawioSnapshotFlushError.canvasUnavailable)
+                        return
+                    case "changed":
+                        fail(DrawioSnapshotFlushError.canvasChanged)
+                        return
+                    case "busy":
+                        fail(DrawioSnapshotFlushError.canvasBusy)
+                        return
+                    case "composing":
+                        fail(DrawioSnapshotFlushError.compositionInProgress)
+                        return
+                    case "captured":
+                        break
+                    default:
+                        fail(DrawioSnapshotFlushError.malformedSnapshot)
+                        return
+                    }
+                    guard let payload = response["payload"] as? [String: Any],
+                          self.isCompleteSnapshotPayload(payload, diagramId: expectedDiagramId) else {
+                        fail(DrawioSnapshotFlushError.malformedSnapshot)
+                        return
+                    }
+                    var persistence: Result<Void, Error> = .failure(DrawioSnapshotFlushError.malformedSnapshot)
+                    self.ingestSnapshotPayload(payload, consumeSnapshot: { snapshot in
+                        do {
+                            try consumeSnapshot(snapshot)
+                            persistence = .success(())
+                        } catch {
+                            persistence = .failure(error)
+                        }
+                    })
+                    switch persistence {
+                    case .success:
+                        guard self.snapshotLifecycleID == lifecycleID,
+                              self.activeDiagramId == expectedDiagramId,
+                              self.webView === webView else {
+                            fail(DrawioSnapshotFlushError.canvasChanged)
+                            return
+                        }
+                        gate.finish(.success(()))
+                    case .failure(let error):
+                        fail(error)
+                    }
+                }
+            }
+        }
+    }
+
+    fileprivate func isCompleteSnapshotPayload(_ payload: [String: Any], diagramId: UUID) -> Bool {
+        guard let id = payload["diagramId"] as? String, UUID(uuidString: id) == diagramId,
+              let xml = payload["xmlContent"] as? String, !xml.isEmpty,
+              let nodeCount = payload["nodeCount"] as? Int, nodeCount >= 0,
+              let edgeCount = payload["edgeCount"] as? Int, edgeCount >= 0,
+              let pageCount = payload["pageCount"] as? Int, pageCount >= 1,
+              let bindings = payload["bindings"] as? [[String: Any]],
+              let edges = payload["directedEdges"] as? [[String: Any]] else {
+            return false
+        }
+        return bindings.allSatisfy { binding in
+            guard binding["cellId"] is String,
+                  let noteId = binding["noteId"] as? String else { return false }
+            return UUID(uuidString: noteId) != nil
+        } && edges.allSatisfy { edge in
+            guard let source = edge["sourceNoteId"] as? String,
+                  let target = edge["targetNoteId"] as? String else { return false }
+            return UUID(uuidString: source) != nil && UUID(uuidString: target) != nil
+        }
+    }
+
+    public func restoreSnapshotDirty(diagramId: UUID) {
+        guard isEngineReady, activeDiagramId == diagramId, let webView else { return }
+        callBridge(
+            on: webView,
+            body: "if (window.AexusDrawioBridge) window.AexusDrawioBridge.restoreSnapshotDirty(diagramId);",
+            arguments: ["diagramId": diagramId.uuidString]
+        )
     }
 
     public func flushSnapshotAsync(keepActiveEditor: Bool = false) async {
@@ -1238,6 +1865,7 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         body: String,
         arguments: [String: Any]
     ) {
+        recordSnapshotMutationDispatch()
         webView.callAsyncJavaScript(
             body,
             arguments: arguments,
@@ -1262,15 +1890,23 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         return out
     }
 
-    fileprivate func ingestSnapshotPayload(_ payload: [String: Any]) {
+    @discardableResult
+    fileprivate func ingestSnapshotPayload(
+        _ payload: [String: Any],
+        consumeSnapshot: (@MainActor (DrawioSnapshotEvent) -> Void)? = nil
+    ) -> Bool {
         guard let diagIdStr = payload["diagramId"] as? String,
               let diagId = UUID(uuidString: diagIdStr),
               let xmlContent = payload["xmlContent"] as? String else {
-            return
+            return false
         }
         let svgPreview = payload["svgPreview"] as? String
         let nodeCount = (payload["nodeCount"] as? Int) ?? 0
         let edgeCount = (payload["edgeCount"] as? Int) ?? 0
+        let nextHasNodes = (nodeCount > 0 || edgeCount > 0)
+        if liveCanvasHasNodes != nextHasNodes {
+            liveCanvasHasNodes = nextHasNodes
+        }
         let pageCount = max(1, (payload["pageCount"] as? Int) ?? 1)
         let rawBindings = (payload["bindings"] as? [[String: Any]]) ?? []
         let bindings: [DrawioNodeBinding] = rawBindings.compactMap { b in
@@ -1314,25 +1950,38 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 diagram: updatedDiag,
                 darkMode: last.darkMode,
                 spotlight: nil,
-                autoBindImportedVertices: false
+                autoBindImportedVertices: false,
+                focusCellId: nil,
+                haloDurationMs: 820
             )
         }
 
-        onDiagramSnapshot?(
-            DrawioSnapshotEvent(
-                diagramId: diagId,
-                xmlContent: xmlContent,
-                svgPreview: svgPreview,
-                nodeCount: nodeCount,
-                edgeCount: edgeCount,
-                pageCount: pageCount,
-                bindings: bindings,
-                directedEdges: edges
-            )
+        let receiptID = UUID()
+        currentSnapshotReceiptID = receiptID
+        currentSnapshotDiagramID = diagId
+        persistedSnapshotReceiptID = nil
+        let snapshot = DrawioSnapshotEvent(
+            diagramId: diagId,
+            xmlContent: xmlContent,
+            svgPreview: svgPreview,
+            nodeCount: nodeCount,
+            edgeCount: edgeCount,
+            pageCount: pageCount,
+            bindings: bindings,
+            directedEdges: edges
         )
+        if let consumeSnapshot {
+            consumeSnapshot(snapshot)
+        } else {
+            onDiagramSnapshot?(snapshot)
+        }
+        return persistedSnapshotReceiptID == receiptID
     }
 
-    fileprivate func handleScriptMessage(_ rawBody: Any) {
+    fileprivate func handleScriptMessage(_ rawBody: Any, from senderWebView: WKWebView) {
+        guard senderWebView === self.webView else {
+            return
+        }
         guard let envelope = rawBody as? [String: Any],
               let type = envelope["type"] as? String else {
             return
@@ -1341,7 +1990,10 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
 
         switch type {
         case "ready":
+            snapshotLifecycleID = UUID()
+            detachedSnapshotIsPersisted = false
             isEngineReady = true
+            setLanguage(L10n.isEnglish ? "en" : "zh")
             if let prefs = cachedStudioPreferences {
                 pushPreferences(
                     chromeStyle: prefs.chromeStyle,
@@ -1355,10 +2007,15 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                     pending.diagram,
                     darkMode: pending.darkMode,
                     spotlight: pending.spotlight,
-                    autoBindImportedVertices: pending.autoBindImportedVertices
+                    autoBindImportedVertices: pending.autoBindImportedVertices,
+                    focusCellId: pending.focusCellId,
+                    haloDurationMs: pending.haloDurationMs
                 )
             } else if let cached = pendingMetadataOverlays {
                 syncNoteMetadataOverlays(cached)
+            }
+            if webView?.isCanvasActive == true && pendingFocusOnActivate != nil {
+                consumePendingFocusOnActivate()
             }
             if !pendingCanvasInserts.isEmpty {
                 let queued = pendingCanvasInserts
@@ -1378,12 +2035,60 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
             selectionCount = (payload["selectionCount"] as? Int) ?? 0
             selectedCellId = payload["cellId"] as? String
             selectedNoteId = (payload["noteId"] as? String).flatMap(UUID.init(uuidString:))
+            hasSelectedLiveBoundNote = (payload["hasLiveBoundNote"] as? Bool) ?? (selectedNoteId != nil)
             selectedCellTitle = (payload["plainTitle"] as? String) ?? ""
             isSelectedVertex = (payload["isVertex"] as? Bool) ?? false
+            isSelectedEdge = (payload["isEdge"] as? Bool) ?? false
+            if let z = payload["zoomPercent"] as? Int {
+                zoomPercent = max(10, min(400, z))
+            }
+            if selectionCount > 0 {
+                let fill = (payload["fillColor"] as? String) ?? "#FFFFFF"
+                let stroke = (payload["strokeColor"] as? String) ?? "#CBD5E1"
+                let sw = (payload["strokeWidth"] as? Double) ?? Double((payload["strokeWidth"] as? Int) ?? 2)
+                let dashed = (payload["isDashed"] as? Bool) ?? false
+                let rounded = (payload["isRounded"] as? Bool) ?? true
+                let routingRaw = (payload["edgeRouting"] as? String) ?? "orthogonal"
+                let routing = DrawioEdgeRoutingKind(rawValue: routingRaw) ?? .orthogonal
+                let nextStyle = DrawioSelectedStyleSummary(
+                    fillHex: fill,
+                    strokeHex: stroke,
+                    strokeWidth: sw,
+                    isDashed: dashed,
+                    isRounded: rounded,
+                    edgeRouting: routing
+                )
+                if selectedStyle != nextStyle {
+                    selectedStyle = nextStyle
+                }
+            }
             if let pid = payload["pageId"] as? String { currentPageId = pid }
             if let pname = payload["pageName"] as? String { currentPageName = pname }
             if let nextPages = Self.parsePagesList(from: payload), pages != nextPages {
                 pages = nextPages
+            }
+
+        case "zoomChanged":
+            if let z = payload["zoomPercent"] as? Int, zoomPercent != z {
+                zoomPercent = max(10, min(400, z))
+            }
+
+        case "chromeStateChanged":
+            if let z = payload["zoomPercent"] as? Int, zoomPercent != z {
+                zoomPercent = max(10, min(400, z))
+            }
+            if let modeStr = payload["toolMode"] as? String,
+               let mode = DrawioCanvasToolMode(rawValue: modeStr),
+               activeToolMode != mode {
+                activeToolMode = mode
+            }
+            if let drawer = payload["advancedShapesOpen"] as? Bool,
+               isAdvancedShapeDrawerVisible != drawer {
+                isAdvancedShapeDrawerVisible = drawer
+            }
+            if let grid = payload["showGrid"] as? Bool,
+               showCanvasGrid != grid {
+                showCanvasGrid = grid
             }
 
         case "pagesChanged":
@@ -1403,6 +2108,7 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         case "nodesCreated":
             let parsed = Self.parseCreatedNodes(from: payload)
             if !parsed.isEmpty {
+                if !liveCanvasHasNodes { liveCanvasHasNodes = true }
                 onNodesCreated?(parsed)
             }
 
@@ -1450,6 +2156,24 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                let noteId = UUID(uuidString: noteStr) {
                 let cellId = payload["cellId"] as? String
                 onOpenNoteInSplitStudio?(noteId, cellId)
+            }
+
+        case "openBoundNote":
+            if let noteStr = payload["noteId"] as? String,
+               let noteId = UUID(uuidString: noteStr),
+               let cellId = payload["cellId"] as? String {
+                let diagId = (payload["diagramId"] as? String).flatMap(UUID.init(uuidString:)) ?? activeDiagramId
+                let pageId = (payload["pageId"] as? String) ?? currentPageId
+                let shapeLabel = (payload["shapeLabel"] as? String) ?? selectedCellTitle
+                onOpenBoundNote?(
+                    DrawioOpenBoundNoteEvent(
+                        diagramId: diagId,
+                        pageId: pageId,
+                        cellId: cellId,
+                        noteId: noteId,
+                        shapeLabel: shapeLabel
+                    )
+                )
             }
 
         case "jumpToFullNoteEditor":
@@ -1587,9 +2311,9 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
             return
         }
         let alert = NSAlert()
-        alert.messageText = "Draw.io"
+        alert.messageText = L10n.t("节点流图", "Node Flow")
         alert.informativeText = message
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
         alert.beginSheetModal(for: window) { _ in completionHandler() }
     }
 
@@ -1604,10 +2328,10 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
             return
         }
         let alert = NSAlert()
-        alert.messageText = "Confirm"
+        alert.messageText = L10n.t("确认", "Confirm")
         alert.informativeText = message
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         alert.beginSheetModal(for: window) { resp in
             completionHandler(resp == .alertFirstButtonReturn)
         }
@@ -1631,8 +2355,8 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         input.lineBreakMode = .byTruncatingTail
         input.stringValue = defaultText ?? ""
         alert.accessoryView = input
-        alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.t("确定", "OK"))
+        alert.addButton(withTitle: L10n.t("取消", "Cancel"))
         alert.layout()
         alert.window.initialFirstResponder = input
         alert.beginSheetModal(for: window) { resp in
@@ -1709,6 +2433,7 @@ public struct DrawioWebCanvasRepresentable: NSViewRepresentable {
         webView.onDropDrawioFileURLs = onDropDrawioFileURLs
         webView.onDropTargetChanged = onDropTargetChanged
         controller.attachWebView(webView, initialDark: isDark)
+        controller.onCanvasActivityChanged?(isActive)
         return webView
     }
 
@@ -1717,7 +2442,10 @@ public struct DrawioWebCanvasRepresentable: NSViewRepresentable {
         nsView.onDropDrawioFileURLs = onDropDrawioFileURLs
         nsView.onDropTargetChanged = onDropTargetChanged
 
-        if nsView.isCanvasActive != isActive {
+        guard controller.isCurrentWebView(nsView) else { return }
+
+        let activityChanged = nsView.isCanvasActive != isActive
+        if activityChanged {
             if !isActive {
                 let responderInSubtree: Bool = {
                     guard let responder = nsView.window?.firstResponder as? NSView else { return false }
@@ -1734,6 +2462,7 @@ public struct DrawioWebCanvasRepresentable: NSViewRepresentable {
                 nsView.isHidden = false
                 nsView.isCanvasActive = true
                 nsView.refreshCanvasFirstResponderState()
+                controller.consumePendingFocusOnActivate()
             }
         } else if nsView.isHidden != !isActive {
             nsView.isHidden = !isActive
@@ -1741,22 +2470,79 @@ public struct DrawioWebCanvasRepresentable: NSViewRepresentable {
         }
 
         controller.pushPreferences(darkMode: isDark)
+        if activityChanged {
+            controller.onCanvasActivityChanged?(isActive)
+        }
     }
 
     public static func dismantleNSView(_ nsView: AexusDrawioWKWebView, coordinator: ()) {
         let owner = nsView.canvasController
-        if let owner, owner.isEngineReady {
+        if let owner, owner.isEngineReady, owner.isCurrentWebView(nsView) {
+            let lifecycleID = owner.snapshotLifecycleIdentifier
+            let diagramId = owner.activeDiagramId
+            let reportFailure: (@MainActor () -> Void)?
+            if let diagramId {
+                reportFailure = owner.makeSnapshotFailureReporter?(diagramId, lifecycleID)
+            } else {
+                reportFailure = nil
+            }
+            let dispatchGeneration = owner.recordSnapshotMutationDispatch()
             nsView.callAsyncJavaScript(
-                "return window.AexusDrawioBridge ? window.AexusDrawioBridge.flushSnapshotNow(true, false) : null;",
+                """
+                const bridge = window.AexusDrawioBridge;
+                if (!bridge) return null;
+                const wasComposing = typeof bridge.isComposing !== 'function' || bridge.isComposing();
+                const snapshot = bridge.flushSnapshotNow(true, false);
+                if (snapshot) snapshot.__aexusWasComposing = wasComposing;
+                return snapshot;
+                """,
                 arguments: [:],
                 in: nil,
                 in: .page
             ) { result in
                 Task { @MainActor in
-                    if case .success(let val) = result, let dict = val as? [String: Any] {
-                        owner.ingestSnapshotPayload(dict)
+                    guard owner.isCurrentWebView(nsView) else {
+                        reportFailure?()
+                        owner.detachWebView(nsView)
+                        return
                     }
-                    owner.detachWebView(nsView)
+                    // Validate before ingestion: it synchronously persists and updates recovery state.
+                    guard owner.snapshotLifecycleIdentifier == lifecycleID,
+                          owner.activeDiagramId == diagramId,
+                          owner.hasSnapshotMutationDispatchGeneration(dispatchGeneration) else {
+                        reportFailure?()
+                        if let currentDiagramId = owner.activeDiagramId {
+                            owner.restoreSnapshotDirty(diagramId: currentDiagramId)
+                        }
+                        owner.detachWebView(nsView)
+                        return
+                    }
+
+                    var persisted = false
+                    if case .success(let val) = result,
+                       let dict = val as? [String: Any],
+                       let diagramId,
+                       owner.isCompleteSnapshotPayload(dict, diagramId: diagramId) {
+                        let compositionIsSettled = (dict["__aexusWasComposing"] as? Bool) == false
+                        // The consumer may push derived metadata after its save; dispatch was checked above.
+                        let acknowledged = owner.ingestSnapshotPayload(dict)
+                        if !compositionIsSettled {
+                            reportFailure?()
+                        }
+                        // A complete settled capture without acknowledgement has a known persistence failure.
+                        persisted = acknowledged
+                            && compositionIsSettled
+                            && owner.isCurrentWebView(nsView)
+                            && owner.snapshotLifecycleIdentifier == lifecycleID
+                            && owner.activeDiagramId == diagramId
+                    } else {
+                        reportFailure?()
+                    }
+                    if !persisted, owner.isCurrentWebView(nsView),
+                       let currentDiagramId = owner.activeDiagramId {
+                        owner.restoreSnapshotDirty(diagramId: currentDiagramId)
+                    }
+                    owner.detachWebView(nsView, snapshotPersisted: persisted)
                 }
             }
         } else {
@@ -1773,6 +2559,7 @@ public struct DrawioSVGThumbnailView: View {
     public let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(svgMarkup: String?, fallbackIcon: String = "square.on.circle", accentColor: Color = Color.orange) {
         self.svgMarkup = svgMarkup
@@ -1780,31 +2567,48 @@ public struct DrawioSVGThumbnailView: View {
         self.accentColor = accentColor
     }
 
+    private static let bgRectRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"<rect[^>]*\bwidth=["']100%["'][^>]*\bheight=["']100%["'][^>]*\bfill=["'](?:#fff(?:fff)?|white|rgb\(255,\s*255,\s*255\))["'][^>]*/?>"#,
+        options: [.caseInsensitive]
+    )
+
+    @MainActor
+    private static let imageCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+
     private static func normalizedSVGMarkup(_ raw: String, isDark: Bool) -> String {
         guard isDark else { return raw }
         var cleaned = raw
             .replacingOccurrences(of: "background-color: rgb(255, 255, 255);", with: "")
             .replacingOccurrences(of: "background-color:#ffffff;", with: "", options: .caseInsensitive)
             .replacingOccurrences(of: "background-color: #ffffff;", with: "", options: .caseInsensitive)
-        if let bgRectRegex = try? NSRegularExpression(
-            pattern: #"<rect[^>]*\bwidth=["']100%["'][^>]*\bheight=["']100%["'][^>]*\bfill=["'](?:#fff(?:fff)?|white|rgb\(255,\s*255,\s*255\))["'][^>]*/?>"#,
-            options: [.caseInsensitive]
-        ) {
+        if let bgRectRegex = Self.bgRectRegex {
             let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
             cleaned = bgRectRegex.stringByReplacingMatches(in: cleaned, range: range, withTemplate: "")
         }
         return cleaned
     }
 
+    @MainActor
     private var renderedImage: NSImage? {
         guard let svg = svgMarkup, !svg.isEmpty else {
             return nil
         }
-        let prepared = Self.normalizedSVGMarkup(svg, isDark: colorScheme == .dark)
-        guard let data = prepared.data(using: .utf8) else {
+        let isDark = (colorScheme == .dark)
+        let cacheKey = "\(isDark ? "D" : "L"):\(svg.count):\(svg.hashValue)" as NSString
+        if let cached = Self.imageCache.object(forKey: cacheKey) {
+            return cached
+        }
+        let prepared = Self.normalizedSVGMarkup(svg, isDark: isDark)
+        guard let data = prepared.data(using: .utf8),
+              let decoded = NSImage(data: data) else {
             return nil
         }
-        return NSImage(data: data)
+        Self.imageCache.setObject(decoded, forKey: cacheKey)
+        return decoded
     }
 
     private var surfaceColor: Color {
@@ -1834,7 +2638,7 @@ public struct DrawioSVGThumbnailView: View {
                     Image(systemName: fallbackIcon)
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(accentColor.opacity(colorScheme == .dark ? 0.90 : 0.82))
-                    Text("Draw.io")
+                    Text(L10n.t("节点流图", "Node Flow"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Color.secondary)
                 }

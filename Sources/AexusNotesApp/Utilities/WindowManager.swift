@@ -11,6 +11,21 @@ import AexusCore
 public final class WindowManager: NSObject, ObservableObject {
     public static let shared = WindowManager()
 
+    /// True whenever desktop window activation/focus theft must be suppressed
+    /// (headless tests, offscreen visual audits, or `AEXUS_NO_ACTIVATE=1`).
+    public static var isActivationSuppressed: Bool {
+        let env = ProcessInfo.processInfo.environment
+        if let noActivate = env["AEXUS_NO_ACTIVATE"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           noActivate == "1" || noActivate == "true" || noActivate == "yes" {
+            return true
+        }
+        if let auditDir = env["AEXUS_AUDIT_DIR"], !auditDir.isEmpty { return true }
+        if let fusionDir = env["AEXUS_FUSION_AUDIT_DIR"], !fusionDir.isEmpty { return true }
+        if let commercialDir = env["AEXUS_COMMERCIAL_AUDIT_DIR"], !commercialDir.isEmpty { return true }
+        if env["XCTestConfigurationFilePath"] != nil { return true }
+        return false
+    }
+
     @Published public private(set) var isKeyWindowFloating: Bool = false
 
     private let quickLookCoordinator = QuickLookPreviewCoordinator()
@@ -58,10 +73,11 @@ public final class WindowManager: NSObject, ObservableObject {
         return nextFloating
     }
 
-    /// Brings the main Aexus Notes window forward if open.
+    /// Brings the main Aexus-Note window forward if open.
     public func bringMainWindowToFront() {
+        guard !Self.isActivationSuppressed else { return }
         NSApp.activate(ignoringOtherApps: true)
-        if let mainWindow = NSApp.windows.first(where: { $0.title == "Aexus Notes" || $0.isMainWindow }) {
+        if let mainWindow = NSApp.windows.first(where: { $0.title == "Aexus-Note" || $0.isMainWindow }) {
             mainWindow.makeKeyAndOrderFront(nil)
         } else {
             NSApp.windows.first?.makeKeyAndOrderFront(nil)
@@ -105,9 +121,9 @@ public final class WindowManager: NSObject, ObservableObject {
     /// Lets the user choose one or more Markdown, Text, RTF, RTFD, or HTML files to import.
     public func chooseFilesToImport() -> [URL] {
         let panel = NSOpenPanel()
-        panel.title = "Import Notes"
-        panel.message = "Select Markdown, Plain Text, RTF, RTFD, or HTML files to import."
-        panel.prompt = "Import"
+        panel.title = L10n.t("导入笔记", "Import Notes")
+        panel.message = L10n.t("选择要导入的 Markdown、纯文本、RTF、RTFD 或 HTML 文件。", "Select Markdown, Plain Text, RTF, RTFD, or HTML files to import.")
+        panel.prompt = L10n.t("导入", "Import")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -125,7 +141,7 @@ public final class WindowManager: NSObject, ObservableObject {
     }
 
     /// Lets the user choose a directory (for importing a folder, exporting Markdown, or saving a backup).
-    public func chooseDirectory(title: String, message: String? = nil, prompt: String = "Choose") -> URL? {
+    public func chooseDirectory(title: String, message: String? = nil, prompt: String = L10n.t("选择", "Choose")) -> URL? {
         let panel = NSOpenPanel()
         panel.title = title
         panel.message = message
@@ -140,9 +156,9 @@ public final class WindowManager: NSObject, ObservableObject {
     /// Lets the user select an `.aexusbackup` bundle directory to restore.
     public func chooseBackupToRestore() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "Restore Aexus Notes Backup"
-        panel.message = "Select an .aexusbackup folder containing manifest.json."
-        panel.prompt = "Restore"
+        panel.title = L10n.t("恢复 Aexus-Note 备份", "Restore Aexus-Note Backup")
+        panel.message = L10n.t("选择包含 manifest.json 的 .aexusbackup 备份文件夹。", "Select an .aexusbackup folder containing manifest.json.")
+        panel.prompt = L10n.t("恢复", "Restore")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -153,8 +169,8 @@ public final class WindowManager: NSObject, ObservableObject {
     /// Lets the user pick arbitrary files to attach to the current note.
     public func chooseAttachmentFiles() -> [URL] {
         let panel = NSOpenPanel()
-        panel.title = "Attach Files"
-        panel.prompt = "Attach"
+        panel.title = L10n.t("添加附件", "Attach Files")
+        panel.prompt = L10n.t("添加", "Attach")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -206,7 +222,7 @@ public final class WindowManager: NSObject, ObservableObject {
         let operation = NSPrintOperation(view: textView, printInfo: printInfo)
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
-        operation.jobTitle = note.title.isEmpty ? "Untitled Note" : note.title
+        operation.jobTitle = note.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : note.title
 
         if let hostWindow = NSApp.keyWindow ?? NSApp.mainWindow {
             operation.runModal(for: hostWindow, delegate: nil, didRun: nil, contextInfo: nil)

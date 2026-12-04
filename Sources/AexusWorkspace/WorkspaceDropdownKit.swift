@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AexusCore
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -156,6 +157,7 @@ public struct WorkspacePopoverDropdown<Trigger: View, MenuContent: View>: View {
     private let content: (_ dismiss: @escaping () -> Void) -> MenuContent
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(
         isPresented: Binding<Bool>,
@@ -201,6 +203,7 @@ public struct WorkspacePopoverDropdown<Trigger: View, MenuContent: View>: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let isOpen = activeBinding.wrappedValue
         let surfaceColor = NotionSurfaceStyle.cardBackground(colorScheme)
 
@@ -278,6 +281,7 @@ public struct WorkspaceDropdownRow: View {
     public let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering: Bool = false
 
     public init(
@@ -309,6 +313,7 @@ public struct WorkspaceDropdownRow: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let resolvedAccent = WorkspaceDesignTokens.resolvedDropdownAccent(accentColor, scheme: colorScheme)
         let destructiveColor = WorkspaceDesignTokens.adaptiveOverdueColor(colorScheme)
         let hasLeadingVisual = (dotColor != nil) || (systemImage != nil)
@@ -580,6 +585,7 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
     public let onSelect: ((Value) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isPresented: Bool = false
     @State private var isTriggerHovered: Bool = false
     @State private var searchQuery: String = ""
@@ -589,7 +595,7 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
         selection: Binding<Value>,
         options: [WorkspaceSelectOption<Value>],
         style: WorkspaceDropdownTriggerStyle = .field(height: 28),
-        placeholder: String = "Select…",
+        placeholder: String = L10n.t("选择…", "Select…"),
         fallbackSystemImage: String? = nil,
         tintColor: Color? = nil,
         textColor: Color? = nil,
@@ -623,6 +629,10 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
         options.first(where: { $0.id == selection })
     }
 
+    private var resolvedPlaceholder: String {
+        placeholder == "Select…" ? L10n.t("选择…", "Select…") : placeholder
+    }
+
     private var shouldShowSearchBar: Bool {
         guard let searchablePlaceholder, !searchablePlaceholder.isEmpty else { return false }
         return options.count > 6
@@ -646,6 +656,7 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let resolvedAccent = WorkspaceDesignTokens.resolvedDropdownAccent(accentColor, scheme: colorScheme)
 
         WorkspacePopoverDropdown(
@@ -669,7 +680,7 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
 
             let visibleOptions = filteredOptions
             if visibleOptions.isEmpty {
-                Text("No matching options")
+                Text(L10n.t("无匹配选项", "No matching options"))
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -803,7 +814,7 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
         HStack(spacing: 5) {
             triggerLeadingIcon(size: 11, dotSize: 6.5, defaultColor: foreground)
 
-            Text(selectedOption?.title ?? placeholder)
+            Text(selectedOption?.title ?? resolvedPlaceholder)
                 .font(WorkspaceDesignTokens.pillBadgeFont(weight: selectedOption != nil ? .medium : .regular))
                 .foregroundStyle(foreground)
                 .lineLimit(1)
@@ -836,7 +847,7 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
         HStack(spacing: 7) {
             triggerLeadingIcon(size: 12, dotSize: 7.5, defaultColor: iconTint)
 
-            Text(selectedOption?.title ?? placeholder)
+            Text(selectedOption?.title ?? resolvedPlaceholder)
                 .font(.system(size: 13, weight: selectedOption != nil ? .medium : .regular))
                 .foregroundStyle(labelColor)
                 .lineLimit(1)
@@ -893,7 +904,7 @@ public struct WorkspaceSelectDropdown<Value: Hashable>: View {
         HStack(spacing: 6) {
             triggerLeadingIcon(size: 12, dotSize: 7.5, defaultColor: iconTint, weight: .semibold)
 
-            Text(selectedOption?.title ?? placeholder)
+            Text(selectedOption?.title ?? resolvedPlaceholder)
                 .font(.system(size: WorkspaceDesignTokens.compactRowTitle, weight: .semibold))
                 .foregroundStyle(labelColor)
                 .lineLimit(1)
@@ -961,6 +972,7 @@ public struct WorkspaceCapsuleSwitch: View {
     public let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovered: Bool = false
 
     public init(
@@ -974,6 +986,7 @@ public struct WorkspaceCapsuleSwitch: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let onColor = WorkspaceDesignTokens.resolvedDropdownAccent(accentColor, scheme: colorScheme)
         let offFill = colorScheme == .dark
             ? Color.white.opacity(isHovered ? 0.22 : 0.16)
@@ -1012,8 +1025,8 @@ public struct WorkspaceCapsuleSwitch: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .workspacePointingHand()
-        .accessibilityLabel(label.isEmpty ? "Toggle" : label)
-        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityLabel(label.isEmpty ? L10n.t("开关", "Toggle") : label)
+        .accessibilityValue(isOn ? L10n.t("开", "On") : L10n.t("关", "Off"))
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -1033,16 +1046,33 @@ public struct WorkspaceCustomDatePopover: View {
     public let onDismiss: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
-    private static let weekdayFormatter: DateFormatter = {
+    private static let enWeekdayFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "EEE"
         return formatter
     }()
 
-    private static let shortMonthDayFormatter: DateFormatter = {
+    private static let zhWeekdayFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans")
+        formatter.dateFormat = "EEE"
+        return formatter
+    }()
+
+    private static let enShortMonthDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "MMM d"
+        return formatter
+    }()
+
+    private static let zhShortMonthDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans")
+        formatter.dateFormat = "M月d日"
         return formatter
     }()
 
@@ -1087,6 +1117,10 @@ public struct WorkspaceCustomDatePopover: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
+        let isEn = l10n.isEnglish
+        let weekdayFormatter = isEn ? Self.enWeekdayFormatter : Self.zhWeekdayFormatter
+        let shortMonthDayFormatter = isEn ? Self.enShortMonthDayFormatter : Self.zhShortMonthDayFormatter
         let cal = Calendar.current
         let now = Date()
         let today = cal.startOfDay(for: now)
@@ -1095,13 +1129,13 @@ public struct WorkspaceCustomDatePopover: View {
         let resolvedAccent = WorkspaceDesignTokens.resolvedDropdownAccent(accentColor, scheme: colorScheme)
 
         VStack(alignment: .leading, spacing: 2) {
-            WorkspaceDropdownSectionHeader("Quick Pick")
+            WorkspaceDropdownSectionHeader(L10n.t("快速选择", "Quick Pick"))
 
             WorkspaceDropdownRow(
-                title: "Today",
+                title: L10n.t("今天", "Today"),
                 systemImage: "sun.max.fill",
                 iconColor: Color(wsHex: "#FF9500"),
-                trailingBadge: Self.weekdayFormatter.string(from: today),
+                trailingBadge: weekdayFormatter.string(from: today),
                 isSelected: isSameDay(dueDate, as: today, calendar: cal),
                 accentColor: resolvedAccent
             ) {
@@ -1109,10 +1143,10 @@ public struct WorkspaceCustomDatePopover: View {
             }
 
             WorkspaceDropdownRow(
-                title: "Tomorrow",
+                title: L10n.t("明天", "Tomorrow"),
                 systemImage: "sunrise.fill",
                 iconColor: Color(wsHex: "#FF9500"),
-                trailingBadge: Self.weekdayFormatter.string(from: tomorrow),
+                trailingBadge: weekdayFormatter.string(from: tomorrow),
                 isSelected: isSameDay(dueDate, as: tomorrow, calendar: cal),
                 accentColor: resolvedAccent
             ) {
@@ -1120,10 +1154,10 @@ public struct WorkspaceCustomDatePopover: View {
             }
 
             WorkspaceDropdownRow(
-                title: "Next Week",
+                title: L10n.t("下周", "Next Week"),
                 systemImage: "calendar.badge.clock",
                 iconColor: Color(wsHex: "#AF52DE"),
-                trailingBadge: Self.shortMonthDayFormatter.string(from: nextWeek),
+                trailingBadge: shortMonthDayFormatter.string(from: nextWeek),
                 isSelected: isSameDay(dueDate, as: nextWeek, calendar: cal),
                 accentColor: resolvedAccent
             ) {
@@ -1132,7 +1166,7 @@ public struct WorkspaceCustomDatePopover: View {
 
             if showsClearOption {
                 WorkspaceDropdownRow(
-                    title: "No Due Date",
+                    title: L10n.t("无截止日期", "No Due Date"),
                     systemImage: "xmark.circle",
                     iconColor: .secondary,
                     isSelected: dueDate == nil,
@@ -1161,6 +1195,7 @@ public struct WorkspaceCustomDatePopover: View {
             )
             .datePickerStyle(.graphical)
             .labelsHidden()
+            .environment(\.locale, l10n.effectiveLocale)
             .tint(resolvedAccent)
             .padding(.horizontal, 4)
 
@@ -1200,14 +1235,14 @@ public struct WorkspaceCustomDatePopover: View {
                     .foregroundStyle((hasTime && dueDate != nil) ? resolvedAccent : .secondary)
                     .frame(width: 16, height: 16)
 
-                Text("Include Time")
+                Text(L10n.t("包含时间", "Include Time"))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.primary)
 
                 Spacer(minLength: 8)
 
                 WorkspaceCapsuleSwitch(
-                    label: "Include Time",
+                    label: L10n.t("包含时间", "Include Time"),
                     isOn: includeTimeBinding,
                     accentColor: resolvedAccent
                 )
@@ -1238,7 +1273,7 @@ public struct WorkspaceCustomDatePopover: View {
             HStack(spacing: 5) {
                 DateTimeUnitStepperPill(
                     displayText: String(format: "%d", displayHour12),
-                    accessibilityTitle: "Hour",
+                    accessibilityTitle: L10n.t("小时", "Hour"),
                     onDecrement: { stepHour(by: -1, from: activeDate, calendar: calendar) },
                     onIncrement: { stepHour(by: 1, from: activeDate, calendar: calendar) }
                 )
@@ -1249,7 +1284,7 @@ public struct WorkspaceCustomDatePopover: View {
 
                 DateTimeUnitStepperPill(
                     displayText: String(format: "%02d", minute),
-                    accessibilityTitle: "Minute",
+                    accessibilityTitle: L10n.t("分钟", "Minute"),
                     onDecrement: { stepMinute(by: -5, from: activeDate, calendar: calendar) },
                     onIncrement: { stepMinute(by: 5, from: activeDate, calendar: calendar) }
                 )
@@ -1267,10 +1302,10 @@ public struct WorkspaceCustomDatePopover: View {
             HStack(spacing: 5) {
                 ForEach(
                     [
-                        ("9 AM", 9, 0),
-                        ("1 PM", 13, 0),
-                        ("5 PM", 17, 0),
-                        ("8 PM", 20, 0)
+                        (L10n.t("09:00", "9 AM"), 9, 0),
+                        (L10n.t("13:00", "1 PM"), 13, 0),
+                        (L10n.t("17:00", "5 PM"), 17, 0),
+                        (L10n.t("20:00", "8 PM"), 20, 0)
                     ],
                     id: \.0
                 ) { preset in
@@ -1393,6 +1428,7 @@ public struct WorkspaceDueDateDropdownPill: View {
     public let onDateAndTimeChange: ((Date?, Bool) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isPresented: Bool = false
     @State private var isHovering: Bool = false
 
@@ -1400,7 +1436,7 @@ public struct WorkspaceDueDateDropdownPill: View {
         dueDate: Binding<Date?>,
         hasTime: Binding<Bool>,
         allowsTimeSelection: Bool = true,
-        placeholder: String = "Add Date",
+        placeholder: String = L10n.t("添加日期", "Add Date"),
         isCompleted: Bool = false,
         height: CGFloat = 26,
         accentColor: Color = WorkspaceDesignTokens.accentBlue,
@@ -1419,6 +1455,7 @@ public struct WorkspaceDueDateDropdownPill: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let resolvedAccent = WorkspaceDesignTokens.resolvedDropdownAccent(accentColor, scheme: colorScheme)
         let overdueTint = WorkspaceDesignTokens.adaptiveOverdueColor(colorScheme)
         let isOverdue: Bool = {
@@ -1496,7 +1533,9 @@ public struct WorkspaceDueDateDropdownPill: View {
     }
 
     private var formattedLabel: String {
-        guard let dueDate else { return placeholder }
+        guard let dueDate else {
+            return placeholder == "Add Date" ? L10n.t("添加日期", "Add Date") : placeholder
+        }
         return WorkspaceDateFormatting.formattedDueDate(dueDate, hasTime: hasTime && allowsTimeSelection)
     }
 }
@@ -1510,10 +1549,12 @@ private struct DateTimeUnitStepperPill: View {
     let onIncrement: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var hoverMinus: Bool = false
     @State private var hoverPlus: Bool = false
 
     var body: some View {
+        let _ = l10n.language
         HStack(spacing: 0) {
             Button(action: onDecrement) {
                 Image(systemName: "minus")
@@ -1526,7 +1567,7 @@ private struct DateTimeUnitStepperPill: View {
             .buttonStyle(.plain)
             .workspacePointingHand()
             .onHover { hoverMinus = $0 }
-            .accessibilityLabel("Decrease \(accessibilityTitle)")
+            .accessibilityLabel(L10n.t("减少\(accessibilityTitle)", "Decrease \(accessibilityTitle)"))
 
             Text(displayText)
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
@@ -1545,7 +1586,7 @@ private struct DateTimeUnitStepperPill: View {
             .buttonStyle(.plain)
             .workspacePointingHand()
             .onHover { hoverPlus = $0 }
-            .accessibilityLabel("Increase \(accessibilityTitle)")
+            .accessibilityLabel(L10n.t("增加\(accessibilityTitle)", "Increase \(accessibilityTitle)"))
         }
         .background(NotionSurfaceStyle.subtleFill(colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
@@ -1562,13 +1603,15 @@ private struct DateTimeMeridiemPill: View {
     let onToggle: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovered: Bool = false
 
     var body: some View {
+        let _ = l10n.language
         Button(action: onToggle) {
             HStack(spacing: 2) {
-                meridiemSegment("AM", active: !isPM)
-                meridiemSegment("PM", active: isPM)
+                meridiemSegment(L10n.t("上午", "AM"), active: !isPM)
+                meridiemSegment(L10n.t("下午", "PM"), active: isPM)
             }
             .padding(2)
             .frame(height: 26)
@@ -1585,8 +1628,8 @@ private struct DateTimeMeridiemPill: View {
         .buttonStyle(.plain)
         .workspacePointingHand()
         .onHover { isHovered = $0 }
-        .accessibilityLabel("AM or PM")
-        .accessibilityValue(isPM ? "PM" : "AM")
+        .accessibilityLabel(L10n.t("上午或下午", "AM or PM"))
+        .accessibilityValue(isPM ? L10n.t("下午", "PM") : L10n.t("上午", "AM"))
     }
 
     @ViewBuilder

@@ -2,8 +2,11 @@
 .swiftpm/
 build/
 Aexus Notes.app/
+Aexus-Note.app/
 Resources/drawio-webapp/
 .DS_Store
 *.xcuserstate
 .worktrees/
 Discussion/
+Discussion_V2/
+docs/verification/

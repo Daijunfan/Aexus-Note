@@ -9,49 +9,6 @@ import AppKit
 
 // MARK: - Starter Blueprint Model (6 Built-in Notion-Grade Page + Database Templates)
 
-public struct BlockWorkspaceStarterBlueprint: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public let subtitle: String
-    public let category: BlockWorkspaceTemplateCategory
-    public let icon: String
-    public let tintHex: String
-    public let coverPreset: BlockWorkspaceCoverPreset
-    public let isFullWidth: Bool
-    public let createsStandaloneDatabase: Bool
-    public let embedsInlineDatabase: Bool
-    public let previewBlocks: [PageBlock]
-    public let defaultProperties: [String: String]
-
-    public init(
-        id: String,
-        title: String,
-        subtitle: String,
-        category: BlockWorkspaceTemplateCategory,
-        icon: String,
-        tintHex: String,
-        coverPreset: BlockWorkspaceCoverPreset,
-        isFullWidth: Bool = false,
-        createsStandaloneDatabase: Bool = false,
-        embedsInlineDatabase: Bool = false,
-        previewBlocks: [PageBlock],
-        defaultProperties: [String: String] = [:]
-    ) {
-        self.id = id
-        self.title = title
-        self.subtitle = subtitle
-        self.category = category
-        self.icon = icon
-        self.tintHex = tintHex
-        self.coverPreset = coverPreset
-        self.isFullWidth = isFullWidth
-        self.createsStandaloneDatabase = createsStandaloneDatabase
-        self.embedsInlineDatabase = embedsInlineDatabase
-        self.previewBlocks = previewBlocks
-        self.defaultProperties = defaultProperties
-    }
-}
-
 // MARK: - BlockWorkspaceStore (Central Observable Coordinator for `.workspace` / `.blockWorkspace`)
 
 @MainActor
@@ -63,7 +20,18 @@ public final class BlockWorkspaceStore: ObservableObject {
     public let workspaceStore: WorkspaceStore
 
     // MARK: Published State
-    @Published public private(set) var pages: [BlockPage] = []
+    @Published public private(set) var pages: [BlockPage] = [] {
+        didSet {
+            var map: [UUID: BlockPage] = [:]
+            map.reserveCapacity(pages.count)
+            for page in pages {
+                map[page.id] = page
+            }
+            cachedPagesById = map
+        }
+    }
+    private var cachedPagesById: [UUID: BlockPage] = [:]
+    private var lastObservedDatabaseCount: Int = 0
     @Published public private(set) var pageTree: [BlockPageTreeNode] = []
     @Published public private(set) var favoritePages: [BlockPage] = []
     @Published public private(set) var templatePages: [BlockPage] = []
@@ -71,6 +39,7 @@ public final class BlockWorkspaceStore: ObservableObject {
     @Published public private(set) var workspaceTodos: [BlockWorkspaceTodoItem] = []
 
     @Published public var activeSurface: BlockWorkspaceActiveSurface = .home
+    @Published var pendingBlockReveal: UUID?
     @Published public private(set) var navigationHistory = BlockWorkspaceNavigationHistory(initial: .home)
     @Published public var expandedPageIds: Set<UUID> = [] {
         didSet { persistExpandedIds() }
@@ -91,20 +60,25 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     // MARK: Cross-Module Callbacks (Wired by `AppState` in `AexusNotesApp`)
     public var onOpenNote: ((UUID) -> Void)?
-    public var onCreateOrUpdateNote: ((Note) -> UUID?)?
+    public var onSyncPageToNote: ((UUID, UUID) throws -> Note)?
     public var onOpenMindMap: ((UUID) -> Void)?
-    public var onCreateMindMapFromPage: ((BlockPage) -> Void)?
     public var onCreateMindMapDocument: ((MindMapDocument) -> Void)?
     public var onSendPageToStudy: ((BlockPage) -> Void)?
     public var onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)?
+    public var onLibraryChanged: (() -> Void)?
+    public var onPageMetadataChanged: ((BlockPage) -> Void)?
+    public var onPageLifecycleChanged: (() -> Void)?
+    public var onDuplicatePageTree: ((UUID) -> UUID?)?
 
     // MARK: Internal Bookkeeping
     private var cancellables: Set<AnyCancellable> = []
     private var hasBootstrapped: Bool = false
     private var saveDebounceTasks: [UUID: Task<Void, Never>] = [:]
     private var toastDismissTask: Task<Void, Never>?
-    private var isGeneratingMindMap: Bool = false
-    private var didCompileMindMapInReentrantCall: Bool = false
+    private var uiStatePersistTask: Task<Void, Never>?
+    private var backlinksRevision: UInt64 = 0
+    private var cachedBacklinksByPageId: [UUID: (revision: UInt64, notesCount: Int, isEnglish: Bool, entries: [(link: EntityCrossLink, counterpartKind: CrossLinkEntityKind, counterpartId: UUID, title: String)])] = [:]
+    private var lastSyncedCrossLinkTargetsByPageId: [UUID: [CrossLinkEndpoint]] = [:]
 
     private static let expandedDefaultsKey = "aexus.blockWorkspace.expandedPageIds.v1"
     private static let recentPagesDefaultsKey = "aexus.blockWorkspace.recentPageIds.v1"
@@ -126,10 +100,19 @@ public final class BlockWorkspaceStore: ObservableObject {
 
         restorePersistedUIState()
 
+        lastObservedDatabaseCount = workspaceStore.databases.count
         workspaceStore.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.objectWillChange.send()
+                guard let self else { return }
+                let dbCount = self.workspaceStore.databases.count
+                let dbCountChanged = (dbCount != self.lastObservedDatabaseCount)
+                self.lastObservedDatabaseCount = dbCount
+                // Avoid re-rendering the entire BlockPageEditor on unrelated WorkspaceStore ticks
+                if case .page = self.activeSurface, !dbCountChanged {
+                    return
+                }
+                self.objectWillChange.send()
             }
             .store(in: &cancellables)
     }
@@ -156,6 +139,15 @@ public final class BlockWorkspaceStore: ObservableObject {
             applyLoadedPages(active: active, templates: templatePages, deleted: deletedPages)
         }
         reloadDatabaseMetadata()
+        invalidateBacklinksCache()
+        onLibraryChanged?()
+    }
+
+    private func invalidateBacklinksCache() {
+        backlinksRevision &+= 1
+        if cachedBacklinksByPageId.count > 24 {
+            cachedBacklinksByPageId.removeAll(keepingCapacity: true)
+        }
     }
 
     public func reloadDatabaseMetadata() {
@@ -202,12 +194,12 @@ public final class BlockWorkspaceStore: ObservableObject {
     // MARK: - Lookup & Computed Collections
 
     public var pagesById: [UUID: BlockPage] {
-        Dictionary(uniqueKeysWithValues: pages.map { ($0.id, $0) })
+        cachedPagesById
     }
 
     public var activePage: BlockPage? {
         guard case .page(let id) = activeSurface else { return nil }
-        return pages.first(where: { $0.id == id })
+        return cachedPagesById[id]
     }
 
     public var activeDatabase: WorkspaceDatabase? {
@@ -227,11 +219,11 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     public func hostPage(forDatabase databaseId: UUID) -> BlockPage? {
         guard let pid = parentPageIdByDatabaseId[databaseId] else { return nil }
-        return pages.first(where: { $0.id == pid })
+        return cachedPagesById[pid]
     }
 
     public var recentPages: [BlockPage] {
-        let byId = pagesById
+        let byId = cachedPagesById
         var seen = Set<UUID>()
         var result: [BlockPage] = []
         for id in recentPageIds {
@@ -248,19 +240,21 @@ public final class BlockWorkspaceStore: ObservableObject {
     }
 
     public func breadcrumbs(for pageId: UUID) -> [BlockPage] {
+        let byId = cachedPagesById
+        if let start = byId[pageId] {
+            var chain: [BlockPage] = [start]
+            var visited: Set<UUID> = [pageId]
+            var cursor = start.parentPageId
+            while let pid = cursor, visited.insert(pid).inserted, let parent = byId[pid] {
+                chain.append(parent)
+                cursor = parent.parentPageId
+            }
+            return chain.reversed()
+        }
         if let repo = pageRepository, let chain = try? repo.fetchBreadcrumbs(pageId: pageId), !chain.isEmpty {
             return chain
         }
-        let byId = pagesById
-        guard let start = byId[pageId] else { return [] }
-        var chain: [BlockPage] = [start]
-        var visited: Set<UUID> = [pageId]
-        var cursor = start.parentPageId
-        while let pid = cursor, visited.insert(pid).inserted, let parent = byId[pid] {
-            chain.append(parent)
-            cursor = parent.parentPageId
-        }
-        return chain.reversed()
+        return []
     }
 
     // MARK: - Navigation
@@ -269,24 +263,35 @@ public final class BlockWorkspaceStore: ObservableObject {
     public var canGoForward: Bool { navigationHistory.canGoForward }
 
     public func navigateToHome() {
+        pendingBlockReveal = nil
         activeSurface = .home
         navigationHistory.visit(.home)
     }
 
-    public func selectPage(_ pageId: UUID) {
-        guard pages.contains(where: { $0.id == pageId }) else { return }
-        activeSurface = .page(pageId)
-        navigationHistory.visit(.page(pageId))
+    public func selectPage(_ pageId: UUID, blockId: UUID? = nil) {
+        guard cachedPagesById[pageId] != nil else { return }
+        if activeSurface == .page(pageId) && pendingBlockReveal == blockId {
+            return
+        }
+        if pendingBlockReveal != blockId {
+            pendingBlockReveal = blockId
+        }
+        if activeSurface != .page(pageId) {
+            activeSurface = .page(pageId)
+            navigationHistory.visit(.page(pageId))
+        }
         recordRecentPage(pageId)
-        // Expand ancestors so the selected page is visible in the sidebar tree
+        // Expand ancestors in a single batched mutation so the selected page is visible in the sidebar tree
         let crumbs = breadcrumbs(for: pageId)
-        for ancestor in crumbs.dropLast() {
-            expandedPageIds.insert(ancestor.id)
+        let missingAncestors = crumbs.dropLast().map(\.id).filter { !expandedPageIds.contains($0) }
+        if !missingAncestors.isEmpty {
+            expandedPageIds.formUnion(missingAncestors)
         }
     }
 
     public func selectDatabase(_ databaseId: UUID) {
         guard workspaceStore.databases.contains(where: { $0.id == databaseId }) else { return }
+        pendingBlockReveal = nil
         workspaceStore.selectDatabase(databaseId)
         activeSurface = .database(databaseId)
         navigationHistory.visit(.database(databaseId))
@@ -299,6 +304,7 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     public func goBack() {
         if let prev = navigationHistory.goBack() {
+            pendingBlockReveal = nil
             if case .database(let dbId) = prev {
                 workspaceStore.selectDatabase(dbId)
             }
@@ -308,6 +314,7 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     public func goForward() {
         if let next = navigationHistory.goForward() {
+            pendingBlockReveal = nil
             if case .database(let dbId) = next {
                 workspaceStore.selectDatabase(dbId)
             }
@@ -327,8 +334,8 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     @discardableResult
     public func createPage(
-        title: String = "无标题页面",
-        icon: String = "doc.richtext",
+        title: String = L10n.t("无标题页面", "Untitled Page"),
+        icon: String = "",
         coverStyle: String? = nil,
         parentPageId: UUID? = nil,
         isFullWidth: Bool = false,
@@ -370,7 +377,7 @@ public final class BlockWorkspaceStore: ObservableObject {
                     $0.block.type == .subpageLink && $0.block.targetPageId == created.id
                 }
                 if !alreadyLinked {
-                    parent.blocks.append(.subpageLink(created.id, title: created.displayTitle))
+                    parent.blocks.append(.subpageLink(created.id, title: created.localizedDisplayTitle))
                     _ = try? pageRepository?.savePage(parent)
                 }
             }
@@ -387,7 +394,7 @@ public final class BlockWorkspaceStore: ObservableObject {
         guard pages.contains(where: { $0.id == id }) else { return nil }
         return Binding<BlockPage>(
             get: { [weak self] in
-                self?.pages.first(where: { $0.id == id }) ?? BlockPage(id: id, title: "Untitled")
+                self?.pages.first(where: { $0.id == id }) ?? BlockPage(id: id, title: L10n.t("无标题页面", "Untitled"))
             },
             set: { [weak self] updated in
                 self?.updatePageInMemoryAndScheduleSave(updated)
@@ -408,9 +415,8 @@ public final class BlockWorkspaceStore: ObservableObject {
         if previousTitle != copy.title || previousIcon != copy.icon || previousFav != copy.isFavorite || previousParent != copy.parentPageId {
             pageTree = BlockPageRepository.buildPageTree(from: pages)
             favoritePages = pages.filter(\.isFavorite)
+            if previousTitle != copy.title || previousIcon != copy.icon { onPageMetadataChanged?(copy) }
         }
-        workspaceTodos = BlockWorkspaceNoteBridge.extractWorkspaceTodos(from: pages)
-
         saveDebounceTasks[copy.id]?.cancel()
         if immediate {
             persistPageNow(copy)
@@ -425,26 +431,34 @@ public final class BlockWorkspaceStore: ObservableObject {
     }
 
     public func flushPendingPageSaves() {
-        for (_, task) in saveDebounceTasks {
+        let pendingIds = Set(saveDebounceTasks.keys)
+        for task in saveDebounceTasks.values {
             task.cancel()
         }
         saveDebounceTasks.removeAll()
-        guard let repo = pageRepository else { return }
-        for page in pages {
-            _ = try? repo.savePage(page)
+        for page in pages where pendingIds.contains(page.id) {
+            persistPageNow(page)
         }
     }
 
     private func persistPageNow(_ page: BlockPage) {
+        saveDebounceTasks.removeValue(forKey: page.id)
         guard let repo = pageRepository else { return }
-        _ = try? repo.savePage(page)
+        guard let saved = try? repo.savePage(page, duringEditing: true) else { return }
+        if cachedPagesById[saved.id] != nil {
+            let hadTodos = workspaceTodos.contains(where: { $0.pageId == saved.id })
+            let hasTodos = BlockTreeEngine.flattenBlocks(saved.blocks).contains(where: { $0.block.type == .todo })
+            if hadTodos || hasTodos {
+                workspaceTodos = BlockWorkspaceNoteBridge.extractWorkspaceTodos(from: pages)
+            }
+        }
         syncCrossLinks(for: page)
     }
 
     public func renamePage(id: UUID, newTitle: String) {
         guard var page = pages.first(where: { $0.id == id }) else { return }
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        page.title = trimmed.isEmpty ? "无标题页面" : trimmed
+        page.title = trimmed.isEmpty ? L10n.t("无标题页面", "Untitled Page") : trimmed
         updatePageInMemoryAndScheduleSave(page, immediate: true)
     }
 
@@ -454,7 +468,7 @@ public final class BlockWorkspaceStore: ObservableObject {
                 pages[idx] = updated
             }
             reloadAll()
-            showToast(updated.isFavorite ? "已加入收藏夹" : "已取消收藏")
+            showToast(updated.isFavorite ? L10n.t("已加入收藏夹", "Added to Favorites") : L10n.t("已取消收藏", "Removed from Favorites"))
         } else if var page = pages.first(where: { $0.id == pageId }) {
             page.isFavorite.toggle()
             updatePageInMemoryAndScheduleSave(page, immediate: true)
@@ -469,14 +483,26 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     @discardableResult
     public func duplicatePage(id: UUID, includeSubpages: Bool = true) -> BlockPage? {
-        guard let repo = pageRepository,
-              let duplicated = try? repo.duplicatePage(id: id, includeSubpages: includeSubpages) else {
+        if includeSubpages, let onDuplicatePageTree {
+            guard let copyId = onDuplicatePageTree(id) else { return nil }
+            return pages.first { $0.id == copyId }
+        }
+        guard let repo = pageRepository else { return nil }
+        flushPendingPageSaves()
+        do {
+            let duplicated = try repo.duplicatePage(id: id, includeSubpages: includeSubpages)
+            if includeSubpages {
+                workspaceStore.reloadAll()
+                onPageLifecycleChanged?()
+            }
+            reloadAll()
+            selectPage(duplicated.id)
+            showToast(L10n.t("已复制页面「\(duplicated.localizedDisplayTitle)」", "Duplicated page \"\(duplicated.localizedDisplayTitle)\""))
+            return duplicated
+        } catch {
+            showToast(error.localizedDescription)
             return nil
         }
-        reloadAll()
-        selectPage(duplicated.id)
-        showToast("已复制页面「\(duplicated.displayTitle)」")
-        return duplicated
     }
 
     public func movePage(id: UUID, toParent parentPageId: UUID?) {
@@ -493,27 +519,36 @@ public final class BlockWorkspaceStore: ObservableObject {
     }
 
     public func trashPage(id: UUID) {
-        let title = pages.first(where: { $0.id == id })?.displayTitle ?? "页面"
+        flushPendingPageSaves()
+        let title = pages.first(where: { $0.id == id })?.localizedDisplayTitle ?? L10n.t("页面", "Page")
         if let repo = pageRepository {
-            try? repo.trashPage(id: id)
+            do {
+                try repo.trashPage(id: id)
+            } catch {
+                showToast(error.localizedDescription)
+                return
+            }
         } else {
             pages.removeAll { $0.id == id }
         }
         reloadAll()
-        showToast("已将「\(title)」移入回收站")
+        onPageLifecycleChanged?()
+        showToast(L10n.t("已将「\(title)」移入回收站", "Moved \"\(title)\" to Trash"))
     }
 
     public func restorePage(id: UUID) {
         guard let repo = pageRepository, let restored = try? repo.restorePage(id: id) else { return }
         reloadAll()
+        onPageLifecycleChanged?()
         selectPage(restored.id)
-        showToast("已恢复页面「\(restored.displayTitle)」")
+        showToast(L10n.t("已恢复页面「\(restored.localizedDisplayTitle)」", "Restored page \"\(restored.localizedDisplayTitle)\""))
     }
 
     public func permanentlyDeletePage(id: UUID) {
         _ = try? pageRepository?.permanentlyDeletePage(id: id)
         _ = try? crossLinkRepository?.deleteLinksForEntity(kind: .blockPage, id: id)
         reloadAll()
+        onPageLifecycleChanged?()
     }
 
     public func emptyPageTrash() {
@@ -522,7 +557,8 @@ public final class BlockWorkspaceStore: ObservableObject {
             _ = try? crossLinkRepository?.deleteLinksForEntity(kind: .blockPage, id: page.id)
         }
         reloadAll()
-        showToast("已清空页面回收站")
+        onPageLifecycleChanged?()
+        showToast(L10n.t("已清空页面回收站", "Emptied page trash"))
     }
 
     // MARK: - Home Command Deck Quick Actions (`Daily Brief`, `Quick Capture`, `Todo Toggle`)
@@ -540,7 +576,7 @@ public final class BlockWorkspaceStore: ObservableObject {
             titleOverride: BlockWorkspaceTimeFormatter.dailyBriefTitle(),
             selectImmediately: true
         )
-        showToast("已为你打开今日情报与行动手记")
+        showToast(L10n.t("已为你打开今日情报与行动手记", "Opened today's Daily Brief"))
         return created
     }
 
@@ -552,7 +588,7 @@ public final class BlockWorkspaceStore: ObservableObject {
         let newBlock: PageBlock = asTodo ? .todo(trimmed, isChecked: false) : .bulletList(trimmed)
         latest.blocks.append(newBlock)
         updatePageInMemoryAndScheduleSave(latest, immediate: true)
-        showToast(asTodo ? "已添加待办至今日手记" : "已记录灵感至今日手记")
+        showToast(asTodo ? L10n.t("已添加待办至今日手记", "Added to-do to Daily Brief") : L10n.t("已记录灵感至今日手记", "Captured note to Daily Brief"))
     }
 
     public func toggleWorkspaceTodo(_ item: BlockWorkspaceTodoItem) {
@@ -565,170 +601,44 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     @discardableResult
     public func createStructuredDatabase(
-        title: String = "项目结构化数据库",
+        title: String = L10n.t("项目结构化数据库", "Structured Project Database"),
         icon: String = "tablecells",
         colorHex: String = "#007AFF",
         parentPageId: UUID? = nil,
         seedSampleItems: Bool = true,
         selectImmediately: Bool = true
     ) -> WorkspaceDatabase {
-        let modulePropId = UUID()
-        let optCore = PropertyOption(label: "Core Engine", colorHex: "#007AFF")
-        let optUI = PropertyOption(label: "Native UI", colorHex: "#AF52DE")
-        let optQA = PropertyOption(label: "QA & Polish", colorHex: "#34C759")
-        let pointsPropId = UUID()
-        let specURLPropId = UUID()
-
-        let db: WorkspaceDatabase = workspaceStore.createDatabase(
-            title: title,
-            icon: icon,
-            colorHex: colorHex,
-            defaultView: .board
-        ) ?? WorkspaceDatabase(title: title, icon: icon, colorHex: colorHex, defaultViewType: .board)
-
-        var enrichedProps = db.properties
-        enrichedProps.append(
-            DatabasePropertySchema(
-                id: modulePropId,
-                name: "Module",
-                type: .select,
-                options: [optCore, optUI, optQA],
-                isVisibleInTable: true,
-                isVisibleInCard: true
+        let repository = pageRepository ?? BlockPageRepository(database: workspaceStore.repository.database)
+        do {
+            let database = try BlockWorkspaceBridge(pages: repository).createStructuredDatabase(
+                title: title, icon: icon, colorHex: colorHex, parentPageId: parentPageId,
+                seedSampleItems: seedSampleItems
             )
-        )
-        enrichedProps.append(
-            DatabasePropertySchema(
-                id: pointsPropId,
-                name: "Points",
-                type: .number,
-                isVisibleInTable: true,
-                isVisibleInCard: true
-            )
-        )
-        enrichedProps.append(
-            DatabasePropertySchema(
-                id: specURLPropId,
-                name: "Spec Link",
-                type: .url,
-                isVisibleInTable: true,
-                isVisibleInCard: false
-            )
-        )
-        _ = try? workspaceStore.repository.updateProperties(databaseId: db.id, properties: enrichedProps)
-
-        // Persist V2 6-view tabs + Formula column + summaries
-        let tabs = DatabaseAdvancedConfig.defaultSixViewTabs(defaultType: .board)
-        let scoreFormula = FormulaPropertySpec(
-            name: "Weighted Score",
-            expression: "if(prop(\"Completed\"), prop(\"Points\") * 10, prop(\"Points\") * 5)",
-            format: .number(decimals: 0),
-            isVisibleInTable: true
-        )
-        let config = DatabaseAdvancedConfig(
-            activeViewTabId: tabs.first?.id,
-            activeViewType: .board,
-            viewTabs: tabs,
-            columnSummaries: [
-                FilterFieldTarget.title.storageKey: .countAll,
-                FilterFieldTarget.isCompleted.storageKey: .checkedPercent,
-                FilterFieldTarget.property(pointsPropId).storageKey: .sum
-            ],
-            formulas: [scoreFormula]
-        )
-        try? workspaceStore.repository.saveAdvancedConfig(config, forDatabase: db.id)
-        if let parentPageId {
-            try? workspaceStore.repository.setParentPageId(parentPageId, forDatabase: db.id)
+            workspaceStore.reloadAll()
+            reloadDatabaseMetadata()
+            if selectImmediately && parentPageId == nil { selectDatabase(database.id) }
+            return database
+        } catch {
+            showToast(error.localizedDescription)
+            return WorkspaceDatabase(title: title, icon: icon, colorHex: colorHex)
         }
-
-        if seedSampleItems, let latestDb = try? workspaceStore.repository.fetchDatabase(id: db.id) {
-            let cols = latestDb.sortedColumns
-            let todoCol = cols.first?.id ?? UUID()
-            let doingCol = (cols.count > 1 ? cols[1].id : todoCol)
-            let doneCol = cols.last?.id ?? todoCol
-            let now = Date()
-
-            let samples: [WorkspaceItem] = [
-                WorkspaceItem(
-                    databaseId: db.id,
-                    title: "定义领域模型与 SQLite Schema 契约",
-                    notes: "确保与既有数据 100% 无损兼容。",
-                    columnId: doneCol,
-                    sortOrder: 0,
-                    isCompleted: true,
-                    completedAt: now,
-                    dueDate: Calendar.current.date(byAdding: .day, value: -1, to: now),
-                    priority: .high,
-                    tags: ["architecture"],
-                    propertyValues: [
-                        modulePropId: .select(optCore.id),
-                        pointsPropId: .number(5)
-                    ]
-                ),
-                WorkspaceItem(
-                    databaseId: db.id,
-                    title: "打磨多视图联动与 120Hz 交互动效",
-                    notes: "支持 Table / Board / Timeline / Calendar / Gallery / List 无缝切换。",
-                    columnId: doingCol,
-                    sortOrder: 1,
-                    isCompleted: false,
-                    dueDate: Calendar.current.date(byAdding: .day, value: 2, to: now),
-                    priority: .high,
-                    isFlagged: true,
-                    tags: ["ux", "macos"],
-                    propertyValues: [
-                        modulePropId: .select(optUI.id),
-                        pointsPropId: .number(8)
-                    ]
-                ),
-                WorkspaceItem(
-                    databaseId: db.id,
-                    title: "补充端到端回归单测与导出校验",
-                    notes: "覆盖复合过滤、公式求值与 Markdown 导出。",
-                    columnId: todoCol,
-                    sortOrder: 2,
-                    isCompleted: false,
-                    dueDate: Calendar.current.date(byAdding: .day, value: 5, to: now),
-                    priority: .medium,
-                    tags: ["testing"],
-                    propertyValues: [
-                        modulePropId: .select(optQA.id),
-                        pointsPropId: .number(3)
-                    ]
-                )
-            ]
-            for item in samples {
-                _ = try? workspaceStore.repository.saveItem(item)
-            }
-        }
-
-        workspaceStore.reloadAll()
-        reloadDatabaseMetadata()
-
-        let refreshed = workspaceStore.databases.first(where: { $0.id == db.id }) ?? db
-        if selectImmediately && parentPageId == nil {
-            selectDatabase(refreshed.id)
-        }
-        return refreshed
     }
 
-    /// Creates a new multi-view `WorkspaceDatabase` and embeds it as an `.inlineDatabase` block inside `pageId`.
+    /// Creates a structured database and places a native database block on the page.
     @discardableResult
-    public func embedNewDatabaseInPage(pageId: UUID, title: String = "内嵌任务看板") -> WorkspaceDatabase? {
-        guard var page = pages.first(where: { $0.id == pageId }) else { return nil }
-        let db = createStructuredDatabase(
-            title: title,
-            icon: "rectangle.split.3x1",
-            colorHex: "#007AFF",
-            parentPageId: pageId,
-            seedSampleItems: true,
-            selectImmediately: false
-        )
-        page.blocks.append(.inlineDatabase(db.id, title: db.title))
-        updatePageInMemoryAndScheduleSave(page, immediate: true)
-        reloadDatabaseMetadata()
-        showToast("已在页面内嵌入多视图数据库「\(db.title)」")
-        return db
+    public func embedNewDatabaseInPage(pageId: UUID, title: String = L10n.t("内嵌任务看板", "Embedded Task Board")) -> WorkspaceDatabase? {
+        guard let pageRepository else { return nil }
+        flushPendingPageSaves()
+        do {
+            let database = try BlockWorkspaceBridge(pages: pageRepository).embedDatabase(pageId: pageId, title: title)
+            workspaceStore.reloadAll()
+            reloadAll()
+            showToast(L10n.t("已在页面内嵌入多视图数据库「\(database.title)」", "Embedded multi-view database \"\(database.title)\""))
+            return database
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
     }
 
     public func deleteDatabase(id: UUID) {
@@ -742,183 +652,7 @@ public final class BlockWorkspaceStore: ObservableObject {
 
     // MARK: - Built-In 6 Notion-Grade Templates & Instantiation
 
-    public static let starterBlueprints: [BlockWorkspaceStarterBlueprint] = [
-        BlockWorkspaceStarterBlueprint(
-            id: "daily-brief",
-            title: "今日情报与行动手记",
-            subtitle: "聚合每日三要事、跨模块精读摘录与快速复盘，让一天专注有序。",
-            category: .essentials,
-            icon: "sun.max.fill",
-            tintHex: "#FF9500",
-            coverPreset: .sand,
-            isFullWidth: false,
-            previewBlocks: [
-                .callout("聚焦高价值信号：记录今日最关键的判断、待办与文献溯源。", icon: "☀️", tone: .orange),
-                .heading2("今日关键三要事"),
-                .todo("推进最核心的架构或研究突破", isChecked: false),
-                .todo("审阅 MarginNote 精读摘录并沉淀结论", isChecked: false),
-                .todo("晚间 10 分钟清空收件箱与明日排期", isChecked: false),
-                .divider(),
-                .columnList(columns: [
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .heading3("关键线索与灵感"),
-                        .bulletList("记录随时浮现的设计直觉与证据链接")
-                    ]),
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .heading3("决策与风险备忘"),
-                        .bulletList("明确取舍依据与边界条件")
-                    ])
-                ]),
-                .quote("少一点碎片忙碌，多一点可复利的深度产出。")
-            ],
-            defaultProperties: ["Type": "Daily Brief", "Status": "Active"]
-        ),
-        BlockWorkspaceStarterBlueprint(
-            id: "product-sprint",
-            title: "产品研发冲刺工作台",
-            subtitle: "多列目标对齐 + 页面内直接嵌入 6 视图任务数据库（看板/表格/甘特时间线）。",
-            category: .engineering,
-            icon: "rocket.fill",
-            tintHex: "#007AFF",
-            coverPreset: .ocean,
-            isFullWidth: true,
-            embedsInlineDatabase: true,
-            previewBlocks: [
-                .callout("冲刺北极星：用一页统合产品目标、验收红线与实时多视图研发看板。", icon: "🚀", tone: .blue),
-                .columnList(columns: [
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .heading2("核心交付目标"),
-                        .bulletList("端到端打通核心用户工作流"),
-                        .bulletList("保持 120Hz 丝滑帧率与零数据回归")
-                    ]),
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .heading2("发布验收标准"),
-                        .todo("核心模块单元测试 100% 绿灯", isChecked: true),
-                        .todo("深浅色 Apple Notes 质感走查通过", isChecked: false)
-                    ])
-                ]),
-                .divider(),
-                .heading2("冲刺任务多视图数据库")
-            ],
-            defaultProperties: ["Cycle": "Sprint 1", "Owner": "Core Team"]
-        ),
-        BlockWorkspaceStarterBlueprint(
-            id: "paper-deep-read",
-            title: "学术论文精读与复现矩阵",
-            subtitle: "结构化拆解研究问题、核心方法、双栏证据对照与可折叠假设验证清单。",
-            category: .research,
-            icon: "sparkles.rectangle.stack",
-            tintHex: "#AF52DE",
-            coverPreset: .dusk,
-            isFullWidth: false,
-            previewBlocks: [
-                .callout("先用自己的话复述核心机制，再判断哪些假设值得动手实验验证。", icon: "🔬", tone: .purple),
-                .heading2("1. 核心问题与核心贡献"),
-                .bulletList("作者试图解决什么本质瓶颈？与既有范式的边界差异是什么？"),
-                .heading2("2. 方法机制与证据对照"),
-                .columnList(columns: [
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .heading3("关键算法 / 架构设计"),
-                        .bulletList("输入表征与目标函数构造"),
-                        .equation("\\mathcal{L}_{\\text{total}} = \\mathcal{L}_{\\text{task}} + \\lambda \\|\\theta\\|_2^2")
-                    ]),
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .heading3("实验增益与适用边界"),
-                        .bulletList("主实验消融增益与算力开销"),
-                        .bulletList("潜在失效场景与极端条件")
-                    ])
-                ]),
-                .toggle("展开：待复现实验与延伸 Idea", isExpanded: true, children: [
-                    .todo("在本地跑通最小基线对比实验", isChecked: false),
-                    .todo("将核心定理与批注推送至 Study 闪卡复习", isChecked: false)
-                ])
-            ],
-            defaultProperties: ["Domain": "AI / Systems", "Venue": "2026", "Reading Status": "Deep Reading"]
-        ),
-        BlockWorkspaceStarterBlueprint(
-            id: "engineering-rfc",
-            title: "系统架构设计提案 (RFC)",
-            subtitle: "含三列备选方案权衡分栏、代码接口契约、复杂度公式与上线检查单。",
-            category: .engineering,
-            icon: "cpu.fill",
-            tintHex: "#5856D6",
-            coverPreset: .midnight,
-            isFullWidth: true,
-            previewBlocks: [
-                .callout("提案摘要：明确要解决的系统瓶颈、数据不变量与向后兼容迁移策略。", icon: "🧭", tone: .purple),
-                .heading2("备选架构方案对比"),
-                .columnList(columns: [
-                    PageColumn(widthRatio: 0.34, blocks: [
-                        .heading3("方案 A · 保守演进"),
-                        .bulletList("优点：改动面最小"),
-                        .bulletList("局限：扩展性受限")
-                    ]),
-                    PageColumn(widthRatio: 0.33, blocks: [
-                        .heading3("方案 B · 纯原生重构（推荐）"),
-                        .bulletList("优点：零外部依赖、SQLite WAL 强一致"),
-                        .bulletList("代价：需补齐迁移单测")
-                    ]),
-                    PageColumn(widthRatio: 0.33, blocks: [
-                        .heading3("风险与回滚预案"),
-                        .todo("验证老版本数据无损升级", isChecked: true),
-                        .todo("压测千级节点渲染延迟 < 8ms", isChecked: false)
-                    ])
-                ]),
-                .heading2("核心接口契约示例"),
-                .codeBlock("public protocol WorkspaceBridgeProtocol: Sendable {\n    func syncCrossSpaceEntities() async throws\n}", language: "swift"),
-                .divider(),
-                .todo("完成跨团队架构评审并冻结签名", isChecked: false)
-            ],
-            defaultProperties: ["RFC": "RFC-001", "Status": "Draft"]
-        ),
-        BlockWorkspaceStarterBlueprint(
-            id: "weekly-review",
-            title: "每周复盘与能量手账",
-            subtitle: "盘点本周高光成果、能量充放电对照与下周聚焦目标。",
-            category: .reflection,
-            icon: "leaf.fill",
-            tintHex: "#34C759",
-            coverPreset: .sage,
-            isFullWidth: false,
-            previewBlocks: [
-                .callout("给过去一周清晰的收尾，为下一周腾出心流空间。", icon: "🌿", tone: .green),
-                .heading2("本周三个高光收获"),
-                .numberedList("完成了哪项最有价值的核心交付？"),
-                .numberedList("验证了哪一个关键认知或方法？"),
-                .numberedList("有哪些值得记录的协作瞬间？"),
-                .heading2("精力与节奏审计"),
-                .columnList(columns: [
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .callout("让我进入心流与充电的事", icon: "⚡", tone: .green),
-                        .bulletList("大块无打扰的深度构建时间")
-                    ]),
-                    PageColumn(widthRatio: 0.5, blocks: [
-                        .callout("消耗注意力且需精简的事", icon: "🧹", tone: .yellow),
-                        .bulletList("碎片化上下文切换")
-                    ])
-                ]),
-                .heading2("下周只抓三件事"),
-                .todo("头号里程碑闭环", isChecked: false),
-                .todo("保持深度阅读与闪卡巩固", isChecked: false),
-                .todo("留出运动与恢复空间", isChecked: false)
-            ],
-            defaultProperties: ["Cadence": "Weekly", "Mood": "Focused"]
-        ),
-        BlockWorkspaceStarterBlueprint(
-            id: "structured-project-db",
-            title: "全屏 6 视图项目数据库",
-            subtitle: "独立创建支持 Board 看板、Table 表格、Timeline 甘特图、Calendar 日历、Gallery 画廊与公式汇总的数据库。",
-            category: .databases,
-            icon: "tablecells.fill",
-            tintHex: "#00C7BE",
-            coverPreset: .aurora,
-            isFullWidth: true,
-            createsStandaloneDatabase: true,
-            previewBlocks: [
-                .callout("包含 6 种实时联动视图（Board / Table / Timeline / List / Calendar / Gallery）、自定义属性列与自动公式汇总。", icon: "📊", tone: .blue)
-            ]
-        )
-    ]
+    public static let starterBlueprints = BlockWorkspaceBridge.starterBlueprints
 
     /// Instantiates a built-in `BlockWorkspaceStarterBlueprint` either as a new page/database or onto an existing target page.
     @discardableResult
@@ -929,187 +663,78 @@ public final class BlockWorkspaceStore: ObservableObject {
         applyToExistingPageId: UUID? = nil,
         selectImmediately: Bool = true
     ) -> BlockPage {
-        if blueprint.createsStandaloneDatabase && applyToExistingPageId == nil {
-            let db = createStructuredDatabase(
-                title: titleOverride ?? blueprint.title,
-                icon: blueprint.icon,
-                colorHex: blueprint.tintHex,
-                parentPageId: nil,
-                seedSampleItems: true,
-                selectImmediately: selectImmediately
+        let localized = blueprint.localizedForCurrentLanguage
+        guard let pageRepository else {
+            return BlockPage(title: titleOverride ?? localized.title, icon: localized.icon)
+        }
+        flushPendingPageSaves()
+        do {
+            let result = try BlockWorkspaceBridge(pages: pageRepository).applyTemplate(
+                localized, title: titleOverride, parentPageId: parentPageId, targetPageId: applyToExistingPageId
             )
-            showToast("已创建多视图数据库「\(db.title)」")
-            return BlockPage(title: db.title, icon: db.icon)
-        }
-
-        var blocks = blueprint.previewBlocks.map(BlockTreeEngine.cloneWithFreshIDs)
-
-        if let targetId = applyToExistingPageId, var existing = pages.first(where: { $0.id == targetId }) {
-            if blueprint.embedsInlineDatabase {
-                let db = createStructuredDatabase(
-                    title: "\(titleOverride ?? blueprint.title) · 任务看板",
-                    icon: "rectangle.split.3x1",
-                    colorHex: blueprint.tintHex,
-                    parentPageId: existing.id,
-                    seedSampleItems: true,
-                    selectImmediately: false
-                )
-                blocks.append(.inlineDatabase(db.id, title: db.title))
+            workspaceStore.reloadAll()
+            reloadAll()
+            switch result {
+            case .page(let page):
+                if selectImmediately { selectPage(page.id) }
+                showToast(L10n.t("已套用模板「\(localized.title)」", "Applied template \"\(localized.title)\""))
+                return page
+            case .database(let database):
+                if selectImmediately { selectDatabase(database.id) }
+                showToast(L10n.t("已创建多视图数据库「\(database.title)」", "Created multi-view database \"\(database.title)\""))
+                return BlockPage(title: database.title, icon: database.icon)
             }
-            existing.title = titleOverride ?? blueprint.title
-            existing.icon = blueprint.icon
-            existing.coverStyle = blueprint.coverPreset.rawValue
-            existing.isFullWidth = blueprint.isFullWidth
-            existing.blocks = blocks
-            for (k, v) in blueprint.defaultProperties {
-                existing.properties[k] = v
-            }
-            updatePageInMemoryAndScheduleSave(existing, immediate: true)
-            reloadDatabaseMetadata()
-            if selectImmediately {
-                selectPage(existing.id)
-            }
-            showToast("已套用模板「\(blueprint.title)」")
-            return existing
+        } catch {
+            showToast(error.localizedDescription)
+            return BlockPage(title: titleOverride ?? localized.title, icon: localized.icon)
         }
-
-        let created = createPage(
-            title: titleOverride ?? blueprint.title,
-            icon: blueprint.icon,
-            coverStyle: blueprint.coverPreset.rawValue,
-            parentPageId: parentPageId,
-            isFullWidth: blueprint.isFullWidth,
-            blocks: blocks,
-            properties: blueprint.defaultProperties,
-            selectImmediately: false
-        )
-
-        if blueprint.embedsInlineDatabase, var mutableCreated = pages.first(where: { $0.id == created.id }) {
-            let db = createStructuredDatabase(
-                title: "\(mutableCreated.displayTitle) · 冲刺看板",
-                icon: "rectangle.split.3x1",
-                colorHex: blueprint.tintHex,
-                parentPageId: mutableCreated.id,
-                seedSampleItems: true,
-                selectImmediately: false
-            )
-            mutableCreated.blocks.append(.inlineDatabase(db.id, title: db.title))
-            updatePageInMemoryAndScheduleSave(mutableCreated, immediate: true)
-            reloadDatabaseMetadata()
-        }
-
-        if selectImmediately {
-            selectPage(created.id)
-        }
-        return pages.first(where: { $0.id == created.id }) ?? created
     }
 
     // MARK: - Bidirectional Note / MindMap / Markdown Interop
 
-    /// Imports a traditional `Note` into a structured `BlockPage` and records bidirectional `entity_cross_links`.
     @discardableResult
     public func importPageFromNote(_ note: Note, parentPageId: UUID? = nil, selectImmediately: Bool = true) -> BlockPage {
-        let converted = BlockWorkspaceNoteBridge.makeBlockPage(from: note, parentPageId: parentPageId)
-        let saved: BlockPage
-        if let repo = pageRepository,
-           let persisted = try? repo.createPage(
-               title: converted.title,
-               icon: converted.icon,
-               coverStyle: BlockWorkspaceCoverPreset.paper.rawValue,
-               parentPageId: parentPageId,
-               isFavorite: converted.isFavorite,
-               blocks: converted.blocks,
-               properties: converted.properties,
-               linkedNoteId: note.id
-           ) {
-            saved = persisted
-        } else {
-            saved = converted
-            pages.append(saved)
+        let draft = BlockPage.fromNote(note, parentPageId: parentPageId)
+        guard let pageRepository else { return draft }
+        do {
+            let saved = try BlockWorkspaceBridge(pages: pageRepository).importNote(note, parentPageId: parentPageId)
+            reloadAll()
+            if selectImmediately { selectPage(saved.id) }
+            let noteTitle = note.title.isEmpty ? L10n.t("无标题", "Untitled") : note.title
+            showToast(L10n.t("已从笔记「\(noteTitle)」生成块级页面", "Created block page from note \"\(noteTitle)\""))
+            return saved
+        } catch {
+            showToast(error.localizedDescription)
+            return draft
         }
-
-        _ = try? crossLinkRepository?.link(
-            sourceKind: .blockPage,
-            sourceId: saved.id,
-            targetKind: .note,
-            targetId: note.id,
-            relation: .derivedFrom
-        )
-        reloadAll()
-        if selectImmediately {
-            selectPage(saved.id)
-        }
-        showToast("已从笔记「\(note.title.isEmpty ? "Untitled" : note.title)」生成块级页面")
-        return saved
     }
 
-    /// Exports or syncs `page` into a traditional `Note` via `onCreateOrUpdateNote`, binding `linkedNoteId` & cross-link.
     public func syncOrExportPageToNote(_ page: BlockPage, fallbackFolderId: UUID = UUID()) {
-        if let existingNoteId = page.linkedNoteId, onCreateOrUpdateNote == nil {
-            onOpenNote?(existingNoteId)
+        guard let onSyncPageToNote else {
+            if let existing = page.linkedNoteId { onOpenNote?(existing) }
             return
         }
-        let noteDraft = BlockWorkspaceNoteBridge.makeNote(from: page, fallbackFolderId: fallbackFolderId)
-        if let resultNoteId = onCreateOrUpdateNote?(noteDraft) {
-            if var updatedPage = pages.first(where: { $0.id == page.id }) {
-                updatedPage.linkedNoteId = resultNoteId
-                updatePageInMemoryAndScheduleSave(updatedPage, immediate: true)
-            }
-            _ = try? crossLinkRepository?.link(
-                sourceKind: .blockPage,
-                sourceId: page.id,
-                targetKind: .note,
-                targetId: resultNoteId,
-                relation: .synced
-            )
-            showToast("已同步至传统笔记，点击顶部徽章可随时跳转")
-        } else if let existingId = page.linkedNoteId {
-            onOpenNote?(existingId)
+        flushPendingPageSaves()
+        do {
+            _ = try onSyncPageToNote(page.id, fallbackFolderId)
+            reloadAll()
+            showToast(L10n.t("已同步至传统笔记，点击顶部徽章可随时跳转", "Synced to Note — click the top badge to jump anytime"))
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 
-    /// Compiles `page` into a standalone XMind `MindMapDocument` and dispatches to MindMap Studio.
-    /// Re-entrancy safe even when `AppState` wires `onCreateMindMapFromPage` back into `generateMindMap(from:)`.
     public func generateMindMap(from page: BlockPage) {
-        if !isGeneratingMindMap, let customHandler = onCreateMindMapFromPage {
-            isGeneratingMindMap = true
-            didCompileMindMapInReentrantCall = false
-            defer { isGeneratingMindMap = false }
-            customHandler(page)
-            if !didCompileMindMapInReentrantCall {
-                showToast("已生成关联思维导图")
-            }
-            return
+        guard let pageRepository else { return }
+        flushPendingPageSaves()
+        do {
+            let map = try BlockWorkspaceBridge(pages: pageRepository).generateMindMap(pageId: page.id)
+            reloadAll()
+            if let onCreateMindMapDocument { onCreateMindMapDocument(map) } else { onOpenMindMap?(map.id) }
+            showToast(L10n.t("已从当前页面生成 XMind 思维导图（\(map.nodeCount) 个节点）", "Generated XMind mind map from page (\(map.nodeCount) nodes)"))
+        } catch {
+            showToast(error.localizedDescription)
         }
-        didCompileMindMapInReentrantCall = true
-        let mapDoc = BlockWorkspaceNoteBridge.compileToMindMap(page)
-        if let database {
-            let mmRepo = MindMapRepository(database: database)
-            _ = try? mmRepo.saveDocument(mapDoc)
-            _ = try? crossLinkRepository?.link(
-                sourceKind: .blockPage,
-                sourceId: page.id,
-                targetKind: .mindMap,
-                targetId: mapDoc.id,
-                relation: .compiledTo
-            )
-            // Embed a clickable `.mindMapEmbed` card at the bottom of the page if not already embedded
-            if var latest = pages.first(where: { $0.id == page.id }) {
-                let alreadyEmbedded = BlockTreeEngine.flattenBlocks(latest.blocks).contains {
-                    $0.block.type == .mindMapEmbed && $0.block.embeddedEntityId == mapDoc.id
-                }
-                if !alreadyEmbedded {
-                    latest.blocks.append(.mindMapEmbed(mindMapId: mapDoc.id, title: mapDoc.title, summary: "\(mapDoc.nodeCount) 个主题节点"))
-                    updatePageInMemoryAndScheduleSave(latest, immediate: true)
-                }
-            }
-        }
-        if let onCreateDoc = onCreateMindMapDocument {
-            onCreateDoc(mapDoc)
-        } else {
-            onOpenMindMap?(mapDoc.id)
-        }
-        showToast("已从当前页面生成 XMind 思维导图（\(mapDoc.nodeCount) 个节点）")
     }
 
     /// Resolves `documentId` from SQLite `study_excerpts` when absent and dispatches `(documentId, excerptId, pageIndex)` to `AppState`.
@@ -1131,14 +756,22 @@ public final class BlockWorkspaceStore: ObservableObject {
         forPageId pageId: UUID,
         availableNotes: [(id: UUID, title: String)] = []
     ) -> [(link: EntityCrossLink, counterpartKind: CrossLinkEntityKind, counterpartId: UUID, title: String)] {
+        let currentIsEnglish = L10n.isEnglish
+        if let cached = cachedBacklinksByPageId[pageId],
+           cached.revision == backlinksRevision,
+           cached.notesCount == availableNotes.count,
+           cached.isEnglish == currentIsEnglish {
+            return cached.entries
+        }
         guard let links = try? crossLinkRepository?.links(for: .blockPage, id: pageId), !links.isEmpty else {
+            cachedBacklinksByPageId[pageId] = (backlinksRevision, availableNotes.count, currentIsEnglish, [])
             return []
         }
         let notesMap = Dictionary(uniqueKeysWithValues: availableNotes.map { ($0.id, $0.title) })
         let mmRepo = database.map { MindMapRepository(database: $0) }
         let studyRepo = database.map { StudyRepository(database: $0) }
 
-        return links.map { link in
+        let resolved: [(link: EntityCrossLink, counterpartKind: CrossLinkEntityKind, counterpartId: UUID, title: String)] = links.map { link in
             let isOutgoing = (link.sourceKind == .blockPage && link.sourceId == pageId)
             let kind = isOutgoing ? link.targetKind : link.sourceKind
             let targetId = isOutgoing ? link.targetId : link.sourceId
@@ -1147,29 +780,31 @@ public final class BlockWorkspaceStore: ObservableObject {
             switch kind {
             case .note:
                 let raw = notesMap[targetId]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                title = raw.isEmpty ? "关联传统笔记" : raw
+                title = raw.isEmpty ? L10n.t("关联传统笔记", "Linked Note") : raw
             case .blockPage:
-                title = pages.first(where: { $0.id == targetId })?.displayTitle ?? "关联块级页面"
+                title = cachedPagesById[targetId]?.localizedDisplayTitle ?? L10n.t("关联块级页面", "Linked Block Page")
             case .workspaceDatabase, .workspaceItem:
-                title = workspaceStore.databases.first(where: { $0.id == targetId })?.title ?? "关联多视图数据库"
+                title = workspaceStore.databases.first(where: { $0.id == targetId })?.title ?? L10n.t("关联多视图数据库", "Linked Multi-View Database")
             case .mindMap, .mindMapNode:
-                title = (try? mmRepo?.fetchDocument(id: targetId))?.title ?? "关联 XMind 思维导图"
+                title = (try? mmRepo?.fetchDocument(id: targetId))?.title ?? L10n.t("关联 XMind 思维导图", "Linked XMind Mind Map")
             case .studyDocument:
-                title = (try? studyRepo?.fetchDocument(id: targetId))?.title ?? "关联 Study 精读文献"
+                title = (try? studyRepo?.fetchDocument(id: targetId))?.title ?? L10n.t("关联 Study 精读文献", "Linked Study Document")
             case .studyExcerpt, .studyFlashcard:
                 if let excerpt = try? studyRepo?.fetchExcerpt(id: targetId) {
                     let candidate = excerpt.cardTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                     let quote = excerpt.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
                     let base = !candidate.isEmpty ? candidate : quote
-                    title = base.isEmpty ? "精读摘录卡片 (P.\(excerpt.pageIndex + 1))" : String(base.prefix(42))
+                    title = base.isEmpty ? L10n.t("精读摘录卡片 (第 \(excerpt.pageIndex + 1) 页)", "Study Excerpt Card (P.\(excerpt.pageIndex + 1))") : String(base.prefix(42))
                 } else {
                     title = kind.displayName
                 }
             case .drawioDiagram:
-                title = "Draw.io 架构图表"
+                title = L10n.t("节点流图", "Node Flow")
             }
             return (link, kind, targetId, title)
         }
+        cachedBacklinksByPageId[pageId] = (backlinksRevision, availableNotes.count, currentIsEnglish, resolved)
+        return resolved
     }
 
     public func navigateToCounterpart(kind: CrossLinkEntityKind, id: UUID) {
@@ -1211,15 +846,15 @@ public final class BlockWorkspaceStore: ObservableObject {
         let md = markdownText(for: page)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(md, forType: .string)
-        showToast("已复制 Markdown 到剪贴板")
+        showToast(L10n.t("已复制 Markdown 到剪贴板", "Copied Markdown to clipboard"))
         #endif
     }
 
     public func exportMarkdownToDisk(page: BlockPage) {
         #if canImport(AppKit)
         let panel = NSSavePanel()
-        panel.title = "导出页面为 Markdown"
-        let safeName = page.displayTitle
+        panel.title = L10n.t("导出页面为 Markdown", "Export Page as Markdown")
+        let safeName = page.localizedDisplayTitle
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
         panel.nameFieldStringValue = "\(safeName).md"
@@ -1227,7 +862,7 @@ public final class BlockWorkspaceStore: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             let md = markdownText(for: page)
             try? md.write(to: url, atomically: true, encoding: .utf8)
-            showToast("已导出 Markdown：\(url.lastPathComponent)")
+            showToast(L10n.t("已导出 Markdown：\(url.lastPathComponent)", "Exported Markdown: \(url.lastPathComponent)"))
         }
         #endif
     }
@@ -1235,7 +870,7 @@ public final class BlockWorkspaceStore: ObservableObject {
     public func importMarkdownFromDisk() {
         #if canImport(AppKit)
         let panel = NSOpenPanel()
-        panel.title = "导入 Markdown 为块级页面"
+        panel.title = L10n.t("导入 Markdown 为块级页面", "Import Markdown as Block Page")
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText, .plainText]
@@ -1250,7 +885,7 @@ public final class BlockWorkspaceStore: ObservableObject {
                 blocks: parsed.blocks,
                 selectImmediately: true
             )
-            showToast("已导入「\(parsed.displayTitle)」")
+            showToast(L10n.t("已导入「\(parsed.localizedDisplayTitle)」", "Imported \"\(parsed.localizedDisplayTitle)\""))
         }
         #endif
     }
@@ -1287,30 +922,40 @@ public final class BlockWorkspaceStore: ObservableObject {
         }
 
         let welcome = createPage(
-            title: "Aexus 块级知识与项目空间",
+            title: L10n.t("Aexus 块级知识与项目空间", "Aexus Block Knowledge & Project Space"),
             icon: "sparkles",
             coverStyle: BlockWorkspaceCoverPreset.paper.rawValue,
             isFullWidth: false,
             blocks: [
-                .callout("欢迎使用原生 Notion 级块工作台：支持 `/` 斜杠菜单、2/3 列并排布局、折叠块、跨页同步块以及内嵌 6 视图结构化数据库。", icon: "✨", tone: .yellow),
+                .callout(
+                    L10n.t(
+                        "欢迎使用原生 Notion 级块工作台：支持 `/` 斜杠菜单、2/3 列并排布局、折叠块、跨页同步块以及内嵌 6 视图结构化数据库。",
+                        "Welcome to your native block workspace: `/` slash commands, 2/3-column layouts, toggles, cross-page synced blocks, and inline 6-view structured databases."
+                    ),
+                    icon: "✨",
+                    tone: .yellow
+                ),
                 .columnList(columns: [
                     PageColumn(widthRatio: 0.5, blocks: [
-                        .heading2("结构化块写作"),
-                        .bulletList("输入 `/` 唤出块命令菜单，支持标题、待办、代码、LaTeX 公式"),
-                        .bulletList("点击任意块左侧 `⋮⋮` 手柄一键拆分为 2 列或 3 列并排布局"),
-                        .todo("体验在页面内勾选待办并在 Home 指挥台实时汇总", isChecked: false)
+                        .heading2(L10n.t("结构化块写作", "Structured Block Writing")),
+                        .bulletList(L10n.t("输入 `/` 唤出块命令菜单，支持标题、待办、代码、LaTeX 公式", "Type `/` to open the slash command menu for headings, to-dos, code, and LaTeX")),
+                        .bulletList(L10n.t("点击任意块左侧 `⋮⋮` 手柄一键拆分为 2 列或 3 列并排布局", "Click the `⋮⋮` handle on any block to split into 2 or 3 columns")),
+                        .todo(L10n.t("体验在页面内勾选待办并在 Home 指挥台实时汇总", "Check off a to-do and see it aggregated live on the Home Deck"), isChecked: false)
                     ]),
                     PageColumn(widthRatio: 0.5, blocks: [
-                        .heading2("跨空间无缝联动"),
-                        .bulletList("支持与传统 Apple Notes 双向无损互转"),
-                        .bulletList("一键将结构化页面编译为 XMind 7 布局思维导图"),
-                        .todo("点击右上角「模板库」体验 6 套精品工作流蓝图", isChecked: false)
+                        .heading2(L10n.t("跨空间无缝联动", "Seamless Cross-Space Links")),
+                        .bulletList(L10n.t("支持与传统 Apple Notes 双向无损互转", "Convert losslessly between Block Pages and Notes")),
+                        .bulletList(L10n.t("一键将结构化页面编译为 XMind 7 布局思维导图", "Compile structured pages into XMind 7-layout mind maps in one click")),
+                        .todo(L10n.t("点击右上角「模板库」体验 6 套精品工作流蓝图", "Open Templates in the top right to explore 6 curated workflow blueprints"), isChecked: false)
                     ])
                 ]),
                 .divider(),
-                .quote("清晰的结构让复杂的研究与工程自然收敛。")
+                .quote(L10n.t("清晰的结构让复杂的研究与工程自然收敛。", "Clear structure lets complex research and engineering converge naturally."))
             ],
-            properties: ["Workspace": "Aexus Core", "Edition": "Native macOS"],
+            properties: [
+                L10n.t("工作区", "Workspace"): "Aexus Core",
+                L10n.t("版本", "Edition"): L10n.t("原生 macOS", "Native macOS")
+            ],
             selectImmediately: false
         )
         if let repo = pageRepository {
@@ -1319,16 +964,16 @@ public final class BlockWorkspaceStore: ObservableObject {
 
         // Seed one child guide page under Welcome + one Sprint page with an inline multi-view database
         _ = createPage(
-            title: "多列排版与同步块指南",
+            title: L10n.t("多列排版与同步块指南", "Multi-Column & Synced Blocks Guide"),
             icon: "rectangle.split.2x1",
             coverStyle: BlockWorkspaceCoverPreset.dusk.rawValue,
             parentPageId: welcome.id,
             blocks: [
-                .heading2("多列并排与跨页同步"),
-                .paragraph("你可以自由拖拽分栏分隔条调节列宽比例，或将常用段落转为 Synced Block 在多篇文档间实时镜像同步。"),
-                .toggle("快捷键速查", isExpanded: true, children: [
-                    .bulletList("输入 `# `、`## `、`### ` 自动转为各级标题"),
-                    .bulletList("输入 `[] ` 自动转为待办事项，输入 `> ` 转为引用块")
+                .heading2(L10n.t("多列并排与跨页同步", "Columns & Cross-Page Sync")),
+                .paragraph(L10n.t("你可以自由拖拽分栏分隔条调节列宽比例，或将常用段落转为同步块在多篇文档间实时镜像同步。", "Drag column dividers to adjust width ratios freely, or turn reusable sections into Synced Blocks mirrored live across pages.")),
+                .toggle(L10n.t("快捷键速查", "Markdown Shortcuts"), isExpanded: true, children: [
+                    .bulletList(L10n.t("输入 `# `、`## `、`### ` 自动转为各级标题", "Type `# `, `## `, or `### ` for headings")),
+                    .bulletList(L10n.t("输入 `[] ` 自动转为待办事项，输入 `> ` 转为引用块", "Type `[] ` for to-dos and `> ` for quotes"))
                 ])
             ],
             selectImmediately: false
@@ -1371,6 +1016,8 @@ public final class BlockWorkspaceStore: ObservableObject {
                 break
             }
         }
+        guard lastSyncedCrossLinkTargetsByPageId[page.id] != targets else { return }
+        lastSyncedCrossLinkTargetsByPageId[page.id] = targets
         for target in targets {
             _ = try? crossRepo.link(
                 from: CrossLinkEndpoint(kind: .blockPage, id: page.id),
@@ -1378,19 +1025,31 @@ public final class BlockWorkspaceStore: ObservableObject {
                 relation: .reference
             )
         }
+        invalidateBacklinksCache()
     }
 
     private func recordRecentPage(_ id: UUID) {
+        if recentPageIds.first == id { return }
         recentPageIds.removeAll { $0 == id }
         recentPageIds.insert(id, at: 0)
         if recentPageIds.count > 16 {
             recentPageIds = Array(recentPageIds.prefix(16))
         }
-        UserDefaults.standard.set(recentPageIds.map(\.uuidString), forKey: Self.recentPagesDefaultsKey)
+        scheduleUIStatePersist()
     }
 
     private func persistExpandedIds() {
-        UserDefaults.standard.set(expandedPageIds.map(\.uuidString), forKey: Self.expandedDefaultsKey)
+        scheduleUIStatePersist()
+    }
+
+    private func scheduleUIStatePersist() {
+        uiStatePersistTask?.cancel()
+        uiStatePersistTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            UserDefaults.standard.set(self.recentPageIds.map(\.uuidString), forKey: Self.recentPagesDefaultsKey)
+            UserDefaults.standard.set(self.expandedPageIds.map(\.uuidString), forKey: Self.expandedDefaultsKey)
+        }
     }
 
     private func restorePersistedUIState() {

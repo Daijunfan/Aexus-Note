@@ -14,6 +14,7 @@ public struct DatabaseTableView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var showAddPropertyPopover = false
     @State private var newRowTitle = ""
@@ -66,6 +67,7 @@ public struct DatabaseTableView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         ScrollView([.horizontal, .vertical]) {
             VStack(alignment: .leading, spacing: 0) {
                 headerRow
@@ -112,19 +114,19 @@ public struct DatabaseTableView: View {
             cellDivider
 
             // Title Header (Sortable)
-            sortableHeaderCell(title: "Title", icon: "textformat", key: .title, width: titleColWidth)
+            sortableHeaderCell(title: L10n.t("标题", "Title"), icon: "text.alignleft", key: .title, width: titleColWidth)
             cellDivider
 
             // Status / Column Header
-            staticHeaderCell(title: "Status", icon: "circle.dashed", width: statusColWidth)
+            staticHeaderCell(title: L10n.t("状态", "Status"), icon: "circle.dashed", width: statusColWidth)
             cellDivider
 
             // Priority Header (Sortable)
-            sortableHeaderCell(title: "Priority", icon: "exclamationmark.circle", key: .priority, width: priorityColWidth)
+            sortableHeaderCell(title: L10n.t("优先级", "Priority"), icon: "exclamationmark.circle", key: .priority, width: priorityColWidth)
             cellDivider
 
             // Due Date Header (Sortable)
-            sortableHeaderCell(title: "Due Date", icon: "calendar", key: .dueDate, width: dueDateColWidth)
+            sortableHeaderCell(title: L10n.t("截止日期", "Due Date"), icon: "calendar", key: .dueDate, width: dueDateColWidth)
             cellDivider
 
             // Custom Visible Properties
@@ -140,7 +142,7 @@ public struct DatabaseTableView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .bold))
-                    Text("Property")
+                    Text(L10n.t("属性", "Property"))
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(accentColor)
@@ -218,18 +220,18 @@ public struct DatabaseTableView: View {
         .padding(.horizontal, 10)
         .frame(width: customColWidth, height: 32, alignment: .leading)
         .contextMenu {
-            Button(schema.isVisibleInCard ? "Hide on Cards" : "Show on Cards") {
+            Button(schema.isVisibleInCard ? L10n.t("在卡片中隐藏", "Hide on Cards") : L10n.t("在卡片中显示", "Show on Cards")) {
                 var updated = schema
                 updated.isVisibleInCard.toggle()
                 store.updateProperty(databaseId: liveDatabase.id, property: updated)
             }
-            Button("Hide in Table") {
+            Button(L10n.t("在表格中隐藏", "Hide in Table")) {
                 var updated = schema
                 updated.isVisibleInTable = false
                 store.updateProperty(databaseId: liveDatabase.id, property: updated)
             }
             Divider()
-            Button("Delete Property", role: .destructive) {
+            Button(L10n.t("删除属性", "Delete Property"), role: .destructive) {
                 store.deleteProperty(databaseId: liveDatabase.id, propertyId: schema.id)
             }
         }
@@ -301,7 +303,7 @@ public struct DatabaseTableView: View {
                     Button {
                         store.openItemDetail(item)
                     } label: {
-                        Text("OPEN")
+                        Text(L10n.t("打开", "OPEN"))
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
@@ -324,7 +326,7 @@ public struct DatabaseTableView: View {
             let stageOptions: [WorkspaceSelectOption<UUID?>] = liveDatabase.sortedColumns.map { col in
                 WorkspaceSelectOption(
                     value: Optional(col.id),
-                    title: col.name,
+                    title: col.localizedDisplayName,
                     dotColor: NotionSurfaceStyle.adaptiveColor(forHex: col.colorHex, scheme: colorScheme)
                 )
             }
@@ -338,7 +340,7 @@ public struct DatabaseTableView: View {
                 ),
                 options: stageOptions,
                 style: .pill(height: 24),
-                placeholder: "Unassigned",
+                placeholder: L10n.t("未分配", "Unassigned"),
                 tintColor: stageTint,
                 accentColor: accentColor,
                 minMenuWidth: 176,
@@ -362,7 +364,7 @@ public struct DatabaseTableView: View {
                         Text(item.priority.badgeText)
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(item.priority.swiftUIColor)
-                        Text(item.priority.displayName)
+                        Text(item.priority.localizedDisplayName)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(item.priority.swiftUIColor)
                     }
@@ -381,7 +383,7 @@ public struct DatabaseTableView: View {
             } content: { dismiss in
                 ForEach(TaskPriority.allCases, id: \.self) { level in
                     WorkspaceDropdownRow(
-                        title: level.displayName,
+                        title: level.localizedDisplayName,
                         dotColor: level == .none ? Color.secondary.opacity(0.45) : level.swiftUIColor,
                         trailingBadge: level == .none ? nil : level.badgeText,
                         trailingBadgeColor: level == .none ? nil : level.swiftUIColor,
@@ -426,22 +428,22 @@ public struct DatabaseTableView: View {
             }
         }
         .contextMenu {
-            Button("Open Details") { store.openItemDetail(item) }
-            Button(item.isCompleted ? "Mark Incomplete" : "Mark Completed") {
+            Button(L10n.t("打开详情", "Open Details")) { store.openItemDetail(item) }
+            Button(item.isCompleted ? L10n.t("标记为未完成", "Mark Incomplete") : L10n.t("标记为已完成", "Mark Completed")) {
                 store.toggleItemCompleted(id: item.id)
             }
-            Button(item.isFlagged ? "Remove Flag" : "Flag Item") {
+            Button(item.isFlagged ? L10n.t("取消标旗", "Remove Flag") : L10n.t("标旗项目", "Flag Item")) {
                 var updated = item
                 updated.isFlagged.toggle()
                 store.saveItem(updated)
             }
             if let noteId = item.linkedNoteId {
-                Button("Open Linked Note") {
+                Button(L10n.t("打开关联笔记", "Open Linked Note")) {
                     store.onOpenLinkedNote?(noteId)
                 }
             }
             Divider()
-            Button("Delete Row", role: .destructive) {
+            Button(L10n.t("删除行", "Delete Row"), role: .destructive) {
                 store.deleteItem(id: item.id)
             }
         }
@@ -453,7 +455,7 @@ public struct DatabaseTableView: View {
         HStack(spacing: 8) {
             Image(systemName: "tablecells")
                 .foregroundStyle(.secondary)
-            Text("No rows match the current filter.")
+            Text(L10n.t("当前筛选条件下暂无记录。", "No rows match the current filter."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -471,21 +473,21 @@ public struct DatabaseTableView: View {
             #if canImport(AppKit)
             WorkspaceCommitTextField(
                 text: $newRowTitle,
-                placeholder: "New row title… (press Return to add)",
+                placeholder: L10n.t("输入新行标题…（按回车添加）", "New row title… (press Return to add)"),
                 font: .systemFont(ofSize: 12.5, weight: .regular),
                 onCancel: { newRowTitle = "" },
                 onSubmit: { addNewRow() }
             )
             .frame(height: 19)
             #else
-            TextField("New row title… (press Return to add)", text: $newRowTitle)
+            TextField(L10n.t("输入新行标题…（按回车添加）", "New row title… (press Return to add)"), text: $newRowTitle)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .onSubmit { addNewRow() }
             #endif
 
             if !newRowTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button("Add") {
+                Button(L10n.t("添加", "Add")) {
                     addNewRow()
                 }
                 .font(.system(size: 11, weight: .semibold))
@@ -606,6 +608,7 @@ private struct TableDueDateCell: View {
     let item: WorkspaceItem
     let accentColor: Color
 
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var showPicker = false
 
     private var liveItem: WorkspaceItem {
@@ -613,6 +616,7 @@ private struct TableDueDateCell: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         let current = liveItem
         WorkspacePopoverDropdown(
             isPresented: $showPicker,
@@ -632,7 +636,7 @@ private struct TableDueDateCell: View {
                         .foregroundStyle(overdue ? NotionSurfaceStyle.overdueColor : .primary)
                         .lineLimit(1)
                 } else {
-                    Text("Add date")
+                    Text(L10n.t("添加日期", "Add date"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                 }
@@ -691,6 +695,7 @@ private struct TableCustomPropertyCell: View {
     let openURL: OpenURLAction
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var textDraft: String = ""
     @State private var didSyncDraft = false
     @State private var showDatePopover = false
@@ -706,6 +711,7 @@ private struct TableCustomPropertyCell: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         Group {
             switch schema.type {
             case .text:
@@ -833,7 +839,7 @@ private struct TableCustomPropertyCell: View {
                     .padding(.vertical, 2.5)
                     .background(optColor.opacity(colorScheme == .dark ? 0.20 : 0.13), in: Capsule())
                 } else {
-                    Text("Select…")
+                    Text(L10n.t("选择…", "Select…"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                 }
@@ -850,7 +856,7 @@ private struct TableCustomPropertyCell: View {
             .contentShape(Rectangle())
         } content: { dismiss in
             WorkspaceDropdownRow(
-                title: "None",
+                title: L10n.t("无", "None"),
                 systemImage: "minus.circle",
                 iconColor: .secondary,
                 isSelected: selectedOptionId == nil,
@@ -896,7 +902,7 @@ private struct TableCustomPropertyCell: View {
         ) { _ in
             HStack(spacing: 4) {
                 if selectedOptions.isEmpty {
-                    Text("Add tags…")
+                    Text(L10n.t("添加标签…", "Add tags…"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                 } else {
@@ -924,7 +930,7 @@ private struct TableCustomPropertyCell: View {
         } content: { _ in
             WorkspaceDropdownSectionHeader(schema.name)
             if schema.options.isEmpty {
-                Text("No options defined in schema.")
+                Text(L10n.t("该属性尚未定义选项。", "No options defined in schema."))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 9)
@@ -973,7 +979,7 @@ private struct TableCustomPropertyCell: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 } else {
-                    Text("Set date")
+                    Text(L10n.t("设置日期", "Set date"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
                 }
@@ -1079,7 +1085,7 @@ private struct TableCustomPropertyCell: View {
                     urlFocusToken &+= 1
                 } label: {
                     HStack {
-                        Text("Add URL…")
+                        Text(L10n.t("添加网址…", "Add URL…"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
                         Spacer(minLength: 0)
@@ -1136,21 +1142,23 @@ private struct TableCustomPropertyCell: View {
 
                 HStack {
                     if !rawURL.isEmpty {
-                        Button("Clear", role: .destructive) {
+                        Button(L10n.t("清除", "Clear"), role: .destructive) {
                             var updated = store.allItems.first(where: { $0.id == item.id }) ?? item
                             updated.propertyValues.removeValue(forKey: schema.id)
                             urlDraft = ""
                             store.saveItem(updated)
                             showURLPopover = false
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color.red)
                         .workspacePointingHand()
                     }
                     Spacer()
                     Button {
                         saveURL(closePopover: true)
                     } label: {
-                        Text("Save")
+                        Text(L10n.t("保存", "Save"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
@@ -1268,6 +1276,7 @@ private struct TableAddPropertyPopover: View {
     let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var name: String = ""
     @State private var type: PropertyType = .text
     @State private var options: [PropertyOption] = []
@@ -1277,18 +1286,19 @@ private struct TableAddPropertyPopover: View {
     @State private var isOptionLabelFocused: Bool = false
 
     var body: some View {
+        let _ = l10n.language
         let canCreate = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let canAddOption = !newOptionLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add Custom Property")
+            Text(L10n.t("添加自定义属性", "Add Custom Property"))
                 .font(.headline)
 
             HStack(spacing: 0) {
                 #if canImport(AppKit)
                 WorkspaceCommitTextField(
                     text: $name,
-                    placeholder: "Property name (e.g. Owner, Effort, Status)",
+                    placeholder: L10n.t("属性名称（如负责人、工时、阶段）", "Property name (e.g. Owner, Effort, Status)"),
                     font: .systemFont(ofSize: 12.5, weight: .regular),
                     focusToken: 1,
                     onFocusChange: { isNameFocused = $0 },
@@ -1299,7 +1309,7 @@ private struct TableAddPropertyPopover: View {
                 )
                 .frame(height: 19)
                 #else
-                TextField("Property name (e.g. Owner, Effort, Status)", text: $name)
+                TextField(L10n.t("属性名称（如负责人、工时、阶段）", "Property name (e.g. Owner, Effort, Status)"), text: $name)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .onSubmit { createPropertyIfValid() }
@@ -1314,7 +1324,7 @@ private struct TableAddPropertyPopover: View {
             )
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Type")
+                Text(L10n.t("类型", "Type"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
@@ -1325,7 +1335,7 @@ private struct TableAddPropertyPopover: View {
                             HStack(spacing: 6) {
                                 Image(systemName: pt.iconName)
                                     .font(.system(size: 11))
-                                Text(pt.displayName)
+                                Text(pt.localizedDisplayName)
                                     .font(.system(size: 12, weight: type == pt ? .semibold : .regular))
                                 Spacer()
                             }
@@ -1345,7 +1355,7 @@ private struct TableAddPropertyPopover: View {
 
             if type == .select || type == .multiSelect {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Option Pills")
+                    Text(L10n.t("选项标签", "Option Pills"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
@@ -1380,7 +1390,7 @@ private struct TableAddPropertyPopover: View {
                             #if canImport(AppKit)
                             WorkspaceCommitTextField(
                                 text: $newOptionLabel,
-                                placeholder: "Add option label…",
+                                placeholder: L10n.t("添加选项名称…", "Add option label…"),
                                 font: .systemFont(ofSize: 12.5, weight: .regular),
                                 onFocusChange: { isOptionLabelFocused = $0 },
                                 onCancel: { newOptionLabel = "" },
@@ -1388,7 +1398,7 @@ private struct TableAddPropertyPopover: View {
                             )
                             .frame(height: 18)
                             #else
-                            TextField("Add option label…", text: $newOptionLabel)
+                            TextField(L10n.t("添加选项名称…", "Add option label…"), text: $newOptionLabel)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 12.5))
                                 .onSubmit { appendOption() }
@@ -1405,7 +1415,7 @@ private struct TableAddPropertyPopover: View {
                         Button {
                             appendOption()
                         } label: {
-                            Text("Add")
+                            Text(L10n.t("添加", "Add"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(canAddOption ? Color.white : .secondary)
                                 .padding(.horizontal, 10)
@@ -1446,7 +1456,7 @@ private struct TableAddPropertyPopover: View {
                 Button {
                     createPropertyIfValid()
                 } label: {
-                    Text("Create Property")
+                    Text(L10n.t("创建属性", "Create Property"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(canCreate ? Color.white : .secondary)
                         .padding(.horizontal, 12)

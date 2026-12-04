@@ -29,16 +29,16 @@ public enum CrossLinkEntityKind: String, Codable, CaseIterable, Hashable, Sendab
 
     public var displayName: String {
         switch self {
-        case .note: return "Note"
-        case .studyDocument: return "Study Document"
-        case .studyExcerpt: return "Study Excerpt"
-        case .studyFlashcard: return "Flashcard"
-        case .blockPage: return "Workspace Page"
-        case .workspaceDatabase: return "Database"
-        case .workspaceItem: return "Database Item"
-        case .mindMap: return "Mind Map"
-        case .mindMapNode: return "Mind Map Topic"
-        case .drawioDiagram: return "Draw.io Diagram"
+        case .note: return L10n.t("笔记", "Note")
+        case .studyDocument: return L10n.t("阅读文献", "Reader Document")
+        case .studyExcerpt: return L10n.t("阅读摘录", "Study Excerpt")
+        case .studyFlashcard: return L10n.t("闪卡", "Flashcard")
+        case .blockPage: return L10n.t("工作区页面", "Workspace Page")
+        case .workspaceDatabase: return L10n.t("数据库", "Database")
+        case .workspaceItem: return L10n.t("数据库条目", "Database Item")
+        case .mindMap: return L10n.t("思维导图", "Mind Map")
+        case .mindMapNode: return L10n.t("导图主题", "Mind Map Topic")
+        case .drawioDiagram: return L10n.t("节点流图", "Node Flow")
         }
     }
 
@@ -66,7 +66,7 @@ public enum CrossLinkEntityKind: String, Codable, CaseIterable, Hashable, Sendab
         switch trimmed.lowercased() {
         case "note", "notes":
             return .note
-        case "study", "studydocument", "study_document", "reader":
+        case "study", "studydocument", "study_document", "studydoc", "study_doc", "reader":
             return .studyDocument
         case "excerpt", "studyexcerpt", "study_excerpt":
             return .studyExcerpt
@@ -355,6 +355,7 @@ public struct AexusEntityURI: Equatable, Hashable, Sendable {
     public var entityId: UUID
     public var subId: String?
     public var pageIndex: Int?
+    public let drawioPageId: String?
     public var title: String?
 
     public init(
@@ -362,18 +363,21 @@ public struct AexusEntityURI: Equatable, Hashable, Sendable {
         entityId: UUID,
         subId: String? = nil,
         pageIndex: Int? = nil,
+        drawioPageId: String? = nil,
         title: String? = nil
     ) {
         self.kind = kind
         self.entityId = entityId
-        self.subId = CrossLinkIDCodec.cleanSubId(subId)
+        self.drawioPageId = kind == .drawioDiagram && drawioPageId?.isEmpty == false ? drawioPageId : nil
+        self.subId = self.drawioPageId != nil ? subId.flatMap { $0.isEmpty ? nil : $0 } : CrossLinkIDCodec.cleanSubId(subId)
         self.pageIndex = pageIndex.flatMap { $0 >= 0 ? $0 : nil }
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.title = (cleanTitle?.isEmpty == false) ? cleanTitle : nil
     }
 
     public var endpoint: CrossLinkEndpoint {
-        CrossLinkEndpoint(kind: kind, id: entityId, subId: subId)
+        let anchor = drawioPageId.flatMap { page in subId.map { "\(page):\($0)" } } ?? subId
+        return CrossLinkEndpoint(kind: kind, id: entityId, subId: anchor)
     }
 
     public var urlString: String {
@@ -388,6 +392,9 @@ public struct AexusEntityURI: Equatable, Hashable, Sendable {
         }
         if let pageIndex {
             queryItems.append(URLQueryItem(name: "page", value: String(pageIndex)))
+        }
+        if let drawioPageId {
+            queryItems.append(URLQueryItem(name: "pageId", value: drawioPageId))
         }
         if let title {
             queryItems.append(URLQueryItem(name: "title", value: String(title.prefix(180))))
@@ -421,6 +428,7 @@ public struct AexusEntityURI: Equatable, Hashable, Sendable {
         let sub = items.first(where: { ["sub", "block", "node", "excerpt", "paragraph", "cell"].contains($0.name.lowercased()) })?.value
             ?? components.fragment
         let page = items.first(where: { $0.name.lowercased() == "page" })?.value.flatMap(Int.init)
+        let drawioPage = items.first(where: { $0.name.lowercased() == "pageid" })?.value
         let title = items.first(where: { $0.name.lowercased() == "title" })?.value
 
         return AexusEntityURI(
@@ -428,6 +436,7 @@ public struct AexusEntityURI: Equatable, Hashable, Sendable {
             entityId: uuid,
             subId: sub,
             pageIndex: page,
+            drawioPageId: drawioPage,
             title: title
         )
     }

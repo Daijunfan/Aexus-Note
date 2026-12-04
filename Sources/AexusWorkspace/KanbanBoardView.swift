@@ -14,8 +14,10 @@ public struct KanbanBoardView: View {
     public let database: WorkspaceDatabase
     public let compact: Bool
     public let accentColor: Color
+    private let queriedItems: [WorkspaceItem]?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var draggingItemId: UUID? = nil
     @State private var activeDropTargetCount: Int = 0
     @State private var isAddingColumn: Bool = false
@@ -30,12 +32,14 @@ public struct KanbanBoardView: View {
         store: WorkspaceStore,
         database: WorkspaceDatabase,
         compact: Bool = false,
-        accentColor: Color
+        accentColor: Color,
+        queriedItems: [WorkspaceItem]? = nil
     ) {
         self.store = store
         self.database = database
         self.compact = compact
         self.accentColor = accentColor
+        self.queriedItems = queriedItems
     }
 
     private var liveDatabase: WorkspaceDatabase {
@@ -47,38 +51,40 @@ public struct KanbanBoardView: View {
     }
 
     private var databaseItems: [WorkspaceItem] {
-        store.items(forDatabase: liveDatabase.id, applyCurrentFilters: !compact)
-    }
-
-    private func items(in column: KanbanColumn) -> [WorkspaceItem] {
-        databaseItems.filter { $0.columnId == column.id }
+        queriedItems ?? store.items(forDatabase: liveDatabase.id, applyCurrentFilters: !compact)
     }
 
     public var body: some View {
-        ScrollView([.horizontal, .vertical], showsIndicators: true) {
-            HStack(alignment: .top, spacing: compact ? 10 : 14) {
-                ForEach(Array(sortedColumns.enumerated()), id: \.element.id) { index, column in
-                    KanbanColumnView(
-                        store: store,
-                        database: liveDatabase,
-                        column: column,
-                        columnIndex: index,
-                        totalColumns: sortedColumns.count,
-                        items: items(in: column),
-                        compact: compact,
-                        accentColor: accentColor,
-                        draggingItemId: $draggingItemId,
-                        activeDropTargetCount: $activeDropTargetCount,
-                        onMoveColumn: { delta in
-                            moveColumn(at: index, delta: delta)
-                        }
-                    )
-                }
+        let _ = l10n.language
+        let columns = sortedColumns
+        let itemsByColumn = Dictionary(grouping: databaseItems, by: \.columnId)
+        return GeometryReader { viewport in
+            ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                HStack(alignment: .top, spacing: compact ? 10 : 14) {
+                    ForEach(Array(columns.enumerated()), id: \.element.id) { index, column in
+                        KanbanColumnView(
+                            store: store,
+                            database: liveDatabase,
+                            column: column,
+                            columnIndex: index,
+                            totalColumns: columns.count,
+                            items: itemsByColumn[column.id, default: []],
+                            compact: compact,
+                            accentColor: accentColor,
+                            draggingItemId: $draggingItemId,
+                            activeDropTargetCount: $activeDropTargetCount,
+                            onMoveColumn: { delta in
+                                moveColumn(at: index, delta: delta)
+                            }
+                        )
+                    }
 
-                addColumnSlot
+                    addColumnSlot
+                }
+                .padding(.horizontal, compact ? 10 : 18)
+                .padding(.vertical, compact ? 10 : 16)
+                .frame(minHeight: viewport.size.height, alignment: .topLeading)
             }
-            .padding(.horizontal, compact ? 10 : 18)
-            .padding(.vertical, compact ? 10 : 16)
         }
         .background(WorkspaceSurfacePalette.canvas(colorScheme))
         .onDrop(
@@ -109,7 +115,7 @@ public struct KanbanBoardView: View {
         Group {
             if isAddingColumn {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("New Column")
+                    Text(L10n.t("新建列", "New Column"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
 
@@ -117,7 +123,7 @@ public struct KanbanBoardView: View {
                         #if canImport(AppKit)
                         WorkspaceCommitTextField(
                             text: $newColumnName,
-                            placeholder: "Column name...",
+                            placeholder: L10n.t("列名称…", "Column name..."),
                             font: .systemFont(ofSize: 13, weight: .regular),
                             focusToken: addColumnFocusToken,
                             onFocusChange: { isAddColumnInputFocused = $0 },
@@ -126,7 +132,7 @@ public struct KanbanBoardView: View {
                         )
                         .frame(height: 19)
                         #else
-                        TextField("Column name...", text: $newColumnName)
+                        TextField(L10n.t("列名称…", "Column name..."), text: $newColumnName)
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
                             .onSubmit { commitAddColumn() }
@@ -164,23 +170,23 @@ public struct KanbanBoardView: View {
                             }
                             .buttonStyle(.plain)
                             .workspacePointingHand()
-                            .help(swatch.name)
+                            .help(WorkspaceDesignTokens.localizedStageColorName(swatch.name))
                         }
                     }
 
                     HStack(spacing: 8) {
                         WorkspaceCapsuleSwitch(
-                            label: "Mark as Completed stage",
+                            label: L10n.t("设为已完成阶段", "Mark as Completed stage"),
                             isOn: $newColumnIsCompleted,
                             accentColor: accentColor
                         )
-                        Text("Mark as Completed stage")
+                        Text(L10n.t("设为已完成阶段", "Mark as Completed stage"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
 
                     HStack(spacing: 8) {
-                        Button("Add Column") {
+                        Button(L10n.t("添加列", "Add Column")) {
                             commitAddColumn()
                         }
                         .buttonStyle(.plain)
@@ -191,7 +197,7 @@ public struct KanbanBoardView: View {
                         .background(accentColor, in: RoundedRectangle(cornerRadius: 6))
                         .workspacePointingHand()
 
-                        Button("Cancel") {
+                        Button(L10n.t("取消", "Cancel")) {
                             resetAddColumn()
                         }
                         .buttonStyle(.plain)
@@ -216,7 +222,7 @@ public struct KanbanBoardView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
                             .font(.system(size: 12, weight: .semibold))
-                        Text("Add Column")
+                        Text(L10n.t("添加列", "Add Column"))
                             .font(.system(size: 12.5, weight: .medium))
                     }
                     .foregroundStyle(isHoveringAddColumn ? .primary : .secondary)
@@ -297,6 +303,7 @@ private struct KanbanColumnView: View {
     let onMoveColumn: (Int) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isDropTargeted: Bool = false
     @State private var isAddingCard: Bool = false
     @State private var newCardTitle: String = ""
@@ -321,6 +328,7 @@ private struct KanbanColumnView: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 0) {
             columnHeader
                 .padding(.horizontal, 12)
@@ -331,8 +339,7 @@ private struct KanbanColumnView: View {
                 .fill(WorkspaceSurfacePalette.hairline(colorScheme))
                 .frame(height: 1)
 
-            // Cards vertical stream (eager VStack avoids nested-lazy stale column heights when adding/expanding cards)
-            VStack(alignment: .leading, spacing: compact ? 7 : 9) {
+            LazyVStack(alignment: .leading, spacing: compact ? 7 : 9) {
                 if items.isEmpty {
                     emptyColumnPlaceholder
                 } else {
@@ -406,7 +413,7 @@ private struct KanbanColumnView: View {
                     #if canImport(AppKit)
                     WorkspaceCommitTextField(
                         text: $renameDraft,
-                        placeholder: "Column name",
+                        placeholder: L10n.t("列名称", "Column name"),
                         font: .systemFont(ofSize: 13, weight: .semibold),
                         focusToken: renameColumnFocusToken,
                         onFocusChange: { focused in
@@ -424,7 +431,7 @@ private struct KanbanColumnView: View {
                     )
                     .frame(height: 18)
                     #else
-                    TextField("Column name", text: $renameDraft)
+                    TextField(L10n.t("列名称", "Column name"), text: $renameDraft)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13, weight: .semibold))
                         .onSubmit { commitColumnRename() }
@@ -448,7 +455,7 @@ private struct KanbanColumnView: View {
                 .buttonStyle(.plain)
                 .workspacePointingHand()
             } else {
-                Text(column.name)
+                Text(column.localizedDisplayName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -477,13 +484,13 @@ private struct KanbanColumnView: View {
                     : WorkspaceSurfacePalette.chipFill(colorScheme),
                 in: Capsule()
             )
-            .help(isOverWipLimit ? "WIP limit exceeded" : "Cards in column")
+            .help(isOverWipLimit ? L10n.t("已超出在制品上限", "WIP limit exceeded") : L10n.t("列内卡片数", "Cards in column"))
 
             if column.isCompletedStage {
                 HStack(spacing: 2) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 8.5, weight: .bold))
-                    Text("Done")
+                    Text(L10n.t("完成", "Done"))
                         .font(.system(size: 10, weight: .semibold))
                 }
                 .foregroundStyle(Color(wsHex: "#34C759"))
@@ -510,7 +517,7 @@ private struct KanbanColumnView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             } content: { dismiss in
                 WorkspaceDropdownRow(
-                    title: "Rename Column",
+                    title: L10n.t("重命名列", "Rename Column"),
                     systemImage: "pencil",
                     accentColor: accentColor
                 ) {
@@ -521,7 +528,7 @@ private struct KanbanColumnView: View {
                 }
 
                 WorkspaceDropdownRow(
-                    title: column.isCompletedStage ? "Unmark Completed Stage" : "Mark as Completed Stage",
+                    title: column.isCompletedStage ? L10n.t("取消已完成阶段标记", "Unmark Completed Stage") : L10n.t("设为已完成阶段", "Mark as Completed Stage"),
                     systemImage: column.isCompletedStage ? "checkmark.circle.fill" : "checkmark.circle",
                     iconColor: column.isCompletedStage ? WorkspaceDesignTokens.completedColor : nil,
                     isSelected: column.isCompletedStage,
@@ -534,7 +541,7 @@ private struct KanbanColumnView: View {
                 }
 
                 WorkspaceDropdownDivider()
-                WorkspaceDropdownSectionHeader("Column Color")
+                WorkspaceDropdownSectionHeader(L10n.t("列颜色", "Column Color"))
 
                 HStack(spacing: 6) {
                     ForEach(WorkspaceSurfacePalette.stageColorSwatches, id: \.hex) { swatch in
@@ -560,17 +567,17 @@ private struct KanbanColumnView: View {
                         }
                         .buttonStyle(.plain)
                         .workspacePointingHand()
-                        .help(swatch.name)
+                        .help(WorkspaceDesignTokens.localizedStageColorName(swatch.name))
                     }
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
 
-                WorkspaceDropdownSectionHeader("WIP Limit")
+                WorkspaceDropdownSectionHeader(L10n.t("在制品上限 (WIP)", "WIP Limit"))
 
                 HStack(spacing: 4) {
                     let wipOptions: [(label: String, limit: Int?)] = [
-                        ("Off", nil), ("1", 1), ("2", 2), ("3", 3), ("5", 5), ("8", 8), ("10", 10)
+                        (L10n.t("关闭", "Off"), nil), ("1", 1), ("2", 2), ("3", 3), ("5", 5), ("8", 8), ("10", 10)
                     ]
                     ForEach(wipOptions, id: \.label) { opt in
                         let isChosen = column.wipLimit == opt.limit
@@ -600,7 +607,7 @@ private struct KanbanColumnView: View {
                 WorkspaceDropdownDivider()
 
                 WorkspaceDropdownRow(
-                    title: "Move Left",
+                    title: L10n.t("向左移动", "Move Left"),
                     systemImage: "arrow.left",
                     isDisabled: columnIndex <= 0,
                     accentColor: accentColor
@@ -610,7 +617,7 @@ private struct KanbanColumnView: View {
                 }
 
                 WorkspaceDropdownRow(
-                    title: "Move Right",
+                    title: L10n.t("向右移动", "Move Right"),
                     systemImage: "arrow.right",
                     isDisabled: columnIndex >= totalColumns - 1,
                     accentColor: accentColor
@@ -622,7 +629,7 @@ private struct KanbanColumnView: View {
                 WorkspaceDropdownDivider()
 
                 WorkspaceDropdownRow(
-                    title: "Delete Column",
+                    title: L10n.t("删除列", "Delete Column"),
                     systemImage: "trash",
                     isDestructive: true,
                     isDisabled: totalColumns <= 1,
@@ -650,7 +657,7 @@ private struct KanbanColumnView: View {
 
     private var emptyColumnPlaceholder: some View {
         VStack(spacing: 4) {
-            Text(isDropTargeted ? "Drop card here" : "No cards")
+            Text(isDropTargeted ? L10n.t("拖放卡片到此处", "Drop card here") : L10n.t("暂无卡片", "No cards"))
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(isDropTargeted ? accentColor : .secondary.opacity(0.75))
         }
@@ -681,7 +688,7 @@ private struct KanbanColumnView: View {
                         #if canImport(AppKit)
                         WorkspaceCommitTextField(
                             text: $newCardTitle,
-                            placeholder: "Enter a title for this card...",
+                            placeholder: L10n.t("输入卡片标题…", "Enter a title for this card..."),
                             font: .systemFont(ofSize: 12.5, weight: .regular),
                             focusToken: addCardFocusToken,
                             onFocusChange: { isAddCardInputFocused = $0 },
@@ -696,7 +703,7 @@ private struct KanbanColumnView: View {
                         )
                         .frame(height: 18)
                         #else
-                        TextField("Enter a title for this card...", text: $newCardTitle)
+                        TextField(L10n.t("输入卡片标题…", "Enter a title for this card..."), text: $newCardTitle)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                             .onSubmit { commitAddCard() }
@@ -711,7 +718,7 @@ private struct KanbanColumnView: View {
                     )
 
                     HStack(spacing: 8) {
-                        Button("Add Card") {
+                        Button(L10n.t("添加卡片", "Add Card")) {
                             commitAddCard()
                         }
                         .buttonStyle(.plain)
@@ -722,7 +729,7 @@ private struct KanbanColumnView: View {
                         .background(accentColor, in: RoundedRectangle(cornerRadius: 6))
                         .workspacePointingHand()
 
-                        Button("Cancel") {
+                        Button(L10n.t("取消", "Cancel")) {
                             isAddingCard = false
                             newCardTitle = ""
                             isAddCardInputFocused = false
@@ -741,7 +748,7 @@ private struct KanbanColumnView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "plus")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text("Add card")
+                        Text(L10n.t("添加卡片", "Add card"))
                             .font(.system(size: 12, weight: .medium))
                         Spacer()
                     }
@@ -791,6 +798,7 @@ private struct KanbanCardView: View {
     @Binding var activeDropTargetCount: Int
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering: Bool = false
     @State private var isDropTargeted: Bool = false
     @State private var isMoveMenuOpen: Bool = false
@@ -811,6 +819,7 @@ private struct KanbanCardView: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 0) {
             if isDropTargeted {
                 Capsule()
@@ -856,7 +865,7 @@ private struct KanbanCardView: View {
                         .buttonStyle(.plain)
                         .workspacePointingHand()
                         .padding(.top, 1.5)
-                        .help(item.isCompleted ? "Mark as incomplete" : "Mark as completed")
+                        .help(item.isCompleted ? L10n.t("标记为未完成", "Mark as incomplete") : L10n.t("标记为已完成", "Mark as completed"))
 
                         Text(item.title)
                             .font(.system(size: compact ? 12.5 : 13, weight: .medium))
@@ -878,7 +887,7 @@ private struct KanbanCardView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .workspacePointingHand()
-                                .help(item.isFlagged ? "Remove flag" : "Flag card")
+                                .help(item.isFlagged ? L10n.t("取消标旗", "Remove flag") : L10n.t("标旗卡片", "Flag card"))
                             }
 
                             if isHovering || isMoveMenuOpen {
@@ -891,10 +900,10 @@ private struct KanbanCardView: View {
                                         .font(.system(size: 12))
                                         .foregroundStyle(isOpen ? accentColor : .secondary)
                                 } content: { dismiss in
-                                    WorkspaceDropdownSectionHeader("Move to Stage")
+                                    WorkspaceDropdownSectionHeader(L10n.t("移动到阶段", "Move to Stage"))
                                     ForEach(database.sortedColumns) { targetColumn in
                                         WorkspaceDropdownRow(
-                                            title: targetColumn.name,
+                                            title: targetColumn.localizedDisplayName,
                                             dotColor: NotionSurfaceStyle.adaptiveColor(
                                                 forHex: targetColumn.colorHex,
                                                 scheme: colorScheme
@@ -907,7 +916,7 @@ private struct KanbanCardView: View {
                                         }
                                     }
                                 }
-                                .help("Move to column")
+                                .help(L10n.t("移动到其他列", "Move to column"))
                             }
                         }
                     }
@@ -945,30 +954,32 @@ private struct KanbanCardView: View {
                 .padding(compact ? 9 : 11)
             }
             .background(WorkspaceSurfacePalette.card(colorScheme))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: 10.5, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: 10.5, style: .continuous)
                     .stroke(
                         isHovering
-                            ? accentColor.opacity(0.42)
+                            ? accentColor.opacity(0.45)
                             : WorkspaceSurfacePalette.border(colorScheme),
                         lineWidth: 1
                     )
             )
             .shadow(
-                color: WorkspaceSurfacePalette.cardShadow(colorScheme).opacity(isHovering ? 1.55 : 1.0),
-                radius: isHovering ? 6 : 2,
+                color: WorkspaceSurfacePalette.cardShadow(colorScheme).opacity(isHovering ? 1.65 : 1.0),
+                radius: isHovering ? 7.5 : 2,
                 x: 0,
-                y: isHovering ? 2.5 : 1
+                y: isHovering ? 3 : 1
             )
+            .offset(y: (isHovering && draggingItemId == nil) ? -1.5 : 0)
+            .scaleEffect((isHovering && draggingItemId == nil) ? 1.006 : 1.0)
             .opacity(draggingItemId == item.id ? 0.55 : 1.0)
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10.5, style: .continuous))
             .workspacePointingHand()
             .onTapGesture {
                 store.openItemDetail(item)
             }
             .onHover { hovering in
-                withAnimation(.easeOut(duration: 0.14)) {
+                withAnimation(AexusMotion.microHover) {
                     isHovering = hovering
                 }
             }
@@ -990,7 +1001,7 @@ private struct KanbanCardView: View {
                 )
             )
             .contextMenu {
-                cardContextMenu
+                cardContextMenu()
             }
         }
     }
@@ -1110,7 +1121,7 @@ private struct KanbanCardView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "doc.text")
                             .font(.system(size: 9.5))
-                        Text("Note")
+                        Text(L10n.t("笔记", "Note"))
                             .font(.system(size: 10, weight: .medium))
                     }
                     .foregroundStyle(accentColor)
@@ -1120,7 +1131,7 @@ private struct KanbanCardView: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
-                .help("Open linked note")
+                .help(L10n.t("打开关联笔记", "Open linked note"))
             }
         }
     }
@@ -1128,18 +1139,18 @@ private struct KanbanCardView: View {
     // MARK: - Card Context Menu
 
     @ViewBuilder
-    private var cardContextMenu: some View {
+    private func cardContextMenu() -> some View {
         Button {
             store.openItemDetail(item)
         } label: {
-            Label("Open Details", systemImage: "info.circle")
+            Label(L10n.t("打开详情", "Open Details"), systemImage: "info.circle")
         }
 
         Button {
             store.toggleItemCompleted(id: item.id)
         } label: {
             Label(
-                item.isCompleted ? "Mark as Incomplete" : "Mark as Completed",
+                item.isCompleted ? L10n.t("标记为未完成", "Mark as Incomplete") : L10n.t("标记为已完成", "Mark as Completed"),
                 systemImage: item.isCompleted ? "circle" : "checkmark.circle"
             )
         }
@@ -1149,24 +1160,24 @@ private struct KanbanCardView: View {
             updated.isFlagged.toggle()
             store.saveItem(updated)
         } label: {
-            Label(item.isFlagged ? "Unflag" : "Flag", systemImage: item.isFlagged ? "flag.slash" : "flag")
+            Label(item.isFlagged ? L10n.t("取消标旗", "Unflag") : L10n.t("标旗", "Flag"), systemImage: item.isFlagged ? "flag.slash" : "flag")
         }
 
-        Menu("Move to…") {
+        Menu(L10n.t("移动到…", "Move to…")) {
             ForEach(database.sortedColumns) { targetColumn in
                 Button {
                     store.moveItemToColumn(itemId: item.id, columnId: targetColumn.id)
                 } label: {
                     if targetColumn.id == item.columnId {
-                        Label(targetColumn.name, systemImage: "checkmark")
+                        Label(targetColumn.localizedDisplayName, systemImage: "checkmark")
                     } else {
-                        Text(targetColumn.name)
+                        Text(targetColumn.localizedDisplayName)
                     }
                 }
             }
         }
 
-        Menu("Priority") {
+        Menu(L10n.t("优先级", "Priority")) {
             ForEach(TaskPriority.allCases, id: \.self) { level in
                 Button {
                     var updated = item
@@ -1174,9 +1185,9 @@ private struct KanbanCardView: View {
                     store.saveItem(updated)
                 } label: {
                     if item.priority == level {
-                        Label(level.displayName, systemImage: "checkmark")
+                        Label(level.localizedDisplayName, systemImage: "checkmark")
                     } else {
-                        Text(level.displayName)
+                        Text(level.localizedDisplayName)
                     }
                 }
             }
@@ -1187,7 +1198,7 @@ private struct KanbanCardView: View {
             Button {
                 store.onOpenLinkedNote?(noteId)
             } label: {
-                Label("Open Linked Note", systemImage: "doc.text")
+                Label(L10n.t("打开关联笔记", "Open Linked Note"), systemImage: "doc.text")
             }
         }
 
@@ -1196,7 +1207,7 @@ private struct KanbanCardView: View {
         Button(role: .destructive) {
             store.deleteItem(id: item.id)
         } label: {
-            Label("Delete Card", systemImage: "trash")
+            Label(L10n.t("删除卡片", "Delete Card"), systemImage: "trash")
         }
     }
 }

@@ -6,28 +6,190 @@ import AppKit
 import UniformTypeIdentifiers
 #endif
 
+// MARK: - BlockPage Core Model Localized Display Helpers (Internal)
+
+internal extension BlockColorTone {
+    var localizedDisplayName: String {
+        switch self {
+        case .default: return L10n.t("默认", "Default")
+        case .gray: return L10n.t("灰色", "Gray")
+        case .brown: return L10n.t("棕色", "Brown")
+        case .orange: return L10n.t("橙色", "Orange")
+        case .yellow: return L10n.t("黄色", "Yellow")
+        case .green: return L10n.t("绿色", "Green")
+        case .blue: return L10n.t("蓝色", "Blue")
+        case .purple: return L10n.t("紫色", "Purple")
+        case .pink: return L10n.t("粉色", "Pink")
+        case .red: return L10n.t("红色", "Red")
+        }
+    }
+}
+
+internal extension BlockPageFontStyle {
+    var localizedDisplayName: String {
+        switch self {
+        case .default: return L10n.t("无衬线", "Sans")
+        case .serif: return L10n.t("衬线", "Serif")
+        case .mono: return L10n.t("等宽", "Mono")
+        }
+    }
+}
+
+internal extension BlockPageCoverPreset {
+    var localizedDisplayName: String {
+        switch self {
+        case .paper: return L10n.t("暖纸", "Warm Paper")
+        case .ocean: return L10n.t("北欧海蓝", "Nordic Ocean")
+        case .sage: return L10n.t("鼠尾草绿", "Botanical Sage")
+        case .dusk: return L10n.t("暮色紫", "Twilight Dusk")
+        case .amber: return L10n.t("暖琥珀", "Golden Amber")
+        case .royal: return L10n.t("鸢尾紫", "Royal Iris")
+        case .rose: return L10n.t("丝绒玫瑰", "Velvet Rose")
+        case .graphite: return L10n.t("碳雾灰", "Carbon Mist")
+        case .sunset: return L10n.t("琥珀日落", "Amber Sunset")
+        case .sand: return L10n.t("流沙金", "Golden Sand")
+        case .aurora: return L10n.t("北境极光", "Nordic Aurora")
+        case .midnight: return L10n.t("午夜墨蓝", "Midnight Ink")
+        }
+    }
+}
+
+internal extension BlockCodeLanguage {
+    var localizedDisplayName: String {
+        switch self {
+        case .text: return L10n.t("纯文本", "Plain Text")
+        default: return displayName
+        }
+    }
+}
+
+internal extension SlashCommandCategory {
+    var localizedDisplayName: String {
+        switch self {
+        case .all: return L10n.t("全部", "All")
+        case .basic: return L10n.t("基础", "Basic")
+        case .layout: return L10n.t("分栏", "Columns")
+        case .database: return L10n.t("数据库", "Database")
+        case .embeds: return L10n.t("精读与导图", "Study & Map")
+        case .advanced: return L10n.t("高级", "Advanced")
+        }
+    }
+}
+
+internal extension PageBlockType {
+    var localizedDisplayName: String {
+        switch self {
+        case .paragraph: return L10n.t("正文", "Text")
+        case .heading1: return L10n.t("一级标题", "Heading 1")
+        case .heading2: return L10n.t("二级标题", "Heading 2")
+        case .heading3: return L10n.t("三级标题", "Heading 3")
+        case .todo: return L10n.t("待办事项", "To-do List")
+        case .bulletList: return L10n.t("无序列表", "Bulleted List")
+        case .numberedList: return L10n.t("有序列表", "Numbered List")
+        case .toggle: return L10n.t("折叠列表", "Toggle List")
+        case .callout: return L10n.t("标注块", "Callout")
+        case .quote: return L10n.t("引用", "Quote")
+        case .codeBlock: return L10n.t("代码块", "Code Block")
+        case .equation: return L10n.t("数学公式", "Math Equation")
+        case .divider: return L10n.t("分割线", "Divider")
+        case .columnList: return L10n.t("多栏布局 (2 / 3 栏)", "Columns (2 / 3)")
+        case .subpageLink: return L10n.t("子页面链接", "Sub-page Link")
+        case .syncedBlock: return L10n.t("同步块", "Synced Block")
+        case .inlineDatabase: return L10n.t("内嵌数据库", "Inline Database")
+        case .studyExcerptEmbed: return L10n.t("精读摘录", "Study Excerpt")
+        case .mindMapEmbed: return L10n.t("思维导图", "Mind Map Embed")
+        case .tableOfContents: return L10n.t("页面目录", "Table of Contents")
+        case .bookmark: return L10n.t("网页书签", "Web Bookmark")
+        }
+    }
+
+    var localizedSubtitle: String {
+        switch self {
+        case .paragraph: return L10n.t("普通或富文本正文段落", "Plain or styled body paragraph")
+        case .heading1: return L10n.t("大号章节标题 (#)", "Large section heading (#)")
+        case .heading2: return L10n.t("中号小节标题 (##)", "Medium section heading (##)")
+        case .heading3: return L10n.t("紧凑子标题 (###)", "Compact subsection heading (###)")
+        case .todo: return L10n.t("使用复选框跟踪待办任务 ([])", "Track actionable tasks with checkboxes ([])")
+        case .bulletList: return L10n.t("创建简洁的项目符号列表 (-)", "Create a simple bulleted list (-)")
+        case .numberedList: return L10n.t("创建有序编号列表 (1.)", "Create an ordered numbered list (1.)")
+        case .toggle: return L10n.t("可展开和收起的嵌套折叠块", "Collapsible header with nested child blocks")
+        case .callout: return L10n.t("带自定义图标与配色的高亮提示框", "Highlighted box with custom icon & tint")
+        case .quote: return L10n.t("引用或摘录内容 (>)", "Editorial block quotation (>)")
+        case .codeBlock: return L10n.t("支持语言标识与行号的代码片段 (```)", "Syntax-labeled code snippet with line numbers (```)")
+        case .equation: return L10n.t("展示 LaTeX 数学公式 ($$)", "Display LaTeX mathematical expression ($$)")
+        case .divider: return L10n.t("插入简洁的水平分割线 (---)", "Crisp horizontal rule (---)")
+        case .columnList: return L10n.t("并排的 2 栏或 3 栏布局", "Side-by-side 2 or 3 column layout")
+        case .subpageLink: return L10n.t("新建或关联嵌套子页面", "Create or link a nested child page")
+        case .syncedBlock: return L10n.t("在多个页面间实时镜像同步内容", "Mirror blocks live across multiple pages")
+        case .inlineDatabase: return L10n.t("嵌入多视图表格 / 看板 / 时间线数据库", "Embed a multi-view Table / Board / Timeline database")
+        case .studyExcerptEmbed: return L10n.t("引用 MarginNote 精读摘录卡片", "Reference a MarginNote PDF/EPUB excerpt card")
+        case .mindMapEmbed: return L10n.t("嵌入 XMind 思维导图引用卡片", "Embed an XMind workbook reference card")
+        case .tableOfContents: return L10n.t("根据页面标题自动生成实时目录", "Live auto-generated outline of page headings")
+        case .bookmark: return L10n.t("带标题与链接的网页书签卡片", "Rich link card with title and URL")
+        }
+    }
+}
+
+internal extension BlockPage {
+    var localizedDisplayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? L10n.t("无标题页面", "Untitled") : trimmed
+    }
+}
+
+internal extension BlockWorkspaceTemplateCategory {
+    var localizedTitle: String {
+        switch self {
+        case .all: return L10n.t("全部", "All")
+        case .essentials: return L10n.t("每日效率", "Daily Essentials")
+        case .engineering: return L10n.t("研发与项目", "Engineering")
+        case .research: return L10n.t("学术精读", "Research")
+        case .reflection: return L10n.t("复盘手记", "Reflection")
+        case .databases: return L10n.t("多视图数据库", "Databases")
+        }
+    }
+}
+
 // MARK: - Block Editor Visual Tokens (Aligned with AppleNotesTheme & Sequoia Light Paper)
 
 @MainActor
 public enum BlockEditorTheme {
+    public static let notionBlue = Color(wsHex: "#2383E2")
+
     public static func pageCanvas(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(wsHex: "#1E1E1F") : Color(wsHex: "#FFFFFF")
+        scheme == .dark ? Color(wsHex: "#191919") : Color(wsHex: "#FFFFFF")
     }
 
     public static func elevatedSurface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(wsHex: "#252528") : Color(wsHex: "#F9F8F5")
+        scheme == .dark ? Color(wsHex: "#202020") : Color(wsHex: "#F7F6F3")
     }
 
     public static func codeSurface(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(wsHex: "#18181B") : Color(wsHex: "#F6F5F1")
+        scheme == .dark ? Color(wsHex: "#252525") : Color(wsHex: "#F7F6F3")
+    }
+
+    public static func notionInk(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.81) : Color(wsHex: "#37352F")
+    }
+
+    public static func notionSecondaryInk(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.50) : Color(wsHex: "#37352F").opacity(0.60)
+    }
+
+    public static func notionTitlePlaceholderInk(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.22) : Color(wsHex: "#37352F").opacity(0.22)
+    }
+
+    public static func notionBodyPlaceholderInk(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.28) : Color(wsHex: "#37352F").opacity(0.32)
     }
 
     public static func subtleBorder(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+        scheme == .dark ? Color.white.opacity(0.09) : Color(wsHex: "#37352F").opacity(0.09)
     }
 
     public static func hoverFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
+        scheme == .dark ? Color.white.opacity(0.055) : Color(wsHex: "#37352F").opacity(0.06)
     }
 
     public static func syncedRingColor(_ scheme: ColorScheme) -> Color {
@@ -40,8 +202,17 @@ public enum BlockEditorTheme {
     }
 
     public static func blockTextForeground(for tone: BlockColorTone, scheme: ColorScheme) -> Color {
-        guard tone != .default else { return Color.primary }
+        guard tone != .default else { return notionInk(scheme) }
         return Color(wsHex: scheme == .dark ? tone.darkInkHex : tone.lightInkHex)
+    }
+
+    public static var emojiGroups: [(title: String, emojis: [String])] {
+        [
+            (L10n.t("常用", "Frequent"), ["📝", "📄", "💡", "✨", "🔥", "🎯", "⚡️", "✅"]),
+            (L10n.t("工作", "Work"), ["🚀", "📊", "📈", "🗓️", "🗂️", "🛠️", "💻", "📌"]),
+            (L10n.t("学习", "Study"), ["📚", "📖", "🧠", "🔬", "🧪", "📐", "🧭", "🏆"]),
+            (L10n.t("符号", "Symbols"), ["🧩", "🎨", "🏛️", "🌿", "☕️", "🔒", "🌟", "💬"])
+        ]
     }
 
     public static let curatedEmojis: [String] = [
@@ -60,18 +231,20 @@ public enum BlockEditorTheme {
         "flag.fill", "star.fill", "bookmark.fill", "folder.fill"
     ]
 
-    public static let coverOptions: [(id: String, name: String, previewHex: String)] = [
-        ("paper", "Warm Paper", "#E6DAC6"),
-        ("ocean", "Nordic Ocean", "#8CC2F2"),
-        ("sage", "Botanical Sage", "#9ED1AE"),
-        ("dusk", "Royal Dusk", "#B5A8EC"),
-        ("sunset", "Amber Sunset", "#F5B88E"),
-        ("sand", "Golden Sand", "#ECD08B"),
-        ("rose", "Velvet Rose", "#EEA6BD"),
-        ("aurora", "Nordic Aurora", "#8EDAD4"),
-        ("midnight", "Midnight Ink", "#4C588E"),
-        ("graphite", "Carbon Mist", "#B9BEC8")
-    ]
+    public static var coverOptions: [(id: String, name: String, previewHex: String)] {
+        [
+            ("paper", L10n.t("暖纸", "Warm Paper"), "#E6DAC6"),
+            ("ocean", L10n.t("北欧海蓝", "Nordic Ocean"), "#8CC2F2"),
+            ("sage", L10n.t("鼠尾草绿", "Botanical Sage"), "#9ED1AE"),
+            ("dusk", L10n.t("暮色紫", "Royal Dusk"), "#B5A8EC"),
+            ("sunset", L10n.t("琥珀日落", "Amber Sunset"), "#F5B88E"),
+            ("sand", L10n.t("流沙金", "Golden Sand"), "#ECD08B"),
+            ("rose", L10n.t("丝绒玫瑰", "Velvet Rose"), "#EEA6BD"),
+            ("aurora", L10n.t("北境极光", "Nordic Aurora"), "#8EDAD4"),
+            ("midnight", L10n.t("午夜墨蓝", "Midnight Ink"), "#4C588E"),
+            ("graphite", L10n.t("碳雾灰", "Carbon Mist"), "#B9BEC8")
+        ]
+    }
 }
 
 // MARK: - Adaptive Page Icon View (Emoji or SF Symbol)
@@ -79,9 +252,19 @@ public enum BlockEditorTheme {
 public struct BlockPageIconBadge: View {
     public let icon: String
     public var size: CGFloat = 20
-    public var accentColor: Color = Color(wsHex: "#E5A900")
+    public var accentColor: Color = Color(wsHex: "#37352F")
 
-    public init(icon: String, size: CGFloat = 20, accentColor: Color = Color(wsHex: "#E5A900")) {
+    private static let defaultPlaceholderSymbols: Set<String> = [
+        "doc", "doc.text", "doc.richtext", "note.text"
+    ]
+
+    public static func hasExplicitHeroIcon(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return !defaultPlaceholderSymbols.contains(trimmed)
+    }
+
+    public init(icon: String, size: CGFloat = 20, accentColor: Color = Color(wsHex: "#37352F")) {
         self.icon = icon
         self.size = size
         self.accentColor = accentColor
@@ -100,29 +283,54 @@ public struct BlockPageIconBadge: View {
     }
 
     private var resolvedSFSymbol: String {
-        if trimmedIcon.isEmpty { return "doc.richtext" }
-        if trimmedIcon.hasPrefix("icon:") {
+        let candidate: String
+        if trimmedIcon.isEmpty {
+            candidate = "doc.richtext"
+        } else if trimmedIcon.hasPrefix("icon:") {
             let parts = trimmedIcon.split(separator: ":").map(String.init)
             if parts.count >= 2 {
                 switch parts[1].lowercased() {
-                case "sun", "cloudsun": return "sun.max.fill"
-                case "calendardays", "calendar": return "calendar"
-                case "target": return "target"
-                case "bookopen", "book": return "book.pages"
-                case "clipboardlist", "database": return "tablecells"
-                case "leaf", "sprout": return "leaf.fill"
-                case "microscope": return "sparkles.rectangle.stack"
-                case "graduationcap": return "graduationcap.fill"
-                case "compass": return "safari"
-                case "scale": return "scalemass.fill"
-                case "sparkles", "lightbulb": return "lightbulb.fill"
-                default: return "doc.richtext"
+                case "sun", "cloudsun": candidate = "sun.max.fill"
+                case "calendardays", "calendar": candidate = "calendar"
+                case "target": candidate = "target"
+                case "bookopen", "book": candidate = "book.pages"
+                case "clipboardlist", "database": candidate = "tablecells"
+                case "leaf", "sprout": candidate = "leaf.fill"
+                case "microscope": candidate = "sparkles.rectangle.stack"
+                case "graduationcap": candidate = "graduationcap.fill"
+                case "compass": candidate = "safari"
+                case "scale": candidate = "scalemass.fill"
+                case "sparkles", "lightbulb": candidate = "lightbulb.fill"
+                default: candidate = "doc.richtext"
                 }
+            } else {
+                candidate = "doc.richtext"
             }
+        } else {
+            candidate = trimmedIcon
+        }
+        #if canImport(AppKit)
+        if !Self.isValidSystemSymbol(candidate) {
             return "doc.richtext"
         }
-        return trimmedIcon
+        #endif
+        return candidate
     }
+
+    #if canImport(AppKit)
+    @MainActor
+    private static var symbolValidityCache: [String: Bool] = [:]
+
+    @MainActor
+    private static func isValidSystemSymbol(_ name: String) -> Bool {
+        if let cached = symbolValidityCache[name] {
+            return cached
+        }
+        let valid = NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil
+        symbolValidityCache[name] = valid
+        return valid
+    }
+    #endif
 
     public var body: some View {
         if isEmoji {
@@ -145,6 +353,7 @@ public struct BlockPageCoverBannerView: View {
     public var onChangeCover: ((String?) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovered: Bool = false
     @State private var isPickerPresented: Bool = false
 
@@ -161,6 +370,7 @@ public struct BlockPageCoverBannerView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         ZStack(alignment: .bottomTrailing) {
             coverSurface
                 .frame(maxWidth: .infinity)
@@ -183,13 +393,20 @@ public struct BlockPageCoverBannerView: View {
                     Button {
                         isPickerPresented.toggle()
                     } label: {
-                        Label("Change cover", systemImage: "photo.on.rectangle.angled")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        Label(L10n.t("更换封面", "Change Cover"), systemImage: "photo.on.rectangle.angled")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(AexusTokens.glassBorder, lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7))
+                    .aexusPointingHand()
                     .popover(isPresented: $isPickerPresented, arrowEdge: .bottom) {
                         BlockCoverPickerPopover(
                             currentCover: coverStyle,
@@ -204,17 +421,24 @@ public struct BlockPageCoverBannerView: View {
                         onChangeCover?(nil)
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5.5)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(AexusTokens.glassBorder, lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(0.12), radius: 6, y: 2)
                     }
-                    .buttonStyle(.plain)
-                    .help("Remove cover")
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7))
+                    .aexusPointingHand()
+                    .help(L10n.t("移除封面", "Remove Cover"))
                 }
-                .padding(.trailing, 18)
-                .padding(.bottom, 10)
-                .transition(.opacity)
+                .padding(.trailing, 20)
+                .padding(.bottom, 12)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
             }
         }
         .overlay(alignment: .bottom) {
@@ -319,6 +543,7 @@ public struct BlockCoverPickerPopover: View {
     public let onSelect: (String?) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(currentCover: String?, onSelect: @escaping (String?) -> Void) {
         self.currentCover = currentCover
@@ -331,18 +556,20 @@ public struct BlockCoverPickerPopover: View {
     ]
 
     public var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Page Cover")
+                Text(L10n.t("页面封面", "Page Cover"))
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 if currentCover != nil {
-                    Button("Remove") {
+                    Button(L10n.t("移除", "Remove")) {
                         onSelect(nil)
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .aexusPointingHand()
                 }
             }
 
@@ -391,7 +618,7 @@ public struct BlockCoverPickerPopover: View {
                 HStack(spacing: 6) {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 12, weight: .medium))
-                    Text("Choose Local Image…")
+                    Text(L10n.t("选择本地图片…", "Choose Local Image…"))
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
                 }
@@ -415,6 +642,7 @@ public struct BlockPageIconPickerPopover: View {
     @State private var tab: Int = 0
     @State private var filterText: String = ""
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(
         currentIcon: String,
@@ -435,11 +663,12 @@ public struct BlockPageIconPickerPopover: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Picker("", selection: $tab) {
-                    Text("Emoji").tag(0)
-                    Text("SF Symbols").tag(1)
+                    Text(L10n.t("表情", "Emoji")).tag(0)
+                    Text(L10n.t("图标", "Icons")).tag(1)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -451,51 +680,82 @@ public struct BlockPageIconPickerPopover: View {
                     }
                 } label: {
                     Image(systemName: "dice")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(BlockEditorTheme.notionSecondaryInk(colorScheme))
                         .padding(5)
                         .background(BlockEditorTheme.hoverFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("Random icon")
+                .aexusPointingHand()
+                .help(L10n.t("随机图标", "Random Icon"))
+
+                if BlockPageIconBadge.hasExplicitHeroIcon(currentIcon) {
+                    Button {
+                        onSelect("")
+                    } label: {
+                        Text(L10n.t("移除", "Remove"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(BlockEditorTheme.notionSecondaryInk(colorScheme))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(BlockEditorTheme.hoverFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .aexusPointingHand()
+                    .help(L10n.t("移除页面图标", "Remove Page Icon"))
+                }
             }
 
             if tab == 1 {
-                TextField("Filter symbols…", text: $filterText)
+                TextField(L10n.t("筛选图标…", "Filter icons…"), text: $filterText)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
             }
 
-            LazyVGrid(columns: gridColumns, spacing: 6) {
-                if tab == 0 {
-                    ForEach(BlockEditorTheme.curatedEmojis, id: \.self) { emoji in
-                        Button {
-                            onSelect(emoji)
-                        } label: {
-                            Text(emoji)
-                                .font(.system(size: 18))
-                                .frame(width: 28, height: 28)
-                                .background(
-                                    currentIcon == emoji ? accentColor.opacity(0.20) : BlockEditorTheme.hoverFill(colorScheme).opacity(0.5),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
+            if tab == 0 {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(BlockEditorTheme.emojiGroups, id: \.title) { group in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(group.title)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(BlockEditorTheme.notionSecondaryInk(colorScheme))
+                            LazyVGrid(columns: gridColumns, spacing: 4) {
+                                ForEach(group.emojis, id: \.self) { emoji in
+                                    Button {
+                                        onSelect(emoji)
+                                    } label: {
+                                        Text(emoji)
+                                            .font(.system(size: 20))
+                                            .frame(width: 30, height: 30)
+                                            .background(
+                                                currentIcon == emoji ? BlockEditorTheme.notionBlue.opacity(0.16) : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            )
+                                    }
+                                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: currentIcon != emoji))
+                                    .aexusPointingHand()
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
                     }
-                } else {
+                }
+            } else {
+                LazyVGrid(columns: gridColumns, spacing: 6) {
                     ForEach(filteredSymbols, id: \.self) { sym in
                         Button {
                             onSelect(sym)
                         } label: {
                             Image(systemName: sym)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(currentIcon == sym ? accentColor : .primary)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(currentIcon == sym ? BlockEditorTheme.notionBlue : BlockEditorTheme.notionInk(colorScheme))
                                 .frame(width: 28, height: 28)
                                 .background(
-                                    currentIcon == sym ? accentColor.opacity(0.20) : BlockEditorTheme.hoverFill(colorScheme).opacity(0.5),
+                                    currentIcon == sym ? BlockEditorTheme.notionBlue.opacity(0.16) : Color.clear,
                                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: currentIcon != sym))
+                        .aexusPointingHand()
                     }
                 }
             }

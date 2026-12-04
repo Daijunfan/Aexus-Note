@@ -4,7 +4,7 @@ import AppKit
 import UniformTypeIdentifiers
 import AexusCore
 
-// MARK: - MarginNote Multi-Format Study Export Sheet (.md / Anki .tsv / .csv / .html / .pdf)
+// MARK: - Clean Bilingual Multi-Format Study Notes Export Sheet (.md / .html / .pdf / Annotated PDF — No Flashcard Clutter)
 
 public struct StudyExportSheet: View {
     public let documentTitle: String
@@ -18,12 +18,22 @@ public struct StudyExportSheet: View {
     public var onSendSelectedToNote: (() -> Void)?
     public var onClose: () -> Void
 
+    @ObservedObject private var i18n = AexusLocalization.shared
+
     @State private var selectedFormat: StudyExportFormatKind = .markdown
     @State private var includeComments: Bool = true
     @State private var selectedSubtreeOnly: Bool = false
     @State private var exportedFileURL: URL? = nil
     @State private var statusBanner: String? = nil
     @State private var copiedFeedback: Bool = false
+
+    private var visibleFormats: [StudyExportFormatKind] {
+        var list: [StudyExportFormatKind] = [.markdown, .htmlReport, .pdfReport]
+        if sourcePDFURL != nil {
+            list.append(.annotatedSourcePDF)
+        }
+        return list
+    }
 
     public init(
         documentTitle: String,
@@ -59,36 +69,15 @@ public struct StudyExportSheet: View {
         return allNodes.filter { allowed.contains($0.id) }
     }
 
-    private var effectiveFlashcards: [StudyFlashcardExportItem] {
-        if !flashcardItems.isEmpty {
-            return flashcardItems
-        }
-        // Fallback: synthesize Anki cards directly from study excerpts when no explicit FSRS deck cards exist yet
-        return effectiveNodes.map { node in
-            let front = node.title.isEmpty ? String(node.quoteText.prefix(80)) : node.title
-            let backParts = [node.quoteText, node.commentText].filter { !$0.isEmpty }
-            return StudyFlashcardExportItem(
-                front: front.isEmpty ? "精读卡片" : front,
-                back: backParts.joined(separator: "\n\n"),
-                clozeSource: node.clozeSource,
-                pageIndex: node.pageIndex,
-                tags: node.tags
-            )
-        }
-    }
-
     private var previewString: String {
         switch selectedFormat {
         case .markdown:
             return StudyExportFormatter.buildMarkdown(
                 documentTitle: documentTitle,
                 nodes: effectiveNodes,
-                includeComments: includeComments
+                includeComments: includeComments,
+                excerpts: rawExcerpts
             )
-        case .ankiTSV:
-            return StudyExportFormatter.buildAnkiTSV(cards: effectiveFlashcards)
-        case .ankiCSV:
-            return StudyExportFormatter.buildAnkiCSV(cards: effectiveFlashcards)
         case .htmlReport:
             return StudyExportFormatter.buildHTMLReport(
                 documentTitle: documentTitle,
@@ -96,25 +85,46 @@ public struct StudyExportSheet: View {
                 includeComments: includeComments
             )
         case .pdfReport:
-            return """
-            [矢量分页 PDF 精读报告预览]
-            文献标题：\(documentTitle)
-            导出卡片：\(effectiveNodes.count) 张（含层级缩进、页码引用 P.X\(includeComments ? " 与精读批注" : "")）
-            纸张规格：US Letter (612 × 792 pt) 原生 CoreText 矢量排版
-            """
+            return L10n.t(
+                """
+                [排版 PDF 读书报告]
+                文档标题：\(documentTitle)
+                包含卡片：\(effectiveNodes.count) 张（含思维导图层级、页码锚点\(includeComments ? "与阅读批注" : "")）
+                """,
+                """
+                [Typeset PDF Study Report]
+                Title: \(documentTitle)
+                Cards: \(effectiveNodes.count) (hierarchy, page anchors\(includeComments ? ", and notes" : ""))
+                """
+            )
         case .annotatedSourcePDF:
             if let sourcePDFURL {
-                return """
-                [带批注高亮原书 PDF 预览]
-                源文献：\(sourcePDFURL.lastPathComponent)
-                将直接烘焙写入 \(rawExcerpts.count) 条荧光高亮/矩形框选批注及卡片评论气泡，生成标准可跨平台阅读的 Annotated PDF。
-                """
+                return L10n.t(
+                    """
+                    [带批注高亮原书 PDF]
+                    源文档：\(sourcePDFURL.lastPathComponent)
+                    将直接写入 \(rawExcerpts.count) 条高亮与矩形批注，生成标准 Annotated PDF。
+                    """,
+                    """
+                    [Annotated Source PDF]
+                    Source: \(sourcePDFURL.lastPathComponent)
+                    Embeds \(rawExcerpts.count) highlights, crops, and comments directly into a standard PDF.
+                    """
+                )
             }
-            return "[当前文献非 PDF 格式，请选择 Markdown / HTML / 排版 PDF 报告导出]"
+            return L10n.t("[当前文档非 PDF 格式]", "[Current document is not a PDF]")
+        default:
+            return StudyExportFormatter.buildMarkdown(
+                documentTitle: documentTitle,
+                nodes: effectiveNodes,
+                includeComments: includeComments,
+                excerpts: rawExcerpts
+            )
         }
     }
 
     public var body: some View {
+        let _ = i18n.isEnglish
         VStack(spacing: 0) {
             sheetHeader
             StudyHairlineDivider(axis: .horizontal)
@@ -129,24 +139,22 @@ public struct StudyExportSheet: View {
             StudyHairlineDivider(axis: .horizontal)
             sheetFooter
         }
-        .frame(width: 720, height: 520)
+        .frame(width: 700, height: 490)
         .background(StudyDesignTokens.editorBackground)
     }
 
     private var sheetHeader: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("导出精读成果与闪卡包")
-                    .font(.system(size: 16, weight: .bold))
+                Text(L10n.t("导出阅读与思维导图笔记", "Export Reading & Mind Map Notes"))
+                    .font(.system(size: 15.5, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.primaryText)
-                Text("\(documentTitle) · 共 \(effectiveNodes.count) 张摘录卡 · \(effectiveFlashcards.count) 张闪卡")
+                Text(L10n.t("\(documentTitle) · 共 \(effectiveNodes.count) 张卡片", "\(documentTitle) · \(effectiveNodes.count) cards"))
                     .font(.system(size: 12))
                     .foregroundStyle(StudyDesignTokens.secondaryText)
             }
             Spacer()
-            Button {
-                onClose()
-            } label: {
+            Button(action: onClose) {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 18))
                     .foregroundStyle(StudyDesignTokens.tertiaryText)
@@ -161,11 +169,11 @@ public struct StudyExportSheet: View {
     private var leftFormatColumn: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                Text("导出文件格式")
-                    .font(.system(size: 11.5, weight: .bold))
+                Text(L10n.t("导出格式", "Format"))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.tertiaryText)
 
-                ForEach(StudyExportFormatKind.allCases) { kind in
+                ForEach(visibleFormats) { kind in
                     let isSelected = selectedFormat == kind
                     Button {
                         selectedFormat = kind
@@ -203,36 +211,34 @@ public struct StudyExportSheet: View {
                     .studyPointingHand()
                 }
 
-                StudyHairlineDivider(axis: .horizontal)
-                    .padding(.vertical, 4)
+                StudyHairlineDivider(axis: .horizontal).padding(.vertical, 4)
 
-                Text("导出选项")
-                    .font(.system(size: 11.5, weight: .bold))
+                Text(L10n.t("选项", "Options"))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.tertiaryText)
 
-                Toggle("包含卡片 Markdown 批注", isOn: $includeComments)
+                Toggle(L10n.t("包含卡片阅读批注", "Include Card Notes"), isOn: $includeComments)
                     .font(.system(size: 12.5))
 
                 if !selectedRootIds.isEmpty {
-                    Toggle("仅导出当前选中卡片及子树", isOn: $selectedSubtreeOnly)
+                    Toggle(L10n.t("仅导出选中分支", "Selected Branch Only"), isOn: $selectedSubtreeOnly)
                         .font(.system(size: 12.5))
                 }
 
                 if onSendAllToMindMap != nil || onSendSelectedToNote != nil {
-                    StudyHairlineDivider(axis: .horizontal)
-                        .padding(.vertical, 4)
+                    StudyHairlineDivider(axis: .horizontal).padding(.vertical, 4)
 
-                    Text("工作空间联动")
-                        .font(.system(size: 11.5, weight: .bold))
+                    Text(L10n.t("工作区联动", "Workspace Actions"))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(StudyDesignTokens.tertiaryText)
 
                     if let onSendAllToMindMap {
                         Button {
                             onSendAllToMindMap()
-                            statusBanner = "已将整棵精读卡片树推送到 XMind 思维导图工作台"
+                            statusBanner = L10n.t("已推送到 Pad 思维导图", "Sent to Pad Mind Map")
                         } label: {
-                            Label("一键推送整树到 XMind 导图", systemImage: "arrow.triangle.branch")
-                                .font(.system(size: 12, weight: .semibold))
+                            Label(L10n.t("推送整棵导图至 Pad 思维导图", "Send All to Pad Mind Map"), systemImage: "arrow.triangle.branch")
+                                .font(.system(size: 12, weight: .medium))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(8)
                                 .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -244,10 +250,10 @@ public struct StudyExportSheet: View {
                     if let onSendSelectedToNote {
                         Button {
                             onSendSelectedToNote()
-                            statusBanner = "已发送到 Apple Notes 富文本笔记"
+                            statusBanner = L10n.t("已发送到笔记", "Sent to Notes")
                         } label: {
-                            Label("发送选中摘录至 Apple Notes", systemImage: "note.text.badge.plus")
-                                .font(.system(size: 12, weight: .semibold))
+                            Label(L10n.t("发送选中卡片至笔记", "Send Selected to Notes"), systemImage: "note.text.badge.plus")
+                                .font(.system(size: 12, weight: .medium))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(8)
                                 .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -265,21 +271,22 @@ public struct StudyExportSheet: View {
     private var rightPreviewColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("实时内容预览")
+                Text(L10n.t("内容预览", "Preview"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.secondaryText)
                 Spacer()
-                if selectedFormat != .pdfReport {
+                if selectedFormat == .markdown || selectedFormat == .htmlReport {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(previewString, forType: .string)
                         copiedFeedback = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            copiedFeedback = false
-                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedFeedback = false }
                     } label: {
-                        Label(copiedFeedback ? "已复制" : "复制源码", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11.5, weight: .medium))
+                        Label(
+                            copiedFeedback ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"),
+                            systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(.system(size: 11.5, weight: .medium))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(accentColor)
@@ -293,7 +300,9 @@ public struct StudyExportSheet: View {
             StudyHairlineDivider(axis: .horizontal)
 
             ScrollView {
-                Text(String(previewString.prefix(8000)))
+                let raw = previewString
+                let visible = selectedFormat == .markdown ? StudyMarkdownReport.visibleMarkdown(in: raw) : raw
+                Text(String(visible.prefix(8000)))
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(StudyDesignTokens.primaryText)
                     .textSelection(.enabled)
@@ -313,7 +322,7 @@ public struct StudyExportSheet: View {
             }
 
             if let exportedFileURL {
-                Button("在 Finder 中显示") {
+                Button(L10n.t("在访达中显示", "Reveal in Finder")) {
                     NSWorkspace.shared.activateFileViewerSelecting([exportedFileURL])
                 }
                 .font(.system(size: 12, weight: .semibold))
@@ -324,17 +333,22 @@ public struct StudyExportSheet: View {
 
             Spacer()
 
-            Button("关闭") {
-                onClose()
+            Button(action: onClose) {
+                Text(L10n.t("关闭", "Close"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(StudyDesignTokens.secondaryText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6.5)
+                    .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
             }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7.5, showHoverBackground: false))
             .keyboardShortcut(.cancelAction)
+            .studyPointingHand()
 
-            Button {
-                performSaveToDisk()
-            } label: {
+            Button(action: performSaveToDisk) {
                 HStack(spacing: 5) {
                     Image(systemName: "square.and.arrow.up")
-                    Text("导出文件…")
+                    Text(L10n.t("导出文件…", "Export…"))
                 }
                 .font(.system(size: 12.5, weight: .semibold))
                 .padding(.horizontal, 14)
@@ -342,7 +356,7 @@ public struct StudyExportSheet: View {
                 .background(accentColor, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
                 .foregroundStyle(StudyDesignTokens.contrastingForeground(forHex: StudyDesignTokens.defaultAccentHex))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7.5, showHoverBackground: false))
             .studyPointingHand()
         }
         .padding(.horizontal, 18)
@@ -390,9 +404,9 @@ public struct StudyExportSheet: View {
                 try previewString.write(to: targetURL, atomically: true, encoding: .utf8)
             }
             exportedFileURL = targetURL
-            statusBanner = "已导出：\(targetURL.lastPathComponent)"
+            statusBanner = L10n.t("已导出：\(targetURL.lastPathComponent)", "Exported: \(targetURL.lastPathComponent)")
         } catch {
-            statusBanner = "导出失败：\(error.localizedDescription)"
+            statusBanner = L10n.t("导出失败：\(error.localizedDescription)", "Export failed: \(error.localizedDescription)")
         }
     }
 }

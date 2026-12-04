@@ -11,8 +11,10 @@ public struct DatabaseCalendarView: View {
     public let database: WorkspaceDatabase
     public let compact: Bool
     public let accentColor: Color
+    private let queriedItems: [WorkspaceItem]?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var displayedMonth: Date
     @State private var isUnscheduledExpanded: Bool
@@ -26,12 +28,14 @@ public struct DatabaseCalendarView: View {
         store: WorkspaceStore,
         database: WorkspaceDatabase,
         compact: Bool = false,
-        accentColor: Color
+        accentColor: Color,
+        queriedItems: [WorkspaceItem]? = nil
     ) {
         self.store = store
         self.database = database
         self.compact = compact
         self.accentColor = accentColor
+        self.queriedItems = queriedItems
 
         let cal = Calendar.current
         let comps = cal.dateComponents([.year, .month], from: Date())
@@ -44,7 +48,7 @@ public struct DatabaseCalendarView: View {
     }
 
     private var databaseItems: [WorkspaceItem] {
-        store.items(forDatabase: liveDatabase.id, applyCurrentFilters: !compact)
+        queriedItems ?? store.items(forDatabase: liveDatabase.id, applyCurrentFilters: !compact)
     }
 
     private var unscheduledItems: [WorkspaceItem] {
@@ -62,6 +66,7 @@ public struct DatabaseCalendarView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(spacing: 0) {
             calendarTopBar
             Divider()
@@ -88,7 +93,7 @@ public struct DatabaseCalendarView: View {
                 .foregroundStyle(.primary)
 
             let scheduledCount = databaseItems.count - unscheduledItems.count
-            Text("\(scheduledCount) scheduled")
+            Text(L10n.t("已排期 \(scheduledCount) 项", "\(scheduledCount) scheduled"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 7)
@@ -108,9 +113,9 @@ public struct DatabaseCalendarView: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
-                .help("Previous Month")
+                .help(L10n.t("上个月", "Previous Month"))
 
-                Button("Today") {
+                Button(L10n.t("今天", "Today")) {
                     let comps = calendar.dateComponents([.year, .month], from: Date())
                     displayedMonth = calendar.date(from: comps) ?? Date()
                 }
@@ -131,7 +136,7 @@ public struct DatabaseCalendarView: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
-                .help("Next Month")
+                .help(L10n.t("下个月", "Next Month"))
             }
         }
         .padding(.horizontal, compact ? 12 : 18)
@@ -144,8 +149,8 @@ public struct DatabaseCalendarView: View {
     private var weekdayHeaderRow: some View {
         let symbols = orderedWeekdaySymbols()
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 0) {
-            ForEach(symbols, id: \.self) { symbol in
-                Text(symbol.uppercased())
+            ForEach(Array(symbols.enumerated()), id: \.offset) { _, symbol in
+                Text(L10n.isEnglish ? symbol.uppercased() : symbol)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
@@ -232,7 +237,7 @@ public struct DatabaseCalendarView: View {
                     Image(systemName: isUnscheduledExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.secondary)
-                    Text("Unscheduled")
+                    Text(L10n.t("未排期", "Unscheduled"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
                     Text("\(unscheduledItems.count)")
@@ -243,7 +248,7 @@ public struct DatabaseCalendarView: View {
                         .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
                     Spacer()
                     if !unscheduledItems.isEmpty && !isUnscheduledExpanded {
-                        Text("Click to schedule")
+                        Text(L10n.t("点击安排日期", "Click to schedule"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -258,7 +263,7 @@ public struct DatabaseCalendarView: View {
 
             if isUnscheduledExpanded {
                 if unscheduledItems.isEmpty {
-                    Text("All items in \(liveDatabase.title) have due dates.")
+                    Text(L10n.t("「\(liveDatabase.title)」中的所有项目均已设置截止日期。", "All items in \(liveDatabase.title) have due dates."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, compact ? 12 : 18)
@@ -301,7 +306,7 @@ public struct DatabaseCalendarView: View {
                         .strikethrough(item.isCompleted)
                         .lineLimit(1)
                     if let column {
-                        Text(column.name)
+                        Text(column.localizedDisplayName)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(stageColor)
                             .padding(.horizontal, 6)
@@ -324,7 +329,7 @@ public struct DatabaseCalendarView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "calendar.badge.plus")
                         .font(.system(size: 10))
-                    Text("Schedule Today")
+                    Text(L10n.t("排到今天", "Schedule Today"))
                         .font(.system(size: 11, weight: .medium))
                 }
                 .padding(.horizontal, 8)
@@ -353,7 +358,9 @@ public struct DatabaseCalendarView: View {
     }
 
     private func orderedWeekdaySymbols() -> [String] {
-        let symbols = calendar.shortWeekdaySymbols
+        var localizedCalendar = calendar
+        localizedCalendar.locale = Locale(identifier: L10n.isEnglish ? "en_US" : "zh_Hans")
+        let symbols = localizedCalendar.shortWeekdaySymbols
         let firstIdx = max(0, min(symbols.count - 1, calendar.firstWeekday - 1))
         return Array(symbols[firstIdx...]) + Array(symbols[..<firstIdx])
     }
@@ -399,6 +406,7 @@ private struct CalendarDayCell: View {
     let onToggleOverflow: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering = false
     @State private var quickAddFocusToken: Int = 1
 
@@ -407,6 +415,7 @@ private struct CalendarDayCell: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 4) {
             // Day Header
             HStack(spacing: 4) {
@@ -435,7 +444,7 @@ private struct CalendarDayCell: View {
                     }
                     .buttonStyle(.plain)
                     .workspacePointingHand()
-                    .help("Add task due on this day")
+                    .help(L10n.t("添加此日到期的任务", "Add task due on this day"))
                 }
             }
             .popover(isPresented: Binding(
@@ -444,7 +453,7 @@ private struct CalendarDayCell: View {
             ), arrowEdge: .bottom) {
                 let canAdd = !quickAddTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Add Task for \(NotionSurfaceStyle.shortDateText(day))")
+                    Text(L10n.t("为 \(NotionSurfaceStyle.shortDateText(day)) 添加任务", "Add Task for \(NotionSurfaceStyle.shortDateText(day))"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
@@ -452,7 +461,7 @@ private struct CalendarDayCell: View {
                         #if canImport(AppKit)
                         WorkspaceCommitTextField(
                             text: $quickAddTitle,
-                            placeholder: "Task title…",
+                            placeholder: L10n.t("任务标题…", "Task title…"),
                             font: .systemFont(ofSize: 12.5, weight: .regular),
                             focusToken: quickAddFocusToken,
                             onCancel: { onCancelAdd() },
@@ -460,7 +469,7 @@ private struct CalendarDayCell: View {
                         )
                         .frame(height: 19)
                         #else
-                        TextField("Task title…", text: $quickAddTitle)
+                        TextField(L10n.t("任务标题…", "Task title…"), text: $quickAddTitle)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                             .onSubmit { onCommitAdd() }
@@ -475,14 +484,16 @@ private struct CalendarDayCell: View {
                     )
 
                     HStack {
-                        Button("Cancel") { onCancelAdd() }
-                            .buttonStyle(.borderless)
+                        Button(L10n.t("取消", "Cancel")) { onCancelAdd() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
                             .workspacePointingHand()
                         Spacer()
                         Button {
                             onCommitAdd()
                         } label: {
-                            Text("Add")
+                            Text(L10n.t("添加", "Add"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(canAdd ? Color.white : .secondary)
                                 .padding(.horizontal, 11)
@@ -510,7 +521,7 @@ private struct CalendarDayCell: View {
                 Button {
                     onToggleOverflow()
                 } label: {
-                    Text("+\(items.count - maxVisibleChips) more")
+                    Text(L10n.t("另有 \(items.count - maxVisibleChips) 项", "+\(items.count - maxVisibleChips) more"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(accentColor)
                         .padding(.horizontal, 4)
@@ -563,6 +574,7 @@ private struct CalendarTaskChip: View {
     let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering = false
 
     private var barColor: Color {
@@ -576,6 +588,7 @@ private struct CalendarTaskChip: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         HStack(spacing: 4) {
             RoundedRectangle(cornerRadius: 1.5)
                 .fill(barColor)
@@ -624,24 +637,24 @@ private struct CalendarTaskChip: View {
             }
         }
         .contextMenu {
-            Button("Open Details") { store.openItemDetail(item) }
-            Button(item.isCompleted ? "Mark Incomplete" : "Mark Completed") {
+            Button(L10n.t("打开详情", "Open Details")) { store.openItemDetail(item) }
+            Button(item.isCompleted ? L10n.t("标记为未完成", "Mark Incomplete") : L10n.t("标记为已完成", "Mark Completed")) {
                 store.toggleItemCompleted(id: item.id)
             }
-            Button("Move to Tomorrow") {
+            Button(L10n.t("移至次日", "Move to Tomorrow")) {
                 var updated = item
                 let base = item.dueDate ?? Date()
                 updated.dueDate = Calendar.current.date(byAdding: .day, value: 1, to: base)
                 store.saveItem(updated)
             }
-            Button("Remove Due Date") {
+            Button(L10n.t("移除截止日期", "Remove Due Date")) {
                 var updated = item
                 updated.dueDate = nil
                 updated.hasTime = false
                 store.saveItem(updated)
             }
             Divider()
-            Button("Delete", role: .destructive) {
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
                 store.deleteItem(id: item.id)
             }
         }

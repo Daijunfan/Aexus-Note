@@ -1,0 +1,8 @@
+aexus-canvas v1
+kind: diagram
+title: "Broken Syntax Fixture"
+direction: LR
+
+node client "Unterminated quote node
+       node misplaced_indent "Jump" [shape=rect]
+edge client -> missing_target : "dangling edge"

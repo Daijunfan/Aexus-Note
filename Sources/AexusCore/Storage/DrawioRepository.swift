@@ -6,6 +6,26 @@ public final class DrawioRepository: @unchecked Sendable {
 
     public let database: DatabaseManager
 
+    private static let objectTagRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"<(?:UserObject|object)\b(?:"[^"]*"|'[^']*'|[^>"'])*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let noteAttrRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\baexusNoteId\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
+        options: [.caseInsensitive]
+    )
+    private static let labelAttrRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\blabel\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
+        options: [.caseInsensitive]
+    )
+    private static let hrMathRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?is)<hr\b[^>]*>\s*\$\$"#
+    )
+    private static let wildcardNoteBindingRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"\s+aexusNoteId\s*=\s*(?:"[^"]*"|'[^']*')"#,
+        options: [.caseInsensitive]
+    )
+
     private static func makePreferencesEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -38,7 +58,7 @@ public final class DrawioRepository: @unchecked Sendable {
     // MARK: - Diagrams CRUD
 
     public func fetchAllDiagrams() throws -> [DrawioDiagram] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT id, folder_id, title, xml_content, svg_preview, icon, accent_hex,
@@ -53,19 +73,23 @@ public final class DrawioRepository: @unchecked Sendable {
     }
 
     public func fetchDiagram(id: UUID) throws -> DrawioDiagram? {
-        try database.perform { conn in
-            try conn.queryOne(
-                """
-                SELECT id, folder_id, title, xml_content, svg_preview, icon, accent_hex,
-                       is_pinned, auto_bind_new_nodes, sync_edges_to_links,
-                       node_count, edge_count, page_count, sort_order, created_at, updated_at
-                FROM drawio_diagrams
-                WHERE id = ?;
-                """,
-                params: [.uuid(id)],
-                map: Self.mapDiagram
-            )
+        try database.read { conn in
+            try Self.fetchDiagram(id: id, on: conn)
         }
+    }
+
+    private static func fetchDiagram(id: UUID, on conn: DatabaseConnection) throws -> DrawioDiagram? {
+        try conn.queryOne(
+            """
+            SELECT id, folder_id, title, xml_content, svg_preview, icon, accent_hex,
+                   is_pinned, auto_bind_new_nodes, sync_edges_to_links,
+                   node_count, edge_count, page_count, sort_order, created_at, updated_at
+            FROM drawio_diagrams
+            WHERE id = ?;
+            """,
+            params: [.uuid(id)],
+            map: Self.mapDiagram
+        )
     }
 
     @discardableResult
@@ -78,11 +102,13 @@ public final class DrawioRepository: @unchecked Sendable {
         accentHex: String = "#F08705",
         isPinned: Bool = false,
         autoBindNewNodes: Bool = true,
-        syncEdgesToNoteLinks: Bool = true
+        syncEdgesToNoteLinks: Bool = true,
+        indexBindings: Bool = false
     ) throws -> DrawioDiagram {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveTitle = trimmedTitle.isEmpty ? "Untitled Diagram" : trimmedTitle
         let now = Date()
+        let content = try indexBindings ? xmlContent.map { try AexusCanvasDSL.readDrawioContent($0) } : nil
 
         return try database.inTransaction { conn in
             let nextOrder = try conn.scalarInt("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM drawio_diagrams;")
@@ -105,21 +131,34 @@ public final class DrawioRepository: @unchecked Sendable {
                 isPinned: isPinned,
                 autoBindNewNodes: autoBindNewNodes,
                 syncEdgesToNoteLinks: syncEdgesToNoteLinks,
-                nodeCount: 0,
-                edgeCount: 0,
-                pageCount: 1,
+                nodeCount: content.map { $0.document.nodes.count + $0.document.groups.count } ?? 0,
+                edgeCount: content?.document.edges.count ?? 0,
+                pageCount: max(1, content?.document.pages.count ?? 1),
                 sortOrder: nextOrder,
                 createdAt: now,
                 updatedAt: now
             )
             try Self.upsertDiagram(diagram, on: conn)
+            if let content {
+                try Self.replaceBindings(Self.bindings(for: diagram.id, content: content), diagramId: diagram.id, now: now, on: conn)
+            }
             return diagram
         }
     }
 
     @discardableResult
-    public func saveDiagram(_ diagram: DrawioDiagram, preserveUpdatedAt: Bool = false) throws -> DrawioDiagram {
+    public func saveDiagram(
+        _ diagram: DrawioDiagram,
+        preserveUpdatedAt: Bool = false,
+        indexBindings: Bool = false
+    ) throws -> DrawioDiagram {
         var updated = diagram
+        let content = try indexBindings ? AexusCanvasDSL.readDrawioContent(diagram.xmlContent) : nil
+        if let content {
+            updated.nodeCount = content.document.nodes.count + content.document.groups.count
+            updated.edgeCount = content.document.edges.count
+            updated.pageCount = max(1, content.document.pages.count)
+        }
         if !preserveUpdatedAt {
             updated.updatedAt = Date()
         }
@@ -131,6 +170,9 @@ public final class DrawioRepository: @unchecked Sendable {
                 }
             }
             try Self.upsertDiagram(updated, on: conn)
+            if let content {
+                try Self.replaceBindings(Self.bindings(for: updated.id, content: content), diagramId: updated.id, now: updated.updatedAt, on: conn)
+            }
         }
         return updated
     }
@@ -140,7 +182,8 @@ public final class DrawioRepository: @unchecked Sendable {
         guard let source = try fetchDiagram(id: id) else {
             throw DatabaseError.invalidData("Diagram not found: \(id)")
         }
-        let sanitizedCopyXML = Self.stripNoteBindingsFromXML(source.xmlContent, matchingNoteIds: nil)
+        let copyXML = AexusCanvasDSL.unpackDrawioPagesWithBindings(source.xmlContent)
+        let sanitizedCopyXML = Self.stripNoteBindingsFromXML(copyXML, matchingNoteIds: nil)
         let now = Date()
         return try database.inTransaction { conn in
             let nextOrder = try conn.scalarInt("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM drawio_diagrams;")
@@ -179,19 +222,29 @@ public final class DrawioRepository: @unchecked Sendable {
     internal static func stripDeletedNotesOnConnection(_ conn: DatabaseConnection, noteIds: [UUID]) throws {
         guard !noteIds.isEmpty else { return }
         let upperIds = Set(noteIds.map { $0.uuidString.uppercased() })
+        let upperArray = Array(upperIds)
         let now = Date()
         var affectedDiagramIds = Set<UUID>()
-        for nid in noteIds {
+
+        let chunkSize = 450
+        var start = 0
+        while start < upperArray.count {
+            let end = min(start + chunkSize, upperArray.count)
+            let slice = upperArray[start..<end]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+            let params = slice.map { SQLiteValue.text($0) }
             let ids = try conn.query(
-                "SELECT DISTINCT diagram_id FROM drawio_node_bindings WHERE UPPER(note_id) = UPPER(?);",
-                params: [.uuid(nid)]
+                "SELECT DISTINCT diagram_id FROM drawio_node_bindings WHERE UPPER(note_id) IN (\(placeholders));",
+                params: params
             ) { try $0.uuid(0) }
             affectedDiagramIds.formUnion(ids)
             try conn.run(
-                "DELETE FROM drawio_node_bindings WHERE UPPER(note_id) = UPPER(?);",
-                params: [.uuid(nid)]
+                "DELETE FROM drawio_node_bindings WHERE UPPER(note_id) IN (\(placeholders));",
+                params: params
             )
+            start = end
         }
+
         let rows = try conn.query("SELECT id, xml_content FROM drawio_diagrams;") { row -> (UUID, String) in
             (try row.uuid(0), row.string(1))
         }
@@ -234,16 +287,22 @@ public final class DrawioRepository: @unchecked Sendable {
     internal static func redactLockedNotesOnConnection(_ conn: DatabaseConnection, noteIds: [UUID]) throws {
         guard !noteIds.isEmpty else { return }
         let upperIds = Set(noteIds.map { $0.uuidString.uppercased() })
+        let upperArray = Array(upperIds)
         let now = Date()
         var boundDiagramIds = Set<UUID>()
-        for nid in noteIds {
+
+        let chunkSize = 450
+        var start = 0
+        while start < upperArray.count {
+            let end = min(start + chunkSize, upperArray.count)
+            let slice = upperArray[start..<end]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
             let ids = try conn.query(
-                "SELECT DISTINCT diagram_id FROM drawio_node_bindings WHERE UPPER(note_id) = UPPER(?);",
-                params: [.uuid(nid)]
-            ) { row in
-                try row.uuid(0)
-            }
+                "SELECT DISTINCT diagram_id FROM drawio_node_bindings WHERE UPPER(note_id) IN (\(placeholders));",
+                params: slice.map { .text($0) }
+            ) { try $0.uuid(0) }
             boundDiagramIds.formUnion(ids)
+            start = end
         }
 
         let rows = try conn.query("SELECT id, xml_content FROM drawio_diagrams;") { row -> (UUID, String) in
@@ -278,24 +337,11 @@ public final class DrawioRepository: @unchecked Sendable {
     /// bound to `matchingNoteIds` (uppercased UUID strings), keeping only the primary note title in `<b>...</b>`.
     public static func redactProjectedSpecFromXML(_ xml: String, matchingNoteIds: Set<String>) -> String {
         guard !matchingNoteIds.isEmpty,
-              xml.range(of: "aexusNoteId", options: .caseInsensitive) != nil else {
-            return xml
-        }
-        guard let tagRegex = try? NSRegularExpression(
-            pattern: #"<(?:UserObject|object)\b(?:"[^"]*"|'[^']*'|[^>"'])*>"#,
-            options: [.caseInsensitive]
-        ),
-        let noteAttrRegex = try? NSRegularExpression(
-            pattern: #"\baexusNoteId\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
-            options: [.caseInsensitive]
-        ),
-        let labelAttrRegex = try? NSRegularExpression(
-            pattern: #"\blabel\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
-            options: [.caseInsensitive]
-        ),
-        let hrMathRegex = try? NSRegularExpression(
-            pattern: #"(?is)<hr\b[^>]*>\s*\$\$"#
-        ) else {
+              xml.range(of: "aexusNoteId", options: .caseInsensitive) != nil,
+              let tagRegex = objectTagRegex,
+              let noteAttrRegex = noteAttrRegex,
+              let labelAttrRegex = labelAttrRegex,
+              let hrMathRegex = hrMathRegex else {
             return xml
         }
 
@@ -360,19 +406,18 @@ public final class DrawioRepository: @unchecked Sendable {
     /// Strips `aexusNoteId="..."` attributes from Draw.io XML (all bindings when `matchingNoteIds == nil`, or only matching UUIDs).
     public static func stripNoteBindingsFromXML(_ xml: String, matchingNoteIds: Set<String>?) -> String {
         guard xml.range(of: "aexusNoteId", options: .caseInsensitive) != nil else { return xml }
-        let pattern: String
+        let regex: NSRegularExpression?
         if let matchingNoteIds {
             guard !matchingNoteIds.isEmpty else { return xml }
             let joined = matchingNoteIds
                 .map { NSRegularExpression.escapedPattern(for: $0) }
                 .joined(separator: "|")
-            pattern = #"\s+aexusNoteId\s*=\s*(?:"\s*(?:"# + joined + #")\s*"|'\s*(?:"# + joined + #")\s*')"#
+            let pattern = #"\s+aexusNoteId\s*=\s*(?:"\s*(?:"# + joined + #")\s*"|'\s*(?:"# + joined + #")\s*')"#
+            regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
         } else {
-            pattern = #"\s+aexusNoteId\s*=\s*(?:"[^"]*"|'[^']*')"#
+            regex = wildcardNoteBindingRegex
         }
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return xml
-        }
+        guard let regex else { return xml }
         let ns = xml as NSString
         return regex.stringByReplacingMatches(
             in: xml,
@@ -438,9 +483,43 @@ public final class DrawioRepository: @unchecked Sendable {
         pageCount: Int,
         bindings: [DrawioNodeBinding]
     ) throws {
+        try saveDiagramSnapshotAndBindings(
+            diagramId: diagramId, xmlContent: xmlContent, svgPreview: svgPreview,
+            nodeCount: nodeCount, edgeCount: edgeCount, pageCount: pageCount,
+            bindings: bindings, requiresExistingDiagram: false
+        )
+    }
+
+    /// A checked flush cannot report persistence when its diagram row no longer exists.
+    public func saveDiagramSnapshotAndBindingsChecked(
+        diagramId: UUID,
+        xmlContent: String,
+        svgPreview: String?,
+        nodeCount: Int,
+        edgeCount: Int,
+        pageCount: Int,
+        bindings: [DrawioNodeBinding]
+    ) throws {
+        try saveDiagramSnapshotAndBindings(
+            diagramId: diagramId, xmlContent: xmlContent, svgPreview: svgPreview,
+            nodeCount: nodeCount, edgeCount: edgeCount, pageCount: pageCount,
+            bindings: bindings, requiresExistingDiagram: true
+        )
+    }
+
+    private func saveDiagramSnapshotAndBindings(
+        diagramId: UUID,
+        xmlContent: String,
+        svgPreview: String?,
+        nodeCount: Int,
+        edgeCount: Int,
+        pageCount: Int,
+        bindings: [DrawioNodeBinding],
+        requiresExistingDiagram: Bool
+    ) throws {
         let now = Date()
         try database.inTransaction { conn in
-            try conn.run(
+            let updatedRows = try conn.run(
                 """
                 UPDATE drawio_diagrams
                 SET xml_content = ?,
@@ -461,40 +540,112 @@ public final class DrawioRepository: @unchecked Sendable {
                     .uuid(diagramId)
                 ]
             )
-
-            try conn.run("DELETE FROM drawio_node_bindings WHERE diagram_id = ?;", params: [.uuid(diagramId)])
-
-            if !bindings.isEmpty {
-                let validNoteIds = Set(
-                    try conn.query("SELECT id FROM notes;") { try $0.uuid(0) }
+            if requiresExistingDiagram && updatedRows != 1 {
+                throw DatabaseError.invalidData(
+                    "Diagram snapshot update affected \(updatedRows) rows; expected one for \(diagramId)."
                 )
-                for binding in bindings where validNoteIds.contains(binding.noteId) {
-                    var normalized = binding
-                    normalized.diagramId = diagramId
-                    normalized.updatedAt = now
-                    try Self.insertBinding(normalized, on: conn)
-                }
             }
+
+            try Self.replaceBindings(bindings, diagramId: diagramId, now: now, on: conn)
+        }
+    }
+
+    private static func bindings(
+        for diagramId: UUID,
+        content: AexusCanvasDSL.ParsedDrawioContent
+    ) -> [DrawioNodeBinding] {
+        let pageNames = Dictionary(uniqueKeysWithValues: content.document.pages.map { ($0.id, $0.name) })
+        return content.shapes.compactMap { shape in
+            guard let noteId = shape.noteId else { return nil }
+            return DrawioNodeBinding(diagramId: diagramId, pageId: shape.pageId, pageName: pageNames[shape.pageId] ?? shape.pageId,
+                                     cellId: shape.cellId, cellLabel: shape.label, noteId: noteId)
+        }
+    }
+
+    public func shapeLabel(diagramId: UUID, pageId: String, cellId: String) throws -> String? {
+        guard let diagram = try fetchDiagram(id: diagramId) else { return nil }
+        return try AexusCanvasDSL.readDrawioContent(diagram.xmlContent).shapes.first {
+            $0.pageId == pageId && $0.cellId == cellId
+        }?.label
+    }
+
+    private static func replaceBindings(
+        _ bindings: [DrawioNodeBinding],
+        diagramId: UUID,
+        now: Date,
+        on conn: DatabaseConnection
+    ) throws {
+        try conn.run("DELETE FROM drawio_node_bindings WHERE diagram_id = ?;", params: [.uuid(diagramId)])
+        guard !bindings.isEmpty else { return }
+
+        let uniqueNoteIds = Array(Set(bindings.map(\.noteId)))
+        var validNoteIds = Set<UUID>()
+        let chunkSize = 450
+        var start = 0
+        while start < uniqueNoteIds.count {
+            let end = min(start + chunkSize, uniqueNoteIds.count)
+            let slice = uniqueNoteIds[start..<end]
+            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+            let found = try conn.query(
+                "SELECT id FROM notes WHERE id IN (\(placeholders));",
+                params: slice.map { .uuid($0) }
+            ) { try $0.uuid(0) }
+            validNoteIds.formUnion(found)
+            start = end
+        }
+
+        for binding in bindings where validNoteIds.contains(binding.noteId) {
+            var normalized = binding
+            normalized.diagramId = diagramId
+            normalized.updatedAt = now
+            try Self.insertBinding(normalized, on: conn)
+        }
+    }
+
+    @discardableResult
+    public func setNoteBinding(
+        diagramId: UUID,
+        pageId: String,
+        cellId: String,
+        noteId: UUID?
+    ) throws -> DrawioDiagram {
+        try database.inTransaction { conn in
+            guard var diagram = try Self.fetchDiagram(id: diagramId, on: conn) else {
+                throw DatabaseError.invalidData("Diagram not found: \(diagramId)")
+            }
+            let otherBindings = try Self.fetchBindings(forDiagram: diagramId, on: conn).filter {
+                $0.pageId != pageId || $0.cellId != cellId
+            }
+            diagram.xmlContent = try AexusCanvasDSL.settingDrawioNote(noteId, pageId: pageId, cellId: cellId, in: diagram.xmlContent)
+            let content = try AexusCanvasDSL.readDrawioContent(diagram.xmlContent, noteBindings: otherBindings)
+            diagram.updatedAt = Date()
+            try Self.upsertDiagram(diagram, on: conn)
+            try Self.replaceBindings(Self.bindings(for: diagramId, content: content), diagramId: diagramId, now: diagram.updatedAt, on: conn)
+            return diagram
         }
     }
 
     public func fetchBindings(forDiagram diagramId: UUID) throws -> [DrawioNodeBinding] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT diagram_id, page_id, page_name, cell_id, cell_label, note_id, updated_at
-                FROM drawio_node_bindings
-                WHERE diagram_id = ?
-                ORDER BY page_name ASC, cell_label ASC;
-                """,
-                params: [.uuid(diagramId)],
-                map: Self.mapBinding
-            )
+        try database.read { conn in
+            try Self.fetchBindings(forDiagram: diagramId, on: conn)
         }
     }
 
+    private static func fetchBindings(forDiagram diagramId: UUID, on conn: DatabaseConnection) throws -> [DrawioNodeBinding] {
+        try conn.query(
+            """
+            SELECT diagram_id, page_id, page_name, cell_id, cell_label, note_id, updated_at
+            FROM drawio_node_bindings
+            WHERE diagram_id = ?
+            ORDER BY page_name ASC, cell_label ASC;
+            """,
+            params: [.uuid(diagramId)],
+            map: Self.mapBinding
+        )
+    }
+
     public func fetchAllBindings() throws -> [DrawioNodeBinding] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 """
                 SELECT diagram_id, page_id, page_name, cell_id, cell_label, note_id, updated_at
@@ -506,34 +657,54 @@ public final class DrawioRepository: @unchecked Sendable {
         }
     }
 
+    public func fetchBindingNoteSearchText() throws -> [UUID: (title: String, snippet: String)] {
+        try database.read { conn in
+            let rows = try conn.query(
+                """
+                SELECT DISTINCT n.id, n.title, n.snippet
+                FROM drawio_node_bindings b
+                JOIN notes n ON n.id = b.note_id
+                WHERE n.is_deleted = 0 AND n.is_locked = 0;
+                """
+            ) { row in
+                (try row.uuid(0), (title: row.string(1), snippet: row.string(2)))
+            }
+            return Dictionary(uniqueKeysWithValues: rows)
+        }
+    }
+
     /// Returns all Draw.io diagrams, pages, and cells referencing `noteId` (for Note Inspector & Editor header badges).
     public func fetchDiagramBacklinks(forNote noteId: UUID) throws -> [DrawioNoteBacklink] {
-        try database.perform { conn in
-            try conn.query(
-                """
-                SELECT d.id, d.title, d.icon, d.accent_hex, d.svg_preview,
-                       b.page_id, b.page_name, b.cell_id, b.cell_label, b.note_id, b.updated_at
-                FROM drawio_node_bindings b
-                JOIN drawio_diagrams d ON d.id = b.diagram_id
-                WHERE b.note_id = ?
-                ORDER BY d.is_pinned DESC, d.updated_at DESC, b.page_name ASC;
-                """,
-                params: [.uuid(noteId)]
-            ) { row in
-                DrawioNoteBacklink(
-                    diagramId: try row.uuid(0),
-                    diagramTitle: row.string(1),
-                    diagramIcon: row.string(2),
-                    diagramAccentHex: row.string(3),
-                    svgPreview: row.optionalString(4),
-                    pageId: row.string(5),
-                    pageName: row.string(6),
-                    cellId: row.string(7),
-                    cellLabel: row.string(8),
-                    noteId: try row.uuid(9),
-                    updatedAt: row.date(10)
-                )
-            }
+        try database.read { conn in
+            try Self.fetchDiagramBacklinks(forNote: noteId, on: conn)
+        }
+    }
+
+    internal static func fetchDiagramBacklinks(forNote noteId: UUID, on conn: DatabaseConnection) throws -> [DrawioNoteBacklink] {
+        try conn.query(
+            """
+            SELECT d.id, d.title, d.icon, d.accent_hex, d.svg_preview,
+                   b.page_id, b.page_name, b.cell_id, b.cell_label, b.note_id, b.updated_at
+            FROM drawio_node_bindings b
+            JOIN drawio_diagrams d ON d.id = b.diagram_id
+            WHERE b.note_id = ?
+            ORDER BY d.is_pinned DESC, d.updated_at DESC, b.page_name ASC;
+            """,
+            params: [.uuid(noteId)]
+        ) { row in
+            DrawioNoteBacklink(
+                diagramId: try row.uuid(0),
+                diagramTitle: row.string(1),
+                diagramIcon: row.string(2),
+                diagramAccentHex: row.string(3),
+                svgPreview: row.optionalString(4),
+                pageId: row.string(5),
+                pageName: row.string(6),
+                cellId: row.string(7),
+                cellLabel: row.string(8),
+                noteId: try row.uuid(9),
+                updatedAt: row.date(10)
+            )
         }
     }
 

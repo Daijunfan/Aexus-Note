@@ -1,6 +1,6 @@
-# Aexus Notes
+# Aexus-Note
 
-**Aexus Notes** is a native macOS note-taking, task management, and personal knowledge workspace built with Swift, SwiftUI, AppKit (TextKit 1), and SQLite FTS5. Designed around the speed, warmth, and Light Paper polish of Apple Notes on macOS, it combines full Apple Notes parity with bidirectional wiki-linking, an interactive knowledge graph, live Math Notes evaluation, slash commands, version history diffs, **Apple Reminders smart lists**, **Trello-style Kanban boards**, **Notion-style multi-view databases**, and local-first storage with **zero external dependencies**.
+**Aexus-Note** is a native macOS note-taking, task management, and personal knowledge workspace built with Swift, SwiftUI, AppKit (TextKit 1), and SQLite FTS5. Designed around the speed, warmth, and Light Paper polish of Apple Notes on macOS, it combines full Apple Notes parity with bidirectional wiki-linking, an interactive knowledge graph, live Math Notes evaluation, slash commands, version history diffs, **Apple Reminders smart lists**, **Trello-style Kanban boards**, **Notion-style multi-view databases**, and local-first storage with **zero external dependencies**.
 
 ---
 
@@ -20,7 +20,7 @@ swift test
 ```
 Runs 138 unit tests across `AexusCoreTests` (55), `AexusEditorTests` (52), `AexusGraphTests` (21), and `AexusWorkspaceTests` (10).
 
-### 2. Build & Package `Aexus Notes.app`
+### 2. Build & Package `Aexus-Note.app`
 ```bash
 ./scripts/build-app.sh
 ```
@@ -28,7 +28,7 @@ This script:
 1. Generates `Resources/AppIcon.icns` via `scripts/generate-icon.swift` if missing.
 2. Lints `Resources/Info.plist` and `Resources/AexusNotes.entitlements` with `plutil -lint`.
 3. Compiles the native `arm64` release binary via `swift build -c release`.
-4. Stages the bundle cleanly, removes any older/duplicate `build/` directory and stale `.app` bundles, and installs only the latest `./Aexus Notes.app` at the repository root.
+4. Stages the bundle cleanly, removes any older/duplicate `build/` directory and stale `.app` bundles, and installs the latest `/Applications/Aexus-Note.app`.
 5. Ad-hoc signs the bundle with `codesign --force --deep --sign - --entitlements Resources/AexusNotes.entitlements` and verifies with `codesign --verify --deep --strict`.
 6. Removes the SwiftPM `.build/` intermediate cache to keep disk usage minimal (pass `--keep-cache` to retain `.build/` for rapid incremental rebuilds).
 
@@ -39,9 +39,9 @@ This script:
 Runs `swift test`, invokes `./scripts/build-app.sh`, validates the single `./Aexus Notes.app` bundle (`plutil -lint`, `codesign --verify --deep --strict`, `lipo -archs` confirming `arm64`, `otool -L` confirming system-only frameworks/libraries with no broken `@rpath`, and `iconutil -c iconset` validating all 10 icon PNG resolutions), verifies no duplicate `.app` bundles or leftover `build/` / `.build/` directories remain, performs a 4-second live launch smoke test checking `~/Library/Logs/DiagnosticReports/` for crashes and open windows, and quits cleanly.
 
 ### 4. Launch the App
-Double-click `./Aexus Notes.app` in Finder, or run:
+Double-click `/Applications/Aexus-Note.app` in Finder, or run:
 ```bash
-open "Aexus Notes.app"
+open "/Applications/Aexus-Note.app"
 ```
 URL scheme deep links are also supported:
 - `aexus-notes://note/<uuid>` — jump directly to a note

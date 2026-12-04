@@ -192,15 +192,21 @@ private final class AudioBlockController: NSObject, ObservableObject {
                         self.beginAVAudioRecorder()
                     } else {
                         self.permissionDenied = true
-                        self.errorMessage = "Microphone access was denied. Enable it in System Settings → Privacy & Security → Microphone."
+                        self.errorMessage = L10n.t(
+                            "麦克风权限已被拒绝。请在“系统设置 → 隐私与安全性 → 麦克风”中开启。",
+                            "Microphone access was denied. Enable it in System Settings → Privacy & Security → Microphone."
+                        )
                     }
                 }
             }
         case .denied, .restricted:
             permissionDenied = true
-            errorMessage = "Microphone access is disabled. Enable it in System Settings → Privacy & Security → Microphone."
+            errorMessage = L10n.t(
+                "麦克风权限已禁用。请在“系统设置 → 隐私与安全性 → 麦克风”中开启。",
+                "Microphone access is disabled. Enable it in System Settings → Privacy & Security → Microphone."
+            )
         @unknown default:
-            errorMessage = "Unable to verify microphone permission."
+            errorMessage = L10n.t("无法验证麦克风权限。", "Unable to verify microphone permission.")
         }
     }
 
@@ -220,7 +226,10 @@ private final class AudioBlockController: NSObject, ObservableObject {
             newRecorder.delegate = self
             newRecorder.isMeteringEnabled = true
             guard newRecorder.prepareToRecord(), newRecorder.record() else {
-                errorMessage = "Could not start microphone recording. Check your audio input device."
+                errorMessage = L10n.t(
+                    "无法开始录音，请检查音频输入设备。",
+                    "Could not start microphone recording. Check your audio input device."
+                )
                 return
             }
 
@@ -247,7 +256,10 @@ private final class AudioBlockController: NSObject, ObservableObject {
                 }
             }
         } catch {
-            errorMessage = "Recording failed to start: \(error.localizedDescription)"
+            errorMessage = L10n.t(
+                "录音启动失败：\(error.localizedDescription)",
+                "Recording failed to start: \(error.localizedDescription)"
+            )
             cleanupTempFile()
         }
     }
@@ -282,7 +294,7 @@ private final class AudioBlockController: NSObject, ObservableObject {
         do {
             let data = try Data(contentsOf: tempURL)
             guard !data.isEmpty else {
-                errorMessage = "Recording produced no audio data."
+                errorMessage = L10n.t("录音未生成音频数据。", "Recording produced no audio data.")
                 return nil
             }
 
@@ -312,7 +324,10 @@ private final class AudioBlockController: NSObject, ObservableObject {
             loadedFileURL = savedURL
             return (saved, finalDuration, savedURL)
         } catch {
-            errorMessage = "Could not save audio recording: \(error.localizedDescription)"
+            errorMessage = L10n.t(
+                "无法保存录音：\(error.localizedDescription)",
+                "Could not save audio recording: \(error.localizedDescription)"
+            )
             return nil
         }
     }
@@ -356,7 +371,7 @@ private final class AudioBlockController: NSObject, ObservableObject {
         } catch {
             player = nil
             loadedDuration = fallbackDuration
-            errorMessage = "Audio file could not be loaded."
+            errorMessage = L10n.t("无法加载音频文件。", "Audio file could not be loaded.")
         }
     }
 
@@ -391,7 +406,7 @@ private final class AudioBlockController: NSObject, ObservableObject {
                     }
                 }
             } else {
-                errorMessage = "Audio playback failed to start."
+                errorMessage = L10n.t("无法开始播放音频。", "Audio playback failed to start.")
             }
         }
     }
@@ -439,7 +454,10 @@ private final class AudioBlockController: NSObject, ObservableObject {
             guard let self else { return }
             guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
                 self.isTranscribing = false
-                self.errorMessage = "Speech recognition is not currently available for this locale."
+                self.errorMessage = L10n.t(
+                    "当前语言环境暂不支持语音识别。",
+                    "Speech recognition is not currently available for this locale."
+                )
                 return
             }
 
@@ -465,7 +483,10 @@ private final class AudioBlockController: NSObject, ObservableObject {
                         self.recognitionTask = nil
                         let nsError = error as NSError
                         if nsError.code != 216 && nsError.code != 301 {
-                            self.errorMessage = "Transcription unavailable: \(error.localizedDescription)"
+                            self.errorMessage = L10n.t(
+                                "语音转写不可用：\(error.localizedDescription)",
+                                "Transcription unavailable: \(error.localizedDescription)"
+                            )
                         }
                     }
                 }
@@ -482,14 +503,20 @@ private final class AudioBlockController: NSObject, ObservableObject {
                     if status == .authorized {
                         handleAuthorized()
                     } else {
-                        self.errorMessage = "Speech recognition permission was denied."
+                        self.errorMessage = L10n.t(
+                            "语音识别权限已被拒绝。",
+                            "Speech recognition permission was denied."
+                        )
                     }
                 }
             }
         case .denied, .restricted:
-            errorMessage = "Speech recognition is disabled in System Settings → Privacy & Security → Speech Recognition."
+            errorMessage = L10n.t(
+                "语音识别已禁用，请在“系统设置 → 隐私与安全性 → 语音识别”中开启。",
+                "Speech recognition is disabled in System Settings → Privacy & Security → Speech Recognition."
+            )
         @unknown default:
-            errorMessage = "Speech recognition is unavailable."
+            errorMessage = L10n.t("语音识别当前不可用。", "Speech recognition is unavailable.")
         }
     }
 
@@ -526,7 +553,7 @@ private final class AudioBlockController: NSObject, ObservableObject {
 extension AudioBlockController: AVAudioRecorderDelegate {
     nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
         Task { @MainActor in
-            self.errorMessage = error?.localizedDescription ?? "Audio encoding error occurred."
+            self.errorMessage = error?.localizedDescription ?? L10n.t("音频编码发生错误。", "Audio encoding error occurred.")
             self.cancelRecording()
         }
     }
@@ -556,12 +583,17 @@ public struct AudioRecorderView: View {
     public let onDeleteBlock: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @StateObject private var controller = AudioBlockController()
 
     @State private var autoTranscribeEnabled = false
     @State private var isTranscriptExpanded = false
     @State private var isScrubbing = false
     @State private var scrubPosition: TimeInterval = 0
+    @State private var isHovered = false
+    @State private var didCopyTranscript = false
+    @State private var copyFeedbackTask: DispatchWorkItem?
+    @State private var hoverScrubRatio: Double?
 
     private let accentGold = Color(red: 0.898, green: 0.663, blue: 0.0)
     private let recordRed = Color(red: 1.0, green: 0.231, blue: 0.188)
@@ -596,16 +628,15 @@ public struct AudioRecorderView: View {
     }
 
     private var cardBackground: Color {
-        colorScheme == .dark
-            ? Color(nsColor: .controlBackgroundColor)
-            : Color(nsColor: .windowBackgroundColor)
+        AexusTokens.elevatedCard
     }
 
     private var borderColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.11)
+        isHovered ? AexusTokens.glassBorder : AexusTokens.hairline
     }
 
     public var body: some View {
+        let _ = l10n.language
         let currentFile = resolvedFile
         let displayState = AudioFormatting.resolveDisplayState(
             isRecording: controller.isRecording,
@@ -637,35 +668,60 @@ public struct AudioRecorderView: View {
                         .font(.system(size: 12))
                     Text(errorMessage)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     if controller.permissionDenied {
-                        Button("Open Settings") {
+                        Button {
                             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                                 NSWorkspace.shared.open(url)
                             }
+                        } label: {
+                            Text(L10n.t("打开系统设置", "Open Settings"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(AexusTokens.primaryInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .fill(AexusTokens.subtleControlFill)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                                )
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                        .aexusPointingHand()
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
             }
 
             if shouldShowTranscriptSection {
                 transcriptDrawer
             }
         }
-        .padding(12)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(13)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(cardBackground)
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? (isHovered ? 0.22 : 0.14) : (isHovered ? 0.06 : 0.025)),
+                    radius: isHovered ? 8 : 4,
+                    x: 0,
+                    y: isHovered ? 3 : 1
+                )
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(controller.isRecording ? recordRed.opacity(0.45) : borderColor, lineWidth: 1)
+                .strokeBorder(controller.isRecording ? recordRed.opacity(0.50) : borderColor, lineWidth: controller.isRecording ? 1.15 : 0.85)
         )
         .padding(.vertical, 6)
+        .animation(AexusMotion.microHover, value: isHovered)
+        .onHover { isHovered = $0 }
         .onAppear {
             if let resolvedFile, let id = attachmentId {
                 controller.loadAudioIfNeeded(url: resolvedFile.fileURL, seed: id, fallbackDuration: duration)
@@ -685,6 +741,8 @@ public struct AudioRecorderView: View {
             )
         }
         .onDisappear {
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
             controller.cleanup()
         }
     }
@@ -712,36 +770,60 @@ public struct AudioRecorderView: View {
                         .foregroundStyle(.white)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 20))
             .disabled(isReadOnly)
-            .help("Start Voice Recording")
+            .aexusPointingHand(!isReadOnly)
+            .help(L10n.t("开始语音录制", "Start Voice Recording"))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Audio Recording")
+                Text(L10n.t("语音备忘录", "Audio Recording"))
                     .font(.system(size: 13.5, weight: .semibold))
-                Text(isReadOnly ? "No recording captured" : "Click to record voice memo (.m4a)")
+                Text(isReadOnly ? L10n.t("暂无录音内容", "No recording captured") : L10n.t("点击录制语音备忘录 (.m4a)", "Click to record voice memo (.m4a)"))
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
             }
 
             Spacer()
 
             if !isReadOnly {
-                Toggle(isOn: $autoTranscribeEnabled) {
-                    Label("Auto-Transcribe", systemImage: "waveform.badge.magnifyingglass")
-                        .font(.system(size: 11.5))
+                Button {
+                    withAnimation(AexusMotion.snappySpring) {
+                        autoTranscribeEnabled.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: autoTranscribeEnabled ? "checkmark.circle.fill" : "waveform.badge.magnifyingglass")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(autoTranscribeEnabled ? accentGold : AexusTokens.secondaryInk)
+                        Text(L10n.t("自动转写", "Auto-Transcribe"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(autoTranscribeEnabled ? AexusTokens.primaryInk : AexusTokens.secondaryInk)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        Capsule()
+                            .fill(autoTranscribeEnabled ? accentGold.opacity(0.14) : AexusTokens.subtleControlFill)
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(autoTranscribeEnabled ? accentGold.opacity(0.35) : AexusTokens.hairline, lineWidth: 0.7)
+                    )
                 }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 14))
+                .aexusPointingHand()
+                .help(L10n.t("录音结束后自动转为文字", "Automatically transcribe recording when finished"))
 
                 if let onDeleteBlock {
                     Button(role: .destructive, action: onDeleteBlock) {
                         Image(systemName: "trash")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AexusTokens.secondaryInk)
+                            .frame(width: 26, height: 26)
                     }
-                    .buttonStyle(.plain)
-                    .help("Delete Audio Block")
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                    .aexusPointingHand()
+                    .help(L10n.t("删除音频块", "Delete Audio Block"))
                 }
             }
         }
@@ -764,8 +846,9 @@ public struct AudioRecorderView: View {
                             .frame(width: 14, height: 14)
                     }
                 }
-                .buttonStyle(.plain)
-                .help("Stop and Save Recording")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 20))
+                .aexusPointingHand()
+                .help(L10n.t("停止并保存录音", "Stop and Save Recording"))
 
                 Button {
                     controller.togglePauseRecording()
@@ -774,39 +857,60 @@ public struct AudioRecorderView: View {
                         .font(.system(size: 22))
                         .foregroundStyle(accentGold)
                 }
-                .buttonStyle(.plain)
-                .help(controller.isRecordingPaused ? "Resume Recording" : "Pause Recording")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 14))
+                .aexusPointingHand()
+                .help(controller.isRecordingPaused ? L10n.t("继续录音", "Resume Recording") : L10n.t("暂停录音", "Pause Recording"))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(controller.isRecordingPaused ? Color.orange : recordRed)
                             .frame(width: 7, height: 7)
-                        Text(controller.isRecordingPaused ? "Paused" : "Recording…")
+                        Text(controller.isRecordingPaused ? L10n.t("已暂停", "Paused") : L10n.t("正在录音…", "Recording…"))
                             .font(.system(size: 13, weight: .semibold))
                     }
                     Text(AudioFormatting.formatDuration(controller.recordingElapsed))
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
 
                 Spacer()
 
-                Button("Cancel") {
+                Button {
                     controller.cancelRecording()
+                } label: {
+                    Text(L10n.t("取消", "Cancel"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .fill(AexusTokens.subtleControlFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                        )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm, showHoverBackground: true))
+                .aexusPointingHand()
 
                 Button {
                     finishRecording()
                 } label: {
-                    Text("Done")
+                    Text(L10n.t("完成", "Done"))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Color.black.opacity(0.88))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .fill(accentGold)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(accentGold)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm))
+                .aexusPointingHand()
             }
 
             let bars = AudioFormatting.resampleWaveform(controller.liveSamples, targetCount: 44)
@@ -820,10 +924,10 @@ public struct AudioRecorderView: View {
                 }
             }
             .frame(height: 36)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
             .background(
-                (colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.04)),
-                in: RoundedRectangle(cornerRadius: 8)
+                AexusTokens.subtleControlFill,
+                in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
             )
         }
     }
@@ -847,14 +951,16 @@ public struct AudioRecorderView: View {
                         Circle()
                             .fill(accentGold)
                             .frame(width: 38, height: 38)
+                            .shadow(color: accentGold.opacity(0.28), radius: 6, x: 0, y: 2)
                         Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(Color.black.opacity(0.88))
                             .offset(x: controller.isPlaying ? 0 : 1)
                     }
                 }
-                .buttonStyle(.plain)
-                .help(controller.isPlaying ? "Pause" : "Play")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.93, cornerRadius: 19))
+                .aexusPointingHand()
+                .help(controller.isPlaying ? L10n.t("暂停", "Pause") : L10n.t("播放", "Play"))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.filename)
@@ -862,19 +968,19 @@ public struct AudioRecorderView: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Text(AudioFormatting.formatDuration(displayedTime))
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AexusTokens.primaryInk)
                         Text("/")
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                         Text(AudioFormatting.formatDuration(effectiveDuration))
                             .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                         Text("•")
                             .foregroundStyle(.tertiary)
                         Text(AttachmentStoreLocator.formatByteSize(file.byteSize))
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                     }
                 }
 
@@ -886,18 +992,22 @@ public struct AudioRecorderView: View {
                     Text(AudioFormatting.formatPlaybackRate(controller.playbackRate))
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(accentGold)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 8.5)
                         .padding(.vertical, 4)
                         .background(accentGold.opacity(0.14), in: Capsule())
+                        .overlay(Capsule().strokeBorder(accentGold.opacity(0.28), lineWidth: 0.65))
                 }
-                .buttonStyle(.plain)
-                .help("Change playback speed")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 12))
+                .aexusPointingHand()
+                .help(L10n.t("切换播放倍速", "Change playback speed"))
 
                 Button {
                     if controller.isTranscribing {
                         controller.cancelTranscription()
                     } else {
-                        isTranscriptExpanded = true
+                        withAnimation(AexusMotion.snappySpring) {
+                            isTranscriptExpanded = true
+                        }
                         controller.transcribe(fileURL: file.fileURL) { text in
                             transcript = text
                         }
@@ -909,26 +1019,29 @@ public struct AudioRecorderView: View {
                                 .controlSize(.mini)
                         } else {
                             Image(systemName: "text.bubble")
-                                .font(.system(size: 12))
+                                .font(.system(size: 11.5, weight: .medium))
                         }
-                        Text(controller.isTranscribing ? "Listening…" : "Transcribe")
+                        Text(controller.isTranscribing ? L10n.t("转写中…", "Listening…") : L10n.t("语音转文字", "Transcribe"))
                             .font(.system(size: 11.5, weight: .medium))
                     }
-                    .padding(.horizontal, 8)
+                    .foregroundStyle(AexusTokens.primaryInk)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4)
                     .background(
-                        (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)),
+                        AexusTokens.subtleControlFill,
                         in: Capsule()
                     )
+                    .overlay(Capsule().strokeBorder(AexusTokens.hairline, lineWidth: 0.7))
                 }
-                .buttonStyle(.plain)
-                .help("Transcribe recording using Apple Speech")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 12, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("使用 Apple 语音识别转写录音", "Transcribe recording using Apple Speech"))
 
                 Menu {
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([file.fileURL])
                     } label: {
-                        Label("Reveal in Finder", systemImage: "folder")
+                        Label(L10n.t("在访达中显示", "Reveal in Finder"), systemImage: "folder")
                     }
 
                     if !isReadOnly {
@@ -937,70 +1050,85 @@ public struct AudioRecorderView: View {
                             controller.stopPlayback()
                             controller.startRecording()
                         } label: {
-                            Label("Re-Record", systemImage: "mic")
+                            Label(L10n.t("重新录制", "Re-Record"), systemImage: "mic")
                         }
 
                         if let onDeleteBlock {
                             Divider()
                             Button(role: .destructive, action: onDeleteBlock) {
-                                Label("Delete Recording", systemImage: "trash")
+                                Label(L10n.t("删除录音", "Delete Recording"), systemImage: "trash")
                             }
                         }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .frame(width: 24, height: 24)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .aexusPointingHand()
+                .help(L10n.t("音频选项", "Audio Options"))
             }
 
-            VStack(spacing: 4) {
-                GeometryReader { geo in
-                    HStack(alignment: .center, spacing: 3) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    HStack(alignment: .center, spacing: 2.5) {
                         ForEach(Array(bars.enumerated()), id: \.offset) { idx, level in
                             let ratio = Double(idx) / Double(max(1, bars.count - 1))
+                            let isPlayed = ratio <= progress
+                            let isNearHover = hoverScrubRatio.map { abs(ratio - $0) < 0.03 } ?? false
                             Capsule()
-                                .fill(ratio <= progress ? accentGold : Color.secondary.opacity(0.28))
+                                .fill(
+                                    isPlayed
+                                        ? accentGold
+                                        : (isNearHover ? accentGold.opacity(0.55) : Color.secondary.opacity(0.26))
+                                )
                                 .frame(maxWidth: .infinity)
-                                .frame(height: max(4, CGFloat(level) * 26))
+                                .frame(height: max(4, CGFloat(level) * 28 + (isNearHover ? 2 : 0)))
                         }
                     }
+                    .padding(.horizontal, 8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                let pct = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                                isScrubbing = true
-                                scrubPosition = pct * total
-                            }
-                            .onEnded { value in
-                                let pct = max(0, min(1, value.location.x / max(1, geo.size.width)))
-                                isScrubbing = false
-                                controller.seek(to: pct * total)
-                            }
-                    )
-                }
-                .frame(height: 28)
 
-                Slider(
-                    value: Binding(
-                        get: { isScrubbing ? scrubPosition : controller.currentTime },
-                        set: { newValue in
-                            scrubPosition = newValue
-                            controller.seek(to: newValue)
-                        }
-                    ),
-                    in: 0...total,
-                    onEditingChanged: { editing in
-                        isScrubbing = editing
+                    if let hoverScrubRatio {
+                        Rectangle()
+                            .fill(accentGold.opacity(0.45))
+                            .frame(width: 1.5, height: 30)
+                            .offset(x: max(8, min(geo.size.width - 8, CGFloat(hoverScrubRatio) * geo.size.width)))
+                            .allowsHitTesting(false)
                     }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                        .fill(AexusTokens.subtleControlFill.opacity(0.75))
                 )
-                .tint(accentGold)
-                .controlSize(.mini)
+                .contentShape(Rectangle())
+                .aexusPointingHand()
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let loc):
+                        hoverScrubRatio = Double(max(0, min(1, loc.x / max(1, geo.size.width))))
+                    case .ended:
+                        hoverScrubRatio = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let pct = max(0, min(1, value.location.x / max(1, geo.size.width)))
+                            isScrubbing = true
+                            scrubPosition = pct * total
+                        }
+                        .onEnded { value in
+                            let pct = max(0, min(1, value.location.x / max(1, geo.size.width)))
+                            isScrubbing = false
+                            controller.seek(to: pct * total)
+                        }
+                )
             }
+            .frame(height: 36)
         }
     }
 
@@ -1009,29 +1137,52 @@ public struct AudioRecorderView: View {
     private var missingAudioView: some View {
         HStack(spacing: 10) {
             Image(systemName: "waveform.slash")
-                .font(.system(size: 18))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(AexusTokens.secondaryInk)
+                .frame(width: 34, height: 34)
+                .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text("Audio Recording Unavailable")
+                Text(L10n.t("录音文件不可用", "Audio Recording Unavailable"))
                     .font(.system(size: 13, weight: .semibold))
-                Text("Duration: \(AudioFormatting.formatDuration(duration))")
+                Text(L10n.t(
+                    "时长：\(AudioFormatting.formatDuration(duration))",
+                    "Duration: \(AudioFormatting.formatDuration(duration))"
+                ))
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
             }
             Spacer()
             if !isReadOnly {
-                Button("Record New") {
+                Button {
                     controller.startRecording()
+                } label: {
+                    Text(L10n.t("重新录音", "Record New"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .fill(AexusTokens.subtleControlFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                                .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                        )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.sm, showHoverBackground: true))
+                .aexusPointingHand()
 
                 if let onDeleteBlock {
                     Button(role: .destructive, action: onDeleteBlock) {
                         Image(systemName: "trash")
+                            .font(.system(size: 12))
+                            .frame(width: 26, height: 26)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                    .foregroundStyle(AexusTokens.secondaryInk)
+                    .aexusPointingHand()
+                    .help(L10n.t("删除录音", "Delete Recording"))
                 }
             }
         }
@@ -1040,20 +1191,46 @@ public struct AudioRecorderView: View {
     // MARK: - Collapsible Transcript
 
     private var transcriptDrawer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Divider()
-            DisclosureGroup(isExpanded: $isTranscriptExpanded) {
+        VStack(alignment: .leading, spacing: 8) {
+            Rectangle()
+                .fill(AexusTokens.hairline)
+                .frame(height: 0.8)
+
+            Button {
+                withAnimation(AexusMotion.snappySpring) {
+                    isTranscriptExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .rotationEffect(.degrees(isTranscriptExpanded ? 90 : 0))
+                    Image(systemName: "text.alignleft")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(accentGold)
+                    Text(L10n.t("语音转写", "Transcript"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+
+            if isTranscriptExpanded {
                 VStack(alignment: .leading, spacing: 6) {
                     if let text = transcript, !text.isEmpty {
                         Text(text)
                             .font(.system(size: 12.5))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(AexusTokens.primaryInk)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(8)
+                            .padding(10)
                             .background(
-                                (colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)),
-                                in: RoundedRectangle(cornerRadius: 8)
+                                AexusTokens.subtleControlFill.opacity(0.75),
+                                in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
                             )
 
                         HStack {
@@ -1061,33 +1238,47 @@ public struct AudioRecorderView: View {
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(text, forType: .string)
+                                copyFeedbackTask?.cancel()
+                                withAnimation(AexusMotion.snappySpring) {
+                                    didCopyTranscript = true
+                                }
+                                let task = DispatchWorkItem {
+                                    withAnimation(AexusMotion.microHover) {
+                                        didCopyTranscript = false
+                                    }
+                                }
+                                copyFeedbackTask = task
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: task)
                             } label: {
-                                Label("Copy Transcript", systemImage: "doc.on.doc")
-                                    .font(.system(size: 11))
+                                HStack(spacing: 4) {
+                                    Image(systemName: didCopyTranscript ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(didCopyTranscript ? L10n.t("已拷贝", "Copied") : L10n.t("拷贝转写文本", "Copy Transcript"))
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(didCopyTranscript ? accentGold : AexusTokens.secondaryInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                        .fill(didCopyTranscript ? accentGold.opacity(0.14) : AexusTokens.subtleControlFill)
+                                )
                             }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                            .aexusPointingHand()
                         }
                     } else if controller.isTranscribing {
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("Transcribing audio…")
+                            Text(L10n.t("正在转写音频…", "Transcribing audio…"))
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AexusTokens.secondaryInk)
                         }
                         .padding(.vertical, 4)
                     }
                 }
-                .padding(.top, 4)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "text.alignleft")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(accentGold)
-                    Text("Transcript")
-                        .font(.system(size: 12, weight: .semibold))
-                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }

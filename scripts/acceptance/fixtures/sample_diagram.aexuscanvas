@@ -1,0 +1,22 @@
+aexus-canvas v1
+kind: diagram
+title: "Microservices & Sync Topology (中文拓扑)"
+direction: LR
+theme: slate
+
+group edge_tier "Edge & Client Tier" {
+  node client "macOS Studio App" [shape=rounded, style="fill:#EFF6FF;stroke:#2563EB", note=[[Target Architecture]], x:80, y:120]
+  node cli "aexus CLI" [shape=rounded, style="fill:#F5F3FF;stroke:#7C3AED", x:80, y:260]
+}
+
+group core_tier "Core Engine & Storage" {
+  node gateway "Service Auth" [shape=hexagon, style="fill:#ECFDF5;stroke:#059669", note=[[Service Auth]], x:360, y:120]
+  node core "AexusCore DSL & Repo" [shape=rect, style="fill:#FEF3C7;stroke:#D97706", x:360, y:260]
+  node sqlite "SQLite WAL v6" [shape=cylinder, style="fill:#F1F5F9;stroke:#475569", x:640, y:190]
+}
+
+edge client -> gateway : "AX / In-App" [arrow=block]
+edge cli -> core : "JSON Envelope" [arrow=block]
+edge gateway -> sqlite : "Auth Read/Write" [dashed, arrow=open]
+edge core -> sqlite : "WAL Commit + Notify" [arrow=block]
+edge sqlite -> client : "PRAGMA data_version" [dashed, arrow=open]

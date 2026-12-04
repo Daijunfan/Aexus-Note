@@ -16,17 +16,17 @@ public enum StudyStudioLayoutMode: String, CaseIterable, Identifiable, Sendable 
 
     public var displayName: String {
         switch self {
-        case .readerOnly: return "阅读"
-        case .split: return "双栏精读"
-        case .boardOnly: return "全屏脑图"
+        case .readerOnly: return L10n.t("阅读", "Read")
+        case .split: return L10n.t("双栏", "Split")
+        case .boardOnly: return L10n.t("思维导图", "Mind Map")
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .readerOnly: return "doc.richtext"
+        case .readerOnly: return "doc.text"
         case .split: return "rectangle.split.2x1"
-        case .boardOnly: return "rectangle.3.group"
+        case .boardOnly: return "point.3.connected.trianglepath.dotted"
         }
     }
 }
@@ -36,7 +36,7 @@ public enum StudyRightPaneMode: String, CaseIterable, Identifiable, Sendable {
     case cardBoard
     case flashcardReview
 
-    /// Cross-module convenience aliases used by AppState URI routing (`.flashcards`).
+    /// Cross-module convenience aliases preserved for AppState URI routing compatibility.
     public static var flashcards: StudyRightPaneMode { .flashcardReview }
     public static var review: StudyRightPaneMode { .flashcardReview }
     public static var board: StudyRightPaneMode { .cardBoard }
@@ -45,16 +45,16 @@ public enum StudyRightPaneMode: String, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .outline: return "大纲树"
-        case .cardBoard: return "卡片看板"
-        case .flashcardReview: return "FSRS 闪卡"
+        case .outline: return L10n.t("大纲", "Outline")
+        case .cardBoard: return L10n.t("思维导图", "Mind Map")
+        case .flashcardReview: return L10n.t("复习", "Review")
         }
     }
 
     public var systemImage: String {
         switch self {
         case .outline: return "list.bullet.indent"
-        case .cardBoard: return "square.grid.2x2"
+        case .cardBoard: return "point.3.connected.trianglepath.dotted"
         case .flashcardReview: return "rectangle.stack.badge.play"
         }
     }
@@ -72,7 +72,7 @@ public struct StudyExcerptFlyBurst: Identifiable, Equatable, Sendable {
     }
 }
 
-// MARK: - StudyStore (@MainActor Observable Coordinator for MarginNote Study Studio)
+// MARK: - StudyStore (@MainActor Observable Coordinator for Super Reader & Mind Map Studio)
 
 @MainActor
 public final class StudyStore: ObservableObject {
@@ -88,23 +88,39 @@ public final class StudyStore: ObservableObject {
 
     @Published public var documents: [StudyDocument] = []
     @Published public var selectedDocumentId: UUID? = nil
-    @Published public var excerpts: [StudyExcerpt] = []
-    @Published public var selectedExcerptId: UUID? = nil
-    @Published public var multiSelectedExcerptIds: Set<UUID> = []
-    @Published public var inkStrokes: [StudyInkStroke] = []
-    @Published public var allFlashcards: [StudyFlashcard] = []
-
-    @Published public var layoutMode: StudyStudioLayoutMode = .split
-    @Published public var rightPaneMode: StudyRightPaneMode = .outline {
+    @Published public var excerpts: [StudyExcerpt] = [] {
         didSet {
-            if layoutMode == .readerOnly {
-                layoutMode = .split
-            }
+            rebuildDerivedExcerptCaches()
         }
     }
+    @Published public var selectedExcerptId: UUID? = nil
+    @Published public var multiSelectedExcerptIds: Set<UUID> = []
+    @Published public var inkStrokes: [StudyInkStroke] = [] {
+        didSet {
+            inkStrokesByPage = Dictionary(grouping: inkStrokes, by: \.pageIndex)
+        }
+    }
+    @Published public var allFlashcards: [StudyFlashcard] = [] {
+        didSet {
+            rebuildTreeNodeInputs()
+        }
+    }
+    @Published public var linkedFlashcardId: UUID?
+
+    public private(set) var treeNodeInputs: [StudyTreeNodeInput] = []
+    public private(set) var excerptsByPage: [Int: [StudyExcerpt]] = [:]
+    public private(set) var inkStrokesByPage: [Int: [StudyInkStroke]] = [:]
+
+    @Published public var layoutMode: StudyStudioLayoutMode = .split
+    @Published public var rightPaneMode: StudyRightPaneMode = .cardBoard
+    @Published public var compactShowsReader = true
+    @Published public var reviewScopeAllDocuments = false
     @Published public var splitLeftRatio: Double = 0.52
+    @Published public var boardZoomScale: CGFloat = 1.0
     @Published public var isInspectorVisible: Bool = false
     @Published public var isExportSheetPresented: Bool = false
+    @Published public var isWebImportSheetPresented: Bool = false
+    @Published public var isImportingWebDocument: Bool = false
 
     @Published public var activeColorFilter: String? = nil
     @Published public var activeTagFilter: String? = nil
@@ -113,16 +129,27 @@ public final class StudyStore: ObservableObject {
     @Published public var recentExcerptFlyBurst: StudyExcerptFlyBurst? = nil
     @Published public var statusMessage: String? = nil
 
-    // MARK: Cross-Module Integration Callbacks (Contract in 00_COLLABORATION_SPEC.md)
+    // MARK: Cross-Module Integration Callbacks
 
     public var onSendExcerptToNote: ((StudyExcerpt) -> Void)?
-    public var onSendExcerptToMindMap: ((StudyDocument, [StudyExcerpt]) -> Void)?
+    public var onSendExcerptToMindMap: ((StudyDocument, UUID?) -> Void)?
     public var onOpenLinkedNote: ((UUID) -> Void)?
     public var onOpenLinkedMindMap: ((UUID) -> Void)?
+    public var onOpenLinkedMindMapNode: ((UUID, UUID) -> Void)?
     public var onActivateStudyCenter: (() -> Void)?
+
+    private struct PendingExcerptSave {
+        let token: UUID
+        let task: Task<Void, Never>
+        let excerpt: StudyExcerpt
+        let preserveUpdatedAt: Bool
+    }
 
     private var hasBootstrapped: Bool = false
     private let scheduler = FSRSScheduler.standard
+    private var pendingPositionSaveWorkItem: DispatchWorkItem? = nil
+    private var pendingExcerptSaves: [UUID: PendingExcerptSave] = [:]
+    private let shouldAutoSeedSample: Bool
 
     public init(
         database: DatabaseManager? = nil,
@@ -144,22 +171,7 @@ public final class StudyStore: ObservableObject {
         self.documentsDirectoryURL = resolvedRoot.appendingPathComponent("Documents", isDirectory: true)
         self.snapshotsDirectoryURL = resolvedRoot.appendingPathComponent("Snapshots", isDirectory: true)
         self.shouldAutoSeedSample = autoSeedSampleIfEmpty
-
-        try? FileManager.default.createDirectory(at: documentsDirectoryURL, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: snapshotsDirectoryURL, withIntermediateDirectories: true)
-
-        if let repo = self.repository {
-            if let existingDocs = try? repo.fetchAllDocuments(), !existingDocs.isEmpty {
-                self.documents = existingDocs
-                self.selectedDocumentId = existingDocs.first?.id
-            }
-            if let existingCards = try? repo.fetchAllFlashcards(), !existingCards.isEmpty {
-                self.allFlashcards = existingCards
-            }
-        }
     }
-
-    private let shouldAutoSeedSample: Bool
 
     // MARK: - Computed Conveniences
 
@@ -184,12 +196,20 @@ public final class StudyStore: ObservableObject {
     }
 
     public var dueFlashcardCount: Int {
-        dueFlashcards.count
+        let now = Date()
+        var count = 0
+        for card in allFlashcards where card.dueAt <= now { count += 1 }
+        return count
     }
 
     public var activeDocumentDueFlashcardCount: Int {
         let now = Date()
-        return activeDocumentFlashcards.filter { $0.dueAt <= now }.count
+        let docId = activeDocument?.id
+        var count = 0
+        for card in allFlashcards where (docId == nil || card.documentId == docId) && card.dueAt <= now {
+            count += 1
+        }
+        return count
     }
 
     public var masteryBreakdown: FlashcardMasteryBreakdown {
@@ -202,46 +222,29 @@ public final class StudyStore: ObservableObject {
         for ex in excerpts {
             for t in ex.tags {
                 let lower = t.lowercased()
-                if seen.insert(lower).inserted {
-                    tags.append(t)
-                }
+                if seen.insert(lower).inserted { tags.append(t) }
             }
         }
         return tags.sorted()
     }
 
-    /// Projected tree inputs for `StudyOutlineTreeView`, `StudyCardBoardView`, and `StudyExportSheet`.
-    public var treeNodeInputs: [StudyTreeNodeInput] {
-        let clozeByExcerptId: [UUID: String] = Dictionary(
-            allFlashcards.compactMap { card in
-                guard let eid = card.excerptId else { return nil }
-                return (eid, card.clozeSource ?? card.front)
-            },
-            uniquingKeysWith: { first, _ in first }
-        )
+    private func rebuildDerivedExcerptCaches() {
+        excerptsByPage = Dictionary(grouping: excerpts, by: \.pageIndex)
+        rebuildTreeNodeInputs()
+    }
 
-        return excerpts.map { ex in
-            StudyTreeNodeInput(
-                id: ex.id,
-                parentId: ex.parentId,
-                title: ex.cardTitle,
-                quoteText: ex.quoteText,
-                commentText: ex.commentText,
-                pageIndex: ex.pageIndex,
-                colorHex: ex.colorHex,
-                tags: ex.tags,
-                sortOrder: ex.sortOrder,
-                isCollapsed: ex.isCollapsed,
-                hasSnapshot: ex.kind == .rectSnapshot || (ex.snapshotImagePath?.isEmpty == false),
-                snapshotImagePath: ex.snapshotImagePath,
-                clozeSource: clozeByExcerptId[ex.id]
-            )
+    private func rebuildTreeNodeInputs() {
+        guard !excerpts.isEmpty else {
+            treeNodeInputs = []
+            return
+        }
+        treeNodeInputs = excerpts.map { ex in
+            StudyTreeNodeInput(excerpt: ex, clozeSource: nil)
         }
     }
 
     public var inspectorPayloadForSelectedExcerpt: StudyInspectorCardPayload? {
         guard let ex = selectedExcerpt else { return nil }
-        let existingCloze = allFlashcards.first(where: { $0.excerptId == ex.id })?.clozeSource
         return StudyInspectorCardPayload(
             id: ex.id,
             pageIndex: ex.pageIndex,
@@ -251,7 +254,7 @@ public final class StudyStore: ObservableObject {
             colorHex: ex.colorHex,
             tags: ex.tags,
             snapshotImagePath: ex.snapshotImagePath,
-            clozeSource: existingCloze,
+            clozeSource: nil,
             linkedNoteId: ex.linkedNoteId,
             linkedMindMapNodeId: ex.linkedMindmapNodeId?.uuidString
         )
@@ -276,6 +279,8 @@ public final class StudyStore: ObservableObject {
     public func bootstrapIfNeeded() {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
+        try? FileManager.default.createDirectory(at: documentsDirectoryURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: snapshotsDirectoryURL, withIntermediateDirectories: true)
         reloadAll()
         if documents.isEmpty && shouldAutoSeedSample {
             _ = createSampleStudyDocument()
@@ -283,6 +288,7 @@ public final class StudyStore: ObservableObject {
     }
 
     public func reloadAll() {
+        flushPendingExcerptSaves()
         guard let repository else { return }
         do {
             let fetchedDocs = try repository.fetchAllDocuments()
@@ -293,7 +299,7 @@ public final class StudyStore: ObservableObject {
             allFlashcards = try repository.fetchAllFlashcards()
             reloadActiveDocumentDetails()
         } catch {
-            postStatus("加载精读书架失败：\(error.localizedDescription)")
+            postStatus(L10n.t("加载阅读库失败：\(error.localizedDescription)", "Failed to load library: \(error.localizedDescription)"))
         }
     }
 
@@ -304,6 +310,7 @@ public final class StudyStore: ObservableObject {
             return
         }
         do {
+            refreshBookmarks(documentId: doc.id)
             excerpts = try repository.fetchExcerpts(documentId: doc.id)
             inkStrokes = try repository.fetchInkStrokes(documentId: doc.id)
             if let sel = selectedExcerptId, !excerpts.contains(where: { $0.id == sel }) {
@@ -311,7 +318,7 @@ public final class StudyStore: ObservableObject {
                 isInspectorVisible = false
             }
         } catch {
-            postStatus("读取文献批注失败：\(error.localizedDescription)")
+            postStatus(L10n.t("读取批注失败：\(error.localizedDescription)", "Failed to load excerpts: \(error.localizedDescription)"))
         }
     }
 
@@ -327,40 +334,164 @@ public final class StudyStore: ObservableObject {
             onActivateStudyCenter?()
             return
         }
+        flushPendingExcerptSaves()
         selectedDocumentId = id
         selectedExcerptId = nil
         multiSelectedExcerptIds.removeAll()
+        pendingReaderJump = nil
+        isInspectorVisible = false
+        activeColorFilter = nil
+        activeTagFilter = nil
         reloadActiveDocumentDetails()
-        if let doc = activeDocument {
-            readerController.goToPage(doc.currentPage)
-        }
         onActivateStudyCenter?()
     }
 
-    // MARK: - Document Import, Sample Generation & CRUD
+    public func showReading() {
+        rightPaneMode = .cardBoard
+        if layoutMode == .boardOnly {
+            layoutMode = .split
+        }
+        compactShowsReader = true
+    }
+
+    public func showExcerpts(_ mode: StudyRightPaneMode? = nil) {
+        rightPaneMode = .cardBoard
+        if layoutMode == .readerOnly {
+            layoutMode = .split
+        }
+        compactShowsReader = false
+    }
+
+    public func showMindMapOnly() {
+        rightPaneMode = .cardBoard
+        layoutMode = .boardOnly
+        compactShowsReader = false
+    }
+
+    public func presentWebImportSheet() {
+        isWebImportSheetPresented = true
+    }
+
+    public func zoomInBoard() {
+        boardZoomScale = min(2.0, round((boardZoomScale + 0.15) * 100) / 100)
+    }
+
+    public func zoomOutBoard() {
+        boardZoomScale = max(0.20, round((boardZoomScale - 0.15) * 100) / 100)
+    }
+
+    public func resetBoardZoom() {
+        boardZoomScale = 1.0
+    }
+
+    public func zoomIn() {
+        if layoutMode == .boardOnly {
+            zoomInBoard()
+        } else {
+            readerController.zoomIn()
+        }
+    }
+
+    public func zoomOut() {
+        if layoutMode == .boardOnly {
+            zoomOutBoard()
+        } else {
+            readerController.zoomOut()
+        }
+    }
+
+    public func resetZoom() {
+        if layoutMode == .boardOnly {
+            resetBoardZoom()
+        } else {
+            readerController.resetZoom()
+        }
+    }
+
+    /// Retained for compatibility with legacy URI routing; focuses Reading + Mind Map cleanly.
+    public func beginReview(allDocuments: Bool) {
+        linkedFlashcardId = nil
+        reviewScopeAllDocuments = allDocuments
+        rightPaneMode = .cardBoard
+        layoutMode = .split
+    }
+
+    // MARK: - Super Reader Multi-Format Import (Local Files, Web URL, Raw HTML, Blank Mind Map)
 
     public func importDocumentPanel() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        var allowed: [UTType] = [.pdf, .epub, .plainText]
-        if let md = UTType(filenameExtension: "md") { allowed.append(md) }
-        if let markdown = UTType(filenameExtension: "markdown") { allowed.append(markdown) }
-        panel.allowedContentTypes = allowed
-        panel.prompt = "导入精读文献"
+
+        var allowedTypes: [UTType] = [
+            .pdf, .epub, .html, .plainText, .rtf, .rtfd,
+            .image, .png, .jpeg, .tiff, .gif, .bmp, .json, .xml, .sourceCode
+        ]
+        for ext in StudyDocumentFormat.allSupportedFileExtensions {
+            if let ut = UTType(filenameExtension: ext), !allowedTypes.contains(ut) {
+                allowedTypes.append(ut)
+            }
+        }
+        panel.allowedContentTypes = allowedTypes
+        panel.prompt = L10n.t("导入到阅读器", "Import to Reader")
 
         guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        guard !urls.isEmpty else { return }
+
         var lastCreated: StudyDocument?
-        for url in panel.urls {
+        for url in urls {
             if let doc = try? importDocument(from: url, copyToLibrary: true) {
                 lastCreated = doc
             }
         }
         if let lastCreated {
             selectDocument(lastCreated.id)
-            postStatus("已导入文献《\(lastCreated.title)》")
+            postStatus(L10n.t("已导入《\(lastCreated.title)》", "Imported \"\(lastCreated.title)\""))
         }
+    }
+
+    /// Handles drag-and-drop of both local files and remote `http(s)://` web URLs.
+    @discardableResult
+    public func importDroppedURLs(_ urls: [URL]) -> Bool {
+        var handled = false
+        var localFiles: [URL] = []
+        var webURLs: [URL] = []
+
+        for url in urls {
+            if url.isFileURL {
+                localFiles.append(url)
+            } else if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                webURLs.append(url)
+            }
+        }
+
+        for fileURL in localFiles {
+            if (try? importDocument(from: fileURL, copyToLibrary: true)) != nil {
+                handled = true
+            }
+        }
+
+        if !webURLs.isEmpty {
+            handled = true
+            for webURL in webURLs {
+                Task { [weak self] in
+                    guard let self else { return }
+                    self.isImportingWebDocument = true
+                    self.postStatus(L10n.t("正在抓取网页 \(webURL.host ?? "")…", "Fetching \(webURL.host ?? webURL.absoluteString)…"))
+                    do {
+                        let doc = try await self.importWebPage(urlString: webURL.absoluteString)
+                        self.postStatus(L10n.t("已离线保存网页《\(doc.title)》", "Saved web page \"\(doc.title)\""))
+                    } catch {
+                        self.postStatus(L10n.t("导入网页失败：\(error.localizedDescription)", "Web import failed: \(error.localizedDescription)"))
+                    }
+                    self.isImportingWebDocument = false
+                }
+            }
+        }
+
+        return handled
     }
 
     @discardableResult
@@ -370,13 +501,14 @@ public final class StudyStore: ObservableObject {
             if accessed { sourceURL.stopAccessingSecurityScopedResource() }
         }
 
-        let format = StudyDocumentFormat.infer(from: sourceURL)
+        let format = StudyDocumentFormat.from(url: sourceURL)
+        let ext = sourceURL.pathExtension.lowercased()
         let destinationURL: URL
         if copyToLibrary {
             try FileManager.default.createDirectory(at: documentsDirectoryURL, withIntermediateDirectories: true)
-            let ext = sourceURL.pathExtension.isEmpty ? "pdf" : sourceURL.pathExtension
+            let safeExt = ext.isEmpty ? (format.fileExtensions.first ?? "txt") : ext
             let cleanStem = StudyExportFormatter.sanitizeFileName(sourceURL.deletingPathExtension().lastPathComponent)
-            let uniqueName = "\(cleanStem)-\(UUID().uuidString.prefix(6)).\(ext)"
+            let uniqueName = "\(cleanStem)-\(UUID().uuidString.prefix(6)).\(safeExt)"
             let dst = documentsDirectoryURL.appendingPathComponent(uniqueName)
             if FileManager.default.fileExists(atPath: dst.path) {
                 try FileManager.default.removeItem(at: dst)
@@ -389,6 +521,7 @@ public final class StudyStore: ObservableObject {
 
         let pageCount = Self.measurePageCount(for: destinationURL, format: format)
         let rawTitle = sourceURL.deletingPathExtension().lastPathComponent
+        let resolvedExt = destinationURL.pathExtension.lowercased()
 
         if let repository {
             let saved = try repository.createDocument(
@@ -396,48 +529,162 @@ public final class StudyStore: ObservableObject {
                 filePath: destinationURL.path,
                 format: format,
                 pageCount: pageCount,
-                paperTone: .paper
+                paperTone: .paper,
+                fileExtension: resolvedExt.isEmpty ? nil : resolvedExt
             )
             documents = try repository.fetchAllDocuments()
-            selectedDocumentId = saved.id
-            reloadActiveDocumentDetails()
+            selectDocument(saved.id)
+            showReading()
             return saved
         } else {
             let transient = StudyDocument(
                 title: rawTitle,
                 filePath: destinationURL.path,
                 format: format,
-                pageCount: pageCount
+                pageCount: pageCount,
+                fileExtension: resolvedExt.isEmpty ? nil : resolvedExt
             )
             documents.insert(transient, at: 0)
-            selectedDocumentId = transient.id
+            selectDocument(transient.id)
+            showReading()
             return transient
         }
     }
 
     @discardableResult
-    public func createBlankMarkdownStudyDoc(title: String = "未命名精读文稿") -> StudyDocument? {
+    public func importWebPage(urlString: String, customTitle: String? = nil) async throws -> StudyDocument {
+        isImportingWebDocument = true
+        defer { isImportingWebDocument = false }
+
+        let snapshot = try await StudyWebImporter.fetchWebPage(from: urlString, customTitle: customTitle)
+        return try persistOfflineHTMLSnapshot(snapshot, format: .web)
+    }
+
+    @discardableResult
+    public func importRawHTML(html: String, title: String, sourceURL: String? = nil) async throws -> StudyDocument {
+        let parsedBaseURL = sourceURL.flatMap { StudyWebImporter.normalizedWebURL(from: $0) }
+        let snapshot = await Task.detached(priority: .userInitiated) {
+            StudyWebImporter.packageOfflineSnapshot(rawHTML: html, sourceURL: parsedBaseURL, customTitle: title)
+        }.value
+        let format: StudyDocumentFormat = parsedBaseURL != nil ? .web : .html
+        return try persistOfflineHTMLSnapshot(snapshot, format: format)
+    }
+
+    public func refreshActiveWebDocument() async {
+        guard let doc = activeDocument,
+              let sourceURL = doc.sourceURL ?? doc.metadata.sourceURL,
+              !sourceURL.isEmpty else { return }
+        isImportingWebDocument = true
+        postStatus(L10n.t("正在刷新网页快照…", "Refreshing web snapshot…"))
+        defer { isImportingWebDocument = false }
+        do {
+            let snapshot = try await StudyWebImporter.fetchWebPage(from: sourceURL, customTitle: doc.title)
+            let fileURL = URL(fileURLWithPath: doc.filePath)
+            try snapshot.offlineHTML.write(to: fileURL, atomically: true, encoding: .utf8)
+            await StudyDocumentContentCache.shared.invalidate(documentId: doc.id)
+            reloadAll()
+            postStatus(L10n.t("网页快照已更新", "Web snapshot refreshed"))
+        } catch {
+            postStatus(L10n.t("刷新网页失败：\(error.localizedDescription)", "Refresh failed: \(error.localizedDescription)"))
+        }
+    }
+
+    private func persistOfflineHTMLSnapshot(
+        _ snapshot: StudyFetchedWebSnapshot,
+        format: StudyDocumentFormat
+    ) throws -> StudyDocument {
+        try FileManager.default.createDirectory(at: documentsDirectoryURL, withIntermediateDirectories: true)
+        let cleanStem = StudyExportFormatter.sanitizeFileName(snapshot.title)
+        let fileURL = documentsDirectoryURL.appendingPathComponent("\(cleanStem)-\(UUID().uuidString.prefix(6)).html")
+        try snapshot.offlineHTML.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let source = snapshot.sourceURL.isEmpty ? nil : snapshot.sourceURL
+        let meta = StudyDocumentMetadata(
+            author: snapshot.author,
+            sourceURL: source,
+            fileExtension: "html"
+        )
+
+        if let repository {
+            let saved = try repository.createDocument(
+                title: snapshot.title,
+                filePath: fileURL.path,
+                format: format,
+                pageCount: 1,
+                paperTone: .paper,
+                metadata: meta,
+                sourceURL: source,
+                fileExtension: "html"
+            )
+            documents = try repository.fetchAllDocuments()
+            selectDocument(saved.id)
+            showReading()
+            postStatus(L10n.t("已导入网页《\(saved.title)》", "Imported web page \"\(saved.title)\""))
+            return saved
+        } else {
+            let doc = StudyDocument(
+                title: snapshot.title,
+                filePath: fileURL.path,
+                format: format,
+                pageCount: 1,
+                sourceURL: source,
+                fileExtension: "html"
+            )
+            documents.insert(doc, at: 0)
+            selectDocument(doc.id)
+            showReading()
+            return doc
+        }
+    }
+
+    @discardableResult
+    public func createBlankMarkdownStudyDoc(title: String? = nil) -> StudyDocument? {
+        let resolvedTitle = title ?? L10n.t("未命名阅读文稿", "Untitled Reading Note")
         do {
             try FileManager.default.createDirectory(at: documentsDirectoryURL, withIntermediateDirectories: true)
             let fileURL = documentsDirectoryURL.appendingPathComponent("StudyNote-\(UUID().uuidString.prefix(8)).md")
-            let template = """
-            # \(title)
+            let template = L10n.t(
+                """
+                # \(resolvedTitle)
 
-            ## 1. 核心问题与背景
-            在此输入或粘贴需要深度研读的学术段落、技术规范或读书摘抄，使用阅读器划词即可创建右侧大纲摘录卡片与 FSRS 挖空闪卡。
+                ## 核心议题
+                在此记录需要研读的段落或文献摘录，划词即可一键发送到右侧思维导图。
 
-            ## 2. 关键机制与论据
-            - 支持多色荧光高亮、下划线与边框批注
-            - 支持右侧大纲树无限层级缩进重组与一键导出 Anki 制卡包
-            """
+                ## 关键要点
+                - 支持多色高亮与批注
+                - 支持思维导图拖拽连线、行内编辑与原文回跳
+                """,
+                """
+                # \(resolvedTitle)
+
+                ## Core Topic
+                Capture passages or notes here. Highlight any text to create a linked card in your Mind Map.
+
+                ## Key Points
+                - Color-coded semantic tags and notes
+                - Drag-to-reparent cards, inline editing, and instant jump-to-source
+                """
+            )
             try template.write(to: fileURL, atomically: true, encoding: .utf8)
             let created = try importDocument(from: fileURL, copyToLibrary: false)
+            renameDocument(id: created.id, newTitle: resolvedTitle)
             selectDocument(created.id)
             return created
         } catch {
-            postStatus("创建精读文稿失败：\(error.localizedDescription)")
+            postStatus(L10n.t("创建文稿失败：\(error.localizedDescription)", "Failed to create document: \(error.localizedDescription)"))
             return nil
         }
+    }
+
+    /// Creates a blank Mind Map study document with a ready central card and opens focused Mind Map mode.
+    @discardableResult
+    public func createBlankMindMapStudyDoc(title: String? = nil) -> StudyDocument? {
+        let resolvedTitle = title ?? L10n.t("新建思维导图", "Untitled Mind Map")
+        guard let doc = createBlankMarkdownStudyDoc(title: resolvedTitle) else { return nil }
+        _ = createFreeExcerptCard(parentId: nil, title: resolvedTitle, openInspector: false)
+        showMindMapOnly()
+        postStatus(L10n.t("已新建思维导图", "Created new Mind Map"))
+        return doc
     }
 
     @discardableResult
@@ -457,15 +704,25 @@ public final class StudyStore: ObservableObject {
                     paperTone: .paper,
                     metadata: StudyDocumentMetadata(
                         author: "Aexus Research Lab",
-                        summary: "涵盖双通道工作记忆、归一化几何锚点与 FSRS v5 记忆动力学公式的交互式示例文献。",
-                        tags: ["FSRS", "Cognitive-Science", "MarginNote"]
-                    )
+                        summary: L10n.t(
+                            "涵盖双通道阅读记忆、归一化几何锚点与知识结构化整理的交互式示例文献。",
+                            "Interactive sample paper covering dual-channel reading, normalized anchors, and structured mind mapping."
+                        ),
+                        tags: ["Cognitive-Science", "MindMap", "Reader"]
+                    ),
+                    fileExtension: "pdf"
                 )
 
+                var createdIdsBySeedIndex: [Int: UUID] = [:]
                 var lastRootId: UUID? = nil
                 var createdExcerpts: [StudyExcerpt] = []
                 for (idx, seed) in seeds.enumerated() {
-                    let parentId = seed.isChildOfPreviousRoot ? lastRootId : nil
+                    let parentId: UUID? = {
+                        if let pIdx = seed.parentSeedIndex {
+                            return createdIdsBySeedIndex[pIdx]
+                        }
+                        return seed.isChildOfPreviousRoot ? lastRootId : nil
+                    }()
                     let rect = StudyNormalizedRect(
                         x: Double(seed.normalizedRect.origin.x),
                         y: Double(seed.normalizedRect.origin.y),
@@ -487,10 +744,12 @@ public final class StudyStore: ObservableObject {
                     )
                     let savedEx = try repository.createExcerpt(excerpt)
                     createdExcerpts.append(savedEx)
-                    if !seed.isChildOfPreviousRoot {
+                    createdIdsBySeedIndex[idx] = savedEx.id
+                    if parentId == nil {
                         lastRootId = savedEx.id
                     }
 
+                    // Retain Core FSRS seed compatibility for backend unit tests
                     if let cloze = seed.clozeSource, !cloze.isEmpty {
                         let cards = ClozeParser.expandToFlashcards(
                             text: cloze,
@@ -519,25 +778,48 @@ public final class StudyStore: ObservableObject {
             }
             return doc
         } catch {
-            postStatus("生成示例精读文献失败：\(error.localizedDescription)")
+            postStatus(L10n.t("生成示例文献失败：\(error.localizedDescription)", "Failed to create sample document: \(error.localizedDescription)"))
             return nil
         }
     }
 
     public func renameDocument(id: UUID, newTitle: String) {
         let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, var doc = documents.first(where: { $0.id == id }) else { return }
-        doc.title = trimmed
-        if let repository, let saved = try? repository.saveDocument(doc) {
-            if let idx = documents.firstIndex(where: { $0.id == id }) {
-                documents[idx] = saved
+        guard !trimmed.isEmpty, let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        if let repository {
+            do {
+                if let saved = try repository.renameDocument(id: id, title: trimmed) { documents[index] = saved }
+            } catch {
+                postStatus(L10n.t("无法重命名：\(error.localizedDescription)", "Unable to rename: \(error.localizedDescription)"))
             }
-        } else if let idx = documents.firstIndex(where: { $0.id == id }) {
-            documents[idx] = doc
+        } else {
+            documents[index].title = trimmed
         }
     }
 
+    func updateBookmark(_ bookmark: StudyBookmark, remove: Bool, documentId: UUID) {
+        guard let repository else { return }
+        do {
+            if remove { try repository.removeBookmark(id: bookmark.id, documentId: documentId) }
+            else { try repository.addBookmark(bookmark, documentId: documentId) }
+            refreshBookmarks(documentId: documentId)
+        } catch {
+            postStatus(L10n.t("无法保存书签：\(error.localizedDescription)", "Unable to save bookmark: \(error.localizedDescription)"))
+        }
+    }
+
+    private func refreshBookmarks(documentId: UUID) {
+        guard let repository, let index = documents.firstIndex(where: { $0.id == documentId }),
+              let bookmarks = try? repository.bookmarks(documentId: documentId) else { return }
+        var metadata = documents[index].metadata
+        guard metadata.bookmarks != bookmarks else { return }
+        if let current = try? repository.fetchDocument(id: documentId) { metadata = current.metadata }
+        metadata.bookmarks = bookmarks
+        documents[index].metadata = metadata
+    }
+
     public func deleteDocument(id: UUID) {
+        Task { await StudyDocumentContentCache.shared.invalidate(documentId: id) }
         try? repository?.deleteDocument(id: id)
         documents.removeAll { $0.id == id }
         if selectedDocumentId == id {
@@ -547,22 +829,43 @@ public final class StudyStore: ObservableObject {
         reloadActiveDocumentDetails()
     }
 
-    public func updateReadingPosition(currentPage: Int, progress: Double) {
-        guard var doc = activeDocument else { return }
-        let clampedPage = max(0, min(max(0, doc.pageCount - 1), currentPage))
+    public func updateReadingPosition(currentPage: Int, progress: Double, documentId: UUID? = nil, pageCount: Int? = nil) {
+        guard var doc = activeDocument, documentId == nil || documentId == doc.id else { return }
+        let resolvedCount = max(1, pageCount ?? doc.pageCount)
+        let countChanged = resolvedCount != doc.pageCount
+        let clampedPage = max(0, min(resolvedCount - 1, currentPage))
         let clampedProgress = min(1.0, max(0.0, progress.isFinite ? progress : 0.0))
-        guard doc.currentPage != clampedPage || abs(doc.readingProgress - clampedProgress) > 0.005 else { return }
+        guard countChanged || doc.currentPage != clampedPage || abs(doc.readingProgress - clampedProgress) > 0.005 else { return }
 
+        doc.pageCount = resolvedCount
         doc.currentPage = clampedPage
         doc.readingProgress = clampedProgress
         if let idx = documents.firstIndex(where: { $0.id == doc.id }) {
             documents[idx] = doc
         }
-        try? repository?.updateReadingPosition(
-            documentId: doc.id,
-            currentPage: clampedPage,
-            readingProgress: clampedProgress
-        )
+        let repo = repository
+        let docSnapshot = doc
+        if countChanged {
+            pendingPositionSaveWorkItem?.cancel()
+            pendingPositionSaveWorkItem = nil
+            Task.detached(priority: .utility) {
+                _ = try? repo?.saveDocument(docSnapshot)
+            }
+        } else {
+            let docId = doc.id
+            pendingPositionSaveWorkItem?.cancel()
+            let work = DispatchWorkItem {
+                Task.detached(priority: .utility) {
+                    try? repo?.updateReadingPosition(
+                        documentId: docId,
+                        currentPage: clampedPage,
+                        readingProgress: clampedProgress
+                    )
+                }
+            }
+            pendingPositionSaveWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        }
     }
 
     public func updatePaperTone(_ tone: StudyPaperTone) {
@@ -571,15 +874,14 @@ public final class StudyStore: ObservableObject {
         if let idx = documents.firstIndex(where: { $0.id == doc.id }) {
             documents[idx] = doc
         }
-        try? repository?.updateReadingPosition(
-            documentId: doc.id,
-            currentPage: doc.currentPage,
-            readingProgress: doc.readingProgress,
-            paperTone: tone
-        )
+        let repo = repository
+        let docId = doc.id
+        Task.detached(priority: .utility) {
+            try? repo?.updatePaperTone(documentId: docId, to: tone)
+        }
     }
 
-    // MARK: - Excerpt & Outline Tree Operations
+    // MARK: - Excerpt & Mind Map Card Operations (Debounced Off-Main-Thread SQLite Persistence)
 
     public func handleReaderExcerptDraft(_ draft: StudyExcerptDraft) {
         guard let doc = activeDocument else { return }
@@ -594,15 +896,14 @@ public final class StudyStore: ObservableObject {
             )
         }
 
-        let parentId = draft.parentExcerptId ?? selectedExcerptId
         let autoTitle = draft.cardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? StudyReaderClozeHelper.conciseCardTitle(from: draft.quoteText)
             : draft.cardTitle
 
         let newExcerpt = StudyExcerpt(
             documentId: doc.id,
-            parentId: parentId,
-            kind: draft.kind,
+            parentId: draft.parentExcerptId,
+            kind: draft.kind == .text ? draft.annotationStyle.excerptKind : draft.kind,
             pageIndex: draft.pageIndex,
             rect: draft.rect,
             chapterId: draft.chapterId,
@@ -614,109 +915,148 @@ public final class StudyStore: ObservableObject {
             snapshotImagePath: resolvedSnapshotPath
         )
 
-        if let repository, let saved = try? repository.createExcerpt(newExcerpt) {
-            excerpts = (try? repository.fetchExcerpts(documentId: doc.id)) ?? (excerpts + [saved])
-            selectedExcerptId = saved.id
-
-            if draft.createClozeFlashcard {
-                let clozeText = draft.clozeSourceText ?? ClozeParser.autoCloze(from: saved.quoteText.isEmpty ? saved.displayTitle : saved.quoteText)
-                generateClozeFlashcard(for: saved.id, clozeSource: clozeText)
-            }
-
-            triggerFlyBurst(label: saved.displayTitle, colorHex: saved.colorHex)
-        } else {
-            excerpts.append(newExcerpt)
-            selectedExcerptId = newExcerpt.id
-            triggerFlyBurst(label: newExcerpt.displayTitle, colorHex: newExcerpt.colorHex)
+        guard let saved = insertExcerpt(newExcerpt) else { return }
+        if layoutMode == .readerOnly {
+            // Keep reading undisturbed; subtle toast confirms card arrived in Mind Map
         }
+        triggerFlyBurst(label: saved.displayTitle, colorHex: saved.colorHex)
     }
 
     @discardableResult
-    public func createFreeExcerptCard(parentId: UUID? = nil, title: String = "新建精读卡片") -> StudyExcerpt? {
+    public func createFreeExcerptCard(
+        parentId: UUID? = nil,
+        title: String? = nil,
+        openInspector: Bool = false
+    ) -> StudyExcerpt? {
         guard let doc = activeDocument else { return nil }
         let pageIdx = readerController.currentPageIndex
+        let resolvedTitle = title ?? L10n.t("新建导图卡片", "New Card")
         let item = StudyExcerpt(
             documentId: doc.id,
             parentId: parentId,
             kind: .noteCard,
             pageIndex: pageIdx,
-            cardTitle: title,
+            cardTitle: resolvedTitle,
             colorHex: readerController.activeHighlightColorHex
         )
-        if let repository, let saved = try? repository.createExcerpt(item) {
-            excerpts = (try? repository.fetchExcerpts(documentId: doc.id)) ?? (excerpts + [saved])
-            selectedExcerptId = saved.id
+        guard let saved = insertExcerpt(item) else { return nil }
+        if openInspector {
             isInspectorVisible = true
-            return saved
-        } else {
-            excerpts.append(item)
-            selectedExcerptId = item.id
-            isInspectorVisible = true
-            return item
+        }
+        return saved
+    }
+
+    @discardableResult
+    public func createSiblingCard(of excerptId: UUID) -> StudyExcerpt? {
+        let parentId = excerpts.first(where: { $0.id == excerptId })?.parentId
+        return createFreeExcerptCard(parentId: parentId, openInspector: false)
+    }
+
+    private func insertExcerpt(_ excerpt: StudyExcerpt) -> StudyExcerpt? {
+        var saved = excerpt
+        saved.sortOrder = (excerpts.filter { $0.parentId == excerpt.parentId }.map(\.sortOrder).max() ?? -1) + 1
+        let index = excerpts.firstIndex { $0.sortOrder > saved.sortOrder } ?? excerpts.endIndex
+        excerpts.insert(saved, at: index)
+        focusExcerpt(saved)
+
+        if let repository {
+            _ = try? repository.createExcerpt(saved, assignNextSortOrder: false)
+        }
+        return saved
+    }
+
+    private func scheduleDebouncedExcerptSave(_ excerpt: StudyExcerpt, preserveUpdatedAt: Bool = false) {
+        pendingExcerptSaves[excerpt.id]?.task.cancel()
+        guard let repo = repository else { return }
+        let snapshot = excerpt
+        let saveToken = UUID()
+        let task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.pendingExcerptSaves[snapshot.id]?.token == saveToken else { return }
+            let latest = self.excerpts.first(where: { $0.id == snapshot.id }) ?? snapshot
+            _ = try? repo.saveExcerpt(latest, preserveUpdatedAt: preserveUpdatedAt)
+            if self.pendingExcerptSaves[snapshot.id]?.token == saveToken {
+                self.pendingExcerptSaves.removeValue(forKey: snapshot.id)
+            }
+        }
+        pendingExcerptSaves[excerpt.id] = PendingExcerptSave(
+            token: saveToken,
+            task: task,
+            excerpt: snapshot,
+            preserveUpdatedAt: preserveUpdatedAt
+        )
+    }
+
+    public func flushPendingExcerptSaves() {
+        guard !pendingExcerptSaves.isEmpty else { return }
+        let pending = pendingExcerptSaves
+        pendingExcerptSaves.removeAll()
+        for (id, entry) in pending {
+            entry.task.cancel()
+            let latest = excerpts.first(where: { $0.id == id }) ?? entry.excerpt
+            _ = try? repository?.saveExcerpt(latest, preserveUpdatedAt: entry.preserveUpdatedAt)
         }
     }
 
     public func applyInspectorPayload(_ payload: StudyInspectorCardPayload) {
-        guard var target = excerpts.first(where: { $0.id == payload.id }) else { return }
+        guard let idx = excerpts.firstIndex(where: { $0.id == payload.id }) else { return }
+        var target = excerpts[idx]
         target.cardTitle = payload.title
         target.quoteText = payload.quoteText
         target.commentText = payload.commentText
         target.colorHex = StudyHighlightPalette.normalizedHex(payload.colorHex)
         target.tags = StudyExcerpt.normalizeTags(payload.tags)
+        excerpts[idx] = target
+        scheduleDebouncedExcerptSave(target)
+    }
 
-        if let repository, let saved = try? repository.saveExcerpt(target) {
-            if let idx = excerpts.firstIndex(where: { $0.id == saved.id }) {
-                excerpts[idx] = saved
-            }
-        } else if let idx = excerpts.firstIndex(where: { $0.id == target.id }) {
-            excerpts[idx] = target
-        }
+    public func updateExcerptInline(id: UUID, title: String, comment: String) {
+        guard let idx = excerpts.firstIndex(where: { $0.id == id }) else { return }
+        var target = excerpts[idx]
+        target.cardTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        target.commentText = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        excerpts[idx] = target
+        scheduleDebouncedExcerptSave(target)
     }
 
     public func renameExcerpt(id: UUID, newTitle: String) {
-        guard var target = excerpts.first(where: { $0.id == id }) else { return }
+        guard let idx = excerpts.firstIndex(where: { $0.id == id }) else { return }
+        var target = excerpts[idx]
         target.cardTitle = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let repository, let saved = try? repository.saveExcerpt(target) {
-            if let idx = excerpts.firstIndex(where: { $0.id == id }) {
-                excerpts[idx] = saved
-            }
-        } else if let idx = excerpts.firstIndex(where: { $0.id == id }) {
-            excerpts[idx] = target
-        }
+        excerpts[idx] = target
+        scheduleDebouncedExcerptSave(target)
     }
 
     public func changeExcerptColor(id: UUID, colorHex: String) {
-        guard var target = excerpts.first(where: { $0.id == id }) else { return }
+        guard let idx = excerpts.firstIndex(where: { $0.id == id }) else { return }
+        var target = excerpts[idx]
         target.colorHex = StudyHighlightPalette.normalizedHex(colorHex)
-        if let repository, let saved = try? repository.saveExcerpt(target) {
-            if let idx = excerpts.firstIndex(where: { $0.id == id }) {
-                excerpts[idx] = saved
-            }
-        } else if let idx = excerpts.firstIndex(where: { $0.id == id }) {
-            excerpts[idx] = target
-        }
+        excerpts[idx] = target
+        scheduleDebouncedExcerptSave(target)
     }
 
     public func toggleExcerptCollapse(id: UUID) {
-        guard var target = excerpts.first(where: { $0.id == id }) else { return }
+        guard let idx = excerpts.firstIndex(where: { $0.id == id }) else { return }
+        var target = excerpts[idx]
         target.isCollapsed.toggle()
-        if let repository, let saved = try? repository.saveExcerpt(target, preserveUpdatedAt: true) {
-            if let idx = excerpts.firstIndex(where: { $0.id == id }) {
-                excerpts[idx] = saved
-            }
-        } else if let idx = excerpts.firstIndex(where: { $0.id == id }) {
-            excerpts[idx] = target
-        }
+        excerpts[idx] = target
+        scheduleDebouncedExcerptSave(target, preserveUpdatedAt: true)
     }
 
     public func reparentExcerpt(draggedId: UUID, newParentId: UUID?, insertIndex: Int? = nil) {
         guard draggedId != newParentId else { return }
-        if let repository {
-            if let updated = try? repository.reparentExcerpt(id: draggedId, newParentId: newParentId, insertIndex: insertIndex) {
-                excerpts = updated
-            }
-        } else if let idx = excerpts.firstIndex(where: { $0.id == draggedId }) {
+        // Guard against cycles in-memory first for instant visual response
+        var cursor = newParentId
+        while let current = cursor {
+            if current == draggedId { return }
+            cursor = excerpts.first(where: { $0.id == current })?.parentId
+        }
+        if let idx = excerpts.firstIndex(where: { $0.id == draggedId }) {
             excerpts[idx].parentId = newParentId
+        }
+        if let repo = repository {
+            _ = try? repo.reparentExcerpt(id: draggedId, newParentId: newParentId, insertIndex: insertIndex)
         }
     }
 
@@ -756,67 +1096,54 @@ public final class StudyStore: ObservableObject {
     }
 
     public func mergeExcerpts(ids: [UUID]) {
+        flushPendingExcerptSaves()
         guard ids.count >= 2, let primaryId = ids.first else { return }
         let rest = Array(ids.dropFirst())
         if let repository, let merged = try? repository.mergeExcerpts(primaryId: primaryId, secondaryIds: rest) {
             reloadActiveDocumentDetails()
-            reloadFlashcards()
             selectedExcerptId = merged.id
-            postStatus("已合并 \(ids.count) 张精读卡片")
+            postStatus(L10n.t("已合并 \(ids.count) 张卡片", "Merged \(ids.count) cards"))
         }
     }
 
     public func importMarkdownOutline(_ markdown: String, parentId: UUID?) {
         guard let doc = activeDocument else { return }
-        let parsed = StudyMarkdownOutlineImporter.parse(markdown)
-        guard !parsed.isEmpty else { return }
-
-        var idByTempIndex: [Int: UUID] = [:]
-        var batch: [StudyExcerpt] = []
-        let pageIdx = readerController.currentPageIndex
-
-        for entry in parsed {
-            let newId = UUID()
-            idByTempIndex[entry.tempIndex] = newId
-            let resolvedParent = entry.parentTempIndex.flatMap { idByTempIndex[$0] } ?? parentId
-            batch.append(
-                StudyExcerpt(
-                    id: newId,
-                    documentId: doc.id,
-                    parentId: resolvedParent,
-                    kind: entry.quoteText.isEmpty ? .noteCard : .text,
-                    pageIndex: pageIdx,
-                    quoteText: entry.quoteText,
-                    cardTitle: entry.title,
-                    commentText: entry.commentText,
-                    colorHex: StudyHighlightPalette.swatches[entry.tempIndex % StudyHighlightPalette.swatches.count].hex,
-                    tags: entry.tags,
-                    sortOrder: excerpts.count + entry.tempIndex
-                )
-            )
+        let batch = StudyMarkdownOutlineImporter.makeExcerpts(
+            from: markdown, document: doc, pageIndex: readerController.currentPageIndex,
+            parentId: parentId, startingSortOrder: (excerpts.map(\.sortOrder).max() ?? -1) + 1,
+            snapshotDirectory: snapshotsDirectoryURL
+        )
+        guard !batch.isEmpty else { return }
+        do {
+            if let repository {
+                try repository.saveExcerptsBatch(batch)
+                reloadActiveDocumentDetails()
+            } else {
+                excerpts.append(contentsOf: batch)
+            }
+            postStatus(L10n.t("已导入 \(batch.count) 张导图卡片", "Imported \(batch.count) cards"))
+        } catch {
+            postStatus(L10n.t("导入失败：\(error.localizedDescription)", "Import failed: \(error.localizedDescription)"))
         }
-
-        if let repository {
-            try? repository.saveExcerptsBatch(batch)
-            reloadActiveDocumentDetails()
-        } else {
-            excerpts.append(contentsOf: batch)
-        }
-        postStatus("已批量生成 \(batch.count) 个大纲分支卡片")
     }
 
     public func deleteExcerpt(id: UUID, deleteSubtree: Bool = false) {
-        try? repository?.deleteExcerpt(id: id, deleteSubtree: deleteSubtree)
+        pendingExcerptSaves[id]?.task.cancel()
+        pendingExcerptSaves.removeValue(forKey: id)
         if selectedExcerptId == id {
             selectedExcerptId = nil
             isInspectorVisible = false
         }
         multiSelectedExcerptIds.remove(id)
-        if repository != nil {
-            reloadActiveDocumentDetails()
-            reloadFlashcards()
-        } else {
-            excerpts.removeAll { $0.id == id }
+        if !deleteSubtree, let targetParent = excerpts.first(where: { $0.id == id })?.parentId {
+            for idx in excerpts.indices where excerpts[idx].parentId == id {
+                excerpts[idx].parentId = targetParent
+            }
+        }
+        excerpts.removeAll { $0.id == id }
+
+        if let repo = repository {
+            try? repo.deleteExcerpt(id: id, deleteSubtree: deleteSubtree)
         }
     }
 
@@ -824,7 +1151,6 @@ public final class StudyStore: ObservableObject {
 
     public func jumpToExcerpt(id: UUID) {
         guard let excerpt = excerpts.first(where: { $0.id == id }) else {
-            // Might belong to another document when jumping from global FSRS review
             if let repository, let crossExcerpt = try? repository.fetchExcerpt(id: id) {
                 if selectedDocumentId != crossExcerpt.documentId {
                     selectDocument(crossExcerpt.documentId)
@@ -837,10 +1163,8 @@ public final class StudyStore: ObservableObject {
     }
 
     public func jumpToExcerpt(_ excerpt: StudyExcerpt) {
-        if layoutMode == .boardOnly {
-            layoutMode = .split
-        }
-        selectedExcerptId = excerpt.id
+        showReading()
+        focusExcerpt(excerpt)
         scrollToPageAndHighlight(
             pageIndex: excerpt.pageIndex,
             rect: excerpt.rect,
@@ -850,6 +1174,21 @@ public final class StudyStore: ObservableObject {
         )
     }
 
+    func focusExcerpt(_ excerpt: StudyExcerpt) {
+        if let filter = activeColorFilter, filter != excerpt.colorHex {
+            activeColorFilter = nil
+        }
+        if let filter = activeTagFilter, !excerpt.tags.contains(filter) {
+            activeTagFilter = nil
+        }
+        var parentId = excerpt.parentId
+        while let id = parentId, let parent = excerpts.first(where: { $0.id == id }) {
+            if parent.isCollapsed { toggleExcerptCollapse(id: id) }
+            parentId = parent.parentId
+        }
+        selectedExcerptId = excerpt.id
+    }
+
     public func scrollToPageAndHighlight(
         pageIndex: Int,
         rect: StudyNormalizedRect?,
@@ -857,15 +1196,8 @@ public final class StudyStore: ObservableObject {
         quoteText: String? = nil,
         excerptId: UUID? = nil
     ) {
-        let req = StudyReaderJumpRequest(
-            pageIndex: pageIndex,
-            rect: rect,
-            chapterId: chapterId,
-            quoteText: quoteText,
-            excerptId: excerptId
-        )
-        pendingReaderJump = req
-        readerController.scrollToPageAndHighlight(
+        showReading()
+        pendingReaderJump = StudyReaderJumpRequest(
             pageIndex: pageIndex,
             rect: rect,
             chapterId: chapterId,
@@ -874,34 +1206,51 @@ public final class StudyStore: ObservableObject {
         )
     }
 
-    // MARK: - Ink Annotations Persistence
+    func finishReaderJump(id: UUID) {
+        if pendingReaderJump?.id == id { pendingReaderJump = nil }
+    }
+
+    // MARK: - Ink Annotations Persistence (Background Writes)
 
     public func addInkStroke(_ stroke: StudyInkStroke) {
         guard let doc = activeDocument else { return }
         var normalized = stroke
         normalized.documentId = doc.id
         inkStrokes.append(normalized)
-        _ = try? repository?.saveInkStroke(normalized)
+        if let repo = repository {
+            let copy = normalized
+            Task.detached(priority: .utility) {
+                _ = try? repo.saveInkStroke(copy)
+            }
+        }
     }
 
     public func deleteInkStroke(id: UUID) {
         inkStrokes.removeAll { $0.id == id }
-        try? repository?.deleteInkStroke(id: id)
+        if let repo = repository {
+            Task.detached(priority: .utility) {
+                try? repo.deleteInkStroke(id: id)
+            }
+        }
     }
 
     public func clearPageInkStrokes(pageIndex: Int) {
         guard let doc = activeDocument else { return }
         inkStrokes.removeAll { $0.pageIndex == pageIndex }
-        try? repository?.clearInkStrokes(documentId: doc.id, pageIndex: pageIndex)
+        if let repo = repository {
+            let docId = doc.id
+            Task.detached(priority: .utility) {
+                _ = try? repo.clearInkStrokes(documentId: docId, pageIndex: pageIndex)
+            }
+        }
     }
 
-    // MARK: - FSRS Spaced Repetition Flashcard Coordination
+    // MARK: - Legacy FSRS API Compatibility (Backend / Unit Tests Only — Not Exposed in Reader UI)
 
     public func generateClozeFlashcard(for excerptId: UUID, clozeSource: String? = nil) {
         guard let excerpt = excerpts.first(where: { $0.id == excerptId }) else { return }
         let deckName = activeDocument?.title ?? "Default"
         let effectiveSource = clozeSource?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
         let generated: [StudyFlashcard]
         if !effectiveSource.isEmpty {
             let extra = [excerpt.commentText, "(\(excerpt.pageBadgeText))"]
@@ -917,20 +1266,16 @@ public final class StudyStore: ObservableObject {
         } else {
             generated = ClozeParser.makeFlashcards(from: excerpt, deckName: deckName, autoClozePlainExcerpts: true)
         }
-
         guard !generated.isEmpty else { return }
         if let repository {
             let existing = (try? repository.fetchFlashcards(excerptId: excerpt.id)) ?? []
-            for old in existing {
-                try? repository.deleteFlashcard(id: old.id)
-            }
+            for old in existing { try? repository.deleteFlashcard(id: old.id) }
             try? repository.saveFlashcardsBatch(generated, preserveUpdatedAt: true)
             reloadFlashcards()
         } else {
             allFlashcards.removeAll { $0.excerptId == excerpt.id }
             allFlashcards.append(contentsOf: generated)
         }
-        postStatus("已生成 \(generated.count) 张 FSRS 间隔复习闪卡")
     }
 
     @discardableResult
@@ -943,7 +1288,6 @@ public final class StudyStore: ObservableObject {
             regenerateExisting: false
         )) ?? []
         reloadFlashcards()
-        postStatus(created.isEmpty ? "当前文献摘录已全部制卡" : "已从文献摘录批量生成 \(created.count) 张闪卡")
         return created.count
     }
 
@@ -961,29 +1305,36 @@ public final class StudyStore: ObservableObject {
         }
     }
 
-    // MARK: - Cross-Module Bridges (Notes & MindMap)
+    // MARK: - Cross-Module Bridges (Notes & Pad MindMap)
 
     public func sendExcerptToNote(id: UUID) {
+        flushPendingExcerptSaves()
         guard let excerpt = excerpts.first(where: { $0.id == id }) else { return }
-        onSendExcerptToNote?(excerpt)
-        postStatus("已将摘录卡片发送至 Apple Notes")
+        if let noteId = excerpt.linkedNoteId, let openNote = onOpenLinkedNote {
+            openNote(noteId)
+        } else {
+            onSendExcerptToNote?(excerpt)
+        }
     }
 
     public func sendSubtreeToMindMap(rootExcerptId: UUID? = nil) {
+        flushPendingExcerptSaves()
         guard let doc = activeDocument else { return }
-        let subset: [StudyExcerpt]
-        if let rootExcerptId {
-            let ids = StudyRepository.collectSubtreeIds(rootId: rootExcerptId, excerpts: excerpts)
-            subset = excerpts.filter { ids.contains($0.id) }
-        } else {
-            subset = excerpts
-        }
-        guard !subset.isEmpty else {
-            postStatus("当前文献尚无摘录卡片可推送")
+        guard !excerpts.isEmpty else {
+            postStatus(L10n.t("当前文档暂无导图卡片可推送", "No mind map cards to export yet"))
             return
         }
-        onSendExcerptToMindMap?(doc, subset)
-        postStatus("已推送 \(subset.count) 张精读卡片至 XMind 思维导图")
+        onSendExcerptToMindMap?(doc, rootExcerptId)
+    }
+
+    func openMindMapTopic(for excerptId: UUID) {
+        if let mapId = activeDocument?.linkedMindmapId,
+           let nodeId = excerpts.first(where: { $0.id == excerptId })?.linkedMindmapNodeId,
+           let openTopic = onOpenLinkedMindMapNode {
+            openTopic(mapId, nodeId)
+        } else {
+            sendSubtreeToMindMap(rootExcerptId: excerptId)
+        }
     }
 
     public func bindExcerptToNote(excerptId: UUID, noteId: UUID) {
@@ -1003,12 +1354,31 @@ public final class StudyStore: ObservableObject {
         )
     }
 
-    public func bindDocumentToMindMap(documentId: UUID, mindMapId: UUID) {
+    public func bindDocumentToMindMap(documentId: UUID, mindMapId: UUID, nodeIdsByExcerptId: [UUID: UUID] = [:]) {
         guard var doc = documents.first(where: { $0.id == documentId }) else { return }
-        doc.linkedMindmapId = mindMapId
-        if let repository, let saved = try? repository.saveDocument(doc) {
-            if let idx = documents.firstIndex(where: { $0.id == documentId }) {
-                documents[idx] = saved
+        if doc.linkedMindmapId != mindMapId {
+            doc.linkedMindmapId = mindMapId
+            if let repository, let saved = try? repository.saveDocument(doc) {
+                if let idx = documents.firstIndex(where: { $0.id == documentId }) {
+                    documents[idx] = saved
+                }
+            }
+        }
+        let updatedExcerpts = excerpts.compactMap { excerpt -> StudyExcerpt? in
+            guard excerpt.documentId == documentId,
+                  let nodeId = nodeIdsByExcerptId[excerpt.id],
+                  excerpt.linkedMindmapNodeId != nodeId else { return nil }
+            var updated = excerpt
+            updated.linkedMindmapNodeId = nodeId
+            return updated
+        }
+        if !updatedExcerpts.isEmpty {
+            do {
+                try repository?.saveExcerptsBatch(updatedExcerpts, preserveUpdatedAt: true)
+                let byId = Dictionary(uniqueKeysWithValues: updatedExcerpts.map { ($0.id, $0) })
+                excerpts = excerpts.map { byId[$0.id] ?? $0 }
+            } catch {
+                postStatus(L10n.t("无法保存导图关联：\(error.localizedDescription)", "Failed to save link: \(error.localizedDescription)"))
             }
         }
         _ = try? crossLinkRepository?.createLink(
@@ -1028,7 +1398,7 @@ public final class StudyStore: ObservableObject {
             recentExcerptFlyBurst = burst
         }
         let burstId = burst.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.15) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.recentExcerptFlyBurst?.id == burstId else { return }
             withAnimation(.easeOut(duration: 0.25)) {
                 self.recentExcerptFlyBurst = nil
@@ -1039,7 +1409,7 @@ public final class StudyStore: ObservableObject {
     private func postStatus(_ text: String) {
         statusMessage = text
         let copy = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
             if self?.statusMessage == copy {
                 self?.statusMessage = nil
             }
@@ -1050,11 +1420,7 @@ public final class StudyStore: ObservableObject {
         switch format {
         case .pdf:
             return max(1, PDFDocument(url: url)?.pageCount ?? 1)
-        case .epub, .markdown, .text:
-            if let content = try? String(contentsOf: url, encoding: .utf8) {
-                let headings = content.components(separatedBy: .newlines).filter { $0.hasPrefix("#") }.count
-                return max(1, headings)
-            }
+        case .epub, .html, .web, .markdown, .plainText, .richText, .image:
             return 1
         }
     }

@@ -17,9 +17,12 @@ public struct EnhancedDatabaseStudioView: View {
     public let availableNotes: [(id: UUID, title: String)]
     public let accentColor: Color
     public let accentHex: String
+    public let uiZoomScale: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.hasWorkspaceGlobalOverlays) private var hasWorkspaceGlobalOverlays
+    @ObservedObject private var l10n = AexusLocalization.shared
+    @Namespace private var viewTabsNamespace
 
     @State private var showAddViewPopover = false
     @State private var newViewName = ""
@@ -28,6 +31,7 @@ public struct EnhancedDatabaseStudioView: View {
     @State private var renameTabDraft: String = ""
     @State private var showQuickNewItemPopover = false
     @State private var quickItemTitle = ""
+    @State private var hoveredTabId: UUID? = nil
 
     // Primary initializer (M5 Spec & Manager convention)
     public init(
@@ -37,6 +41,7 @@ public struct EnhancedDatabaseStudioView: View {
         availableNotes: [(id: UUID, title: String)] = [],
         accentColor: Color = Color(wsHex: "#007AFF"),
         accentHex: String = "#007AFF",
+        uiZoomScale: CGFloat = 1.0,
         v2Controller: DatabaseV2Controller? = nil
     ) {
         self.store = store
@@ -46,6 +51,7 @@ public struct EnhancedDatabaseStudioView: View {
         self.availableNotes = availableNotes
         self.accentColor = accentColor
         self.accentHex = accentHex
+        self.uiZoomScale = min(1.4, max(0.8, uiZoomScale))
     }
 
     // Convenience overload matching M6 (`workspaceStore:` & `isEmbedded:`)
@@ -56,6 +62,7 @@ public struct EnhancedDatabaseStudioView: View {
         isEmbedded: Bool = false,
         accentColor: Color = Color(wsHex: "#007AFF"),
         accentHex: String = "#007AFF",
+        uiZoomScale: CGFloat = 1.0,
         v2Controller: DatabaseV2Controller? = nil
     ) {
         self.init(
@@ -65,8 +72,13 @@ public struct EnhancedDatabaseStudioView: View {
             availableNotes: availableNotes,
             accentColor: accentColor,
             accentHex: accentHex,
+            uiZoomScale: uiZoomScale,
             v2Controller: v2Controller
         )
+    }
+
+    private var z: CGFloat {
+        min(1.4, max(0.8, uiZoomScale))
     }
 
     private var resolvedDatabase: WorkspaceDatabase? {
@@ -77,6 +89,7 @@ public struct EnhancedDatabaseStudioView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         Group {
             if let database = resolvedDatabase {
                 studioContent(for: database)
@@ -95,7 +108,7 @@ public struct EnhancedDatabaseStudioView: View {
         .onChange(of: store.selectionMode) { _, _ in
             controller.reloadConfigs()
         }
-        .onChange(of: store.databases.count) { _, _ in
+        .onChange(of: store.databases) { _, _ in
             controller.reloadConfigs()
         }
         .sheet(
@@ -118,11 +131,14 @@ public struct EnhancedDatabaseStudioView: View {
     private func studioContent(for database: WorkspaceDatabase) -> some View {
         let config = controller.config(for: database)
         let queried = controller.queriedItems(for: database)
-        let total = store.allItems.filter { $0.databaseId == database.id }.count
 
         return VStack(spacing: 0) {
             if !compact {
-                fullStudioIdentityHeader(database: database, visibleCount: queried.count, totalCount: total)
+                fullStudioIdentityHeader(
+                    database: database,
+                    visibleCount: queried.count,
+                    totalCount: store.allItems.lazy.filter { $0.databaseId == database.id }.count
+                )
                 hairline
             }
 
@@ -138,7 +154,7 @@ public struct EnhancedDatabaseStudioView: View {
             )
             hairline
 
-            activeViewCanvas(database: database, config: config)
+            activeViewCanvas(database: database, config: config, queried: queried)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -164,7 +180,7 @@ public struct EnhancedDatabaseStudioView: View {
             }
 
             Text(database.title)
-                .font(WorkspaceDesignTokens.pageTitleFont())
+                .font(.system(size: round(17 * z), weight: .bold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
@@ -192,7 +208,7 @@ public struct EnhancedDatabaseStudioView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "plus")
                             .font(.system(size: 11.5, weight: .bold))
-                        Text("New")
+                        Text(L10n.t("新建", "New"))
                             .font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundStyle(.white)
@@ -202,11 +218,12 @@ public struct EnhancedDatabaseStudioView: View {
                 }
                 .buttonStyle(.plain)
                 .workspacePointingHand()
+                .help(L10n.t("在「\(database.title)」中新建记录", "Create a new record in \"\(database.title)\""))
                 .popover(isPresented: $showQuickNewItemPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("New Record in \(database.title)")
+                        Text(L10n.t("在「\(database.title)」中新建记录", "New Record in \(database.title)"))
                             .font(.system(size: 12.5, weight: .semibold))
-                        TextField("Record title…", text: $quickItemTitle)
+                        TextField(L10n.t("记录标题…", "Record title…"), text: $quickItemTitle)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 240)
                             .onSubmit {
@@ -214,11 +231,18 @@ public struct EnhancedDatabaseStudioView: View {
                             }
                         HStack {
                             Spacer()
-                            Button("Create") {
+                            Button {
                                 createQuickRecord(in: database)
+                            } label: {
+                                Text(L10n.t("创建", "Create"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme), in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6.5))
+                            .aexusPointingHand()
                         }
                     }
                     .padding(12)
@@ -226,8 +250,8 @@ public struct EnhancedDatabaseStudioView: View {
 
                 Menu {
                     let config = controller.config(for: database)
-                    Button("Blank Record") {
-                        _ = store.createItem(inDatabase: database.id, title: "Untitled")
+                    Button(L10n.t("空白记录", "Blank Record")) {
+                        _ = store.createItem(inDatabase: database.id, title: L10n.t("无标题", "Untitled"))
                     }
                     if !config.templates.isEmpty {
                         Divider()
@@ -235,7 +259,7 @@ public struct EnhancedDatabaseStudioView: View {
                             Button {
                                 _ = controller.instantiateTemplate(tpl, in: database)
                             } label: {
-                                Label(tpl.name, systemImage: tpl.icon)
+                                Label(tpl.localizedDisplayName, systemImage: tpl.icon)
                             }
                         }
                     }
@@ -247,7 +271,10 @@ public struct EnhancedDatabaseStudioView: View {
                         .background(WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme).opacity(0.9))
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
+                .workspacePointingHand()
+                .help(L10n.t("从模板或空白创建记录", "Create a blank record or from a template"))
             }
             .clipShape(RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous))
         }
@@ -258,7 +285,7 @@ public struct EnhancedDatabaseStudioView: View {
 
     private func createQuickRecord(in database: WorkspaceDatabase) {
         let trimmed = quickItemTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        _ = store.createItem(inDatabase: database.id, title: trimmed.isEmpty ? "Untitled" : trimmed)
+        _ = store.createItem(inDatabase: database.id, title: trimmed.isEmpty ? L10n.t("无标题", "Untitled") : trimmed)
         quickItemTitle = ""
         showQuickNewItemPopover = false
     }
@@ -269,82 +296,150 @@ public struct EnhancedDatabaseStudioView: View {
         let tabs = config.viewTabs.isEmpty
             ? DatabaseAdvancedConfig.defaultSixViewTabs(defaultType: DatabaseViewTypeV2(database.defaultViewType))
             : config.viewTabs
+        let selectedTabID = config.activeViewTabId ?? tabs.first { $0.viewType == config.activeViewType }?.id
 
-        return ScrollView(.horizontal, showsIndicators: false) {
+        return ScrollViewReader { proxy in
+            savedViewTabsScrollView(database: database, tabs: tabs, selectedTabID: selectedTabID)
+                .task(id: selectedTabID) {
+                    await Task.yield()
+                    if !Task.isCancelled, let selectedTabID { proxy.scrollTo(selectedTabID) }
+                }
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear
+                            .onChange(of: geometry.size.width) { previous, width in
+                                if width < previous, let selectedTabID { proxy.scrollTo(selectedTabID) }
+                            }
+                    }
+                }
+        }
+    }
+
+    private func savedViewTabsScrollView(
+        database: WorkspaceDatabase,
+        tabs: [SavedDatabaseViewTab],
+        selectedTabID: UUID?
+    ) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 ForEach(tabs) { tab in
-                    let isSelected = (config.activeViewTabId == tab.id) || (config.activeViewTabId == nil && config.activeViewType == tab.viewType)
+                    let isSelected = selectedTabID == tab.id
+                    let isHovered = (hoveredTabId == tab.id)
 
                     if renamingTabId == tab.id {
-                        TextField("View Name", text: $renameTabDraft)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12))
-                            .frame(width: 110)
-                            .onSubmit {
-                                controller.renameViewTab(databaseId: database.id, tabId: tab.id, name: renameTabDraft)
-                                renamingTabId = nil
-                            }
+                        HStack(spacing: 5.5) {
+                            Image(systemName: tab.viewType.systemImage)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(accentColor)
+                            AexusStyledInlineRenameField(
+                                initialText: renameTabDraft.isEmpty ? tab.localizedDisplayName : renameTabDraft,
+                                placeholder: L10n.t("视图名称", "View Name"),
+                                fontSize: 12,
+                                fontWeight: .medium,
+                                accentColor: accentColor,
+                                fillColor: WorkspaceDesignTokens.cardBackground(colorScheme),
+                                height: 22,
+                                onCommit: { newName, _ in
+                                    let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty {
+                                        controller.renameViewTab(databaseId: database.id, tabId: tab.id, name: trimmed)
+                                    }
+                                    if renamingTabId == tab.id {
+                                        renamingTabId = nil
+                                    }
+                                },
+                                onCancel: { _ in
+                                    if renamingTabId == tab.id {
+                                        renamingTabId = nil
+                                    }
+                                }
+                            )
+                            .frame(width: 112)
+                        }
+                        .padding(.horizontal, 6)
+                        .frame(height: 29)
+                        .id(tab.id)
                     } else {
                         Button {
-                            withAnimation(WorkspaceDesignTokens.microSpring) {
+                            withAnimation(AexusMotion.snappySpring) {
                                 controller.selectViewTab(databaseId: database.id, tabId: tab.id)
                             }
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 5.5) {
                                 Image(systemName: tab.viewType.systemImage)
                                     .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                                Text(tab.name)
+                                    .foregroundStyle(isSelected ? accentColor : (isHovered ? .primary : .secondary))
+                                Text(tab.localizedDisplayName)
                                     .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(isSelected ? .primary : (isHovered ? .primary : .secondary))
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(isSelected ? .primary : .secondary)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(
-                                        isSelected
-                                            ? WorkspaceDesignTokens.cardBackground(colorScheme)
-                                            : Color.clear
-                                    )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? WorkspaceDesignTokens.border(colorScheme) : Color.clear,
-                                        lineWidth: 0.75
-                                    )
-                            )
+                            .padding(.horizontal, 11)
+                            .frame(height: 29)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                        .fill(WorkspaceDesignTokens.cardBackground(colorScheme))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                                .strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.8)
+                                        )
+                                        .shadow(
+                                            color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.06),
+                                            radius: 3,
+                                            y: 1
+                                        )
+                                        .matchedGeometryEffect(id: "dbSavedViewTabSlider", in: viewTabsNamespace)
+                                } else if isHovered {
+                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                        .fill(WorkspaceDesignTokens.hoverFill(colorScheme))
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7.5))
                         .workspacePointingHand()
+                        .onHover { hovering in
+                            withAnimation(AexusMotion.microHover) {
+                                if hovering { hoveredTabId = tab.id }
+                                else if hoveredTabId == tab.id { hoveredTabId = nil }
+                            }
+                        }
                         .contextMenu {
-                            Button("Rename View…") {
-                                renameTabDraft = tab.name
+                            Button(L10n.t("重命名视图…", "Rename View…")) {
+                                renameTabDraft = tab.localizedDisplayName
                                 renamingTabId = tab.id
                             }
-                            Button("Duplicate View") {
+                            Button(L10n.t("复制视图", "Duplicate View")) {
                                 controller.duplicateViewTab(databaseId: database.id, tabId: tab.id)
                             }
-                            Menu("Switch Layout Type") {
+                            Menu(L10n.t("切换布局类型", "Switch Layout Type")) {
                                 ForEach(DatabaseViewTypeV2.allCases) { vt in
                                     Button {
                                         controller.selectViewTab(databaseId: database.id, tabId: tab.id)
                                         controller.updateConfig(for: database.id) { cfg in
+                                            if let idx = cfg.viewTabs.firstIndex(where: { $0.id == tab.id }) {
+                                                cfg.viewTabs[idx].viewType = vt
+                                            }
                                             cfg.activeViewType = vt
                                         }
+                                        if let legacy = vt.legacyViewType,
+                                           store.selectedDatabase?.id == database.id {
+                                            store.activeViewType = legacy
+                                        }
                                     } label: {
-                                        Label(vt.displayName, systemImage: vt.systemImage)
+                                        Label(vt.localizedDisplayName, systemImage: vt.systemImage)
                                     }
                                 }
                             }
                             if tabs.count > 1 {
                                 Divider()
-                                Button("Delete View", role: .destructive) {
+                                Button(L10n.t("删除视图", "Delete View"), role: .destructive) {
                                     controller.deleteViewTab(databaseId: database.id, tabId: tab.id)
                                 }
                             }
                         }
+                        .id(tab.id)
                     }
                 }
 
@@ -354,43 +449,51 @@ public struct EnhancedDatabaseStudioView: View {
                     newViewType = .timeline
                     showAddViewPopover = true
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 3.5) {
                         Image(systemName: "plus")
                             .font(.system(size: 10.5, weight: .bold))
-                        Text("View")
+                        Text(L10n.t("视图", "View"))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .frame(height: 26)
-                    .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.horizontal, 9)
+                    .frame(height: 27)
+                    .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7))
                 .workspacePointingHand()
+                .help(L10n.t("新建自定义数据库视图", "Create a new custom database view"))
                 .popover(isPresented: $showAddViewPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("New Saved Database View")
+                        Text(L10n.t("新建自定义数据库视图", "New Saved Database View"))
                             .font(.system(size: 13, weight: .semibold))
-                        TextField("View Name (e.g. Sprint Timeline)", text: $newViewName)
+                        TextField(L10n.t("视图名称（如 迭代时间轴）", "View Name (e.g. Sprint Timeline)"), text: $newViewName)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12))
-                        Picker("Layout", selection: $newViewType) {
+                        Picker(L10n.t("布局", "Layout"), selection: $newViewType) {
                             ForEach(DatabaseViewTypeV2.allCases) { vt in
-                                Label(vt.displayName, systemImage: vt.systemImage).tag(vt)
+                                Label(vt.localizedDisplayName, systemImage: vt.systemImage).tag(vt)
                             }
                         }
                         HStack {
                             Spacer()
-                            Button("Create View") {
+                            Button {
                                 _ = controller.createViewTab(
                                     databaseId: database.id,
-                                    name: newViewName.isEmpty ? newViewType.displayName : newViewName,
+                                    name: newViewName.isEmpty ? newViewType.localizedDisplayName : newViewName,
                                     viewType: newViewType
                                 )
                                 showAddViewPopover = false
+                            } label: {
+                                Text(L10n.t("创建视图", "Create View"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme), in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6.5))
+                            .aexusPointingHand()
                         }
                     }
                     .padding(14)
@@ -398,7 +501,7 @@ public struct EnhancedDatabaseStudioView: View {
                 }
             }
             .padding(.horizontal, compact ? 10 : 18)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
         }
         .background(WorkspaceDesignTokens.panelBackground(colorScheme))
     }
@@ -406,7 +509,9 @@ public struct EnhancedDatabaseStudioView: View {
     // MARK: - 6-View Canvas Router
 
     @ViewBuilder
-    private func activeViewCanvas(database: WorkspaceDatabase, config: DatabaseAdvancedConfig) -> some View {
+    private func activeViewCanvas(
+        database: WorkspaceDatabase, config: DatabaseAdvancedConfig, queried: [WorkspaceItem]
+    ) -> some View {
         let hasAdvancedQuery = !config.filterGroup.isEmpty
             || !config.sortRules.isEmpty
             || config.groupBy.field.isEnabled
@@ -432,7 +537,8 @@ public struct EnhancedDatabaseStudioView: View {
                 database: database,
                 layout: .table,
                 compact: compact,
-                accentColor: accentColor
+                accentColor: accentColor,
+                queriedItems: queried
             )
 
         case .board:
@@ -440,7 +546,8 @@ public struct EnhancedDatabaseStudioView: View {
                 store: store,
                 database: database,
                 compact: compact,
-                accentColor: accentColor
+                accentColor: accentColor,
+                queriedItems: queried
             )
 
         case .list:
@@ -451,7 +558,8 @@ public struct EnhancedDatabaseStudioView: View {
                     database: database,
                     layout: .list,
                     compact: compact,
-                    accentColor: accentColor
+                    accentColor: accentColor,
+                    queriedItems: queried
                 )
             } else {
                 DatabaseListView(
@@ -471,7 +579,8 @@ public struct EnhancedDatabaseStudioView: View {
                     database: database,
                     layout: .gallery,
                     compact: compact,
-                    accentColor: accentColor
+                    accentColor: accentColor,
+                    queriedItems: queried
                 )
             } else {
                 DatabaseGalleryView(
@@ -487,31 +596,68 @@ public struct EnhancedDatabaseStudioView: View {
                 store: store,
                 database: database,
                 compact: compact,
-                accentColor: accentColor
+                accentColor: accentColor,
+                queriedItems: queried
             )
         }
     }
 
     private var emptyDatabaseState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "tablecells.badge.ellipsis")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(.secondary)
-            Text("No Structured Database Selected")
-                .font(.system(size: 16, weight: .semibold))
-            Text("Create a multi-view database to organize tasks, research matrices, and timelines.")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(accentColor.opacity(0.10))
+                    .frame(width: 72, height: 72)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(accentColor.opacity(0.15))
+                    .frame(width: 54, height: 54)
+                Image(systemName: "tablecells.badge.ellipsis")
+                    .font(.system(size: 25, weight: .semibold))
+                    .foregroundStyle(accentColor)
+            }
+
+            VStack(spacing: 5) {
+                Text(L10n.t("未选择结构化数据库", "No Structured Database Selected"))
+                    .font(.system(size: 17 * z, weight: .bold))
+                    .foregroundStyle(.primary)
+                Text(L10n.t("创建一个支持看板、表格、时间轴、列表、日历与画廊的 6 视图数据库，高效组织项目与研究矩阵。", "Create a 6-view database supporting Board, Table, Timeline, List, Calendar, and Gallery views to organize projects and research matrices."))
+                    .font(.system(size: 13 * z))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+
             Button {
-                if let created = store.createDatabase(title: "Project Tracker", icon: "tablecells", colorHex: "#007AFF", defaultView: .board) {
+                if let created = store.createDatabase(title: L10n.t("项目追踪", "Project Tracker"), icon: "tablecells", colorHex: "#007AFF", defaultView: .board) {
                     store.selectDatabase(created.id, viewType: .board)
                 }
             } label: {
-                Label("Create Database", systemImage: "plus")
-                    .font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12 * z, weight: .bold))
+                    Text(L10n.t("新建 6 视图数据库", "New 6-View Database"))
+                        .font(.system(size: 13 * z, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8.5)
+                .background(WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .shadow(color: WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme).opacity(0.26), radius: 8, y: 3)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 9))
+            .aexusPointingHand()
+            .padding(.top, 2)
         }
+        .padding(36)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(WorkspaceDesignTokens.cardBackground(colorScheme))
+                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06), radius: 16, y: 6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.85)
+        )
         .padding(32)
     }
 
@@ -535,6 +681,7 @@ public struct InlineDatabaseEmbedView: View {
     public var onOpenFullScreen: ((UUID) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(
         store: WorkspaceStore,
@@ -557,6 +704,7 @@ public struct InlineDatabaseEmbedView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         if let database {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
@@ -571,12 +719,13 @@ public struct InlineDatabaseEmbedView: View {
                         Button {
                             onOpenFullScreen(database.id)
                         } label: {
-                            Label("Full Page", systemImage: "arrow.up.left.and.arrow.down.right")
+                            Label(L10n.t("全屏打开", "Open Full Screen"), systemImage: "arrow.up.left.and.arrow.down.right")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .workspacePointingHand()
+                        .help(L10n.t("全屏打开此数据库", "Open this database in full screen"))
                     }
                 }
                 .padding(.horizontal, 12)
@@ -605,7 +754,7 @@ public struct InlineDatabaseEmbedView: View {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
-                Text("Linked database not found")
+                Text(L10n.t("未找到关联数据库", "Linked Database Not Found"))
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                 Spacer()

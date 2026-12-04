@@ -1,38 +1,57 @@
 import SwiftUI
 import AppKit
 import AexusCore
+import AexusGraph
 import AexusWorkspace
 
 /// VS Code-ergonomics Activity Rail + collapsible, 120Hz locally-resizable Sidebar Panel container
 /// rendered on luminous macOS Light Paper tonal surfaces.
 public struct SidebarView: View {
     public let appState: AppState
+    public let availableWorkspaceWidth: CGFloat?
+    private let graphSession: KnowledgeGraphSession
     @ObservedObject private var sidebarStore: SidebarStore
 
-    @AppStorage("aexus.sidebarPanelWidth.v4") private var persistedPanelWidth: Double = 332
+    @AppStorage("aexus.sidebarPanelWidth.v4") private var persistedPanelWidth: Double = 286
     @State private var livePanelWidth: CGFloat? = nil
     @State private var dragStartWidth: CGFloat? = nil
     @State private var isHoveringResizeHandle: Bool = false
     @State private var isDraggingResizeHandle: Bool = false
 
-    private let baseMinPanelWidth: CGFloat = 290
+    private let baseMinPanelWidth: CGFloat = 252
     private let baseMaxPanelWidth: CGFloat = 600
 
-    public init(appState: AppState) {
+    public init(appState: AppState, graphSession: KnowledgeGraphSession, availableWorkspaceWidth: CGFloat? = nil) {
         self.appState = appState
+        self.graphSession = graphSession
+        self.availableWorkspaceWidth = availableWorkspaceWidth
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
 
     private var zoomWidthFactor: CGFloat {
-        1.0 + max(0, sidebarStore.uiZoomScale - 1.0) * 0.45
+        max(0.85, min(1.30, 1.0 + (sidebarStore.uiZoomScale - 1.0) * 0.45))
     }
 
     private var effectiveMinPanelWidth: CGFloat {
-        round(baseMinPanelWidth * min(1.25, zoomWidthFactor))
+        let zoomedMin = round((isNarrowCanvas ? 212 : baseMinPanelWidth) * min(1.25, zoomWidthFactor))
+        guard let availableWorkspaceWidth else { return zoomedMin }
+        return min(zoomedMin, max(240, floor(availableWorkspaceWidth - activityRailWidth - 2 - 360)))
     }
 
     private var effectiveMaxPanelWidth: CGFloat {
-        round(baseMaxPanelWidth * min(1.25, zoomWidthFactor))
+        let zoomedMax = round(baseMaxPanelWidth * min(1.25, zoomWidthFactor))
+        guard let availableWorkspaceWidth else { return zoomedMax }
+        let roomForPanel = isNarrowCanvas
+            ? floor(availableWorkspaceWidth * 0.26)
+            : availableWorkspaceWidth - activityRailWidth - 2 - 360
+        return max(effectiveMinPanelWidth, min(zoomedMax, floor(roomForPanel)))
+    }
+
+    private var isNarrowCanvas: Bool {
+        guard let availableWorkspaceWidth, availableWorkspaceWidth < 1040 else { return false }
+        return sidebarStore.activeSidebarTab == .mindmap
+            || sidebarStore.activeSidebarTab == .drawio
+            || sidebarStore.activeSidebarTab == .graph
     }
 
     private var clampedPanelWidth: CGFloat {
@@ -41,7 +60,7 @@ public struct SidebarView: View {
     }
 
     private var activityRailWidth: CGFloat {
-        round(50 * min(1.15, max(1.0, sidebarStore.uiZoomScale)))
+        ActivityRailView.width(forZoomScale: sidebarStore.uiZoomScale)
     }
 
     public var body: some View {
@@ -61,33 +80,31 @@ public struct SidebarView: View {
                 }
                 .frame(width: clampedPanelWidth)
                 .clipped()
+                .transition(.move(edge: .leading).combined(with: .opacity))
 
                 HairlineDivider(axis: .vertical)
             }
         }
+        .animation(AexusMotion.panelSpring, value: sidebarStore.isSidebarPanelExpanded)
     }
 
     @ViewBuilder
     private var activeSidebarPanel: some View {
         switch sidebarStore.activeSidebarTab {
-        case .explorer:
-            ExplorerSidebarPanel(appState: appState)
-        case .search:
-            SearchSidebarPanel(appState: appState)
+        case .explorer, .workspace:
+            if sidebarStore.explorerScope == .tree {
+                PageLibrarySidebarPanel(appState: appState)
+            } else {
+                ExplorerSidebarPanel(appState: appState)
+            }
         case .study:
             StudySidebarHostView(appState: appState)
-        case .workspace:
-            BlockWorkspaceSidebarHostView(appState: appState)
-        case .mindmap:
-            MindMapSidebarHostView(appState: appState)
+        case .mindmap, .drawio, .graph:
+            VisualCanvasSidebarPanel(appState: appState, graphSession: graphSession)
         case .tagsAndSmart:
             TagsAndSmartSidebarPanel(appState: appState)
         case .attachments:
             AttachmentsSidebarPanel(appState: appState)
-        case .graph:
-            GraphSidebarPanel(appState: appState)
-        case .drawio:
-            DrawioSidebarPanel(appState: appState)
         case .trash:
             TrashSidebarPanel(appState: appState)
         }

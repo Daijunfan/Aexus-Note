@@ -1,0 +1,22 @@
+aexus-canvas v1
+kind: mindmap
+title: "知识工程系统架构 (Knowledge Architecture)"
+direction: LR
+structure: logicChart
+theme: midnight
+
+- Aexus Notes Flagship [id:root, shape:rounded, color:#2563EB, marker:star, tag:core]
+  > 核心产品蓝图：极简克制、商业级性能与双向同步。
+  - Storage & WAL Sync [id:storage, shape:rect, color:#0D9488, marker:priority1, tag:infra, note:[[Target Architecture]], start:2026-01-10, end:2026-01-25]
+    - AEXUS_DB_PATH Override [id:env_override, marker:task100]
+    - DistributedNotificationCenter [id:dist_notif, marker:check]
+  - Unified Canvas DSL [id:dsl, shape:capsule, color:#7C3AED, marker:idea, tag:dsl, start:2026-01-20, end:2026-02-05]
+    - Bidirectional Parser & Formatter [id:dsl_parser, marker:priority2]
+    - Pure-Swift SVG Renderer [id:dsl_svg, marker:task75]
+  - Real-User Acceptance [id:qa, shape:diamond, color:#EA580C, marker:flag, note:[[Note B]]]
+    - Headless CLI & Offscreen Audit [id:headless_audit, marker:priority1]
+    - Narrow Viewport 860x540 Matrix [id:narrow_matrix, marker:warning]
+
+boundary b_core "Core Engine Scope" nodes:[storage, dsl]
+summary s_sync "Zero-Copy WAL Pipeline" nodes:[env_override, dist_notif]
+link dsl -> qa : "verified by"

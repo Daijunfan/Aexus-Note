@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Aexus Notes</string>
+	<string>Aexus-Note</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
@@ -86,7 +86,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Aexus Notes</string>
+	<string>Aexus-Note</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -113,17 +113,17 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Aexus Notes uses Touch ID to unlock your password-protected notes securely.</string>
+	<string>Aexus-Note uses Touch ID to unlock your password-protected notes securely.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 Aexus Notes. All rights reserved.</string>
+	<string>Copyright © 2026 Aexus-Note. All rights reserved.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Aexus Notes needs access to your microphone to record voice notes inside your documents.</string>
+	<string>Aexus-Note needs access to your microphone to record voice notes inside your documents.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Aexus Notes uses speech recognition to transcribe your voice recordings into searchable text.</string>
+	<string>Aexus-Note uses speech recognition to transcribe your voice recordings into searchable text.</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 </dict>

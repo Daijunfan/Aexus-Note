@@ -216,4 +216,54 @@ final class DatabaseAndRepositoryTests: XCTestCase {
         XCTAssertFalse(seededSecond)
         XCTAssertEqual(try repo.fetchAllNotes().count, 5)
     }
+
+    func testBlockPageCreateInheritsParentFolderId() throws {
+        let blockRepo = BlockPageRepository(database: db)
+        let folder = try repo.createFolder(name: "Project Pages")
+        let root = try blockRepo.createPage(title: "Root Page", folderId: folder.id)
+        let child = try blockRepo.createPage(title: "Child Page", parentPageId: root.id, folderId: nil)
+
+        XCTAssertEqual(child.folderId, folder.id)
+        let persistedChild = try blockRepo.fetchPage(id: child.id)
+        XCTAssertEqual(persistedChild?.folderId, folder.id)
+    }
+
+    func testDeleteFolderRecursivelyTrashesMixedChildBlockPagesAndNotes() throws {
+        let blockRepo = BlockPageRepository(database: db)
+        let defaultFolder = try repo.defaultNotesFolder()
+
+        let outsideNote = try repo.createNote(inFolder: defaultFolder.id, title: "Outside Top-Level Note")
+        let outsidePage = try blockRepo.createPage(title: "Outside Top-Level Page", folderId: nil)
+
+        let folder = try repo.createFolder(name: "Ephemeral Mixed Folder")
+        let folderNote = try repo.createNote(inFolder: folder.id, title: "Folder Note")
+        let pageUnderNote = try blockRepo.createPage(
+            title: "Page Under Note",
+            folderId: nil,
+            placement: .page(PageTreeReference(kind: .notes, id: folderNote.id))
+        )
+        // Ensure recursive deletion still catches nested block pages even when their own folder_id is NULL.
+        try db.perform { conn in
+            try conn.run("UPDATE block_pages SET folder_id = NULL WHERE id = ?;", params: [.uuid(pageUnderNote.id)])
+        }
+
+        let rootPage = try blockRepo.createPage(title: "Folder Root Page", folderId: folder.id)
+        let nestedChildPage = try blockRepo.createPage(title: "Nested Child Page", parentPageId: rootPage.id)
+        let noteUnderPage = try repo.createNote(
+            title: "Note Under Page",
+            placement: .page(PageTreeReference(kind: .notion, id: rootPage.id))
+        )
+
+        try repo.deleteFolder(id: folder.id)
+
+        XCTAssertNil(try repo.fetchFolder(id: folder.id))
+        XCTAssertEqual(try repo.fetchNote(id: folderNote.id)?.isDeleted, true)
+        XCTAssertEqual(try repo.fetchNote(id: noteUnderPage.id)?.isDeleted, true)
+        XCTAssertEqual(try blockRepo.fetchPage(id: pageUnderNote.id)?.isDeleted, true)
+        XCTAssertEqual(try blockRepo.fetchPage(id: rootPage.id)?.isDeleted, true)
+        XCTAssertEqual(try blockRepo.fetchPage(id: nestedChildPage.id)?.isDeleted, true)
+
+        XCTAssertEqual(try repo.fetchNote(id: outsideNote.id)?.isDeleted, false)
+        XCTAssertEqual(try blockRepo.fetchPage(id: outsidePage.id)?.isDeleted, false)
+    }
 }

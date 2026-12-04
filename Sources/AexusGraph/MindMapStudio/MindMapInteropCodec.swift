@@ -2,13 +2,13 @@ import Foundation
 import CoreGraphics
 import AexusCore
 
-// MARK: - Native XMind (.xmind ZIP), OPML 2.0 (.opml), Markdown Outline (.md) & Note Interop Codec
+// MARK: - Native XMind (.xmind ZIP), OPML 2.0 (.opml), Markdown Outline (.md), Draw.io (.drawio) & Note Interop Codec
 
 public enum MindMapInteropError: Error, LocalizedError, Sendable {
     case unsupportedOrCorruptedWorkbook
 
     public var errorDescription: String? {
-        "Unable to parse mind map workbook from the provided data."
+        L10n.t("无法解析所提供的思维导图工作簿数据。", "Unable to parse mind map workbook from the provided data.")
     }
 }
 
@@ -27,10 +27,20 @@ public enum MindMapInteropCodec {
             }
             throw MindMapInteropError.unsupportedOrCorruptedWorkbook
         }
+        if ext == "drawio" {
+            if let xml = String(data: data, encoding: .utf8) {
+                return try importDrawio(xml, title: fallback)
+            }
+            throw MindMapInteropError.unsupportedOrCorruptedWorkbook
+        }
         if ext == "opml" || ext == "xml" {
-            if let str = String(data: data, encoding: .utf8),
-               let doc = importOPML(str, fallbackTitle: fallback) {
-                return doc
+            if let str = String(data: data, encoding: .utf8) {
+                if str.contains("<mxfile") || str.contains("<mxGraphModel") {
+                    return try importDrawio(str, title: fallback)
+                }
+                if let doc = importOPML(str, fallbackTitle: fallback) {
+                    return doc
+                }
             }
             throw MindMapInteropError.unsupportedOrCorruptedWorkbook
         }
@@ -38,17 +48,29 @@ public enum MindMapInteropCodec {
             return doc
         }
         if let str = String(data: data, encoding: .utf8) {
-            if str.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<"),
-               let opmlDoc = importOPML(str, fallbackTitle: fallback) {
-                return opmlDoc
-            }
             let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("<") {
+                if trimmed.contains("<mxfile") || trimmed.contains("<mxGraphModel") {
+                    return try importDrawio(str, title: fallback)
+                }
+                if let opmlDoc = importOPML(str, fallbackTitle: fallback) {
+                    return opmlDoc
+                }
+            }
             if !trimmed.isEmpty {
                 return importMarkdownOutline(str, fallbackTitle: fallback)
             }
         }
         throw MindMapInteropError.unsupportedOrCorruptedWorkbook
     }
+
+    private static func importDrawio(_ xml: String, title: String) throws -> MindMapDocument {
+        var canvas = try AexusCanvasDSL.parseDrawioXML(xml)
+        canvas.title = title
+        return AexusCanvasDSL.toMindMapDocument(canvas)
+    }
+
+    private static let xmindStudySourceProvider = "com.aexus.notes.study-source"
 
     // MARK: - 1. Official `.xmind` (Zen/2024 JSON-in-ZIP) Export & Import
 
@@ -66,6 +88,29 @@ public enum MindMapInteropCodec {
             }
             if !node.noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 dict["notes"] = ["plain": ["content": node.noteText]]
+            }
+            if let noteId = node.linkedNoteId {
+                dict["href"] = AexusEntityURI(kind: .note, entityId: noteId).urlString
+            } else if let hyperlink = node.hyperlinkURL {
+                dict["href"] = hyperlink
+            }
+            let studyDocumentId = node.linkedStudyDocumentId ?? document.linkedStudyDocId
+            let studySource: AexusEntityURI?
+            if let excerptId = node.linkedStudyExcerptId {
+                studySource = studyDocumentId.map {
+                    AexusEntityURI(kind: .studyDocument, entityId: $0, subId: excerptId.uuidString, pageIndex: node.sourcePageIndex)
+                } ?? AexusEntityURI(kind: .studyExcerpt, entityId: excerptId, pageIndex: node.sourcePageIndex)
+            } else if node.id == document.rootNodeId, let studyDocumentId {
+                studySource = AexusEntityURI(kind: .studyDocument, entityId: studyDocumentId)
+            } else {
+                studySource = nil
+            }
+            if let studySource {
+                if dict["href"] == nil {
+                    dict["href"] = studySource.urlString
+                } else {
+                    dict["extensions"] = [["provider": xmindStudySourceProvider, "content": studySource.urlString]]
+                }
             }
             if !node.labels.isEmpty {
                 dict["labels"] = node.labels
@@ -136,7 +181,7 @@ public enum MindMapInteropCodec {
         }
 
         let metadataData = (try? JSONSerialization.data(withJSONObject: [
-            "creator": ["name": "Aexus Notes", "version": "2.0"],
+            "creator": ["name": "Aexus-Note", "version": "2.0"],
             "activeSheetId": sheetId
         ])) ?? Data("{}".utf8)
 
@@ -167,9 +212,9 @@ public enum MindMapInteropCodec {
             if proc.terminationStatus == 0, let zipped = try? Data(contentsOf: zipOut) {
                 return zipped
             }
-            return contentData
+            return nil
         } catch {
-            return contentData
+            return nil
         }
     }
 
@@ -236,17 +281,31 @@ public enum MindMapInteropCodec {
                 calloutText = firstCallout
             }
 
+            let hyperlink = dict["href"] as? String
+            let primaryLink = hyperlink.flatMap(AexusEntityURI.parse)
+            let extensionLink = (dict["extensions"] as? [[String: Any]])?
+                .first(where: { $0["provider"] as? String == xmindStudySourceProvider })?["content"] as? String
+            let studySource = extensionLink.flatMap(AexusEntityURI.parse) ?? primaryLink
+            let studyDocumentId = studySource?.kind == .studyDocument ? studySource?.entityId : nil
+            let studyExcerptId = studySource?.kind == .studyExcerpt ? studySource?.entityId
+                : studyDocumentId.flatMap { _ in studySource?.subId.flatMap(UUID.init(uuidString:)) }
+
             nodes.append(MindMapNodeModel(
                 id: id,
                 parentId: isDetached ? nil : parentId,
                 title: rawTitle.isEmpty ? "Topic" : rawTitle,
                 noteText: noteText,
+                sourcePageIndex: studyExcerptId == nil ? nil : studySource?.pageIndex,
                 marker: mappedMarker,
                 labels: labels,
+                hyperlinkURL: primaryLink == nil ? hyperlink : nil,
                 calloutText: calloutText,
                 isCollapsed: isFolded,
                 sortOrder: sortOrder,
                 floatingPosition: floatingPos,
+                linkedNoteId: primaryLink?.kind == .note ? primaryLink?.entityId : nil,
+                linkedStudyDocumentId: studyDocumentId,
+                linkedStudyExcerptId: studyExcerptId,
                 createdAt: now,
                 updatedAt: now
             ))
@@ -305,6 +364,7 @@ public enum MindMapInteropCodec {
                 summaries: summaries,
                 relationships: relationships
             ),
+            linkedStudyDocId: nodes.first(where: { $0.id == rootUUID })?.linkedStudyDocumentId,
             createdAt: now,
             updatedAt: now
         )
@@ -437,6 +497,9 @@ public enum MindMapInteropCodec {
             if let marker = node.marker {
                 attrs += " _marker=\"\(escapeXML(marker.rawValue))\""
             }
+            if let noteId = node.linkedNoteId {
+                attrs += " _aexusNoteId=\"\(noteId.uuidString)\""
+            }
             let kids = document.children(of: node.id)
             if kids.isEmpty {
                 return "\(indent)<outline \(attrs)/>"
@@ -462,7 +525,7 @@ public enum MindMapInteropCodec {
         <opml version="2.0">
           <head>
             <title>\(escapeXML(document.title))</title>
-            <generator>Aexus Notes MindMap Studio</generator>
+            <generator>Aexus-Note MindMap Studio</generator>
           </head>
           <body>
         \(bodyLines.joined(separator: "\n"))
@@ -505,7 +568,8 @@ public enum MindMapInteropCodec {
                     noteText: note,
                     marker: marker,
                     labels: cats,
-                    sortOrder: ord
+                    sortOrder: ord,
+                    linkedNoteId: attributeDict["_aexusNoteId"].flatMap(UUID.init(uuidString:))
                 )
                 nodes.append(node)
                 parentStack.append(node.id)
@@ -540,7 +604,6 @@ public enum MindMapInteropCodec {
             rootId = topLevelRoots[0].id
             finalTitle = cleanHead.isEmpty ? topLevelRoots[0].displayTitle : cleanHead
         } else {
-            // Wrap multi-root OPML outlines under a single central root topic
             let wrapperId = UUID()
             finalTitle = cleanHead.isEmpty ? fallbackTitle : cleanHead
             for i in finalNodes.indices where finalNodes[i].parentId == nil {
@@ -558,6 +621,10 @@ public enum MindMapInteropCodec {
     }
 
     // MARK: - 3. Markdown Outline Import / Export & `Note` Bidirectional Compilation
+
+    public static func compileToNoteDocument(_ document: MindMapDocument) -> NoteDocument {
+        ImportExportService().parseMarkdown(exportMarkdownOutline(document: document))
+    }
 
     public static func exportMarkdownOutline(document: MindMapDocument) -> String {
         var lines: [String] = []
@@ -624,7 +691,6 @@ public enum MindMapInteropCodec {
             MindMapNodeModel(id: rootId, parentId: nil, title: fallbackTitle, linkedNoteId: linkedNoteId, createdAt: now, updatedAt: now)
         ]
 
-        // Stack of (level, nodeId) where level 0 = root, 1..6 = headings, 10+ = indented list items
         var stack: [(level: Int, id: UUID)] = [(0, rootId)]
         var sortCounters: [UUID: Int] = [:]
         var lastCreatedNodeId: UUID = rootId
@@ -634,7 +700,6 @@ public enum MindMapInteropCodec {
             let stripped = trimmedRight.trimmingCharacters(in: .whitespaces)
             if stripped.isEmpty || stripped.hasPrefix("```") || stripped == "---" { continue }
 
-            // Blockquote attaches to `noteText` of most recently created node
             if stripped.hasPrefix(">") {
                 let quoteLine = String(stripped.dropFirst()).trimmingCharacters(in: .whitespaces)
                 if !quoteLine.isEmpty, let idx = nodes.firstIndex(where: { $0.id == lastCreatedNodeId }) {
@@ -643,7 +708,6 @@ public enum MindMapInteropCodec {
                 continue
             }
 
-            // Heading `#`..`######`
             var hashCount = 0
             for ch in stripped {
                 if ch == "#" { hashCount += 1 } else { break }
@@ -660,7 +724,7 @@ public enum MindMapInteropCodec {
                 }
                 let effectiveLevel = hasConsumedH1 ? max(1, hashCount - 1) : hashCount
                 let parsed = parseTopicDecorations(headingBody)
-                while stack.count > 1 && stack.last!.level >= effectiveLevel {
+                while stack.count > 1, let lastItem = stack.last, lastItem.level >= effectiveLevel {
                     stack.removeLast()
                 }
                 let parentId = stack.last?.id ?? rootId
@@ -682,7 +746,6 @@ public enum MindMapInteropCodec {
                 continue
             }
 
-            // Bullet / Numbered / Checklist item
             let leadingSpaces = raw.prefix(while: { $0 == " " || $0 == "\t" }).reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
             var itemBody: String? = nil
             for prefix in ["- ", "* ", "+ ", "• "] {
@@ -698,7 +761,7 @@ public enum MindMapInteropCodec {
             if let body = itemBody, !body.isEmpty {
                 let baseHeadingLevel = stack.last(where: { $0.level < 10 })?.level ?? 0
                 let listLevel = 10 + baseHeadingLevel * 10 + (leadingSpaces / 2)
-                while stack.count > 1 && stack.last!.level >= listLevel {
+                while stack.count > 1, let lastItem = stack.last, lastItem.level >= listLevel {
                     stack.removeLast()
                 }
                 let parentId = stack.last?.id ?? rootId
@@ -719,7 +782,6 @@ public enum MindMapInteropCodec {
                 stack.append((listLevel, node.id))
                 lastCreatedNodeId = node.id
             } else if nodes.count == 1 && !hasConsumedH1 {
-                // Plain paragraph lines in a simple note become main topics
                 let ord = sortCounters[rootId, default: 0]
                 sortCounters[rootId] = ord + 1
                 let parsed = parseTopicDecorations(stripped)
@@ -825,7 +887,524 @@ public enum MindMapInteropCodec {
         return (cleaned.isEmpty ? raw : cleaned, marker, labels)
     }
 
-    // MARK: - 4. Pure Vector SVG, Vector PDF & 2x Retina PNG Export
+    // MARK: - 4. Visual Canvas Bidirectional Compilers (`MindMap <-> Draw.io`)
+
+    /// Compiles a standalone `MindMapDocument` directly into an uncompressed Draw.io `<mxfile>` architecture diagram,
+    /// preserving layout geometry, branch colors, boundary containers, cross-branch relationships, and `linkedNoteId` bindings.
+    public static func compileMindMapToDrawioXML(
+        document: MindMapDocument,
+        structureOverride: MindMapStructure? = nil
+    ) -> (xml: String, bindings: [(cellId: String, label: String, noteId: UUID)], nodeCount: Int, edgeCount: Int) {
+        let snapshot = MindMapTreeLayoutEngine.layout(
+            document: document,
+            structureOverride: structureOverride,
+            canvasSize: CGSize(width: 1440, height: 920)
+        )
+        let bounds = snapshot.worldBounds
+        let shiftX = 88.0 - Double(bounds.minX)
+        let shiftY = 88.0 - Double(bounds.minY)
+
+        var nodeSpecs: [DrawioGeneratedNodeSpec] = []
+        var edgeSpecs: [DrawioGeneratedEdgeSpec] = []
+        var bindings: [(cellId: String, label: String, noteId: UUID)] = []
+
+        // 1. Render MindMap Boundaries first as soft dashed background group frames
+        for (bIdx, boundary) in snapshot.boundaries.enumerated() {
+            let bHex = boundary.colorHex.hasPrefix("#") ? boundary.colorHex : "#3B82F6"
+            let fillHex = softPastelFillHex(forAccentHex: bHex)
+            let titleHTML = boundary.title.isEmpty
+                ? ""
+                : "<b>\(DrawioLabelSanitizer.escapeHTMLText(boundary.title))</b>"
+            let style = "rounded=1;arcSize=12;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=\(fillHex);fillOpacity=45;strokeColor=\(bHex);fontColor=\(bHex);verticalAlign=top;align=left;spacingLeft=12;spacingTop=8;fontSize=12;fontFamily=PingFang SC;strokeWidth=1.5;"
+            nodeSpecs.append(
+                DrawioGeneratedNodeSpec(
+                    cellId: "mm_boundary_\(bIdx)",
+                    label: titleHTML,
+                    noteId: nil,
+                    x: Double(boundary.rect.minX) + shiftX,
+                    y: Double(boundary.rect.minY) + shiftY,
+                    width: max(120, Double(boundary.rect.width)),
+                    height: max(72, Double(boundary.rect.height)),
+                    style: style
+                )
+            )
+        }
+
+        // 2. Render visible MindMap Topic Nodes with curated Light Paper / Morandi semantic styling
+        var cellIdByNodeId: [UUID: String] = [:]
+        var renderedTopicCount = 0
+        for (idx, node) in document.nodes.enumerated() where !snapshot.hiddenNodeIds.contains(node.id) {
+            guard let frame = snapshot.nodeFrames[node.id] else { continue }
+            renderedTopicCount += 1
+            let isRoot = (node.id == document.rootNodeId)
+            let depth = snapshot.nodeDepths[node.id] ?? (isRoot ? 0 : 1)
+            let cid = "mm_node_\(idx)_\(node.id.uuidString.prefix(6))"
+            cellIdByNodeId[node.id] = cid
+
+            let branchHex = snapshot.branchColorByNodeId[node.id] ?? "#2563EB"
+            let numPrefix = snapshot.numberingByNodeId[node.id]
+            let titleWithNumber = (numPrefix != nil && !(numPrefix?.isEmpty ?? true))
+                ? "\(numPrefix ?? "") \(node.displayTitle)"
+                : node.displayTitle
+
+            var metaTokens: [String] = []
+            if let marker = node.marker {
+                metaTokens.append(marker.shortBadgeText)
+            }
+            if !node.labels.isEmpty {
+                metaTokens.append(node.labels.prefix(3).map { "#\($0)" }.joined(separator: " "))
+            }
+            let cleanNote = node.noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanNote.isEmpty {
+                metaTokens.append(String(cleanNote.prefix(42)))
+            }
+
+            let htmlLabel: String
+            if let eq = node.equationLatex?.trimmingCharacters(in: .whitespacesAndNewlines), !eq.isEmpty {
+                htmlLabel = "<b>\(DrawioLabelSanitizer.escapeHTMLText(titleWithNumber))</b><div data-aexus-spec=\"1\" style=\"margin-top:3px;\">$$\(DrawioLabelSanitizer.escapeHTMLText(eq))$$</div>"
+            } else if !metaTokens.isEmpty {
+                let subColor = isRoot ? "#CBD5E1" : "#64748B"
+                let subLine = DrawioLabelSanitizer.escapeHTMLText(metaTokens.joined(separator: " · "))
+                htmlLabel = "<b>\(DrawioLabelSanitizer.escapeHTMLText(titleWithNumber))</b><div data-aexus-spec=\"1\" style=\"margin-top:3px;font-size:11px;color:\(subColor);\">\(subLine)</div>"
+            } else {
+                htmlLabel = isRoot || depth == 1
+                    ? "<b>\(DrawioLabelSanitizer.escapeHTMLText(titleWithNumber))</b>"
+                    : DrawioLabelSanitizer.escapeHTMLText(titleWithNumber)
+            }
+
+            let style: String
+            if isRoot {
+                style = "rounded=1;arcSize=18;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#0F172A;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=PingFang SC;strokeWidth=2;spacing=10;"
+            } else if node.resolvedShape == .capsule {
+                let fillHex = softPastelFillHex(forAccentHex: branchHex)
+                style = "rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=\(fillHex);strokeColor=\(branchHex);fontColor=#0F172A;fontSize=13;fontFamily=PingFang SC;strokeWidth=1.75;spacing=8;"
+            } else if node.resolvedShape == .diamond {
+                let fillHex = softPastelFillHex(forAccentHex: branchHex)
+                style = "rhombus;whiteSpace=wrap;html=1;fillColor=\(fillHex);strokeColor=\(branchHex);fontColor=#0F172A;fontSize=12.5;fontFamily=PingFang SC;strokeWidth=1.75;"
+            } else {
+                let fillHex = depth == 1 ? softPastelFillHex(forAccentHex: branchHex) : "#FFFFFF"
+                style = "rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=\(fillHex);strokeColor=\(branchHex);fontColor=#0F172A;fontSize=\(depth == 1 ? 13.5 : 12.5);fontFamily=PingFang SC;strokeWidth=\(depth == 1 ? 1.85 : 1.4);spacing=8;"
+            }
+
+            nodeSpecs.append(
+                DrawioGeneratedNodeSpec(
+                    cellId: cid,
+                    label: htmlLabel,
+                    noteId: node.linkedNoteId,
+                    x: Double(frame.minX) + shiftX,
+                    y: Double(frame.minY) + shiftY,
+                    width: max(136, Double(frame.width) + 12),
+                    height: max(46, Double(frame.height) + 6),
+                    style: style
+                )
+            )
+
+            if let noteId = node.linkedNoteId {
+                bindings.append((cellId: cid, label: node.displayTitle, noteId: noteId))
+            }
+        }
+
+        // 3. Route hierarchical tree edges
+        for (eIdx, edge) in snapshot.edges.enumerated() {
+            guard let srcCell = cellIdByNodeId[edge.sourceId],
+                  let dstCell = cellIdByNodeId[edge.targetId] else { continue }
+            let stroke = edge.colorHex.hasPrefix("#") ? edge.colorHex : "#475569"
+            let curvedFlag = (edge.kind == .roundedElbow) ? "0" : "1"
+            let style = "edgeStyle=orthogonalEdgeStyle;curved=\(curvedFlag);rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=\(stroke);strokeWidth=2;endArrow=block;endFill=1;fontFamily=PingFang SC;"
+            edgeSpecs.append(
+                DrawioGeneratedEdgeSpec(
+                    cellId: "mm_edge_\(eIdx)",
+                    sourceCellId: srcCell,
+                    targetCellId: dstCell,
+                    label: "",
+                    style: style
+                )
+            )
+        }
+
+        // 4. Route cross-branch MindMap Relationships as dashed semantic curved connectors
+        for (rIdx, rel) in document.annotations.relationships.enumerated() {
+            guard let srcCell = cellIdByNodeId[rel.sourceNodeId],
+                  let dstCell = cellIdByNodeId[rel.targetNodeId] else { continue }
+            let stroke = rel.colorHex.hasPrefix("#") ? rel.colorHex : "#F97316"
+            let style = "edgeStyle=orthogonalEdgeStyle;curved=1;rounded=1;dashed=1;dashPattern=6 4;html=1;strokeColor=\(stroke);fontColor=\(stroke);strokeWidth=2;endArrow=open;endFill=0;fontSize=11;fontFamily=PingFang SC;"
+            edgeSpecs.append(
+                DrawioGeneratedEdgeSpec(
+                    cellId: "mm_rel_\(rIdx)",
+                    sourceCellId: srcCell,
+                    targetCellId: dstCell,
+                    label: rel.label,
+                    style: style
+                )
+            )
+        }
+
+        let pageTitle = document.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Visual Diagram"
+            : document.title
+        let xml = DrawioCompilerEngine.buildMxFileXML(
+            pageName: pageTitle,
+            nodes: nodeSpecs,
+            edges: edgeSpecs
+        )
+        return (xml, bindings, renderedTopicCount, edgeSpecs.count)
+    }
+
+    /// Extracts a Draw.io `<mxfile>` diagram into a rich standalone `MindMapDocument`
+    /// while preserving topological hierarchy, DAG cross-relationships, colors, equations, and `Note` bindings.
+    public static func compileDrawioDiagramToMindMap(
+        diagram: DrawioDiagram,
+        bindings: [DrawioNodeBinding] = []
+    ) -> MindMapDocument {
+        struct RawVertex {
+            let cellId: String
+            let rawLabel: String
+            let plainTitle: String
+            let subtitleNote: String
+            let equation: String?
+            let strokeHex: String?
+            let shape: MindMapNodeShape?
+            let isContainerGroup: Bool
+            let x: Double
+            let y: Double
+            let noteId: UUID?
+        }
+
+        struct RawEdge {
+            let sourceId: String
+            let targetId: String
+            let label: String
+        }
+
+        final class MxDiagramExtractor: NSObject, XMLParserDelegate {
+            var vertices: [RawVertex] = []
+            var edges: [RawEdge] = []
+            var pendingObjectId: String?
+            var pendingLabel: String?
+            var pendingNoteId: UUID?
+            var activeCell: (id: String, label: String, style: String, noteId: UUID?)?
+
+            private func styleToken(_ key: String, in style: String) -> String? {
+                for item in style.split(separator: ";") {
+                    let kv = item.split(separator: "=", maxSplits: 1)
+                    if kv.count == 2 && kv[0] == key {
+                        let val = String(kv[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !val.isEmpty && val != "none" { return val }
+                    }
+                }
+                return nil
+            }
+
+            func parser(
+                _ parser: XMLParser,
+                didStartElement elementName: String,
+                namespaceURI: String?,
+                qualifiedName qName: String?,
+                attributes attr: [String: String] = [:]
+            ) {
+                switch elementName {
+                case "UserObject", "object":
+                    pendingObjectId = attr["id"]
+                    pendingLabel = attr["label"]
+                    pendingNoteId = attr["aexusNoteId"].flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                case "mxCell":
+                    let cid = attr["id"] ?? pendingObjectId ?? ""
+                    guard !cid.isEmpty, cid != "0", cid != "1" else { return }
+                    let style = attr["style"] ?? ""
+                    let rawLbl = pendingLabel ?? attr["value"] ?? ""
+                    if attr["vertex"] == "1" {
+                        let nid = pendingNoteId ?? attr["aexusNoteId"].flatMap { UUID(uuidString: $0) }
+                        activeCell = (cid, rawLbl, style, nid)
+                    } else if attr["edge"] == "1",
+                              let src = attr["source"],
+                              let dst = attr["target"],
+                              !src.isEmpty, !dst.isEmpty, src != dst {
+                        edges.append(RawEdge(
+                            sourceId: src,
+                            targetId: dst,
+                            label: DrawioLabelSanitizer.plainTitle(from: rawLbl)
+                        ))
+                    }
+                case "mxGeometry":
+                    guard let cell = activeCell, attr["relative"] != "1" else { return }
+                    let x = Double(attr["x"] ?? "0") ?? 0
+                    let y = Double(attr["y"] ?? "0") ?? 0
+                    let w = Double(attr["width"] ?? "160") ?? 160
+                    let h = Double(attr["height"] ?? "60") ?? 60
+                    guard w > 12 && h > 12 else { return }
+
+                    let primary = DrawioLabelSanitizer.primaryNoteTitle(from: cell.label)
+                    let fullPlain = DrawioLabelSanitizer.plainTitle(from: cell.label)
+                    var subtitle = ""
+                    if fullPlain.count > primary.count, fullPlain.hasPrefix(primary) {
+                        subtitle = String(fullPlain.dropFirst(primary.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    var latexExpr: String? = nil
+                    if let eqRange = cell.label.range(of: #"\$\$(.+?)\$\$"#, options: .regularExpression) {
+                        let rawEq = String(cell.label[eqRange]).replacingOccurrences(of: "$$", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !rawEq.isEmpty {
+                            latexExpr = DrawioLabelSanitizer.decodeHTMLEntities(rawEq)
+                        }
+                    }
+
+                    let stroke = styleToken("strokeColor", in: cell.style)
+                    let isDashedGroup = (cell.id.hasPrefix("mm_boundary_"))
+                        || (cell.style.contains("dashed=1") && w >= 280 && h >= 180)
+                    let mappedShape: MindMapNodeShape? = {
+                        if cell.style.contains("rhombus") { return .diamond }
+                        if cell.style.contains("arcSize=50") || cell.style.contains("ellipse") { return .capsule }
+                        return nil
+                    }()
+
+                    vertices.append(RawVertex(
+                        cellId: cell.id,
+                        rawLabel: cell.label,
+                        plainTitle: primary.isEmpty ? (fullPlain.isEmpty ? L10n.t("模块节点", "Module Node") : fullPlain) : primary,
+                        subtitleNote: subtitle,
+                        equation: latexExpr,
+                        strokeHex: (stroke?.hasPrefix("#") == true && stroke != "#0F172A") ? stroke : nil,
+                        shape: mappedShape,
+                        isContainerGroup: isDashedGroup,
+                        x: x,
+                        y: y,
+                        noteId: cell.noteId
+                    ))
+                default:
+                    break
+                }
+            }
+
+            func parser(
+                _ parser: XMLParser,
+                didEndElement elementName: String,
+                namespaceURI: String?,
+                qualifiedName qName: String?
+            ) {
+                if elementName == "mxCell" {
+                    activeCell = nil
+                } else if elementName == "UserObject" || elementName == "object" {
+                    pendingObjectId = nil
+                    pendingLabel = nil
+                    pendingNoteId = nil
+                }
+            }
+        }
+
+        let bindingByCellId = Dictionary(uniqueKeysWithValues: bindings.map { ($0.cellId, $0.noteId) })
+        let baseTitle = diagram.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L10n.t("节点流图提取导图", "Extracted Mind Map")
+            : diagram.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Date()
+
+        let delegate = MxDiagramExtractor()
+        if let xmlData = diagram.xmlContent.data(using: .utf8), !xmlData.isEmpty {
+            let parser = XMLParser(data: xmlData)
+            parser.delegate = delegate
+            _ = parser.parse()
+        }
+
+        let topicVertices = delegate.vertices.filter { !$0.isContainerGroup }
+        guard !topicVertices.isEmpty else {
+            let rootId = UUID()
+            return MindMapDocument(
+                title: baseTitle,
+                icon: "arrow.triangle.branch",
+                folderId: diagram.folderId,
+                structureRaw: MindMapStructure.logicChart.rawValue,
+                themeId: "classicPaper",
+                rootNodeId: rootId,
+                nodes: [
+                    MindMapNodeModel(id: rootId, parentId: nil, title: baseTitle, createdAt: now, updatedAt: now)
+                ],
+                createdAt: now,
+                updatedAt: now
+            )
+        }
+
+        let sortedVertices = topicVertices.sorted { lhs, rhs in
+            if abs(lhs.x - rhs.x) > 24 { return lhs.x < rhs.x }
+            return lhs.y < rhs.y
+        }
+        let validCellIds = Set(sortedVertices.map(\.cellId))
+        let validEdges = delegate.edges.filter {
+            validCellIds.contains($0.sourceId) && validCellIds.contains($0.targetId) && $0.sourceId != $0.targetId
+        }
+
+        var inDegree: [String: Int] = Dictionary(uniqueKeysWithValues: sortedVertices.map { ($0.cellId, 0) })
+        var outgoing: [String: [RawEdge]] = [:]
+        for edge in validEdges {
+            outgoing[edge.sourceId, default: []].append(edge)
+            inDegree[edge.targetId, default: 0] += 1
+        }
+
+        let zeroInCandidates = sortedVertices.filter { (inDegree[$0.cellId] ?? 0) == 0 }
+        let uuidByCellId: [String: UUID] = Dictionary(uniqueKeysWithValues: sortedVertices.map { ($0.cellId, UUID()) })
+
+        var nodes: [MindMapNodeModel] = []
+        var relationships: [MindMapRelationship] = []
+        var visitedCells = Set<String>()
+        var sortCounters: [UUID: Int] = [:]
+
+        let rootUUID: UUID
+        var bfsQueue: [String] = []
+
+        if zeroInCandidates.count == 1, let singleRoot = zeroInCandidates.first, let singleUUID = uuidByCellId[singleRoot.cellId] {
+            rootUUID = singleUUID
+            visitedCells.insert(singleRoot.cellId)
+            bfsQueue.append(singleRoot.cellId)
+            nodes.append(MindMapNodeModel(
+                id: singleUUID,
+                parentId: nil,
+                title: singleRoot.plainTitle,
+                noteText: singleRoot.subtitleNote,
+                shapeHex: singleRoot.shape?.rawValue,
+                colorHex: singleRoot.strokeHex,
+                equationLatex: singleRoot.equation,
+                sortOrder: 0,
+                linkedNoteId: singleRoot.noteId ?? bindingByCellId[singleRoot.cellId],
+                createdAt: now,
+                updatedAt: now
+            ))
+        } else {
+            rootUUID = UUID()
+            nodes.append(MindMapNodeModel(
+                id: rootUUID,
+                parentId: nil,
+                title: baseTitle,
+                noteText: L10n.t("提取自节点流图「\(baseTitle)」", "Extracted from Node Flow \"\(baseTitle)\""),
+                sortOrder: 0,
+                createdAt: now,
+                updatedAt: now
+            ))
+            let seeds = zeroInCandidates.isEmpty ? [sortedVertices[0]] : zeroInCandidates
+            for seed in seeds {
+                guard let seedUUID = uuidByCellId[seed.cellId], visitedCells.insert(seed.cellId).inserted else { continue }
+                let ord = sortCounters[rootUUID, default: 0]
+                sortCounters[rootUUID] = ord + 1
+                nodes.append(MindMapNodeModel(
+                    id: seedUUID,
+                    parentId: rootUUID,
+                    title: seed.plainTitle,
+                    noteText: seed.subtitleNote,
+                    shapeHex: seed.shape?.rawValue,
+                    colorHex: seed.strokeHex,
+                    equationLatex: seed.equation,
+                    sortOrder: ord,
+                    linkedNoteId: seed.noteId ?? bindingByCellId[seed.cellId],
+                    createdAt: now,
+                    updatedAt: now
+                ))
+                bfsQueue.append(seed.cellId)
+            }
+        }
+
+        let vertexByCellId = Dictionary(uniqueKeysWithValues: sortedVertices.map { ($0.cellId, $0) })
+
+        func drainBFS() {
+            while !bfsQueue.isEmpty {
+                let currentCellId = bfsQueue.removeFirst()
+                guard let parentUUID = uuidByCellId[currentCellId] else { continue }
+                let outEdges = (outgoing[currentCellId] ?? []).sorted { lhs, rhs in
+                    let ly = vertexByCellId[lhs.targetId]?.y ?? 0
+                    let ry = vertexByCellId[rhs.targetId]?.y ?? 0
+                    return ly < ry
+                }
+                for edge in outEdges {
+                    guard let targetVertex = vertexByCellId[edge.targetId],
+                          let targetUUID = uuidByCellId[edge.targetId] else { continue }
+                    if visitedCells.insert(edge.targetId).inserted {
+                        let ord = sortCounters[parentUUID, default: 0]
+                        sortCounters[parentUUID] = ord + 1
+                        let combinedNote: String = {
+                            if !edge.label.isEmpty && !targetVertex.subtitleNote.isEmpty {
+                                return "[\(edge.label)] \(targetVertex.subtitleNote)"
+                            }
+                            if !edge.label.isEmpty { return L10n.t("连线语义：\(edge.label)", "Edge: \(edge.label)") }
+                            return targetVertex.subtitleNote
+                        }()
+                        nodes.append(MindMapNodeModel(
+                            id: targetUUID,
+                            parentId: parentUUID,
+                            title: targetVertex.plainTitle,
+                            noteText: combinedNote,
+                            shapeHex: targetVertex.shape?.rawValue,
+                            colorHex: targetVertex.strokeHex,
+                            equationLatex: targetVertex.equation,
+                            sortOrder: ord,
+                            linkedNoteId: targetVertex.noteId ?? bindingByCellId[targetVertex.cellId],
+                            createdAt: now,
+                            updatedAt: now
+                        ))
+                        bfsQueue.append(edge.targetId)
+                    } else if parentUUID != targetUUID {
+                        relationships.append(
+                            MindMapRelationship(
+                                sourceNodeId: parentUUID,
+                                targetNodeId: targetUUID,
+                                label: edge.label.isEmpty ? L10n.t("关联流向", "Flow") : edge.label,
+                                colorHex: "#F97316"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        drainBFS()
+
+        // Attach any disconnected cycle components cleanly under root
+        for leftover in sortedVertices where !visitedCells.contains(leftover.cellId) {
+            guard let lUUID = uuidByCellId[leftover.cellId], visitedCells.insert(leftover.cellId).inserted else { continue }
+            let ord = sortCounters[rootUUID, default: 0]
+            sortCounters[rootUUID] = ord + 1
+            nodes.append(MindMapNodeModel(
+                id: lUUID,
+                parentId: rootUUID,
+                title: leftover.plainTitle,
+                noteText: leftover.subtitleNote,
+                shapeHex: leftover.shape?.rawValue,
+                colorHex: leftover.strokeHex,
+                equationLatex: leftover.equation,
+                sortOrder: ord,
+                linkedNoteId: leftover.noteId ?? bindingByCellId[leftover.cellId],
+                createdAt: now,
+                updatedAt: now
+            ))
+            bfsQueue.append(leftover.cellId)
+            drainBFS()
+        }
+
+        var compiledDoc = MindMapDocument(
+            id: UUID(),
+            title: baseTitle,
+            icon: MindMapStructure.logicChart.systemImage,
+            folderId: diagram.folderId,
+            structureRaw: MindMapStructure.logicChart.rawValue,
+            themeId: "classicPaper",
+            rootNodeId: rootUUID,
+            nodes: nodes,
+            annotations: MindMapAnnotationsPayload(relationships: relationships),
+            createdAt: now,
+            updatedAt: now
+        )
+        compiledDoc.normalizeTreeInvariants()
+        return compiledDoc
+    }
+
+    private static func softPastelFillHex(forAccentHex hex: String) -> String {
+        var clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("#") { clean.removeFirst() }
+        guard clean.count == 6, let val = UInt32(clean, radix: 16) else { return "#EFF6FF" }
+        let r = Double((val >> 16) & 0xFF)
+        let g = Double((val >> 8) & 0xFF)
+        let b = Double(val & 0xFF)
+        let pr = Int((255.0 * 0.89 + r * 0.11).rounded())
+        let pg = Int((255.0 * 0.89 + g * 0.11).rounded())
+        let pb = Int((255.0 * 0.89 + b * 0.11).rounded())
+        return String(format: "#%02X%02X%02X", min(255, pr), min(255, pg), min(255, pb))
+    }
+
+    // MARK: - 5. Pure Vector SVG Export
 
     public static func exportSVG(document: MindMapDocument) -> String {
         let snap = MindMapTreeLayoutEngine.layout(document: document)

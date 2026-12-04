@@ -16,49 +16,66 @@ internal struct BlockItemRowView: View {
     let activeSlashAnchorId: UUID?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @FocusState private var isTextFieldFocused: Bool
     @State private var isHovered: Bool = false
     @State private var isCalloutIconPickerOpen: Bool = false
     @State private var isCopiedCodeFeedback: Bool = false
     @State private var isEditingEquationSource: Bool = false
+    @State private var studySourceDraft = ""
+    @State private var studySourceError: String?
+    @State private var cachedSyncedRefs: [SyncedBlockReference] = []
+
+    private var zoomScale: CGFloat {
+        min(1.4, max(0.8, callbacks.uiZoomScale))
+    }
 
     private var baseBodySize: CGFloat {
-        callbacks.isSmallText ? 14.0 : 15.5
+        (callbacks.isSmallText ? 14.0 : 16.0) * zoomScale
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top, spacing: 4) {
-                if !callbacks.isReadOnly {
-                    leftGutterHandles
-                        .padding(.top, topHandleOffset)
-                }
+        let _ = l10n.language
+        addressableBlock(block.id) { row }
+    }
 
-                blockBodyContent
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, CGFloat(block.indentLevel) * 20)
-                    .padding(.horizontal, block.colorTone != .default && block.type != .callout ? 10 : 2)
-                    .padding(.vertical, block.colorTone != .default && block.type != .callout ? 6 : 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(
-                                block.type == .callout
-                                    ? Color.clear
-                                    : BlockEditorTheme.blockBackground(for: block.colorTone, scheme: colorScheme)
-                            )
-                    )
+    private var row: some View {
+        HStack(alignment: .top, spacing: 4) {
+            if !callbacks.isReadOnly && !isInsideColumn {
+                leftGutterHandles
+                    .padding(.top, topHandleOffset)
             }
-            .contentShape(Rectangle())
-            .onHover { isHovered = $0 }
 
-            if activeSlashAnchorId == block.id {
-                callbacks.slashMenuBuilder(block.id)
-                    .padding(.leading, isInsideColumn ? 8 : 40)
-                    .padding(.vertical, 3)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
-                    .zIndex(20)
+            blockBodyContent
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, CGFloat(block.indentLevel) * 24)
+                .padding(.horizontal, block.colorTone != .default && block.type != .callout ? 10 : 2)
+                .padding(.vertical, block.colorTone != .default && block.type != .callout ? 6 : 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            block.type == .callout
+                                ? Color.clear
+                                : BlockEditorTheme.blockBackground(for: block.colorTone, scheme: colorScheme)
+                        )
+                )
+        }
+        .overlay(alignment: .topLeading) {
+            if !callbacks.isReadOnly && isInsideColumn {
+                leftGutterHandles
+                    .offset(x: -42, y: topHandleOffset)
             }
         }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .overlay(alignment: .topLeading) {
+            if activeSlashAnchorId == block.id {
+                callbacks.slashMenuBuilder(block.id)
+                    .offset(x: isInsideColumn ? 8 : 46, y: round(28 * zoomScale))
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
+            }
+        }
+        .zIndex(activeSlashAnchorId == block.id ? 100 : 0)
         .onChange(of: focusedBlockId) { _, next in
             if next == block.id && !isTextFieldFocused {
                 isTextFieldFocused = true
@@ -71,46 +88,68 @@ internal struct BlockItemRowView: View {
         }
     }
 
+    private func addressableBlock<Content: View>(_ id: UUID, @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .background {
+                if callbacks.highlightedBlockId == id {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(callbacks.accentColor.opacity(0.18))
+                }
+            }
+            .id(id)
+    }
+
     private var topHandleOffset: CGFloat {
         switch block.type {
-        case .heading1: return 7
-        case .heading2: return 5
-        case .heading3: return 3
-        case .callout, .codeBlock: return 8
-        default: return 2
+        case .heading1: return round(12 * zoomScale)
+        case .heading2: return round(8 * zoomScale)
+        case .heading3: return round(5 * zoomScale)
+        case .callout, .codeBlock: return round(10 * zoomScale)
+        default: return round(2 * zoomScale)
         }
     }
 
-    // MARK: - Left Gutter Hover `+` & `⋮⋮` Handle Menu
+    // MARK: - Left Gutter Hover `+` & Native Notion `⋮⋮` Vertical 2×3 Handle Menu
+
+    private var notionVerticalGripIcon: some View {
+        VStack(spacing: 2.2) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 2.2) {
+                    Circle().frame(width: 2.4, height: 2.4)
+                    Circle().frame(width: 2.4, height: 2.4)
+                }
+            }
+        }
+    }
 
     private var leftGutterHandles: some View {
-        let visible = isHovered || isTextFieldFocused || activeSlashAnchorId == block.id
+        let visible = isHovered || activeSlashAnchorId == block.id
+        let handleInk = BlockEditorTheme.notionInk(colorScheme).opacity(isHovered ? 0.55 : 0.36)
 
-        return HStack(spacing: 1) {
+        return HStack(spacing: 2) {
             Button {
                 let inserted = PageBlock.paragraph("")
                 callbacks.onInsertAfter(block.id, inserted)
-                callbacks.onOpenSlashMenu(inserted.id, "")
+                withAnimation(AexusMotion.snappySpring) {
+                    callbacks.onOpenSlashMenu(inserted.id, "")
+                }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 22)
-                    .background(
-                        BlockEditorTheme.hoverFill(colorScheme).opacity(isHovered ? 1 : 0),
-                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(handleInk)
+                    .frame(width: 20, height: 22)
+                    .contentShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .help("Click to add block below")
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 4, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("在下方添加块（输入 / 唤起命令）", "Add block below (type / for commands)"))
 
             Menu {
-                blockActionMenuItems
+                blockActionMenuItems()
             } label: {
-                Image(systemName: "circle.grid.2x3.fill")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 22)
+                notionVerticalGripIcon
+                    .foregroundStyle(handleInk)
+                    .frame(width: 20, height: 22)
                     .background(
                         BlockEditorTheme.hoverFill(colorScheme).opacity(isHovered ? 1 : 0),
                         in: RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -118,16 +157,18 @@ internal struct BlockItemRowView: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .frame(width: 18, height: 22)
-            .help("Block actions, Turn into, Columns & Color")
+            .frame(width: 20, height: 22)
+            .aexusPointingHand()
+            .help(L10n.t("拖拽排序 · 点击转换块类型、分栏或配色", "Drag to reorder · Click to turn into, split columns, or style"))
         }
-        .opacity(visible ? 0.92 : 0.001)
-        .animation(.easeOut(duration: 0.12), value: visible)
+        .opacity(visible ? 1.0 : 0.001)
+        .allowsHitTesting(visible)
+        .animation(AexusMotion.microHover, value: visible)
     }
 
     @ViewBuilder
-    private var blockActionMenuItems: some View {
-        Menu("Turn into") {
+    private func blockActionMenuItems() -> some View {
+        Menu(L10n.t("转换为", "Turn into")) {
             ForEach([
                 PageBlockType.paragraph,
                 .heading1, .heading2, .heading3,
@@ -142,23 +183,23 @@ internal struct BlockItemRowView: View {
                         }
                     }
                 } label: {
-                    Label(targetType.displayName, systemImage: targetType.systemImage)
+                    Label(targetType.localizedDisplayName, systemImage: targetType.systemImage)
                 }
             }
         }
 
         if !isInsideColumn {
-            Menu("Columns Layout") {
+            Menu(L10n.t("多栏布局", "Columns")) {
                 Button {
                     callbacks.onTurnIntoColumns(block.id, 2)
                 } label: {
-                    Label("Turn into 2 Columns", systemImage: "rectangle.split.2x1")
+                    Label(L10n.t("转为两栏", "Turn into 2 Columns"), systemImage: "rectangle.split.2x1")
                 }
 
                 Button {
                     callbacks.onTurnIntoColumns(block.id, 3)
                 } label: {
-                    Label("Turn into 3 Columns", systemImage: "rectangle.split.3x1")
+                    Label(L10n.t("转为三栏", "Turn into 3 Columns"), systemImage: "rectangle.split.3x1")
                 }
 
                 if block.type == .columnList {
@@ -166,20 +207,20 @@ internal struct BlockItemRowView: View {
                     Button {
                         callbacks.onUnwrapColumns(block.id)
                     } label: {
-                        Label("Unwrap Columns to Single Stack", systemImage: "rectangle.portrait")
+                        Label(L10n.t("合并为单栏", "Merge to Single Column"), systemImage: "rectangle.portrait")
                     }
                 }
             }
         }
 
-        Menu("Color & Highlight") {
-            Section("Background Highlight") {
+        Menu(L10n.t("颜色与高亮", "Color & Highlight")) {
+            Section(L10n.t("背景高亮", "Background")) {
                 ForEach(BlockColorTone.allCases) { tone in
                     Button {
                         callbacks.onMutateBlock(block.id) { $0.colorTone = tone }
                     } label: {
                         HStack {
-                            Text("\(tone.displayName) Background")
+                            Text(L10n.t("\(tone.localizedDisplayName)背景", "\(tone.localizedDisplayName) Background"))
                             if block.colorTone == tone {
                                 Image(systemName: "checkmark")
                             }
@@ -187,13 +228,13 @@ internal struct BlockItemRowView: View {
                     }
                 }
             }
-            Section("Text Ink") {
+            Section(L10n.t("文字颜色", "Text Color")) {
                 ForEach(BlockColorTone.allCases) { tone in
                     Button {
                         callbacks.onMutateBlock(block.id) { $0.textColorTone = tone }
                     } label: {
                         HStack {
-                            Text("\(tone.displayName) Text")
+                            Text(L10n.t("\(tone.localizedDisplayName)文字", "\(tone.localizedDisplayName) Text"))
                             if block.textColorTone == tone {
                                 Image(systemName: "checkmark")
                             }
@@ -208,20 +249,20 @@ internal struct BlockItemRowView: View {
         Button {
             callbacks.onMoveBlockDirection(block.id, .up)
         } label: {
-            Label("Move Up", systemImage: "arrow.up")
+            Label(L10n.t("上移", "Move Up"), systemImage: "arrow.up")
         }
 
         Button {
             callbacks.onMoveBlockDirection(block.id, .down)
         } label: {
-            Label("Move Down", systemImage: "arrow.down")
+            Label(L10n.t("下移", "Move Down"), systemImage: "arrow.down")
         }
 
         if block.indentLevel < 4 {
             Button {
                 callbacks.onMutateBlock(block.id) { $0.indentLevel = min(4, $0.indentLevel + 1) }
             } label: {
-                Label("Indent Right", systemImage: "increase.indent")
+                Label(L10n.t("增加缩进", "Indent"), systemImage: "increase.indent")
             }
         }
 
@@ -229,27 +270,27 @@ internal struct BlockItemRowView: View {
             Button {
                 callbacks.onMutateBlock(block.id) { $0.indentLevel = max(0, $0.indentLevel - 1) }
             } label: {
-                Label("Outdent Left", systemImage: "decrease.indent")
+                Label(L10n.t("减少缩进", "Outdent"), systemImage: "decrease.indent")
             }
         }
 
         Button {
             callbacks.onDuplicateBlock(block.id)
         } label: {
-            Label("Duplicate Block", systemImage: "plus.square.on.square")
+            Label(L10n.t("创建副本", "Duplicate"), systemImage: "plus.square.on.square")
         }
 
         if block.type != .syncedBlock {
             Button {
                 callbacks.onConvertToSyncedBlock(block.id)
             } label: {
-                Label("Convert to Synced Block", systemImage: "arrow.triangle.2.circlepath")
+                Label(L10n.t("转为同步块", "Turn into Synced Block"), systemImage: "arrow.triangle.2.circlepath")
             }
         } else {
             Button {
                 callbacks.onUnlinkSyncedBlock(block.id)
             } label: {
-                Label("Unlink Synced Block", systemImage: "link.badge.plus")
+                Label(L10n.t("取消同步", "Unsync"), systemImage: "link.badge.plus")
             }
         }
 
@@ -260,7 +301,7 @@ internal struct BlockItemRowView: View {
             NSPasteboard.general.setString(link, forType: .string)
             #endif
         } label: {
-            Label("Copy Link to Block", systemImage: "link")
+            Label(L10n.t("复制块链接", "Copy Link to Block"), systemImage: "link")
         }
 
         Divider()
@@ -268,7 +309,7 @@ internal struct BlockItemRowView: View {
         Button(role: .destructive) {
             callbacks.onDeleteBlock(block.id)
         } label: {
-            Label("Delete Block", systemImage: "trash")
+            Label(L10n.t("删除块", "Delete Block"), systemImage: "trash")
         }
     }
 
@@ -279,32 +320,32 @@ internal struct BlockItemRowView: View {
         switch block.type {
         case .paragraph:
             editableTextRow(
-                placeholder: isTextFieldFocused ? "Type '/' for commands, or write…" : "Write something…",
+                placeholder: isTextFieldFocused ? L10n.t("输入内容，或键入 '/' 唤起命令", "Type something, or '/' for commands") : "",
                 font: .system(size: baseBodySize, weight: .regular, design: callbacks.fontDesign)
             )
 
         case .heading1:
             editableTextRow(
-                placeholder: "Heading 1",
-                font: .system(size: baseBodySize + 10, weight: .bold, design: callbacks.fontDesign)
+                placeholder: L10n.t("一级标题", "Heading 1"),
+                font: .system(size: baseBodySize + 14 * zoomScale, weight: .bold, design: callbacks.fontDesign)
             )
-            .padding(.top, 8)
+            .padding(.top, 14)
             .padding(.bottom, 2)
 
         case .heading2:
             editableTextRow(
-                placeholder: "Heading 2",
-                font: .system(size: baseBodySize + 5.5, weight: .bold, design: callbacks.fontDesign)
+                placeholder: L10n.t("二级标题", "Heading 2"),
+                font: .system(size: baseBodySize + 8 * zoomScale, weight: .semibold, design: callbacks.fontDesign)
             )
-            .padding(.top, 6)
+            .padding(.top, 10)
             .padding(.bottom, 1)
 
         case .heading3:
             editableTextRow(
-                placeholder: "Heading 3",
-                font: .system(size: baseBodySize + 2.5, weight: .semibold, design: callbacks.fontDesign)
+                placeholder: L10n.t("三级标题", "Heading 3"),
+                font: .system(size: baseBodySize + 4 * zoomScale, weight: .semibold, design: callbacks.fontDesign)
             )
-            .padding(.top, 4)
+            .padding(.top, 6)
 
         case .todo:
             todoBlockView
@@ -315,7 +356,7 @@ internal struct BlockItemRowView: View {
                     .font(.system(size: baseBodySize + 2, weight: .bold))
                     .foregroundStyle(.secondary)
                 editableTextRow(
-                    placeholder: "List item",
+                    placeholder: L10n.t("列表项", "List item"),
                     font: .system(size: baseBodySize, weight: .regular, design: callbacks.fontDesign)
                 )
             }
@@ -327,7 +368,7 @@ internal struct BlockItemRowView: View {
                     .foregroundStyle(.secondary)
                     .frame(minWidth: 18, alignment: .trailing)
                 editableTextRow(
-                    placeholder: "List item",
+                    placeholder: L10n.t("列表项", "List item"),
                     font: .system(size: baseBodySize, weight: .regular, design: callbacks.fontDesign)
                 )
             }
@@ -341,11 +382,11 @@ internal struct BlockItemRowView: View {
         case .quote:
             HStack(alignment: .top, spacing: 12) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(callbacks.accentColor.opacity(0.85))
+                    .fill(Color.primary.opacity(0.82))
                     .frame(width: 3)
                 editableTextRow(
-                    placeholder: "Empty quote",
-                    font: .system(size: baseBodySize + 0.5, weight: .regular, design: .serif)
+                    placeholder: L10n.t("引用内容…", "Empty quote…"),
+                    font: .system(size: baseBodySize, weight: .regular, design: callbacks.fontDesign)
                 )
                 .padding(.vertical, 2)
             }
@@ -399,35 +440,73 @@ internal struct BlockItemRowView: View {
     // MARK: - Shared Text Editing Primitive (Slash Trigger + Markdown Prefix Auto-Convert + Enter Next Block)
 
     private func editableTextRow(placeholder: String, font: Font, isStrikethrough: Bool = false) -> some View {
+        let source = block.inlineMarkdownText
         let binding = Binding<String>(
-            get: { block.text },
+            get: { source },
             set: { newValue in
                 handleTextMutation(newValue)
             }
         )
 
-        return TextField(placeholder, text: binding, axis: .vertical)
-            .textFieldStyle(.plain)
-            .font(font)
-            .strikethrough(isStrikethrough, color: .secondary)
-            .foregroundStyle(
-                isStrikethrough
-                    ? Color.secondary
-                    : BlockEditorTheme.blockTextForeground(for: block.textColorTone, scheme: colorScheme)
-            )
-            .focused($isTextFieldFocused)
-            .disabled(callbacks.isReadOnly)
-            .onSubmit {
-                handleReturnKey()
+        let textColor = isStrikethrough
+            ? Color.secondary
+            : BlockEditorTheme.blockTextForeground(for: block.textColorTone, scheme: colorScheme)
+        let preview = isTextFieldFocused ? nil : inlineMarkdownPreview(source: source)
+
+        return ZStack(alignment: .topLeading) {
+            TextField("", text: binding, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(font)
+                .lineSpacing(5 * zoomScale)
+                .strikethrough(isStrikethrough, color: BlockEditorTheme.notionSecondaryInk(colorScheme))
+                .foregroundStyle(preview == nil ? textColor : .clear)
+                .opacity(preview == nil ? 1 : 0.01)
+                .focused($isTextFieldFocused)
+                .accessibilityLabel(placeholder)
+                .accessibilityValue(preview.map { String($0.characters) } ?? source)
+                .disabled(callbacks.isReadOnly)
+                .onSubmit {
+                    handleReturnKey()
+                }
+
+            if let preview {
+                Text(preview)
+                    .font(font)
+                    .lineSpacing(5 * zoomScale)
+                    .strikethrough(isStrikethrough, color: BlockEditorTheme.notionSecondaryInk(colorScheme))
+                    .foregroundStyle(textColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else if source.isEmpty && !placeholder.isEmpty {
+                Text(placeholder)
+                    .font(font)
+                    .foregroundStyle(BlockEditorTheme.notionBodyPlaceholderInk(colorScheme))
+                    .lineLimit(1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
+        }
+    }
+
+    private func inlineMarkdownPreview(source: String) -> AttributedString? {
+        guard source.contains(where: { "*_`~[\\&".contains($0) }),
+              let styled = try? AttributedString(
+                markdown: source,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+              ),
+              !styled.characters.elementsEqual(source) else { return nil }
+        return styled
     }
 
     private func handleTextMutation(_ newValue: String) {
+        let source = block.inlineMarkdownText
+        guard newValue != source else { return }
         // 1. Detect Enter inside multi-line SwiftUI TextField for single-line semantic blocks
         if block.type != .codeBlock && block.type != .callout && block.type != .quote,
-           newValue.hasSuffix("\n") && !block.text.hasSuffix("\n") {
+           newValue.hasSuffix("\n") && !source.hasSuffix("\n") {
             let trimmed = String(newValue.dropLast())
-            callbacks.onMutateBlock(block.id) { $0.text = trimmed }
+            if trimmed != source { replaceInlineText(trimmed) }
             handleReturnKey(currentTextOverride: trimmed)
             return
         }
@@ -444,6 +523,7 @@ internal struct BlockItemRowView: View {
                 target.type = matched.newType
                 target.isChecked = matched.isChecked
                 target.text = matched.remainingText
+                target.richRuns.removeAll()
                 if let inferredLang {
                     target.codeLanguage = inferredLang
                 }
@@ -459,14 +539,21 @@ internal struct BlockItemRowView: View {
 
         // 3. Slash command menu trigger ("/" or "/query")
         if let slashRange = extractSlashQuery(from: newValue) {
-            callbacks.onMutateBlock(block.id) { $0.text = newValue }
+            replaceInlineText(newValue)
             callbacks.onOpenSlashMenu(block.id, slashRange)
             return
         } else if activeSlashAnchorId == block.id {
             callbacks.onCloseSlashMenu()
         }
 
-        callbacks.onMutateBlock(block.id) { $0.text = newValue }
+        replaceInlineText(newValue)
+    }
+
+    private func replaceInlineText(_ text: String) {
+        callbacks.onMutateBlock(block.id) {
+            $0.text = text
+            $0.richRuns.removeAll()
+        }
     }
 
     private func extractSlashQuery(from text: String) -> String? {
@@ -499,22 +586,40 @@ internal struct BlockItemRowView: View {
     // MARK: - Specialized Block Views
 
     private var todoBlockView: some View {
-        HStack(alignment: .top, spacing: 8) {
+        let boxSize = round(16 * zoomScale)
+        return HStack(alignment: .top, spacing: 9) {
             Button {
                 guard !callbacks.isReadOnly else { return }
                 withAnimation(WorkspaceDesignTokens.checkboxSpring) {
                     callbacks.onMutateBlock(block.id) { $0.isChecked.toggle() }
                 }
             } label: {
-                Image(systemName: block.isChecked ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 15.5, weight: .medium))
-                    .foregroundStyle(block.isChecked ? callbacks.accentColor : .secondary)
-                    .padding(.top, 2)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(block.isChecked ? BlockEditorTheme.notionBlue : Color.clear)
+                        .frame(width: boxSize, height: boxSize)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .strokeBorder(
+                                    block.isChecked
+                                        ? BlockEditorTheme.notionBlue
+                                        : BlockEditorTheme.notionInk(colorScheme).opacity(0.65),
+                                    lineWidth: 1.4
+                                )
+                        )
+                    if block.isChecked {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: round(10 * zoomScale), weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .padding(.top, round(3 * zoomScale))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 3))
+            .aexusPointingHand()
 
             editableTextRow(
-                placeholder: "To-do",
+                placeholder: L10n.t("待办事项", "To-do"),
                 font: .system(size: baseBodySize, weight: .regular, design: callbacks.fontDesign),
                 isStrikethrough: block.isChecked
             )
@@ -522,28 +627,35 @@ internal struct BlockItemRowView: View {
     }
 
     private var toggleBlockView: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let isTemporarilyExpanded = callbacks.temporarilyExpandedToggleIds.contains(block.id)
+        let isExpanded = block.isExpanded || isTemporarilyExpanded
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .top, spacing: 6) {
                 Button {
-                    withAnimation(.snappy(duration: 0.20)) {
-                        callbacks.onMutateBlock(block.id) { $0.isExpanded.toggle() }
+                    withAnimation(AexusMotion.snappySpring) {
+                        if isTemporarilyExpanded {
+                            callbacks.onCloseTemporaryToggle(block.id)
+                        } else {
+                            callbacks.onMutateBlock(block.id) { $0.isExpanded.toggle() }
+                        }
                     }
                 } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .bold))
+                    Image(systemName: "arrowtriangle.right.fill")
+                        .font(.system(size: 8.5 * zoomScale, weight: .bold))
                         .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(block.isExpanded ? 90 : 0))
-                        .frame(width: 18, height: 22)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 20, height: round(22 * zoomScale))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 5, showHoverBackground: true))
+                .aexusPointingHand()
 
                 editableTextRow(
-                    placeholder: "Toggle header",
+                    placeholder: L10n.t("折叠标题", "Toggle"),
                     font: .system(size: baseBodySize, weight: .medium, design: callbacks.fontDesign)
                 )
             }
 
-            if block.isExpanded {
+            if isExpanded {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(block.children.enumerated()), id: \.element.id) { idx, child in
                         BlockItemRowView(
@@ -565,23 +677,17 @@ internal struct BlockItemRowView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus")
                                     .font(.system(size: 10, weight: .semibold))
-                                Text(block.children.isEmpty ? "Empty toggle · Click to add inside" : "Add inside toggle")
+                                Text(block.children.isEmpty ? L10n.t("空白折叠块 · 点击在内部添加内容", "Empty toggle · Click to add content inside") : L10n.t("在折叠块内添加", "Add inside toggle"))
                                     .font(.system(size: 11.5))
                             }
                             .foregroundStyle(.tertiary)
                             .padding(.vertical, 2)
                         }
                         .buttonStyle(.plain)
+                        .aexusPointingHand()
                     }
                 }
-                .padding(.leading, 20)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(BlockEditorTheme.subtleBorder(colorScheme))
-                        .frame(width: 1.5)
-                        .padding(.leading, 8)
-                        .padding(.vertical, 2)
-                }
+                .padding(.leading, 22)
             }
         }
     }
@@ -614,11 +720,23 @@ internal struct BlockItemRowView: View {
             }
 
             editableTextRow(
-                placeholder: "Write a callout note…",
+                placeholder: L10n.t("输入提示内容…", "Type callout text…"),
                 font: .system(size: baseBodySize - 0.5, weight: .regular, design: callbacks.fontDesign)
             )
             .padding(.top, 3)
-
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(BlockEditorTheme.blockBackground(for: activeTone, scheme: colorScheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color(wsHex: activeTone.swatchHex).opacity(0.20), lineWidth: 0.75)
+        )
+        .overlay(alignment: .topTrailing) {
             if isHovered && !callbacks.isReadOnly {
                 HStack(spacing: 4) {
                     ForEach(toneOptions) { tone in
@@ -634,22 +752,19 @@ internal struct BlockItemRowView: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .help(tone.displayName)
+                        .aexusPointingHand()
+                        .help(tone.localizedDisplayName)
                     }
                 }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.6))
                 .padding(.top, 6)
+                .padding(.trailing, 8)
                 .transition(.opacity)
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(BlockEditorTheme.blockBackground(for: activeTone, scheme: colorScheme))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(Color(wsHex: activeTone.swatchHex).opacity(0.24), lineWidth: 0.75)
-        )
         .padding(.vertical, 2)
     }
 
@@ -666,7 +781,7 @@ internal struct BlockItemRowView: View {
                             callbacks.onMutateBlock(block.id) { $0.codeLanguage = lang.rawValue }
                         } label: {
                             HStack {
-                                Text(lang.displayName)
+                                Text(lang.localizedDisplayName)
                                 if block.codeLanguage == lang.rawValue {
                                     Image(systemName: "checkmark")
                                 }
@@ -677,7 +792,7 @@ internal struct BlockItemRowView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text(BlockCodeLanguage(rawValue: block.codeLanguage)?.displayName ?? block.codeLanguage.capitalized)
+                        Text(BlockCodeLanguage(rawValue: block.codeLanguage)?.localizedDisplayName ?? block.codeLanguage.capitalized)
                             .font(.system(size: 11.5, weight: .semibold))
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .bold))
@@ -706,7 +821,8 @@ internal struct BlockItemRowView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Toggle line numbers")
+                .aexusPointingHand()
+                .help(L10n.t("显示/隐藏行号", "Show/Hide Line Numbers"))
 
                 Button {
                     callbacks.onMutateBlock(block.id) { $0.wrapCode.toggle() }
@@ -722,7 +838,8 @@ internal struct BlockItemRowView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Toggle soft wrap")
+                .aexusPointingHand()
+                .help(L10n.t("切换自动换行", "Toggle Line Wrap"))
 
                 Button {
                     #if canImport(AppKit)
@@ -739,7 +856,7 @@ internal struct BlockItemRowView: View {
                     HStack(spacing: 4) {
                         Image(systemName: isCopiedCodeFeedback ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text(isCopiedCodeFeedback ? "Copied" : "Copy")
+                        Text(isCopiedCodeFeedback ? L10n.t("已复制", "Copied") : L10n.t("复制", "Copy"))
                             .font(.system(size: 11, weight: .medium))
                     }
                     .foregroundStyle(isCopiedCodeFeedback ? Color(wsHex: "#34C759") : .secondary)
@@ -748,18 +865,21 @@ internal struct BlockItemRowView: View {
                     .background(BlockEditorTheme.hoverFill(colorScheme), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .aexusPointingHand()
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
 
-            Divider()
+            Rectangle()
+                .fill(BlockEditorTheme.subtleBorder(colorScheme))
+                .frame(height: 0.5)
 
             HStack(alignment: .top, spacing: 10) {
                 if block.showLineNumbers {
                     VStack(alignment: .trailing, spacing: 2.5) {
                         ForEach(1...lineCount, id: \.self) { num in
                             Text("\(num)")
-                                .font(.system(size: 12.5, weight: .regular, design: .monospaced))
+                                .font(.system(size: 12.5 * zoomScale, weight: .regular, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -771,14 +891,23 @@ internal struct BlockItemRowView: View {
                     get: { block.text },
                     set: { next in callbacks.onMutateBlock(block.id) { $0.text = next } }
                 )
-                TextField("// Write code…", text: codeBinding, axis: .vertical)
+                let codeField = TextField(L10n.t("// 输入代码…", "// Type code…"), text: codeBinding, axis: .vertical)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .regular, design: .monospaced))
+                    .font(.system(size: 13 * zoomScale, weight: .regular, design: .monospaced))
                     .focused($isTextFieldFocused)
                     .disabled(callbacks.isReadOnly)
                     .padding(.leading, block.showLineNumbers ? 0 : 12)
                     .padding(.trailing, 12)
                     .padding(.vertical, 10)
+
+                if block.wrapCode {
+                    codeField
+                } else {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        codeField
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
             }
         }
         .background(
@@ -794,18 +923,25 @@ internal struct BlockItemRowView: View {
 
     private var equationBlockView: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Math Equation", systemImage: "function")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
+            HStack(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    Label(L10n.t("数学公式", "Math Equation"), systemImage: "function")
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "function")
+                        .accessibilityLabel(L10n.t("数学公式", "Math Equation"))
+                        .help(L10n.t("数学公式", "Math Equation"))
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
                 if !callbacks.isReadOnly {
-                    Button(isEditingEquationSource || block.text.isEmpty ? "Done" : "Edit LaTeX") {
+                    Button(isEditingEquationSource || block.text.isEmpty ? L10n.t("完成", "Done") : L10n.t("编辑 LaTeX", "Edit LaTeX")) {
                         isEditingEquationSource.toggle()
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(callbacks.accentColor)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
 
@@ -821,7 +957,7 @@ internal struct BlockItemRowView: View {
                     get: { block.text },
                     set: { next in callbacks.onMutateBlock(block.id) { $0.text = next } }
                 )
-                TextField("LaTeX expression, e.g. \\sum_{i=1}^n x_i = \\mu", text: eqBinding)
+                TextField(L10n.t("输入 LaTeX 公式，例如 \\sum_{i=1}^n x_i = \\mu", "LaTeX expression, e.g. \\sum_{i=1}^n x_i = \\mu"), text: eqBinding)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12.5, design: .monospaced))
                     .focused($isTextFieldFocused)
@@ -864,7 +1000,7 @@ internal struct BlockItemRowView: View {
         let resolvedTarget = block.targetPageId.flatMap { tid in
             callbacks.availablePages.first(where: { $0.id == tid && !$0.isDeleted })
         }
-        let displayTitle = resolvedTarget?.displayTitle ?? (block.text.isEmpty ? "Untitled Sub-page" : block.text)
+        let displayTitle = resolvedTarget?.localizedDisplayTitle ?? (block.text.isEmpty ? L10n.t("无标题子页面", "Untitled Sub-page") : block.text)
         let displayIcon = resolvedTarget?.icon ?? "doc.text"
 
         return Button {
@@ -873,7 +1009,7 @@ internal struct BlockItemRowView: View {
             } else if let created = callbacks.onCreateSubpage?(callbacks.pageId) {
                 callbacks.onMutateBlock(block.id) {
                     $0.targetPageId = created.id
-                    $0.text = created.displayTitle
+                    $0.text = created.localizedDisplayTitle
                 }
                 callbacks.onOpenSubpage?(created.id)
             }
@@ -894,38 +1030,36 @@ internal struct BlockItemRowView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isHovered ? BlockEditorTheme.hoverFill(colorScheme) : BlockEditorTheme.elevatedSurface(colorScheme).opacity(0.65))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.75)
-            )
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .fill(isHovered ? BlockEditorTheme.hoverFill(colorScheme) : BlockEditorTheme.elevatedSurface(colorScheme).opacity(0.75))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                            .stroke(isHovered ? callbacks.accentColor.opacity(0.40) : BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.85)
+                    )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 8.5))
+        .aexusPointingHand()
         .padding(.vertical, 2)
     }
 
     private var syncedBlockView: some View {
         let ringColor = BlockEditorTheme.syncedRingColor(colorScheme)
-        let refs: [SyncedBlockReference] = {
-            guard let srcId = block.syncedSourceId, let repo = callbacks.repository else { return [] }
-            return (try? repo.fetchSyncedBlockReferences(sourceId: srcId)) ?? []
-        }()
+        let refs = cachedSyncedRefs
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.triangle.2.circlepath")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(ringColor)
-                Text("Synced Block")
+                Text(L10n.t("同步块", "Synced Block"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ringColor)
                 if !refs.isEmpty {
-                    Text("· \(refs.count) \(refs.count == 1 ? "page" : "pages")")
+                    Text(L10n.t("· \(refs.count) 个页面", "· \(refs.count) \(refs.count == 1 ? "page" : "pages")"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -934,22 +1068,22 @@ internal struct BlockItemRowView: View {
 
                 if let srcId = block.syncedSourceId, !callbacks.availablePages.isEmpty {
                     Menu {
-                        Section("Sync Mirror To Page") {
+                        Section(L10n.t("同步镜像到页面", "Sync Mirror to Page")) {
                             ForEach(callbacks.availablePages.filter { $0.id != callbacks.pageId && !$0.isDeleted }) { targetPage in
                                 Button {
                                     callbacks.onLinkSyncedToPage(srcId, targetPage.id)
                                 } label: {
-                                    Text(targetPage.displayTitle)
+                                    Text(targetPage.localizedDisplayTitle)
                                 }
                             }
                         }
                         if !refs.isEmpty {
-                            Section("Locations") {
+                            Section(L10n.t("同步位置", "Synced Locations")) {
                                 ForEach(refs) { ref in
                                     Button {
                                         callbacks.onOpenSubpage?(ref.pageId)
                                     } label: {
-                                        Text(ref.pageTitle)
+                                        Text(ref.pageTitle.isEmpty ? L10n.t("无标题页面", "Untitled") : ref.pageTitle)
                                     }
                                 }
                             }
@@ -958,11 +1092,11 @@ internal struct BlockItemRowView: View {
                         Button {
                             callbacks.onUnlinkSyncedBlock(block.id)
                         } label: {
-                            Label("Unlink Here", systemImage: "link.badge.plus")
+                            Label(L10n.t("取消此处同步", "Unsync Here"), systemImage: "link.badge.plus")
                         }
                     } label: {
                         HStack(spacing: 3) {
-                            Text("Sync Options")
+                            Text(L10n.t("同步选项", "Sync Options"))
                                 .font(.system(size: 11, weight: .medium))
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 9, weight: .bold))
@@ -974,6 +1108,7 @@ internal struct BlockItemRowView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
+                    .aexusPointingHand()
                 }
             }
 
@@ -992,9 +1127,11 @@ internal struct BlockItemRowView: View {
                             }
                         }
                     )
-                    TextField("Synced paragraph…", text: syncedChildBinding, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: baseBodySize, design: callbacks.fontDesign))
+                    addressableBlock(child.id) {
+                        TextField(L10n.t("同步段落…", "Synced paragraph…"), text: syncedChildBinding, axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: baseBodySize, design: callbacks.fontDesign))
+                    }
                 }
 
                 if !callbacks.isReadOnly {
@@ -1006,11 +1143,12 @@ internal struct BlockItemRowView: View {
                             callbacks.onPropagateSyncedBlocks(srcId, nextKids)
                         }
                     } label: {
-                        Label("Add synced line", systemImage: "plus")
+                        Label(L10n.t("添加同步行", "Add Synced Line"), systemImage: "plus")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
+                    .aexusPointingHand()
                     .padding(.top, 2)
                 }
             }
@@ -1025,6 +1163,13 @@ internal struct BlockItemRowView: View {
                 .stroke(ringColor.opacity(isHovered ? 0.72 : 0.42), lineWidth: 1.1)
         )
         .padding(.vertical, 3)
+        .task(id: block.syncedSourceId) {
+            guard let srcId = block.syncedSourceId, let repo = callbacks.repository else {
+                cachedSyncedRefs = []
+                return
+            }
+            cachedSyncedRefs = (try? repo.fetchSyncedBlockReferences(sourceId: srcId)) ?? []
+        }
     }
 
     // MARK: - Inline Multi-View `WorkspaceDatabase` Embed
@@ -1058,16 +1203,17 @@ internal struct BlockItemRowView: View {
                 Image(systemName: "tablecells")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(callbacks.accentColor)
-                Text("Inline Multi-View Database")
+                Text(L10n.t("内嵌多视图数据库", "Inline Multi-View Database"))
                     .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
                 if let store = callbacks.workspaceStore {
                     Button {
                         if let created = store.createDatabase(
-                            title: block.text.isEmpty ? "Project Tracker" : block.text,
+                            title: block.text.isEmpty ? L10n.t("项目跟踪表", "Project Tracker") : block.text,
                             icon: "tablecells",
                             colorHex: "#007AFF",
-                            defaultView: .table
+                            defaultView: .table,
+                            parentPageId: callbacks.pageId
                         ) {
                             callbacks.onMutateBlock(block.id) {
                                 $0.inlineDatabaseId = created.id
@@ -1075,7 +1221,7 @@ internal struct BlockItemRowView: View {
                             }
                         }
                     } label: {
-                        Label("Create New Database", systemImage: "plus.circle.fill")
+                        Label(L10n.t("新建数据库", "Create New Database"), systemImage: "plus.circle.fill")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(callbacks.accentColor)
                     }
@@ -1113,7 +1259,7 @@ internal struct BlockItemRowView: View {
                     }
                 }
             } else {
-                Text("Connect or create a structured Table / Kanban / Calendar / Gallery / Timeline database directly inside this page.")
+                Text(L10n.t("在此页面内直接关联或创建表格 / 看板 / 日历 / 画廊 / 时间线多视图数据库。", "Connect or create a structured Table / Kanban / Calendar / Gallery / Timeline database directly inside this page."))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -1138,11 +1284,11 @@ internal struct BlockItemRowView: View {
                 Image(systemName: "book.pages.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color(wsHex: "#E5A900"))
-                Text("MarginNote Study Excerpt")
+                Text(L10n.t("MarginNote 精读摘录", "MarginNote Study Excerpt"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 if let pageIdx = block.embeddedPageIndex {
-                    Text("· Page \(pageIdx + 1)")
+                    Text(L10n.t("· 第 \(pageIdx + 1) 页", "· Page \(pageIdx + 1)"))
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Color(wsHex: "#E5A900"))
                 }
@@ -1151,7 +1297,7 @@ internal struct BlockItemRowView: View {
                     Button {
                         onJump(excerptId, block.embeddedDocumentId, block.embeddedPageIndex)
                     } label: {
-                        Label("Locate in Reader", systemImage: "arrow.up.right")
+                        Label(L10n.t("在阅读器中定位", "Locate in Reader"), systemImage: "arrow.up.right")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(callbacks.accentColor)
                     }
@@ -1159,10 +1305,30 @@ internal struct BlockItemRowView: View {
                 }
             }
 
-            editableTextRow(
-                placeholder: "Excerpt quote from PDF / EPUB…",
-                font: .system(size: baseBodySize - 0.5, weight: .regular, design: .serif)
-            )
+            if block.embeddedEntityId == nil, !callbacks.isReadOnly, callbacks.repository != nil {
+                HStack(spacing: 8) {
+                    TextField(L10n.t("粘贴精读来源链接", "Paste study excerpt link"), text: $studySourceDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(bindStudySource)
+                        .onChange(of: studySourceDraft) { _, _ in studySourceError = nil }
+                    Button(L10n.t("绑定来源", "Bind Source"), action: bindStudySource)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(callbacks.accentColor)
+                        .disabled(studySourceDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .aexusPointingHand()
+                }
+                .font(.system(size: 12))
+                if let studySourceError {
+                    Text(studySourceError).font(.system(size: 11)).foregroundStyle(.red)
+                }
+            }
+
+            if block.embeddedEntityId != nil || !block.text.isEmpty {
+                editableTextRow(
+                    placeholder: L10n.t("来自 PDF / EPUB 的精读摘录…", "Excerpt quote from PDF / EPUB…"),
+                    font: .system(size: baseBodySize - 0.5, weight: .regular, design: .serif)
+                )
+            }
 
             if let comment = block.metadata["comment"], !comment.isEmpty {
                 Text(comment)
@@ -1182,6 +1348,28 @@ internal struct BlockItemRowView: View {
         .padding(.vertical, 2)
     }
 
+    private func bindStudySource() {
+        let input = studySourceDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let source = AexusEntityURI.parse(input), source.kind == .studyExcerpt else {
+            studySourceError = L10n.t("请粘贴有效的精读摘录链接", "Please paste a valid study excerpt link")
+            return
+        }
+        guard let repository = callbacks.repository,
+              let excerpt = try? BlockWorkspaceBridge(pages: repository).studyExcerptBlock(excerptId: source.entityId) else {
+            studySourceError = L10n.t("找不到该精读摘录", "Could not find this study excerpt")
+            return
+        }
+        callbacks.onMutateBlock(block.id) { current in
+            current.embeddedEntityId = excerpt.embeddedEntityId
+            current.embeddedDocumentId = excerpt.embeddedDocumentId
+            current.embeddedPageIndex = excerpt.embeddedPageIndex
+            if current.text.isEmpty && current.richRuns.isEmpty { current.text = excerpt.text }
+            if current.metadata["comment"] == nil { current.metadata["comment"] = excerpt.metadata["comment"] }
+        }
+        studySourceDraft = ""
+        studySourceError = nil
+    }
+
     private var mindMapEmbedView: some View {
         HStack(spacing: 10) {
             ZStack {
@@ -1195,10 +1383,10 @@ internal struct BlockItemRowView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 editableTextRow(
-                    placeholder: "Mind Map title…",
+                    placeholder: L10n.t("思维导图标题…", "Mind map title…"),
                     font: .system(size: baseBodySize - 0.5, weight: .semibold)
                 )
-                Text(block.metadata["summary"] ?? "XMind Structured Mind Map Reference")
+                Text(block.metadata["summary"] ?? L10n.t("XMind 结构化思维导图引用", "XMind Structured Mind Map Reference"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -1209,7 +1397,7 @@ internal struct BlockItemRowView: View {
                 Button {
                     onOpenMap(mapId)
                 } label: {
-                    Label("Open Map", systemImage: "arrow.up.right")
+                    Label(L10n.t("打开导图", "Open Map"), systemImage: "arrow.up.right")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Color(wsHex: "#AF52DE"))
                         .padding(.horizontal, 8)
@@ -1237,14 +1425,13 @@ internal struct BlockItemRowView: View {
                 Image(systemName: "list.bullet.indent")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Text("TABLE OF CONTENTS")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(0.6)
+                Text(L10n.t("目录", "Table of Contents"))
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.secondary)
             }
 
             if callbacks.allHeadings.isEmpty {
-                Text("Add Heading 1, 2, or 3 blocks to populate the table of contents automatically.")
+                Text(L10n.t("添加一级、二级或三级标题后将自动生成目录。", "Add H1, H2, or H3 headings to automatically generate a table of contents."))
                     .font(.system(size: 12))
                     .foregroundStyle(.tertiary)
                     .padding(.vertical, 2)
@@ -1287,7 +1474,7 @@ internal struct BlockItemRowView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 editableTextRow(
-                    placeholder: "Bookmark title",
+                    placeholder: L10n.t("书签标题", "Bookmark title"),
                     font: .system(size: 13.5, weight: .semibold)
                 )
                 let urlBinding = Binding<String>(

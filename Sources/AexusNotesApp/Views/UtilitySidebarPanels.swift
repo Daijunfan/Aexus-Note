@@ -11,10 +11,13 @@ import AexusGraph
 public struct AttachmentsSidebarPanel: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var noteCatalogStore: NoteCatalogStore
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._noteCatalogStore = ObservedObject(wrappedValue: appState.noteCatalogStore)
     }
 
     private var attachmentsSnapshot: AttachmentsSidebarSnapshot {
@@ -28,12 +31,12 @@ public struct AttachmentsSidebarPanel: View {
                 guard let activeKind else { return true }
                 return attachment.kind == activeKind
             }
-            .sorted { $0.createdAt > $1.createdAt }
             .prefix(6)
             .map { $0 }
     }
 
     public var body: some View {
+        let _ = l10n.language
         let attSnapshot = attachmentsSnapshot
         let recent = recentVisibleAttachments
         let z = sidebarStore.uiZoomScale
@@ -62,7 +65,7 @@ public struct AttachmentsSidebarPanel: View {
 
     private func panelHeader(attSnapshot: AttachmentsSidebarSnapshot, z: CGFloat) -> some View {
         HStack(spacing: 8) {
-            Text("ATTACHMENTS")
+            Text(L10n.t("附件中心", "Attachments"))
                 .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
@@ -73,7 +76,7 @@ public struct AttachmentsSidebarPanel: View {
                 Button {
                     appState.selectedAttachmentKindFilter = nil
                 } label: {
-                    Text("Show All")
+                    Text(L10n.t("显示全部", "Show All"))
                         .font(.system(size: 13.5 * z, weight: .semibold))
                         .foregroundStyle(sidebarStore.accessibleAccentColor)
                 }
@@ -120,12 +123,12 @@ public struct AttachmentsSidebarPanel: View {
     }
 
     private func recentAttachmentsSection(recent: [Attachment], z: CGFloat) -> some View {
-        let notesLookup = appState.notesById
+        let notesLookup = appState.persistedReferenceNoteSummariesById
         let accentColor = sidebarStore.accentColor
         let accentHex = sidebarStore.snapshot.accentHex
 
         return VStack(alignment: .leading, spacing: 6) {
-            Text("RECENT")
+            Text(L10n.t("最近使用", "Recent"))
                 .font(AppleNotesTheme.sidebarSectionFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
@@ -134,8 +137,8 @@ public struct AttachmentsSidebarPanel: View {
 
             LazyVStack(spacing: 4) {
                 ForEach(recent) { attachment in
-                    let rawTitle = notesLookup[attachment.noteId]?.title ?? "Untitled Note"
-                    let noteTitle = rawTitle.isEmpty ? "Untitled Note" : rawTitle
+                    let rawTitle = notesLookup[attachment.noteId]?.title ?? L10n.t("未命名笔记", "Untitled Note")
+                    let noteTitle = rawTitle.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : rawTitle
                     RecentAttachmentMiniRow(
                         attachment: attachment,
                         noteTitle: noteTitle,
@@ -143,7 +146,9 @@ public struct AttachmentsSidebarPanel: View {
                         accentHex: accentHex,
                         uiZoomScale: z
                     ) {
-                        appState.navigateToNote(id: attachment.noteId)
+                        sidebarStore.attachmentBrowserQuery = ""
+                        sidebarStore.attachmentBrowserSelection = attachment.id
+                        appState.viewMode = .attachments
                     }
                     .equatable()
                 }
@@ -151,82 +156,86 @@ public struct AttachmentsSidebarPanel: View {
         }
     }
 
-    private static let allCategories: [AttachmentCategoryItem] = [
-        AttachmentCategoryItem(kind: nil, title: "All Attachments", icon: "square.grid.2x2", tintHex: AppleNotesTheme.defaultAccentHex),
-        AttachmentCategoryItem(kind: .image, title: "Photos & Scans", icon: "photo.on.rectangle", tintHex: "#007AFF"),
-        AttachmentCategoryItem(kind: .sketch, title: "Sketches", icon: "scribble.variable", tintHex: "#E5A900"),
-        AttachmentCategoryItem(kind: .pdf, title: "PDFs & Documents", icon: "doc.richtext", tintHex: "#FF3B30"),
-        AttachmentCategoryItem(kind: .audio, title: "Audio Recordings", icon: "waveform", tintHex: "#AF52DE"),
-        AttachmentCategoryItem(kind: .file, title: "Other Files", icon: "doc.fill", tintHex: "#00C7BE")
-    ]
+    private static var allCategories: [AttachmentCategoryItem] {
+        [
+            AttachmentCategoryItem(kind: nil, title: L10n.t("全部附件", "All Attachments"), icon: "square.grid.2x2", tintHex: AppleNotesTheme.defaultAccentHex),
+            AttachmentCategoryItem(kind: .image, title: L10n.t("图片与扫描件", "Photos & Scans"), icon: "photo.on.rectangle", tintHex: "#007AFF"),
+            AttachmentCategoryItem(kind: .sketch, title: L10n.t("手绘", "Sketches"), icon: "scribble.variable", tintHex: "#E5A900"),
+            AttachmentCategoryItem(kind: .pdf, title: "PDF", icon: "doc.richtext", tintHex: "#FF3B30"),
+            AttachmentCategoryItem(kind: .audio, title: L10n.t("录音", "Audio"), icon: "waveform", tintHex: "#AF52DE"),
+            AttachmentCategoryItem(kind: .file, title: L10n.t("其他文件", "Files"), icon: "doc.fill", tintHex: "#00C7BE")
+        ]
+    }
 }
 
 // MARK: - 2. Independent Multi-Map Workspace Sidebar Panel
 
-/// Dedicated Left Sidebar for the Map view:
-/// - Top section (`MAPS`): each row represents an independent, isolated Map workspace (new maps start 100% blank).
-/// - Bottom section (`NODES ON THIS MAP`): displays ONLY the notes placed on the currently active Map,
-///   with instant buttons to add existing notes from the library OR create a new note & import it straight into this Map.
+/// Dedicated Left Sidebar for the pure Link-Topology Knowledge Graph view:
+/// Reads precomputed `sidebarStore.snapshot.graph` (`totalNotes`, `totalLinks`, `connectedNotes`,
+/// Top Hubs, Orphan Notes, and Folder Legend).
 public struct GraphSidebarPanel: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
-    @ObservedObject private var mapStore: XmindNodeStyleStore
+    @ObservedObject private var graphSession: KnowledgeGraphSession
+    @ObservedObject private var l10n = AexusLocalization.shared
 
-    @State private var isMapsExpanded: Bool = true
-    @State private var isActiveNodesExpanded: Bool = true
-    @State private var renamingMapId: UUID? = nil
-    @State private var renameMapDraft: String = ""
-    @State private var isAddExistingPopoverPresented: Bool = false
-    @State private var isNewNotePopoverPresented: Bool = false
-    @State private var newNoteTitleDraft: String = ""
-    @FocusState private var isNewNoteTitleFocused: Bool
+    @State private var isHubsExpanded: Bool = true
+    @State private var isOrphansExpanded: Bool = true
+    @State private var isLegendExpanded: Bool = true
 
-    public init(appState: AppState) {
+    public init(appState: AppState, graphSession: KnowledgeGraphSession) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
-        self._mapStore = ObservedObject(wrappedValue: appState.mapStore)
+        self._graphSession = ObservedObject(wrappedValue: graphSession)
     }
 
     public var body: some View {
+        let _ = l10n.language
         let z = sidebarStore.uiZoomScale
-        let allUnlockedNotes = appState.readableActiveNotes
-        let activeNoteIdsSet = Set(allUnlockedNotes.map(\.id))
-        let activeSheet = mapStore.activeSheet
-        let activeMapNotes = mapStore.resolvedNotes(from: allUnlockedNotes, forSheet: activeSheet.id)
-        let activeMapLinks = mapStore.resolvedLinks(from: activeMapNotes, forSheet: activeSheet.id)
-
-        var degreeByNodeId: [UUID: Int] = [:]
-        for link in activeMapLinks {
-            degreeByNodeId[link.sourceNoteId, default: 0] += 1
-            degreeByNodeId[link.targetNoteId, default: 0] += 1
-        }
-        let foldersById = sidebarStore.snapshot.foldersById
+        let graphSnap = sidebarStore.snapshot.graph
+        let accentColor = sidebarStore.accentColor
+        let accentHex = sidebarStore.snapshot.accentHex
+        let selectedId = graphSession.focusNoteId
 
         return VStack(spacing: 0) {
             panelHeader(z: z)
             HairlineDivider(axis: .horizontal)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16 * min(1.3, z)) {
-                    // Section 1: Independent Maps List (each item = 1 separate Map)
-                    mapsListSection(
-                        activeNoteIdsSet: activeNoteIdsSet,
+                LazyVStack(alignment: .leading, spacing: 14 * min(1.3, z)) {
+                    summaryMetricsStrip(graphSnap: graphSnap, z: z)
+
+                    HairlineDivider(axis: .horizontal)
+                        .padding(.horizontal, 4)
+
+                    legendSection(
+                        legend: graphSnap.legend,
+                        accentColor: accentColor,
                         z: z
                     )
 
                     HairlineDivider(axis: .horizontal)
                         .padding(.horizontal, 4)
 
-                    // Section 2: Nodes strictly inside the currently selected Map
-                    activeMapNodesSection(
-                        activeSheet: activeSheet,
-                        mapNotes: activeMapNotes,
-                        linkCount: activeMapLinks.count,
-                        degreeByNodeId: degreeByNodeId,
-                        foldersById: foldersById,
-                        allUnlockedNotes: allUnlockedNotes,
+                    hubsSection(
+                        hubs: graphSnap.hubs,
+                        selectedId: selectedId,
+                        accentColor: accentColor,
+                        accentHex: accentHex,
                         z: z
                     )
+
+                    if !graphSnap.orphans.isEmpty {
+                        HairlineDivider(axis: .horizontal)
+                            .padding(.horizontal, 4)
+                        orphansSection(
+                            orphans: graphSnap.orphans,
+                            selectedId: selectedId,
+                            accentColor: accentColor,
+                            accentHex: accentHex,
+                            z: z
+                        )
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 14)
@@ -234,21 +243,11 @@ public struct GraphSidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppleNotesTheme.sidebarBackground)
-        .onAppear {
-            if mapStore.activeSheet.needsLegacyBootstrap {
-                let ids = appState.readableActiveNotes.map(\.id)
-                _ = mapStore.bootstrapLegacySheetIfNeeded(
-                    sheetId: mapStore.activeSheetId,
-                    noteIds: ids,
-                    links: appState.allLinks
-                )
-            }
-        }
     }
 
     private func panelHeader(z: CGFloat) -> some View {
         HStack(spacing: 8) {
-            Text("MAPS")
+            Text(L10n.t("笔记拓扑", "Note Topology"))
                 .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
@@ -256,365 +255,83 @@ public struct GraphSidebarPanel: View {
             Spacer()
 
             Button {
-                createNewBlankMap()
+                ensureGraphViewVisible()
+                if let id = appState.createNoteForDiagram(title: nil) {
+                    graphSession.focus(on: id, centerCamera: true)
+                }
             } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 21 * min(1.3, z), weight: .medium))
+                    .font(.system(size: 16 * min(1.25, z), weight: .semibold))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
+                    .frame(width: 30, height: 30)
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .help("Create New Blank Map")
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 8, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("在笔记拓扑中新建笔记", "New note in Note Topology"))
         }
         .padding(.horizontal, 16)
-        .frame(height: round(58 * min(1.3, z)))
+        .frame(height: round(54 * min(1.3, z)))
     }
 
-    // MARK: - Section 1: Independent Maps List
-
-    private func mapsListSection(
-        activeNoteIdsSet: Set<UUID>,
-        z: CGFloat
-    ) -> some View {
-        let sheets = mapStore.sheets
-        let activeId = mapStore.activeSheetId
-        let accentColor = sidebarStore.accentColor
-        let accentHex = sidebarStore.snapshot.accentHex
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Button {
-                    isMapsExpanded.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11 * z, weight: .bold))
-                            .rotationEffect(.degrees(isMapsExpanded ? 90 : 0))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        Text("MY MAPS")
-                            .font(AppleNotesTheme.sidebarSectionFont(scale: z))
-                            .tracking(0.6)
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Text("\(sheets.count)")
-                    .font(.system(size: 12.5 * z, weight: .semibold))
-                    .foregroundStyle(AppleNotesTheme.tertiaryText)
-                    .monospacedDigit()
-
-                Spacer()
-
-                Button {
-                    createNewBlankMap()
-                } label: {
-                    Text("+ New Map")
-                        .font(.system(size: 12.5 * z, weight: .semibold))
-                        .foregroundStyle(sidebarStore.accessibleAccentColor)
-                }
-                .buttonStyle(.plain)
-                .help("Create a brand-new blank Map")
-            }
-            .padding(.horizontal, 6)
-
-            if isMapsExpanded {
-                LazyVStack(spacing: 4) {
-                    ForEach(sheets) { sheet in
-                        let isSelected = (sheet.id == activeId)
-                        let nodeCount = mapStore.validNodeCount(forSheet: sheet.id, among: activeNoteIdsSet)
-                        MapWorkspaceSidebarRow(
-                            sheet: sheet,
-                            nodeCount: nodeCount,
-                            isSelected: isSelected,
-                            isRenaming: renamingMapId == sheet.id,
-                            renameDraft: $renameMapDraft,
-                            accentColor: accentColor,
-                            accentHex: accentHex,
-                            uiZoomScale: z,
-                            onSelect: {
-                                selectMap(sheet.id)
-                            },
-                            onBeginRename: {
-                                renameMapDraft = sheet.title
-                                renamingMapId = sheet.id
-                            },
-                            onCommitRename: {
-                                mapStore.renameSheet(id: sheet.id, title: renameMapDraft)
-                                renamingMapId = nil
-                            },
-                            onCancelRename: {
-                                renamingMapId = nil
-                            }
-                        )
-                        .contextMenu {
-                            Button {
-                                renameMapDraft = sheet.title
-                                renamingMapId = sheet.id
-                            } label: {
-                                Label("Rename Map", systemImage: "pencil")
-                            }
-
-                            Button {
-                                mapStore.duplicateSheet(id: sheet.id)
-                                ensureGraphViewVisible()
-                            } label: {
-                                Label("Duplicate Map", systemImage: "doc.on.doc")
-                            }
-
-                            Menu {
-                                ForEach(XmindColorTheme.customColorSwatches, id: \.hex) { swatch in
-                                    Button {
-                                        mapStore.updateSheetAppearance(id: sheet.id, accentHex: swatch.hex)
-                                    } label: {
-                                        if sheet.accentHex.caseInsensitiveCompare(swatch.hex) == .orderedSame {
-                                            Label(swatch.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(swatch.name)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("Color", systemImage: "paintpalette")
-                            }
-
-                            Menu {
-                                ForEach(XmindMapIconPalette.icons, id: \.symbol) { option in
-                                    Button {
-                                        mapStore.updateSheetAppearance(id: sheet.id, icon: option.symbol)
-                                    } label: {
-                                        Label(option.name, systemImage: option.symbol)
-                                    }
-                                }
-                            } label: {
-                                Label("Icon", systemImage: "sparkles")
-                            }
-
-                            if sheets.count > 1 {
-                                Divider()
-                                Button(role: .destructive) {
-                                    mapStore.deleteSheet(id: sheet.id)
-                                } label: {
-                                    Label("Delete Map (Keep Notes)", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    private func summaryMetricsStrip(graphSnap: GraphSidebarSnapshot, z: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            metric(value: graphSnap.totalNotes, label: L10n.t("笔记", "Notes"), z: z)
+            HairlineDivider(axis: .vertical)
+            metric(value: graphSnap.totalLinks, label: L10n.t("链接", "Links"), z: z)
+            HairlineDivider(axis: .vertical)
+            metric(value: graphSnap.connectedNotes, label: L10n.t("已连接", "Linked"), z: z)
         }
+        .padding(.vertical, 9)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(AppleNotesTheme.secondarySurface.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    // MARK: - Section 2: Active Map Nodes + Add / New Controls
+    private func metric(value: Int, label: String, z: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value, format: .number)
+                .font(.system(size: 16 * min(1.2, z), weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(AppleNotesTheme.primaryText)
+            Text(label)
+                .font(.system(size: 11 * min(1.15, z), weight: .medium))
+                .foregroundStyle(AppleNotesTheme.secondaryText)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 10)
+        .accessibilityElement(children: .combine)
+    }
 
-    private func activeMapNodesSection(
-        activeSheet: XmindCanvasSheet,
-        mapNotes: [Note],
-        linkCount: Int,
-        degreeByNodeId: [UUID: Int],
-        foldersById: [UUID: Folder],
-        allUnlockedNotes: [Note],
+    private func hubsSection(
+        hubs: [GraphHubItem],
+        selectedId: UUID?,
+        accentColor: Color,
+        accentHex: String,
         z: CGFloat
     ) -> some View {
-        let selectedId = sidebarStore.selectedNoteId
-        let accentColor = sidebarStore.accentColor
-        let accentHex = sidebarStore.snapshot.accentHex
-        let mapAccent = Color(hex: activeSheet.accentHex)
+        VStack(alignment: .leading, spacing: 6) {
+            sectionToggleHeader(title: L10n.t("核心节点", "Top Hubs"), count: hubs.count, isExpanded: $isHubsExpanded, z: z)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Button {
-                    isActiveNodesExpanded.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11 * z, weight: .bold))
-                            .rotationEffect(.degrees(isActiveNodesExpanded ? 90 : 0))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                        Text("ON THIS MAP")
-                            .font(AppleNotesTheme.sidebarSectionFont(scale: z))
-                            .tracking(0.6)
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 4)
-
-                Text("\(mapNotes.count) \(mapNotes.count == 1 ? "note" : "notes") · \(linkCount) \(linkCount == 1 ? "link" : "links")")
-                    .font(.system(size: 12 * z, weight: .medium))
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 6)
-
-            if isActiveNodesExpanded {
-                // Two primary actions for THIS Map: Add Existing Note(s) OR Create New Note & Import
-                HStack(spacing: 8) {
-                    Button {
-                        ensureGraphViewVisible()
-                        isAddExistingPopoverPresented = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.badge.plus")
-                                .font(.system(size: 14 * z, weight: .semibold))
-                            Text("Add Note")
-                                .font(.system(size: 14 * z, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(mapAccent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9.5 * min(1.25, z))
-                        .background(
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .fill(mapAccent.opacity(0.12))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .stroke(mapAccent.opacity(0.32), lineWidth: 0.9)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Pick existing notes from your library to add to \"\(activeSheet.title)\"")
-                    .popover(isPresented: $isAddExistingPopoverPresented, arrowEdge: .trailing) {
-                        XmindMapNotePickerPopover(
-                            mapTitle: activeSheet.title,
-                            allNotes: allUnlockedNotes,
-                            folders: sidebarStore.snapshot.folders,
-                            existingNodeIds: Set(activeSheet.nodeIds),
-                            accentColor: mapAccent,
-                            onToggleNote: { noteId in
-                                let currentSheetId = mapStore.activeSheetId
-                                if mapStore.sheet(for: currentSheetId)?.nodeIds.contains(noteId) == true {
-                                    mapStore.removeNodes([noteId], fromSheet: currentSheetId)
-                                } else {
-                                    mapStore.addNodes([noteId], toSheet: currentSheetId)
-                                    ensureGraphViewVisible()
-                                }
-                            },
-                            onAddBatch: { ids in
-                                mapStore.addNodes(ids, toSheet: mapStore.activeSheetId)
-                                ensureGraphViewVisible()
-                            },
-                            onCreateNewNoteAndAdd: { rawTitle in
-                                createNewNoteIntoActiveMap(title: rawTitle)
-                            },
-                            onDismiss: {
-                                isAddExistingPopoverPresented = false
-                            }
-                        )
-                    }
-
-                    Button {
-                        ensureGraphViewVisible()
-                        newNoteTitleDraft = ""
-                        isNewNotePopoverPresented = true
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 14 * z, weight: .bold))
-                            Text("New Note")
-                                .font(.system(size: 14 * z, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(AppleNotesTheme.primaryText)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9.5 * min(1.25, z))
-                        .background(
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .fill(AppleNotesTheme.secondarySurface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                .stroke(AppleNotesTheme.hairlineDivider, lineWidth: 0.9)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Create a brand-new note and add it as a node on \"\(activeSheet.title)\"")
-                    .popover(isPresented: $isNewNotePopoverPresented, arrowEdge: .trailing) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("New Note on \"\(activeSheet.title)\"")
-                                .font(.system(size: 14, weight: .semibold))
-                            TextField("Note title…", text: $newNoteTitleDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 250)
-                                .focused($isNewNoteTitleFocused)
-                                .onAppear {
-                                    DispatchQueue.main.async {
-                                        isNewNoteTitleFocused = true
-                                    }
-                                }
-                                .onSubmit {
-                                    submitNewNoteForActiveMap()
-                                }
-                            HStack {
-                                Button("Cancel") {
-                                    isNewNotePopoverPresented = false
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Create & Add") {
-                                    submitNewNoteForActiveMap()
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                        }
-                        .padding(16)
-                    }
-                }
-                .padding(.horizontal, 4)
-
-                if mapNotes.isEmpty {
-                    VStack(spacing: 6) {
-                        Text("This map is empty")
-                            .font(.system(size: 14 * z, weight: .semibold))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                        Text("Use \"Add Note\" to import existing notes, or \"New Note\" to create one right here.")
-                            .font(.system(size: 12.5 * z))
-                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 18)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(AppleNotesTheme.secondarySurface.opacity(0.55))
-                    )
-                    .padding(.horizontal, 4)
+            if isHubsExpanded {
+                if hubs.isEmpty {
+                    emptyHint(L10n.t("在笔记中添加 [[双链]]，关联较多的节点会显示在这里。", "Add [[WikiLinks]] in notes to see highly connected hubs here."), z: z)
                 } else {
                     LazyVStack(spacing: 4) {
-                        ForEach(mapNotes) { note in
-                            let folder = foldersById[note.folderId]
-                            let dotHex = GraphTheme.resolvedFolderColorHex(
-                                folderId: note.folderId,
-                                explicitHex: folder?.colorHex
-                            )
-                            let degree = degreeByNodeId[note.id, default: 0]
+                        ForEach(hubs) { hub in
                             GraphNoteHubRow(
-                                noteId: note.id,
-                                title: note.title,
-                                folderColorHex: dotHex,
-                                badgeText: degree > 0 ? "\(degree)" : nil,
-                                badgeIcon: degree > 0 ? "link" : nil,
-                                isSelected: selectedId == note.id,
+                                noteId: hub.id,
+                                title: hub.title,
+                                folderColorHex: hub.folderColorHex,
+                                badgeText: "\(hub.degree)",
+                                badgeIcon: "link",
+                                isSelected: selectedId == hub.id,
                                 accentColor: accentColor,
                                 accentHex: accentHex,
                                 uiZoomScale: z,
-                                onSelect: {
-                                    selectInGraphOrOpen(note.id)
-                                },
-                                onOpenInEditor: {
-                                    appState.navigateToNote(id: note.id)
-                                },
-                                onRemoveFromMap: {
-                                    mapStore.removeNodes([note.id], fromSheet: activeSheet.id)
-                                }
+                                isEnglish: l10n.isEnglish,
+                                onSelect: { selectInGraph(hub.id) },
+                                onOpenInEditor: { appState.navigateToNote(id: hub.id) }
                             )
                             .equatable()
                         }
@@ -624,215 +341,403 @@ public struct GraphSidebarPanel: View {
         }
     }
 
-    // MARK: - Actions
+    private func orphansSection(
+        orphans: [GraphOrphanItem],
+        selectedId: UUID?,
+        accentColor: Color,
+        accentHex: String,
+        z: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionToggleHeader(title: L10n.t("未连接的笔记", "Unlinked Notes"), count: orphans.count, isExpanded: $isOrphansExpanded, z: z)
+
+            if isOrphansExpanded {
+                LazyVStack(spacing: 4) {
+                    ForEach(orphans.prefix(30)) { orphan in
+                        GraphNoteHubRow(
+                            noteId: orphan.id,
+                            title: orphan.title,
+                            folderColorHex: orphan.folderColorHex,
+                            badgeText: nil,
+                            badgeIcon: nil,
+                            isSelected: selectedId == orphan.id,
+                            accentColor: accentColor,
+                            accentHex: accentHex,
+                            uiZoomScale: z,
+                            isEnglish: l10n.isEnglish,
+                            onSelect: { selectInGraph(orphan.id) },
+                            onOpenInEditor: { appState.navigateToNote(id: orphan.id) }
+                        )
+                        .equatable()
+                    }
+                }
+            }
+        }
+    }
+
+    private func legendSection(
+        legend: [GraphFolderLegendItem],
+        accentColor: Color,
+        z: CGFloat
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                sectionToggleHeader(title: L10n.t("按文件夹筛选", "Filter by Folder"), count: legend.count, isExpanded: $isLegendExpanded, z: z)
+                if sidebarStore.highlightedGraphFolderId != nil {
+                    Button(L10n.t("全部", "All")) {
+                        sidebarStore.highlightedGraphFolderId = nil
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5 * z, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                    .aexusPointingHand()
+                }
+            }
+
+            if isLegendExpanded {
+                LazyVStack(spacing: 4) {
+                    ForEach(legend) { item in
+                        GraphFolderLegendRow(
+                            item: item,
+                            isSelected: sidebarStore.highlightedGraphFolderId == item.id,
+                            accentColor: accentColor,
+                            uiZoomScale: z,
+                            isEnglish: l10n.isEnglish
+                        ) {
+                            ensureGraphViewVisible()
+                            if sidebarStore.highlightedGraphFolderId == item.id {
+                                sidebarStore.highlightedGraphFolderId = nil
+                            } else {
+                                sidebarStore.highlightedGraphFolderId = item.id
+                            }
+                        }
+                        .equatable()
+                    }
+                }
+            }
+        }
+    }
+
+    private func sectionToggleHeader(title: String, count: Int, isExpanded: Binding<Bool>, z: CGFloat) -> some View {
+        Button {
+            withAnimation(AexusMotion.snappySpring) {
+                isExpanded.wrappedValue.toggle()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5 * z, weight: .bold))
+                    .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
+                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                Text(title)
+                    .font(AppleNotesTheme.sidebarSectionFont(scale: z))
+                    .tracking(0.6)
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                Text("\(count)")
+                    .font(.system(size: 11.5 * z, weight: .semibold))
+                    .foregroundStyle(AppleNotesTheme.tertiaryText)
+                    .monospacedDigit()
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .aexusPointingHand()
+        .padding(.horizontal, 6)
+    }
+
+    private func emptyHint(_ text: String, z: CGFloat) -> some View {
+        Text(text)
+            .font(.system(size: 12 * z))
+            .foregroundStyle(AppleNotesTheme.tertiaryText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+    }
 
     private func ensureGraphViewVisible() {
-        if sidebarStore.centerMode != .noteEditor {
-            sidebarStore.centerMode = .noteEditor
-        }
-        if sidebarStore.viewMode != .graph {
-            appState.viewMode = .graph
+        if sidebarStore.centerMode != .topologyStudio {
+            appState.openNoteTopologyStudio()
         }
     }
 
-    private func selectMap(_ id: UUID) {
-        mapStore.selectSheet(id: id)
+    private func selectInGraph(_ noteId: UUID) {
         ensureGraphViewVisible()
-    }
-
-    private func createNewBlankMap() {
-        let created = mapStore.addSheet(nodeIds: [], edges: [])
-        ensureGraphViewVisible()
-        renameMapDraft = created.title
-        renamingMapId = created.id
-    }
-
-    private func submitNewNoteForActiveMap() {
-        let trimmed = newNoteTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        isNewNotePopoverPresented = false
-        newNoteTitleDraft = ""
-        createNewNoteIntoActiveMap(title: trimmed.isEmpty ? nil : trimmed)
-    }
-
-    private func createNewNoteIntoActiveMap(title: String?) {
-        ensureGraphViewVisible()
-        if let createdId = appState.createNoteForDiagram(title: title) {
-            mapStore.addNodes([createdId], toSheet: mapStore.activeSheetId)
-            appState.selectedNoteId = createdId
-            appState.selectedNoteIds = [createdId]
+        if let folder = sidebarStore.highlightedGraphFolderId, appState.referenceNoteSummary(for: noteId)?.folderId != folder {
+            sidebarStore.highlightedGraphFolderId = nil
         }
-    }
-
-    private func selectInGraphOrOpen(_ noteId: UUID) {
-        ensureGraphViewVisible()
-        appState.selectedNoteId = noteId
-        appState.selectedNoteIds = [noteId]
+        graphSession.focus(on: noteId, centerCamera: true)
     }
 }
 
-// MARK: - 3. Recently Deleted (Trash) Sidebar Panel
+// MARK: - Recently Deleted
 
-/// Dedicated VS Code-style Recently Deleted sidebar panel reading strictly from
-/// `sidebarStore.snapshot.trashNotes` (`[NoteRowModel]`), with safe confirmation for emptying trash
-/// and 1-click Restore buttons.
 public struct TrashSidebarPanel: View {
-    public let appState: AppState
+    @ObservedObject private var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
-    @State private var showEmptyConfirmation: Bool = false
+    @ObservedObject private var pageLibraryStore: PageLibraryStore
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
-    }
-
-    private var trashNotes: [NoteRowModel] {
-        sidebarStore.snapshot.trashNotes
+        self._pageLibraryStore = ObservedObject(wrappedValue: appState.pageLibraryStore)
     }
 
     public var body: some View {
-        let notes = trashNotes
-        let selectedId = sidebarStore.selectedNoteId
-        let accentColor = sidebarStore.accentColor
-        let accentHex = sidebarStore.snapshot.accentHex
-        let z = sidebarStore.uiZoomScale
+        let _ = l10n.language
+        let deleted = appState.pageTreeEntries.filter(\.isDeleted)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(L10n.t("最近删除", "Recently Deleted"))
+                .font(AppleNotesTheme.panelHeaderFont(scale: sidebarStore.uiZoomScale))
+                .tracking(0.6)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .frame(height: 58)
+            HairlineDivider(axis: .horizontal)
+            VStack(spacing: 3) {
+                filterRow(L10n.t("全部", "All"), icon: "trash", kind: nil, count: deleted.count)
+                filterRow(L10n.t("笔记", "Notes"), icon: "note.text", kind: .notes, count: deleted.filter { $0.kind == .notes }.count)
+                filterRow(L10n.t("块页面", "Block Pages"), icon: "doc", kind: .notion, count: deleted.filter { $0.kind == .notion }.count)
+            }
+            .padding(12)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(AppleNotesTheme.sidebarBackground)
+    }
 
-        VStack(spacing: 0) {
-            panelHeader(isEmpty: notes.isEmpty, z: z)
+    private func filterRow(_ title: String, icon: String, kind: PageTreeKind?, count: Int) -> some View {
+        let selected = sidebarStore.recentlyDeletedKind == kind
+        return Button {
+            sidebarStore.recentlyDeletedKind = kind
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .frame(width: 18)
+                Text(title)
+                Spacer()
+                Text(count.formatted())
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 13, weight: selected ? .semibold : .medium))
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(selected ? AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor) : .clear,
+                        in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 7, showHoverBackground: true))
+        .aexusPointingHand()
+        .accessibilityLabel(title)
+        .accessibilityValue(count.formatted())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct RecentlyDeletedWorkspaceView: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var pageLibraryStore: PageLibraryStore
+    @ObservedObject private var l10n = AexusLocalization.shared
+    @State private var pendingDelete: PageTreeEntry?
+    @State private var isEmptyConfirmationPresented = false
+    @State private var lastRestored: PageTreeEntry?
+
+    init(appState: AppState) {
+        self.appState = appState
+        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._pageLibraryStore = ObservedObject(wrappedValue: appState.pageLibraryStore)
+    }
+
+    var body: some View {
+        let _ = l10n.language
+        let all = appState.pageTreeEntries.filter(\.isDeleted)
+        let visible = all.filter { sidebarStore.recentlyDeletedKind == nil || $0.kind == sidebarStore.recentlyDeletedKind }
+        let folders = sidebarStore.snapshot.foldersById
+        return VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(
+                        sidebarStore.recentlyDeletedKind.map {
+                            $0 == .notes
+                                ? L10n.t("已删除的笔记", "Deleted Notes")
+                                : L10n.t("已删除的块页面", "Deleted Block Pages")
+                        } ?? L10n.t("最近删除", "Recently Deleted")
+                    )
+                    .font(.title3.weight(.semibold))
+                    Text(L10n.t("\(visible.count) 个页面", "\(visible.count) \(visible.count == 1 ? "page" : "pages")"))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !visible.isEmpty {
+                    let emptyLabel: String = {
+                        switch sidebarStore.recentlyDeletedKind {
+                        case .notes: return L10n.t("清空笔记…", "Empty Notes…")
+                        case .notion: return L10n.t("清空块页面…", "Empty Block Pages…")
+                        case nil: return L10n.t("清空全部…", "Empty Trash…")
+                        }
+                    }()
+                    Button(emptyLabel) { isEmptyConfirmationPresented = true }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .aexusPointingHand()
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
             HairlineDivider(axis: .horizontal)
 
-            if notes.isEmpty {
-                emptyStateView(z: z)
+            if let restored = lastRestored {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(sidebarStore.accessibleAccentColor)
+                    Text(L10n.t("已恢复“\(displayTitle(restored))”", "Restored \"\(displayTitle(restored))\""))
+                        .lineLimit(1)
+                    Spacer()
+                    Button(L10n.t("打开页面", "Open Page")) {
+                        appState.openPage(restored.reference)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 9)
+                .background(AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor))
+            }
+
+            if visible.isEmpty {
+                ContentUnavailableView(L10n.t("没有已删除的页面", "No Recently Deleted Pages"), systemImage: "trash")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Automatically removed after 30 days")
-                            .font(.system(size: 13 * z, weight: .medium))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 4)
-
-                        LazyVStack(spacing: 5) {
-                            ForEach(notes) { note in
-                                TrashDeletedNoteRow(
-                                    note: note,
-                                    isSelected: selectedId == note.id,
-                                    accentColor: accentColor,
-                                    accentHex: accentHex,
-                                    uiZoomScale: z,
-                                    onSelect: {
-                                        NSApp.keyWindow?.makeFirstResponder(nil)
-                                        appState.selectedDestination = .recentlyDeleted
-                                        if sidebarStore.viewMode == .attachments || sidebarStore.viewMode == .graph {
-                                            appState.viewMode = .list
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        ForEach(PageTreeKind.allCases, id: \.self) { kind in
+                            let entries = visible.filter { $0.kind == kind }
+                            if !entries.isEmpty {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 8) {
+                                        Text(kind == .notes ? L10n.t("笔记", "Notes") : L10n.t("块页面", "Block Pages"))
+                                            .font(.headline)
+                                        if kind == .notes {
+                                            Text(L10n.t("保留 30 天", "Kept for 30 days"))
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
                                         }
-                                        appState.selectedNoteId = note.id
-                                        appState.selectedNoteIds = [note.id]
-                                    },
-                                    onRestore: {
-                                        restoreDeletedNote(note.id)
                                     }
-                                )
-                                .equatable()
-                                .contextMenu {
-                                    Button {
-                                        restoreDeletedNote(note.id)
-                                    } label: {
-                                        Label("Restore Note", systemImage: "arrow.uturn.backward")
-                                    }
-                                    Divider()
-                                    Button(role: .destructive) {
-                                        appState.deleteNote(noteId: note.id)
-                                    } label: {
-                                        Label("Delete Permanently", systemImage: "trash.fill")
+                                    .padding(.horizontal, 10)
+                                    .padding(.bottom, 4)
+                                    ForEach(entries) { entry in
+                                        let parent = (entry.originalParent ?? entry.parent).flatMap { appState.pageTreeEntry(for: $0) }
+                                        pageRow(entry, originalLocation: parent.map(displayTitle) ?? folders[entry.folderId]?.name)
                                     }
                                 }
                             }
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 14)
+                    .frame(maxWidth: 740)
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
+                }
+                .defaultScrollAnchor(.top)
+            }
+        }
+        .background(AppleNotesTheme.notesListBackground)
+        .alert(L10n.t("永久删除页面？", "Delete Page Permanently?"), isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        ), presenting: pendingDelete) { entry in
+            Button(L10n.t("永久删除", "Delete Permanently"), role: .destructive) { appState.permanentlyDeletePage(entry.reference) }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        } message: { entry in
+            Text(L10n.t("将永久删除“\(displayTitle(entry))”。", "\"\(displayTitle(entry))\" will be permanently deleted."))
+        }
+        .alert(
+            sidebarStore.recentlyDeletedKind == .notes
+                ? L10n.t("清空已删除的笔记？", "Empty Deleted Notes?")
+                : (sidebarStore.recentlyDeletedKind == .notion
+                   ? L10n.t("清空已删除的块页面？", "Empty Deleted Block Pages?")
+                   : L10n.t("清空最近删除？", "Empty Recently Deleted?")),
+            isPresented: $isEmptyConfirmationPresented
+        ) {
+            Button(L10n.t("永久删除", "Delete Permanently"), role: .destructive) {
+                switch sidebarStore.recentlyDeletedKind {
+                case .notes:
+                    appState.emptyRecentlyDeleted()
+                case .notion:
+                    appState.blockWorkspaceStore.bootstrapIfNeeded(seedSamplesIfEmpty: false)
+                    appState.blockWorkspaceStore.emptyPageTrash()
+                case nil:
+                    if !appState.recentlyDeletedNoteSummaries.isEmpty {
+                        appState.emptyRecentlyDeleted()
+                    }
+                    appState.blockWorkspaceStore.bootstrapIfNeeded(seedSamplesIfEmpty: false)
+                    if !appState.blockWorkspaceStore.deletedPages.isEmpty {
+                        appState.blockWorkspaceStore.emptyPageTrash()
+                    }
                 }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppleNotesTheme.sidebarBackground)
-        .alert("Empty Recently Deleted?", isPresented: $showEmptyConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button("Delete All Permanently", role: .destructive) {
-                appState.emptyRecentlyDeleted()
-            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
         } message: {
-            let count = trashNotes.count
-            Text("All \(count) \(count == 1 ? "note" : "notes") in Recently Deleted will be permanently erased. This cannot be undone.")
+            Text(
+                sidebarStore.recentlyDeletedKind == .notes
+                    ? L10n.t("将永久删除最近删除中的所有笔记，此操作无法撤销。", "All deleted Notes in Recently Deleted will be permanently removed.")
+                    : (sidebarStore.recentlyDeletedKind == .notion
+                       ? L10n.t("将永久删除最近删除中的所有块页面，此操作无法撤销。", "All deleted Block Pages in Recently Deleted will be permanently removed.")
+                       : L10n.t("将永久删除最近删除中的所有笔记和块页面，此操作无法撤销。", "All deleted Notes and Block Pages in Recently Deleted will be permanently removed."))
+            )
         }
     }
 
-    private func panelHeader(isEmpty: Bool, z: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            Text("RECENTLY DELETED")
-                .font(AppleNotesTheme.panelHeaderFont(scale: z))
-                .tracking(0.6)
-                .foregroundStyle(AppleNotesTheme.secondaryText)
-                .lineLimit(1)
-
-            Spacer()
-
-            Button(role: .destructive) {
-                showEmptyConfirmation = true
-            } label: {
-                Text("Empty")
-                    .font(.system(size: 13 * z, weight: .semibold))
-                    .foregroundStyle(
-                        isEmpty
-                            ? AppleNotesTheme.tertiaryText
-                            : Color.red
-                    )
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule()
-                            .fill(
-                                isEmpty
-                                    ? Color.clear
-                                    : Color.red.opacity(0.11)
-                            )
-                    )
+    private func pageRow(_ entry: PageTreeEntry, originalLocation: String?) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: entry.kind == .notes ? "note.text" : (entry.icon.isEmpty ? "doc" : entry.icon))
+                .foregroundStyle(sidebarStore.accessibleAccentColor)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(displayTitle(entry))
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                if let originalLocation, !originalLocation.isEmpty {
+                    Text(originalLocation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(isEmpty)
-            .help("Permanently delete all notes in Recently Deleted")
+            Spacer(minLength: 8)
+            Button {
+                appState.restorePage(entry.reference)
+                if appState.pageTreeEntries.contains(where: { $0.reference == entry.reference && !$0.isDeleted }) {
+                    lastRestored = entry
+                }
+            } label: {
+                Label(L10n.t("恢复", "Restore"), systemImage: "arrow.uturn.backward")
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("恢复 \(displayTitle(entry))", "Restore \(displayTitle(entry))"))
+            .accessibilityLabel(L10n.t("恢复 \(displayTitle(entry))", "Restore \(displayTitle(entry))"))
+            Menu {
+                Button(L10n.t("永久删除…", "Delete Permanently…"), role: .destructive) { pendingDelete = entry }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel(L10n.t("页面操作：\(displayTitle(entry))", "Page Actions: \(displayTitle(entry))"))
         }
-        .padding(.horizontal, 16)
-        .frame(height: round(58 * min(1.3, z)))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(AppleNotesTheme.secondarySurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func emptyStateView(z: CGFloat) -> some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: "trash")
-                .font(.system(size: 38 * z, weight: .light))
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
-            Text("No Deleted Notes")
-                .font(.system(size: 16 * z, weight: .semibold))
-                .foregroundStyle(AppleNotesTheme.secondaryText)
-            Text("Deleted notes stay here for 30 days so you can restore them anytime.")
-                .font(.system(size: 13.5 * z))
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 22)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func restoreDeletedNote(_ noteId: UUID) {
-        let wasSelected = sidebarStore.selectedNoteId == noteId
-        appState.restoreNote(noteId: noteId)
-        if wasSelected {
-            let nextId = appState.recentlyDeletedNotes.first?.id
-            appState.selectedNoteId = nextId
-            appState.selectedNoteIds = nextId.map { [$0] } ?? []
-        }
+    private func displayTitle(_ entry: PageTreeEntry) -> String {
+        entry.title.isEmpty ? L10n.t("未命名", "Untitled") : entry.title
     }
 }
 
@@ -929,8 +834,13 @@ private struct AttachmentCategoryRow: View, Equatable {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 9))
+        .aexusPointingHand()
+        .onHover { hovering in
+            withAnimation(AexusMotion.microHover) {
+                isHovered = hovering
+            }
+        }
     }
 }
 
@@ -993,111 +903,94 @@ private struct RecentAttachmentMiniRow: View, Equatable {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help("Jump to \"\(noteTitle)\"")
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 8))
+        .aexusPointingHand()
+        .onHover { hovering in
+            withAnimation(AexusMotion.microHover) {
+                isHovered = hovering
+            }
+        }
+        .help(L10n.t("选择附件", "Select Attachment"))
+        .accessibilityLabel(attachment.filename)
     }
 }
 
 // MARK: - Private Pure Equatable Graph Panel Helpers
 
-private struct MapWorkspaceSidebarRow: View {
-    let sheet: XmindCanvasSheet
-    let nodeCount: Int
+private struct GraphFolderLegendRow: View, Equatable {
+    let item: GraphFolderLegendItem
     let isSelected: Bool
-    let isRenaming: Bool
-    @Binding var renameDraft: String
     let accentColor: Color
-    let accentHex: String
     let uiZoomScale: CGFloat
+    let isEnglish: Bool
     let onSelect: () -> Void
-    let onBeginRename: () -> Void
-    let onCommitRename: () -> Void
-    let onCancelRename: () -> Void
 
     @State private var isHovered: Bool = false
-    @FocusState private var isRenameFocused: Bool
+
+    static func == (lhs: GraphFolderLegendRow, rhs: GraphFolderLegendRow) -> Bool {
+        lhs.item == rhs.item
+            && lhs.isSelected == rhs.isSelected
+            && lhs.accentColor == rhs.accentColor
+            && lhs.uiZoomScale == rhs.uiZoomScale
+            && lhs.isEnglish == rhs.isEnglish
+    }
 
     var body: some View {
         let z = uiZoomScale
-        let mapAccent = Color(hex: sheet.accentHex)
+        let folderColor = Color(hex: item.colorHex)
+        Button(action: onSelect) {
+            HStack(spacing: 10 * min(1.3, z)) {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(folderColor)
+                    .frame(width: round(12 * z), height: round(12 * z))
 
-        HStack(spacing: 11) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                    .fill(mapAccent.opacity(isSelected ? 0.22 : 0.14))
-                    .frame(width: round(34 * z), height: round(34 * z))
-                Image(systemName: sheet.icon.isEmpty ? "rectangle.3.group" : sheet.icon)
-                    .font(.system(size: 16 * z, weight: .semibold))
-                    .foregroundStyle(mapAccent)
-            }
-
-            if isRenaming {
-                TextField("Map Name", text: $renameDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 16 * z, weight: .medium))
-                    .focused($isRenameFocused)
-                    .onAppear {
-                        DispatchQueue.main.async {
-                            isRenameFocused = true
-                        }
-                    }
-                    .onSubmit {
-                        onCommitRename()
-                    }
-                    .onKeyPress(.escape) {
-                        onCancelRename()
-                        return .handled
-                    }
-            } else {
-                Text(sheet.title.isEmpty ? "Untitled Map" : sheet.title)
-                    .font(.system(size: 17 * z, weight: isSelected ? .semibold : .medium))
+                Text(item.name)
+                    .font(.system(size: 14.5 * z, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(AppleNotesTheme.primaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 Spacer(minLength: 6)
 
-                Text("\(nodeCount)")
+                Text("\(item.noteCount)")
                     .font(AppleNotesTheme.compactBadgeFont(scale: z))
-                    .foregroundStyle(isSelected ? mapAccent : AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 3)
+                    .foregroundStyle(isSelected ? accentColor : AppleNotesTheme.secondaryText)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 2.5)
                     .background(
                         Capsule()
-                            .fill(isSelected ? mapAccent.opacity(0.16) : AppleNotesTheme.secondarySurface)
+                            .fill(isSelected ? accentColor.opacity(0.18) : AppleNotesTheme.secondarySurface)
                     )
                     .monospacedDigit()
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8 * min(1.3, z))
+            .background(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
+                            : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .stroke(
+                        isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
+                        lineWidth: 1.0
+                    )
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 10 * min(1.3, z))
-        .background(
-            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                .fill(
-                    isSelected
-                        ? mapAccent.opacity(0.13)
-                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                .stroke(
-                    isSelected ? mapAccent.opacity(0.45) : Color.clear,
-                    lineWidth: 1.15
-                )
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard !isRenaming else { return }
-            if NSApp.currentEvent?.clickCount == 2 {
-                onSelect()
-                onBeginRename()
-            } else {
-                onSelect()
+        .buttonStyle(.plain)
+        .aexusPointingHand()
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .help(isSelected ? L10n.t("清除文件夹筛选", "Clear folder filter") : L10n.t("筛选 \(item.name)", "Filter \(item.name)"))
+        .onHover { hovering in
+            withAnimation(AexusMotion.microHover) {
+                isHovered = hovering
             }
         }
-        .onHover { isHovered = $0 }
     }
 }
 
@@ -1111,9 +1004,9 @@ private struct GraphNoteHubRow: View, Equatable {
     let accentColor: Color
     let accentHex: String
     let uiZoomScale: CGFloat
+    let isEnglish: Bool
     let onSelect: () -> Void
     let onOpenInEditor: () -> Void
-    let onRemoveFromMap: () -> Void
 
     @State private var isHovered: Bool = false
 
@@ -1126,62 +1019,67 @@ private struct GraphNoteHubRow: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.accentHex == rhs.accentHex
             && lhs.uiZoomScale == rhs.uiZoomScale
+            && lhs.isEnglish == rhs.isEnglish
     }
 
     var body: some View {
         let z = uiZoomScale
-        HStack(spacing: 10 * min(1.3, z)) {
-            Circle()
-                .fill(Color(hex: folderColorHex))
-                .frame(width: round(11 * z), height: round(11 * z))
+        HStack(spacing: 5) {
+            Button(action: onSelect) {
+                HStack(spacing: 10 * min(1.3, z)) {
+                    Circle()
+                        .fill(Color(hex: folderColorHex))
+                        .frame(width: round(11 * z), height: round(11 * z))
 
-            Text(title.isEmpty ? "Untitled Note" : title)
-                .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(AppleNotesTheme.primaryText)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                    Text(title.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : title)
+                        .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(AppleNotesTheme.primaryText)
+                        .lineLimit(1)
 
-            Spacer(minLength: 6)
+                    Spacer(minLength: 6)
 
-            if isHovered {
-                HStack(spacing: 6) {
-                    Button(action: onOpenInEditor) {
-                        Image(systemName: "arrow.up.forward.square")
-                            .font(.system(size: 14.5 * z, weight: .medium))
-                            .foregroundStyle(accentColor)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open note in editor")
-
-                    Button(action: onRemoveFromMap) {
-                        Image(systemName: "minus.circle")
-                            .font(.system(size: 14.5 * z, weight: .medium))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Remove from this map (keeps note in library)")
                 }
-            } else if let badgeText {
-                HStack(spacing: 3.5) {
-                    if let badgeIcon {
-                        Image(systemName: badgeIcon)
-                            .font(.system(size: 11 * z, weight: .semibold))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .simultaneousGesture(TapGesture(count: 2).onEnded { onOpenInEditor() })
+
+            ZStack(alignment: .trailing) {
+                if let badgeText {
+                    HStack(spacing: 3.5) {
+                        if let badgeIcon {
+                            Image(systemName: badgeIcon)
+                                .font(.system(size: 10.5 * z, weight: .semibold))
+                        }
+                        Text(badgeText)
+                            .font(AppleNotesTheme.compactBadgeFont(scale: z))
+                            .monospacedDigit()
                     }
-                    Text(badgeText)
-                        .font(AppleNotesTheme.compactBadgeFont(scale: z))
-                        .monospacedDigit()
+                    .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(isSelected ? accentColor.opacity(0.18) : AppleNotesTheme.secondarySurface, in: Capsule())
+                    .opacity(isHovered ? 0 : 1)
+                    .accessibilityHidden(true)
                 }
-                .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? accentColor.opacity(0.24) : AppleNotesTheme.secondarySurface)
-                )
+                Button(action: onOpenInEditor) {
+                    Image(systemName: "arrow.up.forward.square")
+                        .font(.system(size: 13 * z, weight: .medium))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .frame(width: 24 * z, height: 22 * z)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .aexusPointingHand()
+                .opacity(isHovered ? 1 : 0)
+                .accessibilityLabel(L10n.t("在编辑器中打开 \(title)", "Open \(title) in Editor"))
+                .help(L10n.t("在编辑器中打开笔记", "Open note in editor"))
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9 * min(1.3, z))
+        .padding(.vertical, 8.5 * min(1.3, z))
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(
@@ -1198,136 +1096,23 @@ private struct GraphNoteHubRow: View, Equatable {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            if NSApp.currentEvent?.clickCount == 2 {
-                onOpenInEditor()
-            } else {
-                onSelect()
+        .onHover { hovering in
+            withAnimation(AexusMotion.microHover) {
+                isHovered = hovering
             }
         }
-        .onHover { isHovered = $0 }
         .contextMenu {
             Button {
                 onSelect()
             } label: {
-                Label("Highlight in Map", systemImage: "scope")
+                Label(L10n.t("在拓扑中聚焦", "Focus in Topology"), systemImage: "scope")
             }
             Button {
                 onOpenInEditor()
             } label: {
-                Label("Open Note in Editor", systemImage: "doc.text")
-            }
-            Divider()
-            Button {
-                onRemoveFromMap()
-            } label: {
-                Label("Remove from This Map", systemImage: "minus.circle")
+                Label(L10n.t("在编辑器中打开", "Open in Editor"), systemImage: "doc.text")
             }
         }
-    }
-}
-
-// MARK: - Private Pure Equatable Trash Panel Row
-
-private struct TrashDeletedNoteRow: View, Equatable {
-    let note: NoteRowModel
-    let isSelected: Bool
-    let accentColor: Color
-    let accentHex: String
-    let uiZoomScale: CGFloat
-    let onSelect: () -> Void
-    let onRestore: () -> Void
-
-    @State private var isHovered: Bool = false
-
-    static func == (lhs: TrashDeletedNoteRow, rhs: TrashDeletedNoteRow) -> Bool {
-        lhs.note == rhs.note
-            && lhs.isSelected == rhs.isSelected
-            && lhs.accentHex == rhs.accentHex
-            && lhs.uiZoomScale == rhs.uiZoomScale
-    }
-
-    private var deletionDate: Date {
-        note.deletedAt ?? note.updatedAt
-    }
-
-    private var daysRemaining: Int {
-        let elapsed = Calendar.current.dateComponents([.day], from: deletionDate, to: Date()).day ?? 0
-        return max(0, 30 - elapsed)
-    }
-
-    var body: some View {
-        let z = uiZoomScale
-        HStack(spacing: 10) {
-            Image(systemName: note.isLocked ? "lock.fill" : "doc.text")
-                .font(.system(size: 17 * z, weight: .medium))
-                .foregroundStyle(isSelected ? accentColor : AppleNotesTheme.secondaryText)
-                .frame(width: round(22 * z))
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(note.title.isEmpty ? "New Note" : note.title)
-                    .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(AppleNotesTheme.primaryText)
-                    .lineLimit(1)
-
-                HStack(spacing: 5) {
-                    Text("Deleted \(UtilityPanelFormatters.shortDate(deletionDate))")
-                        .font(.system(size: 13.5 * z))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                        .lineLimit(1)
-
-                    Text("·")
-                        .font(.system(size: 12.5 * z))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
-
-                    Text("\(daysRemaining)d left")
-                        .font(.system(size: 13.5 * z, weight: .semibold))
-                        .foregroundStyle(daysRemaining <= 5 ? Color.red : Color.orange)
-                        .fixedSize()
-                }
-            }
-
-            Spacer(minLength: 6)
-
-            Button(action: onRestore) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 13.5 * z, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .frame(width: round(30 * z), height: round(30 * z))
-                    .background(
-                        Circle()
-                            .fill(
-                                isHovered
-                                    ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
-                                    : AppleNotesTheme.secondarySurface.opacity(0.85)
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("Restore Note")
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9.5 * min(1.3, z))
-        .background(
-            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                .fill(
-                    isSelected
-                        ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
-                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
-                .stroke(
-                    isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
-                    lineWidth: 1
-                )
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onSelect()
-        }
-        .onHover { isHovered = $0 }
     }
 }
 
@@ -1354,10 +1139,10 @@ private enum UtilityPanelFormatters {
     static func shortDate(_ date: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(date) {
-            return "Today"
+            return L10n.t("今天", "Today")
         }
         if cal.isDateInYesterday(date) {
-            return "Yesterday"
+            return L10n.t("昨天", "Yesterday")
         }
         return dateFormatter.string(from: date)
     }

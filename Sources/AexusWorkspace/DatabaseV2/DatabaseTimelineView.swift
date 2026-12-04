@@ -16,6 +16,7 @@ public struct DatabaseTimelineView: View {
     public let accentColor: Color
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     private enum DragMode: Equatable {
         case move
@@ -32,6 +33,8 @@ public struct DatabaseTimelineView: View {
     @State private var activeDrag: ActiveBarDrag? = nil
     @State private var newTimelineRowTitle: String = ""
     @State private var hoveredRowId: UUID? = nil
+    @State private var hoveredScale: TimelineZoomScale? = nil
+    @Namespace private var timelineZoomNamespace
 
     public init(
         store: WorkspaceStore,
@@ -131,6 +134,7 @@ public struct DatabaseTimelineView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(spacing: 0) {
             timelineControlHeader
             Rectangle()
@@ -189,7 +193,16 @@ public struct DatabaseTimelineView: View {
             DatabaseV2QueryEngine.resolvedTimelineSpan(for: $0, database: liveDatabase, config: config) != nil
         }.count
 
-        return HStack(spacing: 8) {
+        return ViewThatFits(in: .horizontal) {
+            timelineControls(scheduledCount: scheduledCount, totalCount: items.count, expandedScale: true)
+            timelineControls(scheduledCount: scheduledCount, totalCount: items.count, expandedScale: false)
+        }
+        .frame(height: 38)
+        .background(WorkspaceDesignTokens.panelBackground(colorScheme))
+    }
+
+    private func timelineControls(scheduledCount: Int, totalCount: Int, expandedScale: Bool) -> some View {
+        HStack(spacing: 8) {
             HStack(spacing: 4) {
                 Button {
                     shiftPeriod(by: -1)
@@ -199,22 +212,24 @@ public struct DatabaseTimelineView: View {
                         .frame(width: 24, height: 24)
                         .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
                 .workspacePointingHand()
+                .help(L10n.t("上一周期", "Previous period"))
+                .accessibilityLabel(L10n.t("上一周期", "Previous period"))
 
                 Button {
                     let todayAnchor = calendar.date(byAdding: .day, value: -5, to: calendar.startOfDay(for: Date())) ?? Date()
-                    withAnimation(WorkspaceDesignTokens.microSpring) {
+                    withAnimation(AexusMotion.snappySpring) {
                         controller.timelineAnchorDateByDatabaseId[liveDatabase.id] = todayAnchor
                     }
                 } label: {
-                    Text("Today")
+                    Text(L10n.t("今天", "Today"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .padding(.horizontal, 8)
                         .frame(height: 24)
                         .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 6, showHoverBackground: true))
                 .workspacePointingHand()
 
                 Button {
@@ -225,26 +240,32 @@ public struct DatabaseTimelineView: View {
                         .frame(width: 24, height: 24)
                         .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
                 .workspacePointingHand()
+                .help(L10n.t("下一周期", "Next period"))
+                .accessibilityLabel(L10n.t("下一周期", "Next period"))
             }
 
             Text(periodTitleText)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .layoutPriority(1)
 
-            Text("\(scheduledCount)/\(items.count) scheduled")
+            Text(expandedScale ? L10n.t("已排期 \(scheduledCount)/\(totalCount)", "\(scheduledCount)/\(totalCount) scheduled") : "\(scheduledCount)/\(totalCount)")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: Capsule())
+                .fixedSize()
+                .accessibilityLabel(L10n.t("已排期 \(scheduledCount) / 共 \(totalCount) 项", "\(scheduledCount) of \(totalCount) scheduled"))
 
             Spacer()
 
             if !dateProperties.isEmpty && !compact {
                 Menu {
-                    Button("Default (Due Date)") {
+                    Button(L10n.t("默认（截止日期）", "Default (Due Date)")) {
                         controller.updateConfig(for: liveDatabase.id) { cfg in
                             cfg.timelineStartPropertyId = nil
                             cfg.timelineEndPropertyId = nil
@@ -252,7 +273,7 @@ public struct DatabaseTimelineView: View {
                     }
                     Divider()
                     ForEach(dateProperties) { dp in
-                        Button("Start by: \(dp.name)") {
+                        Button(L10n.t("起始字段：\(dp.name)", "Start by: \(dp.name)")) {
                             controller.updateConfig(for: liveDatabase.id) { cfg in
                                 cfg.timelineStartPropertyId = dp.id
                             }
@@ -262,7 +283,7 @@ public struct DatabaseTimelineView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "calendar.badge.clock")
                             .font(.system(size: 11))
-                        Text("Dates")
+                        Text(L10n.t("日期字段", "Dates"))
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .padding(.horizontal, 8)
@@ -273,40 +294,127 @@ public struct DatabaseTimelineView: View {
                 .fixedSize()
             }
 
-            Picker("", selection: Binding(
-                get: { scale },
-                set: { nextScale in
-                    withAnimation(WorkspaceDesignTokens.microSpring) {
-                        controller.updateConfig(for: liveDatabase.id) { $0.timelineScale = nextScale }
-                    }
-                }
-            )) {
-                ForEach(TimelineZoomScale.allCases) { s in
-                    Text(s.displayName).tag(s)
-                }
+            if expandedScale {
+                timelineScaleButtons
+            } else {
+                timelineScaleMenu
             }
-            .pickerStyle(.segmented)
-            .frame(width: compact ? 185 : 225)
         }
         .padding(.horizontal, compact ? 10 : 18)
-        .frame(height: 38)
-        .background(WorkspaceDesignTokens.panelBackground(colorScheme))
     }
 
+    private var timelineScaleButtons: some View {
+        HStack(spacing: 2) {
+            ForEach(TimelineZoomScale.allCases) { s in
+                let isSelected = (scale == s)
+                let isHovered = (hoveredScale == s)
+                Button {
+                    selectScale(s)
+                } label: {
+                    Text(s.localizedDisplayName)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, compact ? 7 : 9)
+                        .frame(height: 22)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                    .fill(WorkspaceDesignTokens.cardBackground(colorScheme))
+                                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.08), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "timelineZoomPill", in: timelineZoomNamespace)
+                            } else if isHovered {
+                                RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                    .fill(WorkspaceDesignTokens.hoverFill(colorScheme))
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 5.5))
+                .workspacePointingHand()
+                .onHover { hovering in
+                    withAnimation(AexusMotion.microHover) {
+                        if hovering { hoveredScale = s }
+                        else if hoveredScale == s { hoveredScale = nil }
+                    }
+                }
+            }
+        }
+        .padding(2)
+        .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .fixedSize()
+    }
+
+    private var timelineScaleMenu: some View {
+        Menu {
+            ForEach(TimelineZoomScale.allCases) { option in
+                Button {
+                    selectScale(option)
+                } label: {
+                    if option == scale {
+                        Label(option.localizedDisplayName, systemImage: "checkmark")
+                    } else {
+                        Text(option.localizedDisplayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(scale.localizedDisplayName)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }
+            .font(.system(size: 11.5, weight: .semibold))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(L10n.t("时间轴缩放粒度", "Timeline scale"))
+    }
+
+    private func selectScale(_ scale: TimelineZoomScale) {
+        withAnimation(AexusMotion.snappySpring) {
+            controller.updateConfig(for: liveDatabase.id) { $0.timelineScale = scale }
+        }
+    }
+
+    private static let fullMonthFormatterZH: DateFormatter = {
+        let mf = DateFormatter()
+        mf.locale = Locale(identifier: "zh_Hans")
+        mf.dateFormat = "yyyy年M月"
+        return mf
+    }()
+
+    private static let fullMonthFormatterEN: DateFormatter = {
+        let mf = DateFormatter()
+        mf.locale = Locale(identifier: "en_US")
+        mf.dateFormat = "MMMM yyyy"
+        return mf
+    }()
+
+    private static let shortMonthFormatterZH: DateFormatter = {
+        let shortM = DateFormatter()
+        shortM.locale = Locale(identifier: "zh_Hans")
+        shortM.dateFormat = "yyyy年M月"
+        return shortM
+    }()
+
+    private static let shortMonthFormatterEN: DateFormatter = {
+        let shortM = DateFormatter()
+        shortM.locale = Locale(identifier: "en_US")
+        shortM.dateFormat = "MMM yyyy"
+        return shortM
+    }()
+
     private var periodTitleText: String {
-        let df = DateFormatter()
-        df.dateFormat = "MMM d, yyyy"
         guard let first = visibleDays.first, let last = visibleDays.last else {
             return ""
         }
-        let mf = DateFormatter()
-        mf.dateFormat = "MMMM yyyy"
-        if calendar.component(.month, from: first) == calendar.component(.month, from: last) {
-            return mf.string(from: first)
+        let fullFmt = L10n.isEnglish ? Self.fullMonthFormatterEN : Self.fullMonthFormatterZH
+        let shortFmt = L10n.isEnglish ? Self.shortMonthFormatterEN : Self.shortMonthFormatterZH
+        if calendar.component(.month, from: first) == calendar.component(.month, from: last),
+           calendar.component(.year, from: first) == calendar.component(.year, from: last) {
+            return fullFmt.string(from: first)
         }
-        let shortM = DateFormatter()
-        shortM.dateFormat = "MMM yyyy"
-        return "\(shortM.string(from: first)) – \(shortM.string(from: last))"
+        return "\(shortFmt.string(from: first)) – \(shortFmt.string(from: last))"
     }
 
     private func shiftPeriod(by multiplier: Int) {
@@ -329,12 +437,12 @@ public struct DatabaseTimelineView: View {
     private var leftTaskColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("TASK")
+                Text(L10n.t("任务", "TASK"))
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(0.5)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("SPAN")
+                Text(L10n.t("周期", "SPAN"))
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(0.5)
                     .foregroundStyle(.tertiary)
@@ -363,7 +471,7 @@ public struct DatabaseTimelineView: View {
                             Circle()
                                 .fill(Color(wsHex: group.colorHex))
                                 .frame(width: 7.5, height: 7.5)
-                            Text(group.title)
+                            Text(group.localizedTitle(in: liveDatabase))
                                 .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
                             Text("\(group.items.count)")
@@ -414,7 +522,8 @@ public struct DatabaseTimelineView: View {
                         .workspacePointingHand()
 
                         if let span {
-                            Text("\(span.durationDays(calendar: calendar))d")
+                            let days = span.durationDays(calendar: calendar)
+                            Text(L10n.t("\(days)天", "\(days)d"))
                                 .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         } else {
@@ -423,13 +532,13 @@ public struct DatabaseTimelineView: View {
                                 let end = calendar.date(byAdding: .day, value: 2, to: today) ?? today
                                 controller.updateTimelineSpan(database: liveDatabase, item: item, startDate: today, endDate: end)
                             } label: {
-                                Text("+ Set")
+                                Text(L10n.t("+ 排期", "+ Set"))
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(accentColor)
                             }
                             .buttonStyle(.plain)
                             .workspacePointingHand()
-                            .help("Schedule starting today (3 days)")
+                            .help(L10n.t("从今天开始排期（3 天）", "Schedule starting today (3 days)"))
                         }
                     }
                     .padding(.horizontal, 10)
@@ -468,7 +577,7 @@ public struct DatabaseTimelineView: View {
 
                     VStack(spacing: 2) {
                         if showMonth {
-                            Text(shortMonthString(day).uppercased())
+                            Text(L10n.isEnglish ? shortMonthString(day).uppercased() : shortMonthString(day))
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(accentColor)
                                 .lineLimit(1)
@@ -481,7 +590,7 @@ public struct DatabaseTimelineView: View {
                         if scale != .quarter || dayNum == 1 || dayNum == 15 {
                             Text("\(dayNum)")
                                 .font(.system(size: 10.5, weight: isToday ? .bold : .medium, design: .rounded))
-                                .foregroundStyle(isToday ? Color.white : (isWeekend ? .secondary : .primary))
+                                .foregroundStyle(isToday ? Color.white : (isWeekend ? Color.secondary : Color.primary))
                                 .padding(.horizontal, isToday ? 4.5 : 0)
                                 .padding(.vertical, isToday ? 1 : 0)
                                 .background(
@@ -559,7 +668,7 @@ public struct DatabaseTimelineView: View {
 
                 case .itemRow(let item):
                     timelineItemLane(for: item)
-                        .frame(width: totalGridWidth, height: rowHeight)
+                        .frame(width: totalGridWidth, height: rowHeight, alignment: .leading)
                         .overlay(alignment: .bottom) {
                             Rectangle()
                                 .fill(WorkspaceDesignTokens.hairline(colorScheme))
@@ -637,10 +746,11 @@ public struct DatabaseTimelineView: View {
                             )
                     )
                     .shadow(color: Color.black.opacity(isDraggingThis ? 0.22 : 0.08), radius: isDraggingThis ? 5 : 2, y: 1)
+                    .workspacePointingHand()
                     .gesture(
                         DragGesture(minimumDistance: 3)
                             .onChanged { value in
-                                let baseSpan = activeDrag?.itemId == item.id ? activeDrag!.originalSpan : span
+                                let baseSpan = (activeDrag?.itemId == item.id) ? (activeDrag?.originalSpan ?? span) : span
                                 let deltaDays = Int((value.translation.width / dayWidth).rounded())
                                 activeDrag = ActiveBarDrag(
                                     itemId: item.id,
@@ -663,10 +773,11 @@ public struct DatabaseTimelineView: View {
                         .frame(width: 3.5, height: 14)
                         .padding(.trailing, 4)
                         .contentShape(Rectangle().inset(by: -6))
+                        .workspacePointingHand()
                         .gesture(
                             DragGesture(minimumDistance: 2)
                                 .onChanged { value in
-                                    let baseSpan = activeDrag?.itemId == item.id ? activeDrag!.originalSpan : span
+                                    let baseSpan = (activeDrag?.itemId == item.id) ? (activeDrag?.originalSpan ?? span) : span
                                     let deltaDays = Int((value.translation.width / dayWidth).rounded())
                                     activeDrag = ActiveBarDrag(
                                         itemId: item.id,
@@ -682,7 +793,11 @@ public struct DatabaseTimelineView: View {
                 }
                 .overlay(alignment: .topLeading) {
                     if isDraggingThis {
-                        Text("\(shortMonthDay(span.startDate)) → \(shortMonthDay(span.endDate)) · \(span.durationDays(calendar: calendar))d")
+                        let durationDays = span.durationDays(calendar: calendar)
+                        Text(L10n.t(
+                            "\(shortMonthDay(span.startDate)) → \(shortMonthDay(span.endDate)) · \(durationDays)天",
+                            "\(shortMonthDay(span.startDate)) → \(shortMonthDay(span.endDate)) · \(durationDays)d"
+                        ))
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 7)
@@ -695,29 +810,29 @@ public struct DatabaseTimelineView: View {
                 }
                 .offset(x: geom.x)
                 .contextMenu {
-                    Button("Open Item Details") {
+                    Button(L10n.t("打开项目详情", "Open Item Details")) {
                         store.inspectedItem = item
                     }
                     Divider()
-                    Button("Shift Later (+1 Day)") {
+                    Button(L10n.t("后移 (+1 天)", "Shift Later (+1 Day)")) {
                         if let s = calendar.date(byAdding: .day, value: 1, to: span.startDate),
                            let e = calendar.date(byAdding: .day, value: 1, to: span.endDate) {
                             controller.updateTimelineSpan(database: liveDatabase, item: item, startDate: s, endDate: e)
                         }
                     }
-                    Button("Shift Earlier (-1 Day)") {
+                    Button(L10n.t("前移 (-1 天)", "Shift Earlier (-1 Day)")) {
                         if let s = calendar.date(byAdding: .day, value: -1, to: span.startDate),
                            let e = calendar.date(byAdding: .day, value: -1, to: span.endDate) {
                             controller.updateTimelineSpan(database: liveDatabase, item: item, startDate: s, endDate: e)
                         }
                     }
-                    Button("Extend Duration (+3 Days)") {
+                    Button(L10n.t("延长周期 (+3 天)", "Extend Duration (+3 Days)")) {
                         if let e = calendar.date(byAdding: .day, value: 3, to: span.endDate) {
                             controller.updateTimelineSpan(database: liveDatabase, item: item, startDate: span.startDate, endDate: e)
                         }
                     }
                     Divider()
-                    Menu("Add Dependency To…") {
+                    Menu(L10n.t("添加依赖至…", "Add Dependency To…")) {
                         ForEach(controller.queriedItems(for: liveDatabase).filter { $0.id != item.id }) { target in
                             Button(target.title) {
                                 _ = controller.addDependency(
@@ -729,7 +844,7 @@ public struct DatabaseTimelineView: View {
                         }
                     }
                     if config.dependencies.contains(where: { $0.fromItemId == item.id || $0.toItemId == item.id }) {
-                        Button("Clear Dependencies on Item", role: .destructive) {
+                        Button(L10n.t("清除此项的依赖关系", "Clear Dependencies on Item"), role: .destructive) {
                             controller.updateConfig(for: liveDatabase.id) { cfg in
                                 cfg.dependencies.removeAll { $0.fromItemId == item.id || $0.toItemId == item.id }
                             }
@@ -809,23 +924,25 @@ public struct DatabaseTimelineView: View {
     // MARK: - Footer Quick Composer
 
     private var timelineFooterComposer: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "plus")
-                .font(.system(size: 11.5, weight: .bold))
-                .foregroundStyle(accentColor)
-            TextField("New scheduled timeline item (press Return)…", text: $newTimelineRowTitle)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .onSubmit {
-                    submitNewTimelineItem()
+        GeometryReader { viewport in
+            HStack(spacing: 8) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(accentColor)
+                TextField(L10n.t("新建时间轴项目…", "New timeline item…"), text: $newTimelineRowTitle)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .onSubmit { submitNewTimelineItem() }
+                if viewport.size.width >= 620 {
+                    Text(L10n.t("拖动以移动或调整周期 · 双击空白行即可排期", "Drag to move or resize · Double-click an empty lane to schedule"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
                 }
-            Spacer()
-            Text("Drag bar to shift dates · Drag right edge to resize · Double-click empty lane to schedule")
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 34)
         }
-        .padding(.horizontal, 18)
         .frame(height: 34)
         .background(WorkspaceDesignTokens.panelBackground(colorScheme))
         .overlay(alignment: .top) {
@@ -892,21 +1009,57 @@ public struct DatabaseTimelineView: View {
         return (x: clampedLeft, width: max(18, clampedRight - clampedLeft))
     }
 
-    private func shortMonthString(_ date: Date) -> String {
+    private static let monthAbbrevFormatterZH: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_Hans")
+        df.dateFormat = "M月"
+        return df
+    }()
+
+    private static let monthAbbrevFormatterEN: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
         df.dateFormat = "MMM"
-        return df.string(from: date)
+        return df
+    }()
+
+    private static let monthDayFormatterZH: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_Hans")
+        df.dateFormat = "M月d日"
+        return df
+    }()
+
+    private static let monthDayFormatterEN: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
+        df.dateFormat = "MMM d"
+        return df
+    }()
+
+    private static let weekdayInitialFormatterZH: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_Hans")
+        df.dateFormat = "EEEEE"
+        return df
+    }()
+
+    private static let weekdayInitialFormatterEN: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
+        df.dateFormat = "EEEEE"
+        return df
+    }()
+
+    private func shortMonthString(_ date: Date) -> String {
+        (L10n.isEnglish ? Self.monthAbbrevFormatterEN : Self.monthAbbrevFormatterZH).string(from: date)
     }
 
     private func shortMonthDay(_ date: Date) -> String {
-        let df = DateFormatter()
-        df.dateFormat = "MMM d"
-        return df.string(from: date)
+        (L10n.isEnglish ? Self.monthDayFormatterEN : Self.monthDayFormatterZH).string(from: date)
     }
 
     private func shortWeekdayInitial(_ date: Date) -> String {
-        let df = DateFormatter()
-        df.dateFormat = "EEEEE"
-        return df.string(from: date)
+        (L10n.isEnglish ? Self.weekdayInitialFormatterEN : Self.weekdayInitialFormatterZH).string(from: date)
     }
 }

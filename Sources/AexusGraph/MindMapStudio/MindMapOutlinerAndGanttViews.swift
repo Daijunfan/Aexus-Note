@@ -8,6 +8,7 @@ public struct MindMapStudioOutlinerView: View {
     @ObservedObject public var store: MindMapStudioStore
     public var accentColor: Color
 
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var hoveredNodeId: UUID? = nil
     @FocusState private var inlineFocusId: UUID?
 
@@ -63,16 +64,50 @@ public struct MindMapStudioOutlinerView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
+        let rows = flattenedRows
+
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(flattenedRows) { row in
-                    outlineRowView(row)
+            if rows.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 26, weight: .medium))
+                        .foregroundStyle(accentColor)
+                        .frame(width: 52, height: 52)
+                        .background(accentColor.opacity(0.12), in: Circle())
+                    Text(L10n.t("未找到匹配的思维导图主题", "No matching mind map topics"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(MindMapStudioPalette.primaryInk)
+                    Text(L10n.t("试试更换关键词，或清除过滤条件查看完整大纲。", "Try a different search term or clear filters to see the full outline."))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(MindMapStudioPalette.secondaryInk)
+                    Button {
+                        store.searchQuery = ""
+                    } label: {
+                        Text(L10n.t("清除搜索过滤", "Clear Search Filter"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(accentColor.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .mindMapPointingHand()
+                    .help(L10n.t("清除搜索词", "Clear search query"))
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 96)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(rows) { row in
+                        outlineRowView(row)
+                    }
+                }
+                .padding(.horizontal, 36)
+                .padding(.vertical, 26)
+                .frame(maxWidth: 920, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 36)
-            .padding(.vertical, 24)
-            .frame(maxWidth: 920, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
         .background(MindMapStudioPalette.editorPaperBackground)
     }
@@ -100,7 +135,9 @@ public struct MindMapStudioOutlinerView: View {
                 // Disclosure / Bullet dot
                 if row.hasChildren && row.depth > 0 {
                     Button {
-                        store.mutateActiveDocument { $0.toggleCollapse(nodeId: row.id) }
+                        withAnimation(MindMapStudioMotion.snappySpring) {
+                            store.mutateActiveDocument { $0.toggleCollapse(nodeId: row.id) }
+                        }
                     } label: {
                         Image(systemName: row.node.isCollapsed ? "chevron.right" : "chevron.down")
                             .font(.system(size: 10.5, weight: .bold))
@@ -108,6 +145,8 @@ public struct MindMapStudioOutlinerView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
+                    .mindMapPointingHand()
+                    .help(row.node.isCollapsed ? L10n.t("展开子项", "Expand subtopics") : L10n.t("折叠子项", "Collapse subtopics"))
                 } else {
                     Circle()
                         .fill(branchColor)
@@ -119,7 +158,7 @@ public struct MindMapStudioOutlinerView: View {
                     Text(marker.shortBadgeText)
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, 5.5)
                         .padding(.vertical, 1)
                         .background(GraphTheme.swiftUIColor(hex: marker.badgeColorHex), in: Capsule())
                 }
@@ -131,12 +170,22 @@ public struct MindMapStudioOutlinerView: View {
                 }
 
                 if isEditing {
-                    TextField("Topic title", text: $store.inlineEditDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: row.depth == 0 ? 20 : (row.depth == 1 ? 15.5 : 14), weight: row.depth <= 1 ? .semibold : .regular))
-                        .focused($inlineFocusId, equals: row.id)
-                        .onAppear { inlineFocusId = row.id }
-                        .onSubmit { store.commitInlineEditing() }
+                    AexusStyledInlineRenameField(
+                        initialText: store.inlineEditDraft.isEmpty ? row.node.displayTitle : store.inlineEditDraft,
+                        placeholder: L10n.t("输入主题名称…", "Enter topic title…"),
+                        fontSize: row.depth == 0 ? 20 : (row.depth == 1 ? 15.5 : 14),
+                        fontWeight: row.depth <= 1 ? .semibold : .regular,
+                        accentColor: branchColor,
+                        fillColor: MindMapStudioPalette.elevatedCardSurface,
+                        height: row.depth == 0 ? 28 : 22,
+                        onCommit: { newTitle, _ in
+                            store.inlineEditDraft = newTitle
+                            store.commitInlineEditing()
+                        },
+                        onCancel: { _ in
+                            store.cancelInlineEditing()
+                        }
+                    )
                 } else {
                     Text(row.node.displayTitle)
                         .font(.system(size: row.depth == 0 ? 20 : (row.depth == 1 ? 15.5 : 14), weight: row.depth == 0 ? .bold : (row.depth == 1 ? .semibold : .regular)))
@@ -158,44 +207,59 @@ public struct MindMapStudioOutlinerView: View {
                     HStack(spacing: 4) {
                         if row.depth > 0 {
                             Button {
-                                store.mutateActiveDocument { _ = $0.outdentNode(nodeId: row.id) }
+                                withAnimation(MindMapStudioMotion.snappySpring) {
+                                    store.mutateActiveDocument { _ = $0.outdentNode(nodeId: row.id) }
+                                }
                             } label: {
                                 Image(systemName: "decrease.indent")
                                     .font(.system(size: 11.5))
+                                    .frame(width: 22, height: 22)
                             }
                             .buttonStyle(.plain)
-                            .help("Outdent Topic (⇧Tab)")
+                            .mindMapPointingHand()
+                            .help(L10n.t("提升层级 (⇧Tab)", "Outdent (⇧Tab)"))
 
                             Button {
-                                store.mutateActiveDocument { _ = $0.indentNode(nodeId: row.id) }
+                                withAnimation(MindMapStudioMotion.snappySpring) {
+                                    store.mutateActiveDocument { _ = $0.indentNode(nodeId: row.id) }
+                                }
                             } label: {
                                 Image(systemName: "increase.indent")
                                     .font(.system(size: 11.5))
+                                    .frame(width: 22, height: 22)
                             }
                             .buttonStyle(.plain)
-                            .help("Indent Topic (Tab)")
+                            .mindMapPointingHand()
+                            .help(L10n.t("降低层级 (Tab)", "Indent (Tab)"))
                         }
 
                         Button {
-                            store.selectNode(row.id)
-                            store.addChildToFocused()
+                            withAnimation(MindMapStudioMotion.snappySpring) {
+                                store.selectNode(row.id)
+                                store.addChildToFocused()
+                            }
                         } label: {
                             Image(systemName: "plus.circle")
                                 .font(.system(size: 12))
+                                .frame(width: 22, height: 22)
                         }
                         .buttonStyle(.plain)
-                        .help("Add Subtopic")
+                        .mindMapPointingHand()
+                        .help(L10n.t("添加子主题", "Add Subtopic"))
 
                         Button {
                             store.beginInlineEditing(nodeId: row.id)
                         } label: {
                             Image(systemName: "pencil")
                                 .font(.system(size: 11.5))
+                                .frame(width: 22, height: 22)
                         }
                         .buttonStyle(.plain)
-                        .help("Rename Topic")
+                        .mindMapPointingHand()
+                        .help(L10n.t("重命名主题", "Rename Topic"))
                     }
                     .foregroundStyle(MindMapStudioPalette.secondaryInk)
+                    .transition(.opacity)
                 }
             }
 
@@ -208,13 +272,19 @@ public struct MindMapStudioOutlinerView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 6.5)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isFocused ? accentColor.opacity(0.12) : (isHovered ? MindMapStudioPalette.hoverSurface : Color.clear))
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                .fill(isFocused ? accentColor.opacity(0.13) : (isHovered ? MindMapStudioPalette.hoverSurface : Color.clear))
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                .strokeBorder(isFocused ? accentColor.opacity(0.32) : Color.clear, lineWidth: 0.75)
+        )
+        .animation(MindMapStudioMotion.microHover, value: isHovered)
         .contentShape(Rectangle())
         .onHover { hoveredNodeId = $0 ? row.id : (hoveredNodeId == row.id ? nil : hoveredNodeId) }
+        .mindMapPointingHand()
         .onTapGesture(count: 2) {
             store.beginInlineEditing(nodeId: row.id)
         }
@@ -230,8 +300,13 @@ public struct MindMapStudioGanttView: View {
     @ObservedObject public var store: MindMapStudioStore
     public var accentColor: Color
 
+    @Namespace private var ganttScaleNS
+    @Namespace private var ganttFilterNS
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var scale: XmindGanttScale = .day
     @State private var filter: XmindGanttFilter = .all
+    @State private var hoveredRowId: UUID? = nil
+    @State private var isScheduleBtnHovered: Bool = false
 
     public init(store: MindMapStudioStore, accentColor: Color) {
         self.store = store
@@ -259,7 +334,6 @@ public struct MindMapStudioGanttView: View {
         let today = cal.startOfDay(for: Date())
         let snap = store.activeLayout
 
-        // Rollup parent dates & average progress from scheduled descendants
         var rollupMemo: [UUID: (start: Date, end: Date, progress: Int)] = [:]
         func resolveRollup(_ node: MindMapNodeModel) -> (start: Date, end: Date, progress: Int)? {
             let kids = doc.children(of: node.id)
@@ -294,7 +368,10 @@ public struct MindMapStudioGanttView: View {
             let start = own?.startDate ?? rolled?.start
             let end = own?.endDate ?? rolled?.end
             let prog = node.marker?.impliedProgress ?? own?.progress ?? rolled?.progress ?? 0
-            let isOverdue = (end != nil && prog < 100 && end! < today)
+            let isOverdue: Bool = {
+                guard let validEnd = end else { return false }
+                return prog < 100 && validEnd < today
+            }()
 
             let passesFilter: Bool = {
                 switch filter {
@@ -337,114 +414,172 @@ public struct MindMapStudioGanttView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let sched = computedSchedule
         let dayW = scale.pointsPerDay
 
         VStack(spacing: 0) {
             ganttToolbar
-            Divider().opacity(0.5)
+            Rectangle().fill(MindMapStudioPalette.hairline).frame(height: 0.5)
 
-            HStack(spacing: 0) {
-                // Left Task Tree Column
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("TOPIC")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(MindMapStudioPalette.tertiaryInk)
-                        Spacer()
-                        Text("PROGRESS")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(MindMapStudioPalette.tertiaryInk)
+            if sched.rows.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 26, weight: .medium))
+                        .foregroundStyle(accentColor)
+                        .frame(width: 52, height: 52)
+                        .background(accentColor.opacity(0.12), in: Circle())
+                    Text(L10n.t("当前筛选条件下暂无排期任务", "No scheduled tasks for this filter"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(MindMapStudioPalette.primaryInk)
+                    Text(L10n.t("切回「全部」视图，点击任意主题右侧「+ 排期」即可生成甘特时间条。", "Switch back to \"All Topics\" and click \"+ Schedule\" on any topic to add it to the Gantt timeline."))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(MindMapStudioPalette.secondaryInk)
+                    Button {
+                        withAnimation(MindMapStudioMotion.snappySpring) {
+                            filter = .all
+                        }
+                    } label: {
+                        Text(L10n.t("显示全部导图主题", "Show All Topics"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(accentColor.opacity(0.14), in: Capsule())
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .background(MindMapStudioPalette.toolbarSurface)
+                    .buttonStyle(.plain)
+                    .mindMapPointingHand()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 0) {
+                    // Left Task Tree Column
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text(L10n.t("导图主题", "Topic"))
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(MindMapStudioPalette.tertiaryInk)
+                            Spacer()
+                            Text(L10n.t("完成度", "Progress"))
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(MindMapStudioPalette.tertiaryInk)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background(MindMapStudioPalette.toolbarSurface)
 
-                    Divider().opacity(0.45)
+                        Rectangle().fill(MindMapStudioPalette.hairline).frame(height: 0.5)
 
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(sched.rows) { row in
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(GraphTheme.swiftUIColor(hex: row.branchHex))
-                                        .frame(width: 7, height: 7)
-                                        .padding(.leading, CGFloat(row.depth) * 14)
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                ForEach(sched.rows) { row in
+                                    let isFocused = (store.focusedNodeId == row.id)
+                                    let isHovered = (hoveredRowId == row.id)
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(GraphTheme.swiftUIColor(hex: row.branchHex))
+                                            .frame(width: 7, height: 7)
+                                            .padding(.leading, CGFloat(row.depth) * 14)
 
-                                    Text(row.node.displayTitle)
-                                        .font(.system(size: 13, weight: row.depth <= 1 ? .semibold : .regular))
-                                        .lineLimit(1)
+                                        Text(row.node.displayTitle)
+                                            .font(.system(size: 13, weight: row.depth <= 1 ? .semibold : .regular))
+                                            .foregroundStyle(MindMapStudioPalette.primaryInk)
+                                            .lineLimit(1)
 
-                                    Spacer()
+                                        Spacer()
 
-                                    if row.startDate != nil {
-                                        Button {
-                                            cycleProgress(for: row)
-                                        } label: {
-                                            Text("\(row.progress)%")
-                                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                                .foregroundStyle(row.isOverdue ? Color.red : GraphTheme.swiftUIColor(hex: row.branchHex))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(GraphTheme.swiftUIColor(hex: row.branchHex).opacity(0.13), in: Capsule())
+                                        if row.startDate != nil {
+                                            Button {
+                                                withAnimation(MindMapStudioMotion.snappySpring) {
+                                                    cycleProgress(for: row)
+                                                }
+                                            } label: {
+                                                Text("\(row.progress)%")
+                                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                                    .foregroundStyle(row.isOverdue ? Color.red : GraphTheme.swiftUIColor(hex: row.branchHex))
+                                                    .padding(.horizontal, 6.5)
+                                                    .padding(.vertical, 2)
+                                                    .background(GraphTheme.swiftUIColor(hex: row.branchHex).opacity(0.14), in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .mindMapPointingHand()
+                                            .help(L10n.t("点击循环切换完成进度", "Click to cycle task progress"))
+                                        } else {
+                                            Button {
+                                                withAnimation(MindMapStudioMotion.snappySpring) {
+                                                    scheduleTopicToday(row.id)
+                                                }
+                                            } label: {
+                                                Text(L10n.t("+ 排期", "+ Schedule"))
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(isHovered ? accentColor : MindMapStudioPalette.tertiaryInk)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(isHovered ? accentColor.opacity(0.12) : Color.clear, in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .mindMapPointingHand()
+                                            .help(L10n.t("从今日起排期 4 天", "Schedule 4 days starting today"))
                                         }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        Button("+ Schedule") {
-                                            scheduleTopicToday(row.id)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(MindMapStudioPalette.tertiaryInk)
                                     }
+                                    .padding(.horizontal, 14)
+                                    .frame(height: 38)
+                                    .background(
+                                        isFocused
+                                            ? accentColor.opacity(0.12)
+                                            : (isHovered ? MindMapStudioPalette.hoverSurface : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onHover { inside in hoveredRowId = inside ? row.id : (hoveredRowId == row.id ? nil : hoveredRowId) }
+                                    .mindMapPointingHand()
+                                    .onTapGesture { store.selectNode(row.id) }
+                                    Rectangle().fill(MindMapStudioPalette.hairline.opacity(0.55)).frame(height: 0.5)
                                 }
-                                .padding(.horizontal, 14)
-                                .frame(height: 38)
-                                .background(store.focusedNodeId == row.id ? accentColor.opacity(0.11) : Color.clear)
-                                .contentShape(Rectangle())
-                                .onTapGesture { store.selectNode(row.id) }
-                                Divider().opacity(0.25)
                             }
                         }
                     }
-                }
-                .frame(width: 310)
+                    .frame(width: 310)
 
-                Divider().opacity(0.5)
+                    Rectangle().fill(MindMapStudioPalette.hairline).frame(width: 0.5)
 
-                // Right Timeline Canvas
-                ScrollView([.horizontal, .vertical]) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        timelineDateHeader(spanStart: sched.spanStart, totalDays: sched.totalDays, dayWidth: dayW)
-                        Divider().opacity(0.45)
+                    // Right Timeline Canvas
+                    ScrollView([.horizontal, .vertical]) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            timelineDateHeader(spanStart: sched.spanStart, totalDays: sched.totalDays, dayWidth: dayW)
+                            Rectangle().fill(MindMapStudioPalette.hairline).frame(height: 0.5)
 
-                        ForEach(sched.rows) { row in
-                            ZStack(alignment: .leading) {
-                                Rectangle()
-                                    .fill(store.focusedNodeId == row.id ? accentColor.opacity(0.06) : Color.clear)
-                                    .frame(width: CGFloat(sched.totalDays) * dayW, height: 38)
+                            ForEach(sched.rows) { row in
+                                ZStack(alignment: .leading) {
+                                    Rectangle()
+                                        .fill(
+                                            store.focusedNodeId == row.id
+                                                ? accentColor.opacity(0.06)
+                                                : (hoveredRowId == row.id ? MindMapStudioPalette.hoverSurface.opacity(0.5) : Color.clear)
+                                        )
+                                        .frame(width: CGFloat(sched.totalDays) * dayW, height: 38)
 
-                                if let sDate = row.startDate, let eDate = row.endDate {
-                                    let startOff = CGFloat(Calendar.current.dateComponents([.day], from: sched.spanStart, to: sDate).day ?? 0)
-                                    let durDays = CGFloat(max(1, (Calendar.current.dateComponents([.day], from: sDate, to: eDate).day ?? 0) + 1))
-                                    let barX = max(0, startOff * dayW)
-                                    let barW = max(18, durDays * dayW - 4)
-                                    let barColor = GraphTheme.swiftUIColor(hex: row.branchHex)
+                                    if let sDate = row.startDate, let eDate = row.endDate {
+                                        let startOff = CGFloat(Calendar.current.dateComponents([.day], from: sched.spanStart, to: sDate).day ?? 0)
+                                        let durDays = CGFloat(max(1, (Calendar.current.dateComponents([.day], from: sDate, to: eDate).day ?? 0) + 1))
+                                        let barX = max(0, startOff * dayW)
+                                        let barW = max(18, durDays * dayW - 4)
+                                        let barColor = GraphTheme.swiftUIColor(hex: row.branchHex)
 
-                                    ZStack(alignment: .leading) {
-                                        RoundedRectangle(cornerRadius: row.isRollup ? 4 : 6, style: .continuous)
-                                            .fill(barColor.opacity(row.isRollup ? 0.25 : 0.22))
-                                            .frame(width: barW, height: row.isRollup ? 12 : 20)
+                                        ZStack(alignment: .leading) {
+                                            RoundedRectangle(cornerRadius: row.isRollup ? 4 : 6, style: .continuous)
+                                                .fill(barColor.opacity(row.isRollup ? 0.25 : 0.22))
+                                                .frame(width: barW, height: row.isRollup ? 12 : 20)
 
-                                        RoundedRectangle(cornerRadius: row.isRollup ? 4 : 6, style: .continuous)
-                                            .fill(barColor)
-                                            .frame(width: barW * CGFloat(row.progress) / 100.0, height: row.isRollup ? 12 : 20)
+                                            RoundedRectangle(cornerRadius: row.isRollup ? 4 : 6, style: .continuous)
+                                                .fill(barColor)
+                                                .frame(width: barW * CGFloat(row.progress) / 100.0, height: row.isRollup ? 12 : 20)
+                                        }
+                                        .offset(x: barX + 2)
                                     }
-                                    .offset(x: barX + 2)
                                 }
+                                .frame(height: 38)
+                                Rectangle().fill(MindMapStudioPalette.hairline.opacity(0.55)).frame(height: 0.5)
                             }
-                            .frame(height: 38)
-                            Divider().opacity(0.25)
                         }
                     }
                 }
@@ -455,32 +590,90 @@ public struct MindMapStudioGanttView: View {
 
     private var ganttToolbar: some View {
         HStack(spacing: 12) {
-            Picker("Scale", selection: $scale) {
+            HStack(spacing: 2) {
                 ForEach(XmindGanttScale.allCases) { sc in
-                    Text(sc.displayName).tag(sc)
+                    let isSelected = (scale == sc)
+                    Button {
+                        withAnimation(MindMapStudioMotion.snappySpring) {
+                            scale = sc
+                        }
+                    } label: {
+                        Text(sc.displayName)
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? accentColor : MindMapStudioPalette.secondaryInk)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(MindMapStudioPalette.activeSegmentSurface)
+                                        .matchedGeometryEffect(id: "ganttScaleActive", in: ganttScaleNS)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .mindMapPointingHand()
+                    .help(L10n.t("时间粒度：\(sc.displayName)", "Scale: \(sc.displayName)"))
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 200)
+            .padding(2.5)
+            .background(MindMapStudioPalette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            Picker("Filter", selection: $filter) {
+            HStack(spacing: 2) {
                 ForEach(XmindGanttFilter.allCases) { fl in
-                    Text(fl.displayName).tag(fl)
+                    let isSelected = (filter == fl)
+                    Button {
+                        withAnimation(MindMapStudioMotion.snappySpring) {
+                            filter = fl
+                        }
+                    } label: {
+                        Text(fl.displayName)
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? accentColor : MindMapStudioPalette.secondaryInk)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(MindMapStudioPalette.activeSegmentSurface)
+                                        .matchedGeometryEffect(id: "ganttFilterActive", in: ganttFilterNS)
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .mindMapPointingHand()
+                    .help(L10n.t("筛选排期：\(fl.displayName)", "Filter: \(fl.displayName)"))
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 320)
+            .padding(2.5)
+            .background(MindMapStudioPalette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             Spacer()
 
             if let focused = store.focusedNode, focused.taskInfo == nil {
                 Button {
-                    scheduleTopicToday(focused.id)
+                    withAnimation(MindMapStudioMotion.snappySpring) {
+                        scheduleTopicToday(focused.id)
+                    }
                 } label: {
-                    Label("Schedule Selected Topic", systemImage: "calendar.badge.plus")
-                        .font(.system(size: 12, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Image(systemName: "calendar.badge.plus")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(L10n.t("为当前选中主题排期", "Schedule Selected Topic"))
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(
+                        isScheduleBtnHovered ? accentColor.opacity(0.22) : accentColor.opacity(0.14),
+                        in: Capsule()
+                    )
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .onHover { isScheduleBtnHovered = $0 }
+                .mindMapPointingHand()
+                .help(L10n.t("为当前选中主题创建起止排期", "Create start and due dates for the selected topic"))
             }
         }
         .padding(.horizontal, 16)
@@ -492,7 +685,8 @@ public struct MindMapStudioGanttView: View {
         let cal = Calendar.current
         let fmt: DateFormatter = {
             let f = DateFormatter()
-            f.dateFormat = scale == .month ? "d" : "MMM d"
+            f.locale = l10n.effectiveLocale
+            f.dateFormat = scale == .month ? "d" : (l10n.isEnglish ? "MMM d" : "M/d")
             return f
         }()
 
@@ -546,8 +740,10 @@ public struct MindMapStudioPitchView: View {
     @ObservedObject public var store: MindMapStudioStore
     public var accentColor: Color
 
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var pitchTheme: XmindPitchTheme = .editorialPaper
     @State private var currentSlideIndex: Int = 0
+    @State private var isExitHovered: Bool = false
     @FocusState private var isPitchFocused: Bool
 
     public init(store: MindMapStudioStore, accentColor: Color) {
@@ -572,9 +768,11 @@ public struct MindMapStudioPitchView: View {
         let mainBranches = doc.children(of: root.id)
         built.append(PitchSlideModel(
             id: "hero-\(root.id.uuidString)",
-            kicker: "MIND MAP OVERVIEW",
+            kicker: L10n.t("思维导图总览", "MIND MAP OVERVIEW"),
             title: root.displayTitle,
-            subtitle: root.noteText.isEmpty ? "\(doc.nodes.count) topics · \(doc.structure.displayName)" : root.noteText,
+            subtitle: root.noteText.isEmpty
+                ? L10n.t("\(doc.nodes.count) 个主题 · \(doc.structure.localizedName)", "\(doc.nodes.count) Topics · \(doc.structure.localizedName)")
+                : root.noteText,
             bullets: mainBranches.map { ($0.displayTitle, $0.noteText, $0.marker) },
             accentHex: "#E5A900"
         ))
@@ -583,7 +781,7 @@ public struct MindMapStudioPitchView: View {
             let subKids = doc.children(of: branch.id)
             built.append(PitchSlideModel(
                 id: "branch-\(branch.id.uuidString)",
-                kicker: "SECTION \(bIdx + 1) OF \(mainBranches.count)",
+                kicker: L10n.t("第 \(bIdx + 1) 部分 / 共 \(mainBranches.count) 部分", "SECTION \(bIdx + 1) OF \(mainBranches.count)"),
                 title: branch.displayTitle,
                 subtitle: branch.quoteText ?? branch.noteText,
                 bullets: subKids.map { ($0.displayTitle, $0.quoteText ?? $0.noteText, $0.marker) },
@@ -594,6 +792,7 @@ public struct MindMapStudioPitchView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let deck = slides
         let safeIdx = min(max(0, currentSlideIndex), max(0, deck.count - 1))
         let isDark = pitchTheme.isDark
@@ -670,52 +869,90 @@ public struct MindMapStudioPitchView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
             }
 
-            // Bottom Pitch Control Bar
-            HStack(spacing: 14) {
-                Picker("Theme", selection: $pitchTheme) {
+            // Bottom Frosted Glass Pitch Control Bar
+            HStack(spacing: 12) {
+                Menu {
                     ForEach(XmindPitchTheme.allCases) { th in
-                        Text(th.displayName).tag(th)
-                    }
-                }
-                .pickerStyle(.menu)
-                .frame(width: 130)
-
-                Divider().frame(height: 16)
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.22)) {
-                        currentSlideIndex = max(0, safeIdx - 1)
+                        Button(pitchTheme == th ? "✓ \(th.displayName)" : th.displayName) {
+                            withAnimation(MindMapStudioMotion.snappySpring) {
+                                pitchTheme = th
+                            }
+                        }
                     }
                 } label: {
-                    Image(systemName: "chevron.left")
+                    HStack(spacing: 5) {
+                        Image(systemName: "paintpalette")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(pitchTheme.displayName)
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(MindMapStudioPalette.primaryInk)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
                 }
-                .buttonStyle(.plain)
-                .disabled(safeIdx == 0)
+                .menuStyle(.borderlessButton)
+                .mindMapPointingHand()
+                .help(L10n.t("切换演说舞台主题", "Switch presentation theme"))
+
+                Rectangle().fill(MindMapStudioPalette.hairline).frame(width: 1, height: 15)
+
+                MindMapToolbarIconButton(
+                    systemImage: "chevron.left",
+                    tooltip: L10n.t("上一页 (←)", "Previous Slide (←)"),
+                    isDisabled: safeIdx == 0,
+                    accentColor: accentColor,
+                    size: CGSize(width: 26, height: 24),
+                    iconSize: 11.5
+                ) {
+                    withAnimation(MindMapStudioMotion.snappySpring) {
+                        currentSlideIndex = max(0, safeIdx - 1)
+                    }
+                }
 
                 Text("\(safeIdx + 1) / \(max(1, deck.count))")
                     .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(MindMapStudioPalette.primaryInk)
 
-                Button {
-                    withAnimation(.easeInOut(duration: 0.22)) {
+                MindMapToolbarIconButton(
+                    systemImage: "chevron.right",
+                    tooltip: L10n.t("下一页 (→ / Space)", "Next Slide (→ / Space)"),
+                    isDisabled: safeIdx >= deck.count - 1,
+                    accentColor: accentColor,
+                    size: CGSize(width: 26, height: 24),
+                    iconSize: 11.5
+                ) {
+                    withAnimation(MindMapStudioMotion.snappySpring) {
                         currentSlideIndex = min(max(0, deck.count - 1), safeIdx + 1)
                     }
+                }
+
+                Rectangle().fill(MindMapStudioPalette.hairline).frame(width: 1, height: 15)
+
+                Button {
+                    withAnimation(MindMapStudioMotion.snappySpring) {
+                        store.activeSubMode = .map
+                    }
                 } label: {
-                    Image(systemName: "chevron.right")
+                    Text(L10n.t("退出演说 (Esc)", "Exit Pitch (Esc)"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(
+                            isExitHovered ? accentColor.opacity(0.88) : accentColor,
+                            in: Capsule()
+                        )
                 }
                 .buttonStyle(.plain)
-                .disabled(safeIdx >= deck.count - 1)
-
-                Divider().frame(height: 16)
-
-                Button("Exit Pitch") {
-                    store.activeSubMode = .map
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(accentColor)
+                .onHover { isExitHovered = $0 }
+                .mindMapPointingHand()
+                .help(L10n.t("退出全屏演说模式 (Esc)", "Exit Pitch Presentation (Esc)"))
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
             .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(MindMapStudioPalette.hairline, lineWidth: 0.8))
+            .shadow(color: Color.black.opacity(0.16), radius: 12, y: 4)
             .padding(.bottom, 22)
         }
         .focusable()
@@ -723,19 +960,27 @@ public struct MindMapStudioPitchView: View {
         .focusEffectDisabled()
         .onAppear { isPitchFocused = true }
         .onKeyPress(.leftArrow) {
-            currentSlideIndex = max(0, currentSlideIndex - 1)
+            withAnimation(MindMapStudioMotion.snappySpring) {
+                currentSlideIndex = max(0, currentSlideIndex - 1)
+            }
             return .handled
         }
         .onKeyPress(.rightArrow) {
-            currentSlideIndex = min(max(0, deck.count - 1), currentSlideIndex + 1)
+            withAnimation(MindMapStudioMotion.snappySpring) {
+                currentSlideIndex = min(max(0, deck.count - 1), currentSlideIndex + 1)
+            }
             return .handled
         }
         .onKeyPress(.space) {
-            currentSlideIndex = min(max(0, deck.count - 1), currentSlideIndex + 1)
+            withAnimation(MindMapStudioMotion.snappySpring) {
+                currentSlideIndex = min(max(0, deck.count - 1), currentSlideIndex + 1)
+            }
             return .handled
         }
         .onKeyPress(.escape) {
-            store.activeSubMode = .map
+            withAnimation(MindMapStudioMotion.snappySpring) {
+                store.activeSubMode = .map
+            }
             return .handled
         }
     }

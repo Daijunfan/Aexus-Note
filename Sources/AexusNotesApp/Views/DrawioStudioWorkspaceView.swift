@@ -6,34 +6,39 @@ import AexusEditor
 import AexusGraph
 import AexusWorkspace
 
-/// Full-featured native Draw.io Workspace + Live Side-by-Side Split Note Studio,
-/// 1:1 Node-Note Quick Fusion Bar, 120Hz Topological Walkthrough HUD, and Drag-to-Canvas Drop Zone.
 public struct DrawioStudioWorkspaceView: View {
     @ObservedObject public var appState: AppState
     public let isWorkspaceActive: Bool
+
     @ObservedObject private var drawioStore: DrawioStudioStore
     @ObservedObject private var canvasController: DrawioCanvasController
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var noteCatalogStore: NoteCatalogStore
+    @ObservedObject private var l10n = AexusLocalization.shared
     @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage("aexus.drawio.splitNoteWidth.v1") private var persistedSplitWidth: Double = 410
+    @AppStorage("aexus.drawio.splitNoteWidth.v1") private var persistedSplitWidth: Double = 400
     @State private var liveSplitWidth: CGFloat? = nil
     @State private var dragStartWidth: CGFloat? = nil
-    @State private var isHoveringSplitDivider: Bool = false
-    @State private var isRenamingHeaderTitle: Bool = false
-    @State private var headerTitleDraft: String = ""
+    @State private var isDraggingSplitter: Bool = false
+    @State private var isHoveringSplitter: Bool = false
     @State private var isDropTargeted: Bool = false
-    @State private var notePickerFilter: String = ""
+    @State private var isRenamingPageSheetPresented: Bool = false
+    @State private var pageRenameDraft: String = ""
 
     private let minSplitWidth: CGFloat = 320
-    private let maxSplitWidth: CGFloat = 680
+    private let maxSplitWidth: CGFloat = 640
 
-    public init(appState: AppState, isWorkspaceActive: Bool = true) {
+    public init(
+        appState: AppState,
+        isWorkspaceActive: Bool = true
+    ) {
         self.appState = appState
         self.isWorkspaceActive = isWorkspaceActive
         self._drawioStore = ObservedObject(wrappedValue: appState.drawioStore)
         self._canvasController = ObservedObject(wrappedValue: appState.drawioStore.canvasController)
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._noteCatalogStore = ObservedObject(wrappedValue: appState.noteCatalogStore)
     }
 
     private var isDarkAppearance: Bool {
@@ -42,6 +47,10 @@ public struct DrawioStudioWorkspaceView: View {
         case .light: return false
         case .system: return colorScheme == .dark
         }
+    }
+
+    private var diagramAccentColor: Color {
+        Color(hex: drawioStore.activeDiagram?.accentHex ?? "#F08705")
     }
 
     private var effectiveSplitNoteId: UUID? {
@@ -54,78 +63,65 @@ public struct DrawioStudioWorkspaceView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(spacing: 0) {
-            fusionTopToolbar
-            HairlineDivider(axis: .horizontal)
-
             GeometryReader { geo in
-                HStack(spacing: 0) {
-                    // Left / Main: Full Offline Draw.io v32.7.4 Canvas + Walkthrough HUD + Drop Overlay
-                    ZStack(alignment: .bottom) {
-                        DrawioWebCanvasRepresentable(
-                            controller: canvasController,
-                            isDark: isDarkAppearance,
-                            isActive: isWorkspaceActive,
-                            onDropIdentifierString: { rawToken, dropPoint in
-                                drawioStore.handleCanvasDropToken(rawToken, at: dropPoint)
-                            },
-                            onDropTargetChanged: { targeted in
-                                if isDropTargeted != targeted {
-                                    isDropTargeted = targeted
-                                }
-                            }
-                        )
+                let isSplitOpen = isWorkspaceActive && drawioStore.isSplitStudioVisible
+                let useHorizontalSplit = geo.size.width >= 760
+                let maxSplitAllowed = max(minSplitWidth, geo.size.width - 380 - 9)
+                let splitPaneWidth = min(clampedSplitWidth, min(maxSplitAllowed, max(minSplitWidth, geo.size.width * 0.45)))
+                let canvasPaneWidth = (isSplitOpen && useHorizontalSplit)
+                    ? max(360, geo.size.width - splitPaneWidth - 9)
+                    : geo.size.width
+
+                let layout = isSplitOpen && !useHorizontalSplit
+                    ? AnyLayout(VStackLayout(spacing: 0))
+                    : AnyLayout(HStackLayout(spacing: 0))
+
+                layout {
+                    canvasWorkspace(canvasPaneWidth: canvasPaneWidth)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .onDrop(of: [.plainText, .text], isTargeted: $isDropTargeted) { providers, location in
-                            handleDropProviders(providers, at: location)
-                        }
 
-                        if isDropTargeted {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color(hex: "#F08705"), style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
-                                .background(Color(hex: "#F08705").opacity(0.06))
-                                .padding(10)
-                                .allowsHitTesting(false)
+                    if isSplitOpen {
+                        if useHorizontalSplit {
+                            splitResizeDivider(totalWidth: geo.size.width)
+                        } else {
+                            HairlineDivider(axis: .horizontal)
                         }
-
-                        if canvasController.isWalkthroughActive {
-                            walkthroughFloatingHUD
-                                .padding(.bottom, 18)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    // Right: Resizable Split Note Studio ("左图右文" Real-Time Paired Note Editor)
-                    // Unmount when leaving `.drawioStudio` so `AppleNotesTextView` detaches `firstResponder` cleanly.
-                    if isWorkspaceActive && drawioStore.isSplitStudioVisible {
-                        splitResizeDivider(totalWidth: geo.size.width)
                         splitNoteStudioPane
-                            .frame(width: min(clampedSplitWidth, max(minSplitWidth, geo.size.width * 0.46)))
+                            .frame(
+                                width: useHorizontalSplit ? splitPaneWidth : nil,
+                                height: useHorizontalSplit ? nil : max(160, min(300, geo.size.height * 0.36))
+                            )
+                            .transition(.opacity)
                     }
                 }
+                .animation(AexusMotion.panelSpring, value: drawioStore.isSplitStudioVisible)
+                .animation(AexusMotion.snappySpring, value: canvasController.isWalkthroughActive)
+                .animation(AexusMotion.snappySpring, value: canvasController.activeToolMode)
+                .animation(AexusMotion.snappySpring, value: shouldShowBlankCanvasGuide)
+                .animation(AexusMotion.snappySpring, value: shouldShowSelectionBindingPill)
             }
         }
-        .background(AppleNotesTheme.editorBackground)
+        .background(AexusTokens.warmCanvasBackdrop)
         .onAppear {
             drawioStore.bootstrapIfNeeded()
             drawioStore.markWorkspaceMounted()
+            canvasController.setLanguage(l10n.isEnglish ? "en" : "zh")
             if let active = drawioStore.activeDiagram {
-                if canvasController.activeDiagramId != active.id {
+                if canvasController.activeDiagramId != active.id,
+                   !drawioStore.hasPendingCanvasLoad(for: active.id) {
                     drawioStore.selectDiagram(id: active.id, isDark: isDarkAppearance)
                 } else {
                     drawioStore.pushAllNoteMetadataOverlays()
                 }
             }
         }
+        .onChange(of: l10n.language) { _, _ in
+            canvasController.setLanguage(l10n.isEnglish ? "en" : "zh")
+        }
         .onChange(of: isWorkspaceActive) { _, active in
             if !active {
-                if isRenamingHeaderTitle {
-                    if let id = drawioStore.activeDiagram?.id {
-                        drawioStore.renameDiagram(id: id, newTitle: headerTitleDraft)
-                    }
-                    isRenamingHeaderTitle = false
-                }
                 appState.flushPendingSaves(flushDrawioCanvas: false)
             } else {
                 drawioStore.pushAllNoteMetadataOverlays()
@@ -156,384 +152,412 @@ public struct DrawioStudioWorkspaceView: View {
         .sheet(isPresented: $drawioStore.isNotePickerPresented) {
             existingNotePickerSheet
         }
+        .sheet(isPresented: $isRenamingPageSheetPresented) {
+            renamePageSheet
+        }
     }
 
-    // MARK: - Top Single-Line Fusion Command Bar
+    private var shouldShowSelectionBindingPill: Bool {
+        isWorkspaceActive
+            && canvasController.selectionCount == 1
+            && canvasController.isSelectedVertex
+            && canvasController.activeToolMode != .connect
+            && !canvasController.isWalkthroughActive
+            && !isDropTargeted
+    }
 
-    private var fusionTopToolbar: some View {
-        let diagram = drawioStore.activeDiagram
-        let accent = Color(hex: diagram?.accentHex ?? "#F08705")
-        let boundCount = drawioStore.liveActiveDiagramBindings.count
+    private func canvasWorkspace(canvasPaneWidth: CGFloat) -> some View {
+        canvasStage(canvasPaneWidth: canvasPaneWidth)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+    }
 
-        return HStack(spacing: 10) {
-            // 1. Diagram Icon & Inline Title
-            HStack(spacing: 7) {
-                Image(systemName: diagram?.icon ?? "flowchart")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(accent)
-
-                if isRenamingHeaderTitle {
-                    TextField("Diagram Title", text: $headerTitleDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .frame(width: 200)
-                        .onSubmit {
-                            if let id = diagram?.id {
-                                drawioStore.renameDiagram(id: id, newTitle: headerTitleDraft)
-                            }
-                            isRenamingHeaderTitle = false
+    private func canvasStage(canvasPaneWidth: CGFloat) -> some View {
+        ZStack {
+            DrawioWebCanvasRepresentable(
+                controller: canvasController,
+                isDark: isDarkAppearance,
+                isActive: isWorkspaceActive,
+                onDropIdentifierString: { rawToken, dropPoint in
+                    drawioStore.handleCanvasDropToken(rawToken, at: dropPoint)
+                },
+                onDropDrawioFileURLs: { urls in
+                    var importedAny = false
+                    for url in urls {
+                        if drawioStore.importDrawioFile(at: url, autoBindVertices: false, isDark: isDarkAppearance) != nil {
+                            importedAny = true
                         }
-                } else {
-                    Button {
-                        headerTitleDraft = diagram?.title ?? ""
-                        isRenamingHeaderTitle = true
-                    } label: {
-                        Text(diagram?.title ?? "Draw.io Studio")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(AppleNotesTheme.primaryText)
-                            .lineLimit(1)
                     }
-                    .buttonStyle(.plain)
-                    .help("Click to rename diagram")
+                    return importedAny
+                },
+                onDropTargetChanged: { targeted in
+                    if isDropTargeted != targeted {
+                        withAnimation(AexusMotion.microHover) {
+                            isDropTargeted = targeted
+                        }
+                    }
                 }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onDrop(of: [.plainText, .text], isTargeted: $isDropTargeted) { providers, location in
+                handleDropProviders(providers, at: location)
+            }
 
-                Text("\(canvasController.currentPageName) · \(boundCount) linked")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .lineLimit(1)
+            // Drag-and-Drop Halo Overlay
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(diagramAccentColor, style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(diagramAccentColor.opacity(0.05))
+                    )
+                    .overlay(alignment: .top) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.viewfinder")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(L10n.t("放置以关联笔记", "Drop to link note"))
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(diagramAccentColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.top, 16)
+                    }
+                    .padding(10)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
+            // Feather-Light Blank Canvas Quick-Start Card (Auto-hides on first node!)
+            if shouldShowBlankCanvasGuide {
+                blankCanvasQuickStartCard
+                    .offset(y: -26)
+                    .transition(.scale(scale: 0.95).combined(with: .opacity))
+            }
+        }
+        // Contextual Shape-to-Note Action Pill & Connect Mode Banner (Top-Center, Floating)
+        .overlay(alignment: .top) {
+            if shouldShowSelectionBindingPill {
+                NodeFlowSelectionBindingPill(
+                    appState: appState,
+                    drawioStore: drawioStore,
+                    canvasController: canvasController,
+                    accentColor: diagramAccentColor,
+                    isCompact: canvasPaneWidth < 680
+                )
+                .padding(.top, 12)
+                .padding(.horizontal, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if canvasController.activeToolMode == .connect && !canvasController.isWalkthroughActive {
+                HStack(spacing: 8) {
+                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(diagramAccentColor)
+                    Text(L10n.t("选择要连接的两个形状", "Select two shapes to connect"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .lineLimit(1)
+                    Button(L10n.t("完成", "Done")) {
+                        withAnimation(AexusMotion.snappySpring) {
+                            canvasController.setToolMode(.select)
+                        }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(diagramAccentColor)
+                    .buttonStyle(.plain)
+                    .aexusPointingHand()
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 7)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(AexusTokens.glassBorder, lineWidth: 0.8))
+                .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+                .padding(.top, 12)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        // Floating Freeform Bottom Glass Pills (Creation Dock + Zoom/Page Control) directly over infinite canvas
+        .overlay(alignment: .bottom) {
+            HStack(alignment: .center, spacing: 8) {
+                if canvasController.isWalkthroughActive {
+                    walkthroughFloatingHUD
+                } else {
+                    DrawioFloatingToolbarView(
+                        canvasController: canvasController,
+                        drawioStore: drawioStore,
+                        accentColor: diagramAccentColor,
+                        isDarkAppearance: isDarkAppearance,
+                        isCompact: canvasPaneWidth < 790
+                    )
+                }
+                Spacer(minLength: 8)
+                zoomAndPageControls(canvasPaneWidth: canvasPaneWidth)
                     .fixedSize()
             }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(L10n.t("节点流图画布工具", "Node Flow canvas tools"))
+        }
+    }
 
-            // 2. 1:1 Auto-Note Binding Toggle Pill
-            if let diag = diagram {
-                Button {
-                    drawioStore.toggleAutoBindNewNodes(id: diag.id)
+    private var shouldShowBlankCanvasGuide: Bool {
+        guard let diagram = drawioStore.activeDiagram, diagram.nodeCount == 0 else { return false }
+        return canvasController.isEngineReady && !canvasController.liveCanvasHasNodes
+            && canvasController.selectionCount == 0 && !isDropTargeted && !canvasController.isWalkthroughActive
+    }
+
+    private var blankCanvasQuickStartCard: some View {
+        VStack(spacing: 9) {
+            Text(L10n.t("拖入笔记，或添加形状", "Drop a note, or add a shape"))
+                .font(.callout)
+                .foregroundStyle(AexusTokens.secondaryInk)
+            Button {
+                canvasController.insertQuickShape(.roundedCard)
+            } label: {
+                Label(L10n.t("添加形状", "Add Shape"), systemImage: "plus")
+            }
+            .buttonStyle(.bordered)
+            .aexusPointingHand()
+        }
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11))
+    }
+
+    private func localizedPageDisplayName(_ rawName: String) -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return L10n.t("第 1 页", "Page 1")
+        }
+        switch trimmed.lowercased() {
+        case "architecture":
+            return L10n.t("系统架构", "Architecture")
+        case "overview":
+            return L10n.t("总览", "Overview")
+        case "backend":
+            return L10n.t("后端", "Backend")
+        case "frontend":
+            return L10n.t("前端", "Frontend")
+        case "pipeline":
+            return L10n.t("管线", "Pipeline")
+        case "flowchart":
+            return L10n.t("流程图", "Flowchart")
+        default:
+            break
+        }
+        // Standard default page numbering: "Page-1", "Page 1", "第 1 页" -> localized cleanly
+        if let range = trimmed.range(of: #"^(?:[Pp]age[\s\-]+(\d+)|第\s*(\d+)\s*页)$"#, options: .regularExpression) {
+            let matched = String(trimmed[range])
+            let digits = matched.filter(\.isNumber)
+            if !digits.isEmpty {
+                return L10n.t("第 \(digits) 页", "Page \(digits)")
+            }
+        }
+        return rawName
+    }
+
+    private func zoomAndPageControls(canvasPaneWidth: CGFloat) -> some View {
+        let compact = canvasPaneWidth < 620
+        let showsZoomButtons = canvasPaneWidth >= 480
+        let showsPageName = !compact || canvasController.pages.count > 1
+        let pageNameWidth: CGFloat = compact ? (showsZoomButtons ? 72 : 44) : 88
+
+        return AexusFloatingGlassBar(
+            cornerRadius: 14,
+            horizontalPadding: 8,
+            verticalPadding: 8
+        ) {
+            HStack(spacing: 5) {
+                pageSwitcherMenu(compact: compact, nameWidth: showsPageName ? pageNameWidth : nil)
+                if !compact {
+                    Rectangle()
+                        .fill(AexusTokens.hairline)
+                        .frame(width: 1, height: 14)
+                }
+                if showsZoomButtons { zoomOutButton }
+                zoomPercentMenu
+                if showsZoomButtons { zoomInButton }
+                fitScreenButton
+            }
+        }
+    }
+
+    private func pageSwitcherMenu(compact: Bool, nameWidth: CGFloat?) -> some View {
+        let currentDisplayName = localizedPageDisplayName(canvasController.currentPageName)
+        return Menu {
+            if !canvasController.pages.isEmpty {
+                Section(L10n.t("画布页面 (\(canvasController.pages.count))", "Canvas Pages (\(canvasController.pages.count))")) {
+                    ForEach(canvasController.pages) { pg in
+                        let displayName = localizedPageDisplayName(pg.name)
+                        Button {
+                            canvasController.selectPage(id: pg.id)
+                        } label: {
+                            if pg.id == canvasController.currentPageId {
+                                Label(displayName, systemImage: "checkmark")
+                            } else {
+                                Text(displayName)
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
+            Button {
+                canvasController.createNewPage()
+            } label: {
+                Label(L10n.t("新建页面", "New Page"), systemImage: "plus.rectangle.on.rectangle")
+            }
+            Button {
+                canvasController.duplicateCurrentPage()
+            } label: {
+                Label(L10n.t("复制当前页", "Duplicate Page"), systemImage: "doc.on.doc")
+            }
+            Button {
+                pageRenameDraft = canvasController.currentPageName
+                isRenamingPageSheetPresented = true
+            } label: {
+                Label(L10n.t("重命名当前页…", "Rename Page…"), systemImage: "pencil")
+            }
+            if canvasController.pages.count > 1 {
+                Divider()
+                Button(role: .destructive) {
+                    canvasController.deletePage(id: canvasController.currentPageId)
                 } label: {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(diag.autoBindNewNodes ? Color.green : AppleNotesTheme.tertiaryText)
-                            .frame(width: 6.5, height: 6.5)
-                        Text(diag.autoBindNewNodes ? "新节点自动建笔记" : "手动绑定模式")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4.5)
-                    .background(
-                        Capsule()
-                            .fill(diag.autoBindNewNodes ? Color.green.opacity(0.12) : AppleNotesTheme.secondarySurface)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(diag.autoBindNewNodes ? Color.green.opacity(0.35) : AppleNotesTheme.hairlineDivider, lineWidth: 0.75)
-                    )
+                    Label(L10n.t("删除当前页", "Delete Page"), systemImage: "trash")
                 }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("开启后，画布上每新增一个实体节点都会自动创建并 1:1 绑定一篇专属 Aexus 笔记（保持单步 ⌘Z 撤销）")
             }
-
-            Spacer(minLength: 6)
-
-            // 3. Contextual Selected Vertex Fusion Actions
-            selectedCellContextualActions
-
-            // 4. Auto-Layout & Heatmap & Walkthrough & Compiler Menu
-            Menu {
-                Section("Auto Layout (Hierarchical / ELK)") {
-                    Button {
-                        canvasController.runAutoLayout(direction: .leftToRight)
-                    } label: {
-                        Label("Auto-Layout Left → Right (LR)", systemImage: "arrow.right.square")
-                    }
-                    Button {
-                        canvasController.runAutoLayout(direction: .topToBottom)
-                    } label: {
-                        Label("Auto-Layout Top → Bottom (TB)", systemImage: "arrow.down.square")
-                    }
+        } label: {
+            HStack(spacing: 4) {
+                if !compact || nameWidth == nil {
+                    Image(systemName: "square.stack")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
-
-                Divider()
-
-                Section("Bi-Directional Compiler") {
-                    Button {
-                        drawioStore.batchBindUnboundNodesOnActiveCanvas()
-                    } label: {
-                        Label("为画布全部未绑定节点生成关联笔记 (1:1)", systemImage: "link.badge.plus")
-                    }
-
-                    Button {
-                        drawioStore.requestSynthesizeDiagramToNote()
-                    } label: {
-                        Label("汇编整张架构图为综述笔记 (Topological Spec)", systemImage: "doc.richtext")
-                    }
-
-                    if let activeNote = effectiveSplitNoteId.flatMap({ drawioStore.activeNote(for: $0) }),
-                       !appState.isNoteRedactedLocked(activeNote) {
-                        Button {
-                            _ = drawioStore.compileNoteToDiagram(
-                                note: activeNote,
-                                direction: .leftToRight,
-                                splitHeadingsIntoSubNotes: true,
-                                isDark: isDarkAppearance
-                            )
-                        } label: {
-                            Label("将当前笔记大纲编译为新 Draw.io 架构图", systemImage: "wand.and.stars")
-                        }
-                    }
-                }
-
-                Divider()
-
-                Section("Import & Export") {
-                    Button {
-                        drawioStore.importDrawioFilesFromDisk(isDark: isDarkAppearance)
-                    } label: {
-                        Label("Import Local .drawio / .xml…", systemImage: "square.and.arrow.down")
-                    }
-                    Button {
-                        canvasController.performCommand("exportDrawio")
-                    } label: {
-                        Label("Export as .drawio…", systemImage: "square.and.arrow.up")
-                    }
-                    Button {
-                        canvasController.performCommand("exportSvg")
-                    } label: {
-                        Label("Export as Vector .svg…", systemImage: "photo.artframe")
-                    }
-                    Button {
-                        canvasController.performCommand("exportPng")
-                    } label: {
-                        Label("Export as High-DPI .png…", systemImage: "photo")
-                    }
-                    Button {
-                        canvasController.performCommand("exportPdf")
-                    } label: {
-                        Label("Export as Vector .pdf…", systemImage: "doc.richtext")
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "wand.and.stars")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("融合工具")
-                        .font(.system(size: 12, weight: .medium))
+                if nameWidth != nil {
+                    Text(currentDisplayName)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AexusTokens.primaryInk)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("自动排版、拓扑综述汇编、笔记大纲转架构图及导入导出")
-
-            // 5. Status Heatmap Toggle
-            Button {
-                canvasController.isHeatmapEnabled.toggle()
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        Image(systemName: canvasController.isHeatmapEnabled ? "flame.fill" : "flame")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(canvasController.isHeatmapEnabled ? Color.orange : AppleNotesTheme.secondaryText)
-                        Text("状态热力")
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    Image(systemName: canvasController.isHeatmapEnabled ? "flame.fill" : "flame")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(canvasController.isHeatmapEnabled ? Color.orange : AppleNotesTheme.secondaryText)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(canvasController.isHeatmapEnabled ? Color.orange.opacity(0.15) : AppleNotesTheme.secondarySurface)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("按关联笔记的待办进度与内容充实度在节点右上角渲染实时语义热力徽章")
-
-            // 6. 120Hz Topological Walkthrough Mode
-            Button {
-                if canvasController.isWalkthroughActive {
-                    canvasController.stopWalkthrough()
-                } else {
-                    canvasController.startWalkthrough { step in
-                        if let nid = step.noteId, drawioStore.activeNote(for: nid) != nil {
-                            drawioStore.splitStudioNoteId = nid
-                            drawioStore.isSplitStudioVisible = true
-                        }
-                    }
-                }
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        Image(systemName: canvasController.isWalkthroughActive ? "stop.fill" : "play.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(canvasController.isWalkthroughActive ? "退出路演" : "拓扑路演")
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    Image(systemName: canvasController.isWalkthroughActive ? "stop.fill" : "play.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(canvasController.isWalkthroughActive ? accent.opacity(0.20) : AppleNotesTheme.secondarySurface)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("按架构图上下游拓扑连线顺序逐节点聚光灯运镜，并在右侧同步展示关联笔记")
-
-            // 7. Toggle Split Note Studio ("左图右文")
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    drawioStore.isSplitStudioVisible.toggle()
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 12.5, weight: .semibold))
-                    Text("关联笔记分屏")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(drawioStore.isSplitStudioVisible ? sidebarStore.accessibleAccentColor : AppleNotesTheme.primaryText)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(drawioStore.isSplitStudioVisible ? sidebarStore.accentColor.opacity(0.16) : AppleNotesTheme.secondarySurface)
-                )
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("开启/收起右侧关联笔记实时富文本工作台 (支持 LaTeX 公式、表格、待办清单)")
+            .padding(.horizontal, 4)
+            .frame(height: 22)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(AppleNotesTheme.sidebarBackground)
+        .menuStyle(.borderlessButton)
+        .frame(maxWidth: nameWidth.map { $0 + (compact ? 24 : 40) })
+        .fixedSize()
+        .aexusPointingHand()
+        .accessibilityLabel(L10n.t("当前画布页 \(currentDisplayName)", "Current page \(currentDisplayName)"))
+        .help(L10n.t("切换或管理画布页面 · \(currentDisplayName)", "Switch or manage pages · \(currentDisplayName)"))
     }
 
-    @ViewBuilder
-    private var selectedCellContextualActions: some View {
-        if canvasController.selectionCount > 0 && canvasController.isSelectedVertex {
-            if let noteId = canvasController.selectedNoteId,
-               let boundNote = drawioStore.activeNote(for: noteId) {
-                HStack(spacing: 6) {
-                    Button {
-                        drawioStore.splitStudioNoteId = noteId
-                        drawioStore.isSplitStudioVisible = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.text.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color(hex: "#F08705"))
-                            Text(boundNote.title.isEmpty ? "Untitled Note" : boundNote.title)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                                .frame(maxWidth: 135)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color(hex: "#F08705").opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("在分屏编辑器定位此节点的关联笔记")
-
-                    Button {
-                        drawioStore.projectNoteSpecToCanvasCell(noteId: noteId, cellId: canvasController.selectedCellId)
-                    } label: {
-                        Image(systemName: "function")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                            .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help("将笔记标题、待办摘要或首条 LaTeX 公式投射至当前图形卡片")
-
-                    if let cellId = canvasController.selectedCellId {
-                        Button {
-                            drawioStore.expandNoteOutlineDownstreamOnCanvas(noteId: noteId, cellId: cellId)
-                        } label: {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 4)
-                                .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help("将该笔记中的各级标题/清单一键展开为下游关联子节点")
-                    }
-                }
-            } else {
-                HStack(spacing: 6) {
-                    Button {
-                        canvasController.createAndBindNoteForSelectedOrSpecificCell(cellId: canvasController.selectedCellId)
-                    } label: {
-                        Label("新建关联笔记", systemImage: "plus.square.on.square")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color(hex: "#F08705").opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        drawioStore.pendingCellIdForBinding = canvasController.selectedCellId
-                        drawioStore.pendingCellTitleForBinding = canvasController.selectedCellTitle
-                        drawioStore.isNotePickerPresented = true
-                    } label: {
-                        Text("绑定已有…")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(AppleNotesTheme.secondarySurface, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+    private var zoomOutButton: some View {
+        Button {
+            canvasController.performCommand("zoomOut")
+        } label: {
+            Image(systemName: "minus")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(AexusTokens.secondaryInk)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .aexusInteractiveHover(cornerRadius: 5.5, accentColor: diagramAccentColor)
+        .help(L10n.t("缩小画布 (⌘-)", "Zoom Out (⌘-)"))
     }
 
-    // MARK: - Split Note Studio Pane (Right Side of Draw.io Canvas)
+    private var zoomPercentMenu: some View {
+        Menu {
+            ForEach([50, 75, 100, 125, 150, 200], id: \.self) { pct in
+                Button("\(pct)%") {
+                    canvasController.setZoomScale(Double(pct) / 100.0)
+                }
+            }
+            Divider()
+            Button {
+                canvasController.performCommand("fitWindow")
+            } label: {
+                Label(L10n.t("适应窗口大小 (⇧⌘H)", "Fit to Window (⇧⌘H)"), systemImage: "arrow.up.left.and.arrow.down.right.square")
+            }
+            Button {
+                canvasController.performCommand("resetZoom")
+            } label: {
+                Label(L10n.t("重置为 100% (⌘0)", "Reset to 100% (⌘0)"), systemImage: "1.magnifyingglass")
+            }
+        } label: {
+            Text("\(canvasController.zoomPercent)%")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(AexusTokens.primaryInk)
+                .frame(minWidth: 38)
+                .frame(height: 22)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .aexusPointingHand()
+        .help(L10n.t("调整缩放比例或适应屏幕", "Zoom level & fit to screen"))
+    }
+
+    private var zoomInButton: some View {
+        Button {
+            canvasController.performCommand("zoomIn")
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(AexusTokens.secondaryInk)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .aexusInteractiveHover(cornerRadius: 5.5, accentColor: diagramAccentColor)
+        .help(L10n.t("放大画布 (⌘+)", "Zoom In (⌘+)"))
+    }
+
+    private var fitScreenButton: some View {
+        Button {
+            canvasController.performCommand("fitWindow")
+        } label: {
+            Image(systemName: "viewfinder")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(AexusTokens.secondaryInk)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .aexusInteractiveHover(cornerRadius: 5.5, accentColor: diagramAccentColor)
+        .help(L10n.t("适应窗口全览 (⇧⌘H)", "Fit Canvas to Window (⇧⌘H)"))
+    }
+
+    // MARK: - Split Note Studio Pane (Right Side, On-Demand)
 
     private func splitResizeDivider(totalWidth: CGFloat) -> some View {
         ZStack {
             HairlineDivider(axis: .vertical)
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill((isHoveringSplitter || isDraggingSplitter) ? diagramAccentColor.opacity(0.65) : Color.clear)
+                .frame(width: 2.5, height: 36)
             Color.clear
-                .frame(width: 7)
+                .frame(width: 8)
                 .contentShape(Rectangle())
         }
-        .frame(width: 7)
+        .frame(width: 8)
+        .drawioResizeLeftRight()
         .onHover { hovering in
-            if hovering && !isHoveringSplitDivider {
-                NSCursor.resizeLeftRight.push()
-            } else if !hovering && isHoveringSplitDivider {
-                NSCursor.pop()
-            }
-            isHoveringSplitDivider = hovering
-        }
-        .onDisappear {
-            if isHoveringSplitDivider {
-                NSCursor.pop()
-                isHoveringSplitDivider = false
+            withAnimation(AexusMotion.microHover) {
+                isHoveringSplitter = hovering
             }
         }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
+                    isDraggingSplitter = true
                     if dragStartWidth == nil {
                         dragStartWidth = clampedSplitWidth
                     }
                     let base = dragStartWidth ?? clampedSplitWidth
                     let proposed = base - value.translation.width
-                    let maxAllowed = min(maxSplitWidth, max(minSplitWidth, totalWidth * 0.46))
+                    let maxAllowed = min(maxSplitWidth, max(minSplitWidth, totalWidth * 0.45))
                     liveSplitWidth = min(max(proposed, minSplitWidth), maxAllowed)
                 }
                 .onEnded { _ in
@@ -542,86 +566,76 @@ public struct DrawioStudioWorkspaceView: View {
                     }
                     liveSplitWidth = nil
                     dragStartWidth = nil
+                    isDraggingSplitter = false
                 }
         )
     }
 
     private var splitNoteStudioPane: some View {
         VStack(spacing: 0) {
-            // Split Studio Header Bar
             HStack(spacing: 8) {
-                Image(systemName: "link.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color(hex: "#F08705"))
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(diagramAccentColor)
 
-                if let noteId = effectiveSplitNoteId, let note = drawioStore.activeNote(for: noteId) {
+                if let noteId = effectiveSplitNoteId,
+                   let note = appState.referenceNoteSummary(for: noteId), !note.isDeleted {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(note.title.isEmpty ? "Untitled Node Note" : note.title)
+                        Text(note.title.isEmpty ? L10n.t("无标题节点笔记", "Untitled Node Note") : note.title)
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(AppleNotesTheme.primaryText)
+                            .foregroundStyle(AexusTokens.primaryInk)
                             .lineLimit(1)
-                        Text(sidebarStore.snapshot.foldersById[note.folderId]?.name ?? "Notes")
+                        Text(sidebarStore.snapshot.foldersById[note.folderId]?.name ?? L10n.t("笔记", "Notes"))
                             .font(.system(size: 10.5))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                             .lineLimit(1)
                     }
                 } else {
-                    Text("Node Linked Note")
+                    Text(L10n.t("关联笔记工作台", "Linked Note Studio"))
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
 
                 Spacer(minLength: 4)
 
-                Toggle(isOn: $drawioStore.followCanvasSelection) {
-                    Text("跟随选中")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .help("在 Draw.io 画布点击任意节点时自动切换到其关联笔记")
-
-                if let noteId = effectiveSplitNoteId {
-                    Button {
-                        canvasController.spotlight(noteId: noteId)
-                    } label: {
-                        Image(systemName: "scope")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("在 Draw.io 画布中聚焦高亮此笔记对应的节点")
-
-                    Button {
-                        appState.flushPendingSaves()
-                        appState.navigateToNote(id: noteId)
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("切换至全屏笔记编辑器打开")
-                }
-
                 Button {
-                    drawioStore.isSplitStudioVisible = false
+                    drawioStore.followCanvasSelection.toggle()
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 3.5) {
+                        Circle()
+                            .fill(drawioStore.followCanvasSelection ? Color.green : AexusTokens.tertiaryInk)
+                            .frame(width: 5.5, height: 5.5)
+                        Text(L10n.t("跟随选中", "Follow"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AexusTokens.secondaryInk)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(Capsule().fill(AexusTokens.subtleControlFill))
                 }
                 .buttonStyle(.plain)
-                .help("收起分屏笔记栏")
+                .aexusPointingHand()
+                .help(L10n.t("点击画布形状时自动同步切换右侧笔记", "Auto-switch right pane when selecting bound shapes"))
+
+                if let noteId = effectiveSplitNoteId {
+                    TopBarIconButton(systemImage: "scope", tooltip: L10n.t("在画布聚焦定位此节点", "Locate bound shape on canvas")) {
+                        canvasController.spotlight(noteId: noteId)
+                    }
+                    TopBarIconButton(systemImage: "arrow.up.left.and.arrow.down.right", tooltip: L10n.t("在笔记编辑器全屏打开", "Open in Note Editor")) {
+                        appState.flushPendingSaves(flushDrawioCanvas: false)
+                        drawioStore.jumpToBoundNoteFromActiveCanvas(noteId: noteId)
+                    }
+                }
+
+                TopBarIconButton(systemImage: "xmark", tooltip: L10n.t("收起关联笔记分屏", "Close Split Note Pane")) {
+                    withAnimation(AexusMotion.panelSpring) {
+                        drawioStore.isSplitStudioVisible = false
+                    }
+                }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(AppleNotesTheme.sidebarBackground)
+            .frame(height: 40)
+            .background(AexusTokens.sidebarSurface)
 
             HairlineDivider(axis: .horizontal)
 
@@ -635,25 +649,32 @@ public struct DrawioStudioWorkspaceView: View {
                         canvasController.spotlight(noteId: nextId)
                     },
                     onClosePreview: {
-                        drawioStore.isSplitStudioVisible = false
+                        withAnimation(AexusMotion.panelSpring) {
+                            drawioStore.isSplitStudioVisible = false
+                        }
                     }
                 )
             } else {
                 VStack(spacing: 12) {
-                    Image(systemName: "square.on.circle")
-                        .font(.system(size: 32, weight: .light))
-                        .foregroundStyle(Color(hex: "#F08705"))
-                    Text("在左侧画布添加或点击任意节点")
+                    ZStack {
+                        Circle()
+                            .fill(diagramAccentColor.opacity(0.12))
+                            .frame(width: 56, height: 56)
+                        Image(systemName: "square.on.circle")
+                            .font(.system(size: 24, weight: .medium))
+                            .foregroundStyle(diagramAccentColor)
+                    }
+                    Text(L10n.t("选中任意形状即可绑定或预览笔记", "Select any shape to bind or preview a note"))
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(AppleNotesTheme.primaryText)
-                    Text("新增图形节点会自动创建并绑定一篇 Aexus 笔记，\n在此处直接编写正文、LaTeX 公式、表格与待办清单。")
+                        .foregroundStyle(AexusTokens.primaryInk)
+                    Text(L10n.t("选中画布上的任意形状后，可在上方操作条绑定笔记，或双击已绑定形状直接跳转到完整编辑器。", "Select any shape on the canvas to bind a note from the contextual bar, or double-click a bound shape to jump straight to the Note Editor."))
                         .font(.system(size: 12))
                         .multilineTextAlignment(.center)
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                        .padding(.horizontal, 20)
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .padding(.horizontal, 24)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(AppleNotesTheme.editorBackground)
+                .background(AexusTokens.canvasPaper)
             }
         }
         .background(SplitStudioResponderAnchor(drawioStore: drawioStore))
@@ -666,129 +687,144 @@ public struct DrawioStudioWorkspaceView: View {
         let idx = canvasController.walkthroughIndex
         let current = (idx >= 0 && idx < steps.count) ? steps[idx] : nil
 
-        return HStack(spacing: 12) {
-            Button {
-                canvasController.stepWalkthrough(delta: -1) { step in
-                    if let nid = step.noteId, drawioStore.activeNote(for: nid) != nil {
-                        drawioStore.splitStudioNoteId = nid
-                        drawioStore.isSplitStudioVisible = true
+        return AexusFloatingGlassBar(cornerRadius: 22, horizontalPadding: 14, verticalPadding: 8) {
+            HStack(spacing: 12) {
+                Button {
+                    canvasController.stepWalkthrough(delta: -1) { step in
+                        if let nid = step.noteId, drawioStore.containsActiveNote(id: nid) {
+                            drawioStore.splitStudioNoteId = nid
+                        }
                     }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .frame(width: 28, height: 28)
+                        .background(AexusTokens.subtleControlFill, in: Circle())
                 }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .background(AppleNotesTheme.secondarySurface, in: Circle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 14, showHoverBackground: false))
+                .aexusPointingHand()
 
-            VStack(alignment: .center, spacing: 1) {
-                Text("Step \(min(idx + 1, max(1, steps.count))) / \(max(1, steps.count))")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(Color(hex: "#F08705"))
-                Text(current?.plainTitle ?? "Node")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppleNotesTheme.primaryText)
-                    .lineLimit(1)
-                    .frame(maxWidth: 240)
-            }
+                VStack(alignment: .center, spacing: 1.5) {
+                    Text(L10n.t("拓扑演示 \(min(idx + 1, max(1, steps.count))) / \(max(1, steps.count))", "Walkthrough \(min(idx + 1, max(1, steps.count))) / \(max(1, steps.count))"))
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(diagramAccentColor)
+                    Text(current?.plainTitle ?? L10n.t("节点", "Node"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .lineLimit(1)
+                        .frame(maxWidth: 240)
+                }
 
-            Button {
-                canvasController.stepWalkthrough(delta: 1) { step in
-                    if let nid = step.noteId, drawioStore.activeNote(for: nid) != nil {
-                        drawioStore.splitStudioNoteId = nid
-                        drawioStore.isSplitStudioVisible = true
+                Button {
+                    canvasController.stepWalkthrough(delta: 1) { step in
+                        if let nid = step.noteId, drawioStore.containsActiveNote(id: nid) {
+                            drawioStore.splitStudioNoteId = nid
+                        }
                     }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .frame(width: 28, height: 28)
+                        .background(AexusTokens.subtleControlFill, in: Circle())
                 }
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .frame(width: 28, height: 28)
-                    .background(AppleNotesTheme.secondarySurface, in: Circle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 14, showHoverBackground: false))
+                .aexusPointingHand()
 
-            Divider()
-                .frame(height: 18)
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(width: 1, height: 18)
 
-            Button("退出") {
-                canvasController.stopWalkthrough()
+                Button {
+                    canvasController.stopWalkthrough()
+                } label: {
+                    Text(L10n.t("结束", "Done"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(AexusTokens.subtleControlFill, in: Capsule())
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 12, showHoverBackground: false))
+                .aexusPointingHand()
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.16), radius: 12, x: 0, y: 5)
     }
 
-    // MARK: - Existing Note Picker Modal (Bind Shape to Existing Note)
+    // MARK: - Rename Page Sheet & Note Picker Sheet
+
+    private var renamePageSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.t("重命名画布页面", "Rename Canvas Page"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(AexusTokens.primaryInk)
+
+            TextField(L10n.t("页面名称", "Page name"), text: $pageRenameDraft)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    canvasController.renamePage(id: canvasController.currentPageId, newName: pageRenameDraft)
+                    isRenamingPageSheetPresented = false
+                }
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button {
+                    isRenamingPageSheetPresented = false
+                } label: {
+                    Text(L10n.t("取消", "Cancel"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(AexusTokens.subtleControlFill))
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7.5, showHoverBackground: true))
+                .aexusPointingHand()
+                .keyboardShortcut(.cancelAction)
+
+                Button {
+                    canvasController.renamePage(id: canvasController.currentPageId, newName: pageRenameDraft)
+                    isRenamingPageSheetPresented = false
+                } label: {
+                    Text(L10n.t("保存", "Save"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 7.5, style: .continuous).fill(diagramAccentColor))
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7.5, showHoverBackground: false))
+                .aexusPointingHand()
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+    }
 
     private var existingNotePickerSheet: some View {
-        let candidates = appState.readableActiveNotes.filter { note in
-            let q = notePickerFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !q.isEmpty else { return true }
-            return note.title.lowercased().contains(q) || note.snippet.lowercased().contains(q)
-        }
-
-        return VStack(alignment: .leading, spacing: 12) {
-            Text("绑定节点至已有笔记")
-                .font(.system(size: 15, weight: .semibold))
-
-            TextField("搜索笔记标题或正文…", text: $notePickerFilter)
-                .textFieldStyle(.roundedBorder)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(candidates.prefix(80)) { note in
-                        let displayTitle = note.title.isEmpty ? "Untitled Note" : note.title
-                        Button {
-                            canvasController.bindCellToExistingNote(
-                                cellId: drawioStore.pendingCellIdForBinding,
-                                noteId: note.id,
-                                noteTitle: displayTitle
-                            )
-                            drawioStore.splitStudioNoteId = note.id
-                            drawioStore.isNotePickerPresented = false
-                        } label: {
-                            HStack {
-                                Image(systemName: "doc.text")
-                                    .foregroundStyle(Color(hex: "#F08705"))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(displayTitle)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(AppleNotesTheme.primaryText)
-                                    if !note.snippet.isEmpty {
-                                        Text(note.snippet)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer()
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(AppleNotesTheme.secondarySurface.opacity(0.6), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+        let targetId = drawioStore.pendingCellIdForBinding ?? canvasController.selectedCellId
+        let currentBoundId: UUID? = {
+            if targetId == canvasController.selectedCellId {
+                return canvasController.selectedNoteId
             }
-            .frame(height: 280)
-
-            HStack {
-                Spacer()
-                Button("取消") {
-                    drawioStore.isNotePickerPresented = false
-                }
-                .keyboardShortcut(.cancelAction)
+            return drawioStore.activeDiagramBindings.first(where: { $0.cellId == targetId })?.noteId
+        }()
+        return NodeFlowNotePickerView(
+            appState: appState,
+            drawioStore: drawioStore,
+            targetCellId: targetId,
+            shapeLabel: drawioStore.pendingCellTitleForBinding.isEmpty
+                ? canvasController.selectedCellTitle
+                : drawioStore.pendingCellTitleForBinding,
+            currentBoundNoteId: currentBoundId,
+            accentColor: diagramAccentColor,
+            isSheetStyle: true,
+            onDismiss: {
+                drawioStore.isNotePickerPresented = false
             }
-        }
-        .padding(18)
-        .frame(width: 420)
+        )
     }
 
     // MARK: - Drag-and-Drop Handler
@@ -807,6 +843,30 @@ public struct DrawioStudioWorkspaceView: View {
     }
 }
 
+// MARK: - Crisp Top-Bar Icon Button
+
+struct TopBarIconButton: View {
+    let systemImage: String
+    var isActive: Bool = false
+    var activeTint: Color = .accentColor
+    let tooltip: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(isActive ? activeTint : AexusTokens.secondaryInk)
+                .frame(width: 28, height: 28)
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 7, showHoverBackground: false))
+        .aexusInteractiveHover(cornerRadius: 7, isSelected: isActive, accentColor: activeTint)
+        .help(tooltip)
+        .accessibilityLabel(tooltip)
+    }
+}
+
 // MARK: - Scientific & System Architecture Template Gallery Sheet
 
 public struct DrawioTemplateGallerySheet: View {
@@ -814,52 +874,101 @@ public struct DrawioTemplateGallerySheet: View {
     public let onSelectTemplate: (DrawioBuiltInTemplate, Bool) -> Void
     public let onCancel: () -> Void
 
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var autoCreateModuleNotes: Bool = true
+    @State private var hoveredTemplate: DrawioBuiltInTemplate? = nil
+
+    public init(
+        accentColor: Color,
+        onSelectTemplate: @escaping (DrawioBuiltInTemplate, Bool) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.accentColor = accentColor
+        self.onSelectTemplate = onSelectTemplate
+        self.onCancel = onCancel
+    }
 
     private let columns = [
-        GridItem(.flexible(minimum: 220), spacing: 12),
-        GridItem(.flexible(minimum: 220), spacing: 12)
+        GridItem(.flexible(minimum: 230), spacing: 12),
+        GridItem(.flexible(minimum: 230), spacing: 12)
     ]
 
+    private func localizedTitle(for tpl: DrawioBuiltInTemplate) -> String {
+        switch tpl {
+        case .blankCanvas: return L10n.t("空白节点流图", "Blank Node Flow")
+        case .scientificPipeline: return L10n.t("科研方法流水线 (MathJax)", "Scientific Paper Pipeline (MathJax)")
+        case .multiAgentDAG: return L10n.t("多智能体编排 DAG", "Multi-Agent Orchestrator DAG")
+        case .layeredSystemArchitecture: return L10n.t("分层系统架构图", "Layered System Architecture")
+        case .researchPaperMethodology: return L10n.t("研究方法与消融实验", "Research Methodology & Ablation")
+        case .swimlaneProtocol: return L10n.t("跨模块泳道协议流", "Cross-Module Swimlane Flow")
+        }
+    }
+
+    private func localizedSubtitle(for tpl: DrawioBuiltInTemplate) -> String {
+        switch tpl {
+        case .blankCanvas: return L10n.t("纯净点阵节点流图画布，任意形状均可绑定笔记", "Clean infinite Node Flow canvas with universal shape-to-note binding")
+        case .scientificPipeline: return L10n.t("包含 LaTeX 公式与阶段模块的论文级流程图", "Publication-ready figure with LaTeX equations & stage modules")
+        case .multiAgentDAG: return L10n.t("规划器 → 并行工作流 → 验证器闭环 DAG", "Planner → Parallel Workers → Verifier closed-loop DAG")
+        case .layeredSystemArchitecture: return L10n.t("展现层、核心引擎与存储层清晰分层", "Presentation, Core Engine, and Storage layers")
+        case .researchPaperMethodology: return L10n.t("问题定义、核心方法创新与评估指标矩阵", "Problem formulation, core methodology, and evaluation matrix")
+        case .swimlaneProtocol: return L10n.t("多角色泳道与清晰的正交消息路由", "Multi-actor swimlanes with orthogonal message routing")
+        }
+    }
+
     public var body: some View {
+        let _ = l10n.language
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("新建 Draw.io 科研与系统架构图")
-                        .font(.system(size: 16, weight: .bold))
-                    Text("从出版级科研流水线、多智能体 DAG 或分层架构模板起步，所有模块自动关联专属笔记。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.t("新建节点流图模板", "New Node Flow from Template"))
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(AexusTokens.primaryInk)
+                    Text(L10n.t("精选系统分层、多智能体流水线与学术方法图模板，开箱即享纯净点阵画布。", "Curated system architecture, multi-agent DAG, and research methodology templates."))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
                 Spacer()
+                Button {
+                    onCancel()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(AexusTokens.tertiaryInk)
+                }
+                .buttonStyle(.plain)
+                .aexusPointingHand()
             }
 
-            Toggle("自动为模板中的每个核心模块创建并绑定独立笔记 (1:1 融合)", isOn: $autoCreateModuleNotes)
+            Toggle(L10n.t("同时为模板中的核心模块生成关联笔记", "Auto-create bound notes for template modules"), isOn: $autoCreateModuleNotes)
                 .font(.system(size: 12.5, weight: .medium))
+                .tint(accentColor)
 
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(DrawioBuiltInTemplate.allCases) { tpl in
+                    let isHovered = hoveredTemplate == tpl
+                    let tint = Color(hex: tpl.accentHex)
+
                     Button {
                         onSelectTemplate(tpl, autoCreateModuleNotes)
                     } label: {
-                        HStack(alignment: .top, spacing: 10) {
+                        HStack(alignment: .top, spacing: 11) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(Color(hex: tpl.accentHex).opacity(0.14))
-                                    .frame(width: 38, height: 38)
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(tint.opacity(isHovered ? 0.20 : 0.12))
+                                    .frame(width: 40, height: 40)
                                 Image(systemName: tpl.icon)
                                     .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(Color(hex: tpl.accentHex))
+                                    .foregroundStyle(tint)
                             }
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(tpl.title)
+                            VStack(alignment: .leading, spacing: 3.5) {
+                                Text(localizedTitle(for: tpl))
                                     .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(AppleNotesTheme.primaryText)
+                                    .foregroundStyle(AexusTokens.primaryInk)
                                     .lineLimit(1)
-                                Text(tpl.subtitle)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                                Text(localizedSubtitle(for: tpl))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(AexusTokens.secondaryInk)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
                             }
@@ -867,28 +976,43 @@ public struct DrawioTemplateGallerySheet: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(isHovered ? AexusTokens.hoverFill : AexusTokens.subtleControlFill.opacity(0.65))
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(isHovered ? tint.opacity(0.48) : AexusTokens.hairline, lineWidth: 0.85)
+                        )
+                        .animation(AexusMotion.microHover, value: isHovered)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 12, showHoverBackground: false))
+                    .onHover { hoveredTemplate = $0 ? tpl : (hoveredTemplate == tpl ? nil : hoveredTemplate) }
+                    .aexusPointingHand()
                 }
             }
 
             HStack {
                 Spacer()
-                Button("取消", action: onCancel)
-                    .keyboardShortcut(.cancelAction)
+                Button(action: onCancel) {
+                    Text(L10n.t("取消", "Cancel"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6.5)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(AexusTokens.subtleControlFill))
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 8, showHoverBackground: true))
+                .aexusPointingHand()
+                .keyboardShortcut(.cancelAction)
             }
         }
-        .padding(20)
-        .frame(width: 580)
+        .padding(22)
+        .frame(width: 600)
     }
 }
 
-// MARK: - Inline Live Synced Draw.io Diagram Card (Embedded Inside Any Aexus Note via `/drawio`)
+// MARK: - Inline Live Synced Node Flow Card (Embedded Inside Any Aexus Note)
 
 public struct InlineDrawioDiagramBlockView: View {
     @ObservedObject public var drawioStore: DrawioStudioStore
@@ -897,6 +1021,9 @@ public struct InlineDrawioDiagramBlockView: View {
     public let onOpenInStudio: (UUID) -> Void
     public let onDeleteBlock: (() -> Void)?
     public let onUpdateBlock: ((UUID, String?) -> Void)?
+
+    @ObservedObject private var l10n = AexusLocalization.shared
+    @State private var isCardHovered: Bool = false
 
     public init(
         drawioStore: DrawioStudioStore,
@@ -927,14 +1054,15 @@ public struct InlineDrawioDiagramBlockView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         let resolved = diagram
         let accent = Color(hex: resolved?.accentHex ?? "#F08705")
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Image(systemName: resolved?.icon ?? "flowchart")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(resolved != nil ? accent : AppleNotesTheme.secondaryText)
+                    .foregroundStyle(resolved != nil ? accent : AexusTokens.secondaryInk)
 
                 if !drawioStore.diagrams.isEmpty, let onUpdateBlock {
                     Menu {
@@ -945,54 +1073,58 @@ public struct InlineDrawioDiagramBlockView: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(resolved?.title ?? (caption ?? "Diagram Deleted (Select Replacement)"))
+                            Text(resolved?.title ?? (caption ?? L10n.t("节点流图已删除（点击重新选择）", "Node Flow deleted (click to reselect)")))
                                 .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(resolved != nil ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
+                                .foregroundStyle(resolved != nil ? AexusTokens.primaryInk : AexusTokens.secondaryInk)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(AppleNotesTheme.tertiaryText)
+                                .foregroundStyle(AexusTokens.tertiaryInk)
                         }
                     }
                     .menuStyle(.borderlessButton)
-                    .fixedSize()
+                    .menuIndicator(.hidden)
+                    .layoutPriority(1)
+                    .aexusPointingHand()
                 } else {
-                    Text(resolved?.title ?? (caption ?? "Diagram Unavailable"))
+                    Text(resolved?.title ?? (caption ?? L10n.t("节点流图不可用", "Node Flow unavailable")))
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(resolved != nil ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
+                        .foregroundStyle(resolved != nil ? AexusTokens.primaryInk : AexusTokens.secondaryInk)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
 
-                if let resolved {
-                    Text("\(resolved.nodeCount) 节点 · \(resolved.pageCount) 页")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                }
-
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
 
                 if let targetId = resolved?.id {
                     Button {
                         onOpenInStudio(targetId)
                     } label: {
-                        Label("在 Draw.io 中编辑", systemImage: "arrow.up.right.square")
-                            .font(.system(size: 11.5, weight: .semibold))
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(accent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(accent.opacity(0.12), in: Capsule())
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 12, showHoverBackground: false))
+                    .aexusInteractiveHover(cornerRadius: 6, accentColor: accent)
+                    .help(L10n.t("在节点流图中打开", "Open in Node Flow"))
+                    .accessibilityLabel(L10n.t("在节点流图中打开", "Open in Node Flow"))
                 }
 
                 if let onDeleteBlock {
                     Button(role: .destructive, action: onDeleteBlock) {
                         Image(systemName: "trash")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("从笔记移除此内嵌架构图块（不会删除原画布）")
+                    .opacity(isCardHovered ? 1.0 : 0.45)
+                    .aexusInteractiveHover(cornerRadius: 6, accentColor: .red)
+                    .help(L10n.t("从笔记移除此内嵌卡片（不删除原节点流图）", "Remove embedded card from note (keeps Node Flow)"))
                 }
             }
 
@@ -1002,7 +1134,8 @@ public struct InlineDrawioDiagramBlockView: View {
                     fallbackIcon: resolved?.icon ?? "flowchart",
                     accentColor: accent
                 )
-                .frame(height: 185)
+                .frame(height: 190)
+                .aexusPointingHand()
                 .onTapGesture(count: 2) {
                     if let targetId = resolved?.id {
                         onOpenInStudio(targetId)
@@ -1011,22 +1144,27 @@ public struct InlineDrawioDiagramBlockView: View {
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
-                    Text("关联的 Draw.io 画布已被删除，可点击上方菜单重新绑定其他画布或移除此内嵌块。")
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                    Text(L10n.t("关联的节点流图已被删除，可点击上方标题切换其他画布或移除此卡片。", "The linked Node Flow was deleted. Choose another canvas above or remove this card."))
                         .font(.system(size: 12))
-                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
                 .padding(.vertical, 16)
                 .frame(maxWidth: .infinity)
-                .background(AppleNotesTheme.secondarySurface.opacity(0.4), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(AexusTokens.subtleControlFill.opacity(0.5), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
         }
-        .padding(12)
-        .background(AppleNotesTheme.secondarySurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 1)
+        .padding(13)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(AexusTokens.subtleControlFill.opacity(isCardHovered ? 0.65 : 0.45))
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(isCardHovered ? accent.opacity(0.32) : AexusTokens.hairline, lineWidth: 0.85)
+        )
+        .animation(AexusMotion.microHover, value: isCardHovered)
+        .onHover { isCardHovered = $0 }
         .onAppear {
             drawioStore.bootstrapIfNeeded()
             drawioStore.markWorkspaceMounted()

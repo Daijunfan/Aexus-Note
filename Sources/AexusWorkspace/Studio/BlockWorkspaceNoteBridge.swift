@@ -36,10 +36,6 @@ public struct BlockWorkspaceTodoItem: Identifiable, Equatable, Hashable, Sendabl
 // MARK: - Cross-Module Bridge (`Note <-> BlockPage <-> Markdown <-> MindMap`)
 
 public enum BlockWorkspaceNoteBridge {
-    private static let rainbowBranchHexes: [String] = [
-        "#007AFF", "#AF52DE", "#00C7BE", "#34C759", "#FF9500", "#FF2D55", "#5856D6"
-    ]
-
     // MARK: 1. Workspace Todo Extraction & Toggle
 
     /// Extracts all non-empty `.todo` blocks across active user pages, sorted with pending tasks first then newest `updatedAt`.
@@ -55,7 +51,7 @@ public enum BlockWorkspaceNoteBridge {
                 output.append(
                     BlockWorkspaceTodoItem(
                         pageId: page.id,
-                        pageTitle: page.displayTitle,
+                        pageTitle: page.localizedDisplayTitle,
                         pageIcon: page.icon,
                         blockId: entry.block.id,
                         text: text,
@@ -93,7 +89,7 @@ public enum BlockWorkspaceNoteBridge {
         databasesById: [UUID: WorkspaceDatabase] = [:],
         itemsByDatabaseId: [UUID: [WorkspaceItem]] = [:]
     ) -> String {
-        var lines: [String] = ["# \(page.displayTitle)", ""]
+        var lines: [String] = ["# \(page.localizedDisplayTitle)", ""]
         let visibleProps = page.userVisibleProperties.filter { !$0.value.isEmpty }
         if !visibleProps.isEmpty {
             for (k, v) in visibleProps {
@@ -128,7 +124,7 @@ public enum BlockWorkspaceNoteBridge {
                 case .numberedList:
                     lines.append("\(pad)\(numberedIndex). \(text)")
                 case .toggle:
-                    lines.append("\(pad)- **\(text.isEmpty ? "折叠详情" : text)**")
+                    lines.append("\(pad)- **\(text.isEmpty ? L10n.t("折叠详情", "Toggle") : text)**")
                     if !block.children.isEmpty {
                         render(block.children, indent: indent + 1)
                     }
@@ -148,7 +144,7 @@ public enum BlockWorkspaceNoteBridge {
                     lines.append("\(pad)---")
                 case .columnList:
                     for (idx, col) in block.columns.enumerated() {
-                        lines.append("\(pad)#### 分栏 \(idx + 1)")
+                        lines.append("\(pad)#### \(L10n.t("分栏 \(idx + 1)", "Column \(idx + 1)"))")
                         render(col.blocks, indent: indent)
                     }
                 case .inlineDatabase:
@@ -159,11 +155,11 @@ public enum BlockWorkspaceNoteBridge {
                         lines.append(contentsOf: renderDatabaseMarkdownTable(database: db, items: rows, pad: pad))
                         lines.append("")
                     } else {
-                        let fallback = text.isEmpty ? "Embedded Database" : text
-                        lines.append("\(pad)*[Database: \(fallback)]*")
+                        let fallback = text.isEmpty ? L10n.t("内嵌数据库", "Embedded Database") : text
+                        lines.append("\(pad)*[\(L10n.t("数据库", "Database")): \(fallback)]*")
                     }
                 case .subpageLink:
-                    let label = text.isEmpty ? "Subpage" : text
+                    let label = text.isEmpty ? L10n.t("子页面", "Sub-page") : text
                     if let target = block.targetPageId {
                         lines.append("\(pad)- [\(label)](aexus://workspace/\(target.uuidString))")
                     } else {
@@ -175,7 +171,7 @@ public enum BlockWorkspaceNoteBridge {
                     let pageTag = block.embeddedPageIndex.map { " (P.\($0 + 1))" } ?? ""
                     lines.append("\(pad)> 📖 \(text)\(pageTag)")
                 case .mindMapEmbed:
-                    lines.append("\(pad)- 🧠 Mind Map: \(text)")
+                    lines.append("\(pad)- 🧠 \(L10n.t("思维导图", "Mind Map")): \(text)")
                 case .tableOfContents:
                     for heading in page.headings {
                         let hPad = String(repeating: "  ", count: max(0, heading.level - 1))
@@ -203,7 +199,7 @@ public enum BlockWorkspaceNoteBridge {
     ) -> [String] {
         let columnsById = Dictionary(uniqueKeysWithValues: database.columns.map { ($0.id, $0.name) })
         let visibleProps = database.properties.filter(\.isVisibleInTable)
-        var headers = ["Title", "Status", "Priority"]
+        var headers = [L10n.t("标题", "Title"), L10n.t("状态", "Status"), L10n.t("优先级", "Priority")]
         headers.append(contentsOf: visibleProps.map(\.name))
 
         func escapeCell(_ s: String) -> String {
@@ -217,11 +213,11 @@ public enum BlockWorkspaceNoteBridge {
         tableLines.append("\(pad)| " + headers.map { _ in "---" }.joined(separator: " | ") + " |")
 
         for item in items {
-            let statusName = columnsById[item.columnId] ?? (item.isCompleted ? "Done" : "Open")
+            let statusName = columnsById[item.columnId] ?? (item.isCompleted ? L10n.t("已完成", "Done") : L10n.t("进行中", "Open"))
             var cells = [
-                item.title.isEmpty ? "Untitled" : item.title,
+                item.title.isEmpty ? L10n.t("无标题", "Untitled") : item.title,
                 statusName,
-                item.priority == .none ? "-" : item.priority.displayName
+                item.priority == .none ? "-" : localizedPriorityLabel(item.priority)
             ]
             for prop in visibleProps {
                 let val = item.propertyValues[prop.id]?.displayText(schema: prop) ?? ""
@@ -232,11 +228,20 @@ public enum BlockWorkspaceNoteBridge {
         return tableLines
     }
 
+    private static func localizedPriorityLabel(_ priority: TaskPriority) -> String {
+        switch priority {
+        case .none: return L10n.t("无", "None")
+        case .low: return L10n.t("低", "Low")
+        case .medium: return L10n.t("中", "Medium")
+        case .high: return L10n.t("高", "High")
+        }
+    }
+
     // MARK: 3. Markdown Import (`Markdown -> BlockPage`)
 
     public static func parseMarkdownIntoPage(
         markdown: String,
-        fallbackTitle: String = "Imported Page",
+        fallbackTitle: String = L10n.t("导入的页面", "Imported Page"),
         parentPageId: UUID? = nil
     ) -> BlockPage {
         let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
@@ -330,157 +335,6 @@ public enum BlockWorkspaceNoteBridge {
     /// Compiles a structured `BlockPage` (headings, toggles, todos, callouts, multi-column blocks) into an XMind `MindMapDocument`
     /// with full `linkedBlockPageId` provenance back to `page.id`.
     public static func compileToMindMap(_ page: BlockPage) -> MindMapDocument {
-        let now = Date()
-        let rootId = UUID()
-        var nodes: [MindMapNodeModel] = [
-            MindMapNodeModel(
-                id: rootId,
-                parentId: nil,
-                title: page.displayTitle,
-                noteText: page.pageDescription,
-                linkedNoteId: page.linkedNoteId,
-                linkedBlockPageId: page.id,
-                createdAt: now,
-                updatedAt: now
-            )
-        ]
-
-        // Stack of `(headingLevel, nodeId)` so H1 -> H2 -> H3 & body bullets nest naturally
-        var sectionStack: [(level: Int, nodeId: UUID)] = [(0, rootId)]
-        var topBranchCounter = 0
-
-        func currentSectionParent(forHeadingLevel level: Int?) -> UUID {
-            if let level {
-                while let last = sectionStack.last, last.level >= level && sectionStack.count > 1 {
-                    sectionStack.removeLast()
-                }
-                return sectionStack.last?.nodeId ?? rootId
-            }
-            return sectionStack.last?.nodeId ?? rootId
-        }
-
-        func appendBlocks(_ items: [PageBlock], forcedParentId: UUID?, inheritedHex: String?) {
-            for (idx, block) in items.enumerated() {
-                if block.type == .divider || block.type == .tableOfContents {
-                    continue
-                }
-                if block.type == .columnList {
-                    for (colIdx, col) in block.columns.enumerated() {
-                        let colNodeId = UUID()
-                        let branchHex = inheritedHex ?? rainbowBranchHexes[(topBranchCounter + colIdx) % rainbowBranchHexes.count]
-                        let parent = forcedParentId ?? currentSectionParent(forHeadingLevel: nil)
-                        nodes.append(
-                            MindMapNodeModel(
-                                id: colNodeId,
-                                parentId: parent,
-                                title: "分栏 \(colIdx + 1)",
-                                colorHex: branchHex,
-                                sortOrder: idx * 10 + colIdx,
-                                linkedBlockPageId: page.id,
-                                createdAt: now,
-                                updatedAt: now
-                            )
-                        )
-                        appendBlocks(col.blocks, forcedParentId: colNodeId, inheritedHex: branchHex)
-                    }
-                    continue
-                }
-                if block.type == .syncedBlock {
-                    appendBlocks(block.children, forcedParentId: forcedParentId, inheritedHex: inheritedHex)
-                    continue
-                }
-
-                let rawText = block.ownPlainText.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !rawText.isEmpty || !block.children.isEmpty else { continue }
-
-                let parentId: UUID
-                if let forcedParentId {
-                    parentId = forcedParentId
-                } else if let hLevel = block.type.headingLevel {
-                    parentId = currentSectionParent(forHeadingLevel: hLevel)
-                } else {
-                    parentId = currentSectionParent(forHeadingLevel: nil)
-                }
-
-                let branchHex: String
-                if parentId == rootId {
-                    branchHex = rainbowBranchHexes[topBranchCounter % rainbowBranchHexes.count]
-                    topBranchCounter += 1
-                } else {
-                    branchHex = inheritedHex ?? rainbowBranchHexes[max(0, topBranchCounter - 1) % rainbowBranchHexes.count]
-                }
-
-                let marker: MindMapMarker?
-                switch block.type {
-                case .todo:
-                    marker = block.isChecked ? .task100 : .task0
-                case .callout:
-                    marker = .idea
-                default:
-                    marker = nil
-                }
-
-                let nodeTitle = rawText.isEmpty ? block.type.displayName : String(rawText.prefix(120))
-                let nodeNote = rawText.count > 120 ? rawText : ""
-                let nodeId = UUID()
-                nodes.append(
-                    MindMapNodeModel(
-                        id: nodeId,
-                        parentId: parentId,
-                        title: nodeTitle,
-                        noteText: nodeNote,
-                        marker: marker,
-                        colorHex: branchHex,
-                        hyperlinkURL: block.bookmarkURL,
-                        equationLatex: block.type == .equation ? rawText : nil,
-                        sortOrder: nodes.count,
-                        linkedBlockPageId: page.id,
-                        createdAt: now,
-                        updatedAt: now
-                    )
-                )
-
-                if let hLevel = block.type.headingLevel, forcedParentId == nil {
-                    sectionStack.append((hLevel, nodeId))
-                }
-
-                if !block.children.isEmpty {
-                    appendBlocks(block.children, forcedParentId: nodeId, inheritedHex: branchHex)
-                }
-            }
-        }
-
-        appendBlocks(page.blocks, forcedParentId: nil, inheritedHex: nil)
-
-        // Ensure a blank page still produces an immediately usable starter map
-        if nodes.count == 1 {
-            for (idx, label) in ["核心目标", "关键要点", "下一步行动"].enumerated() {
-                nodes.append(
-                    MindMapNodeModel(
-                        parentId: rootId,
-                        title: label,
-                        colorHex: rainbowBranchHexes[idx % rainbowBranchHexes.count],
-                        sortOrder: idx + 1,
-                        linkedBlockPageId: page.id,
-                        createdAt: now,
-                        updatedAt: now
-                    )
-                )
-            }
-        }
-
-        return MindMapDocument(
-            title: page.displayTitle,
-            icon: "arrow.triangle.branch",
-            folderId: page.folderId,
-            structureRaw: MindMapStructure.mindMap.rawValue,
-            themeId: "classicPaper",
-            rootNodeId: rootId,
-            nodes: nodes,
-            linkedNoteId: page.linkedNoteId,
-            isFavorite: page.isFavorite,
-            createdAt: now,
-            updatedAt: now
-        )
+        BlockWorkspaceBridge.compileToMindMap(page)
     }
 }

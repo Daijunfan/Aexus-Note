@@ -12,10 +12,15 @@ public final class MindMapStudioStore: ObservableObject {
     public let repository: MindMapRepository?
     public let crossLinkRepository: CrossLinkRepository?
 
-    @Published public private(set) var documents: [MindMapDocument] = []
+    @Published public private(set) var documents: [MindMapDocument] = [] {
+        didSet {
+            documentRevision &+= 1
+        }
+    }
     @Published public var activeDocumentId: UUID? = nil {
         didSet {
             if oldValue != activeDocumentId {
+                documentRevision &+= 1
                 handleActiveDocumentChanged()
             }
         }
@@ -34,17 +39,36 @@ public final class MindMapStudioStore: ObservableObject {
 
     @Published public var searchQuery: String = ""
     @Published public var isSearchBarVisible: Bool = false
-    @Published public var isFormatInspectorVisible: Bool = true
+    /// Default `false` per `01_PM_UX_DECISION.md` to maximize 100% pure canvas breathing room; toggles on demand with spring animation.
+    @Published public var isFormatInspectorVisible: Bool = false
+    /// Default `false` so Pad Mind Map opens cleanly without an oversized minimap box covering the canvas.
+    @Published public var isMiniMapVisible: Bool = false
+    @Published public var inspectorTab: MindMapFormatInspectorPanel.Tab = .map
+    @Published public private(set) var revealRequestToken: UUID?
+
+    public func openNoteInspector() {
+        inspectorTab = .links
+        withAnimation(MindMapStudioMotion.panelSpring) {
+            isFormatInspectorVisible = true
+        }
+    }
     @Published public var isCommandPalettePresented: Bool = false
     @Published public var isTemplateSheetPresented: Bool = false
     @Published public var relationshipSourceNodeId: UUID? = nil
     @Published public var statusToastMessage: String? = nil
 
-    // Undo / Redo per active document
+    // Undo / Redo per active document + O(1) 120Hz Layout & Search Snapshot Cache
     private var undoStack: [MindMapDocument] = []
     private var redoStack: [MindMapDocument] = []
     private let maxUndoDepth = 50
     private var hasBootstrapped = false
+    private var documentRevision: UInt64 = 0
+    private var cachedLayoutRevision: UInt64 = .max
+    private var cachedLayoutViewportSize: CGSize = .zero
+    private var cachedLayoutSnapshot: MindMapLayoutSnapshot? = nil
+    private var cachedSearchRevision: UInt64 = .max
+    private var cachedSearchQuery: String = ""
+    private var cachedSearchMatches: Set<UUID> = []
 
     // Format Painter clipboard (`⌥⌘C` / `⌥⌘V`)
     public struct StyleClipboard: Equatable, Sendable {
@@ -56,7 +80,7 @@ public final class MindMapStudioStore: ObservableObject {
     }
     @Published public var styleClipboard: StyleClipboard? = nil
 
-    // MARK: - Cross-Space Integration Callbacks (Wired by Manager / AppState)
+    // MARK: - Cross-Space Integration Callbacks (Wired by Manager / AppState / VisualCanvas)
 
     /// Invoked when user clicks "Create / Bind Note" on a mind-map topic; returns the Note UUID.
     public var onBindOrCreateNoteForNode: ((MindMapDocument, MindMapNodeModel) -> UUID?)?
@@ -67,7 +91,9 @@ public final class MindMapStudioStore: ObservableObject {
     /// Invoked to jump directly to a Notion BlockPage.
     public var onNavigateToBlockPage: ((UUID) -> Void)?
     /// Invoked when user exports a MindMap as a rich Note (`(document, markdownOutline) -> createdNoteId`).
-    public var onExportToNote: ((MindMapDocument, String) -> UUID?)?
+    public var onExportToNote: ((MindMapDocument, NoteDocument) -> UUID?)?
+    /// Invoked when user clicks 1-Click Convert MindMap -> Architecture Diagram (`Draw.io`).
+    public var onConvertMindMapToDiagram: ((MindMapDocument) -> Void)?
     /// Invoked when clicking a map in the sidebar so centerMode switches to `.mindmapStudio`.
     public var onActivateStudio: (() -> Void)?
 
@@ -93,7 +119,16 @@ public final class MindMapStudioStore: ObservableObject {
         guard let doc = activeDocument else {
             return MindMapTreeLayoutEngine.layout(document: MindMapDocument(title: "Mind Map"), canvasSize: canvasViewportSize)
         }
-        return MindMapTreeLayoutEngine.layout(document: doc, canvasSize: canvasViewportSize)
+        if let cached = cachedLayoutSnapshot,
+           cachedLayoutRevision == documentRevision,
+           cachedLayoutViewportSize == canvasViewportSize {
+            return cached
+        }
+        let computed = MindMapTreeLayoutEngine.layout(document: doc, canvasSize: canvasViewportSize)
+        cachedLayoutRevision = documentRevision
+        cachedLayoutViewportSize = canvasViewportSize
+        cachedLayoutSnapshot = computed
+        return computed
     }
 
     public var focusedNode: MindMapNodeModel? {
@@ -113,6 +148,9 @@ public final class MindMapStudioStore: ObservableObject {
     public var searchMatchingNodeIds: Set<UUID> {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty, let doc = activeDocument else { return [] }
+        if cachedSearchRevision == documentRevision && cachedSearchQuery == q {
+            return cachedSearchMatches
+        }
         var matches = Set<UUID>()
         for n in doc.nodes {
             if n.title.lowercased().contains(q)
@@ -122,6 +160,9 @@ public final class MindMapStudioStore: ObservableObject {
                 matches.insert(n.id)
             }
         }
+        cachedSearchRevision = documentRevision
+        cachedSearchQuery = q
+        cachedSearchMatches = matches
         return matches
     }
 
@@ -151,6 +192,16 @@ public final class MindMapStudioStore: ObservableObject {
         }
     }
 
+    public func resolveLinkTarget(_ endpoint: CrossLinkEndpoint) -> (documentId: UUID, topicId: UUID?)? {
+        guard let target = try? repository?.resolveLinkTarget(endpoint) else { return nil }
+        if let index = documents.firstIndex(where: { $0.id == target.document.id }) {
+            if documents[index] != target.document { documents[index] = target.document }
+        } else {
+            documents.append(target.document)
+        }
+        return (target.document.id, target.topic?.id)
+    }
+
     public func selectDocument(_ id: UUID?) {
         guard let id else {
             activeDocumentId = nil
@@ -174,34 +225,36 @@ public final class MindMapStudioStore: ObservableObject {
             focusedNodeId = nil
             selectedNodeIds = []
         }
-        requestFitToScreen()
+        requestFitToScreen(prioritizesTopicReadability: true)
     }
 
     // MARK: - Document-Level CRUD
 
     @discardableResult
     public func createNewDocument(
-        title: String = "Untitled Mind Map",
+        title: String? = nil,
         structure: MindMapStructure = .mindMap,
         themeId: String = "classicPaper",
         folderId: UUID? = nil
     ) -> MindMapDocument {
+        let resolvedTitle = title ?? L10n.t("未命名思维导图", "Untitled Mind Map")
         let rootId = UUID()
         var doc = MindMapDocument(
             id: UUID(),
-            title: title,
+            title: resolvedTitle,
             icon: structure.systemImage,
             folderId: folderId,
             structureRaw: structure.rawValue,
             themeId: themeId,
             rootNodeId: rootId,
             nodes: [
-                MindMapNodeModel(id: rootId, parentId: nil, title: title)
+                MindMapNodeModel(id: rootId, parentId: nil, title: resolvedTitle)
             ]
         )
-        _ = doc.addChildTopic(to: rootId, title: "Main Topic 1", preferredSide: .right)
-        _ = doc.addChildTopic(to: rootId, title: "Main Topic 2", preferredSide: .right)
-        _ = doc.addChildTopic(to: rootId, title: "Main Topic 3", preferredSide: .left)
+        _ = doc.addChildTopic(to: rootId, title: L10n.t("主要主题 1", "Main Topic 1"), preferredSide: .right)
+        _ = doc.addChildTopic(to: rootId, title: L10n.t("主要主题 2", "Main Topic 2"), preferredSide: .right)
+        _ = doc.addChildTopic(to: rootId, title: L10n.t("主要主题 3", "Main Topic 3"), preferredSide: .left)
+        doc.annotations.showMiniMap = false
         doc.normalizeTreeInvariants()
         return persistAndInsert(doc, makeActive: true)
     }
@@ -209,7 +262,7 @@ public final class MindMapStudioStore: ObservableObject {
     @discardableResult
     public func createFromTemplate(_ template: MindMapBuiltInTemplate, folderId: UUID? = nil) -> MindMapDocument {
         let doc = template.instantiateDocument(folderId: folderId)
-        showToast("Created \"\(template.title)\"")
+        showToast(L10n.t("已创建模板「\(template.title)」", "Created from template \"\(template.title)\""))
         return persistAndInsert(doc, makeActive: true)
     }
 
@@ -217,13 +270,13 @@ public final class MindMapStudioStore: ObservableObject {
         if let repository, let cloned = try? repository.duplicateDocument(id: id) {
             reloadDocuments()
             selectDocument(cloned.id)
-            showToast("Duplicated mind map")
+            showToast(L10n.t("已复制导图副本", "Duplicated mind map"))
             return
         }
         guard let source = documents.first(where: { $0.id == id }) else { return }
         var copy = source
         copy.id = UUID()
-        copy.title = "\(source.title) Copy"
+        copy.title = L10n.t("\(source.title) 副本", "\(source.title) Copy")
         persistAndInsert(copy, makeActive: true)
     }
 
@@ -239,7 +292,9 @@ public final class MindMapStudioStore: ObservableObject {
         guard !trimmed.isEmpty, let idx = documents.firstIndex(where: { $0.id == id }) else { return }
         documents[idx].title = trimmed
         if let rootIdx = documents[idx].indexOfNode(id: documents[idx].rootNodeId),
-           documents[idx].nodes[rootIdx].title == "Untitled Mind Map" || documents[idx].nodes[rootIdx].title.isEmpty {
+           documents[idx].nodes[rootIdx].title == "Untitled Mind Map"
+            || documents[idx].nodes[rootIdx].title == "未命名思维导图"
+            || documents[idx].nodes[rootIdx].title.isEmpty {
             documents[idx].nodes[rootIdx].title = trimmed
         }
         saveDocumentSnapshot(documents[idx])
@@ -253,14 +308,37 @@ public final class MindMapStudioStore: ObservableObject {
         }
     }
 
-    // MARK: - Cross-Module Bridges (MarginNote Study & Apple Notes)
+    // MARK: - Cross-Module Bridges (Draw.io Visual Canvas, MarginNote Study & Apple Notes)
+
+    /// 1-Click Diagram -> MindMap extraction inside Unified Visual Canvas Studio.
+    @discardableResult
+    public func createMindMapFromDrawioDiagram(
+        diagram: DrawioDiagram,
+        bindings: [DrawioNodeBinding] = []
+    ) -> MindMapDocument {
+        var compiled = MindMapInteropCodec.compileDrawioDiagramToMindMap(diagram: diagram, bindings: bindings)
+        if !compiled.title.hasSuffix("导图") && !compiled.title.lowercased().contains("mind map") {
+            compiled.title = L10n.t("\(compiled.title) — 导图", "\(compiled.title) — Mind Map")
+        }
+        let saved = persistAndInsert(compiled, makeActive: true)
+        syncCrossLinks(for: saved)
+        _ = try? crossLinkRepository?.link(
+            sourceKind: .mindMap,
+            sourceId: saved.id,
+            targetKind: .drawioDiagram,
+            targetId: diagram.id,
+            relation: .derivedFrom
+        )
+        showToast(L10n.t("已从节点流图提取为思维导图（\(saved.nodes.count) 个主题）", "Extracted Mind Map from Node Flow (\(saved.nodes.count) topics)"))
+        return saved
+    }
 
     @discardableResult
     public func createMindMapFromNote(note: Note) -> MindMapDocument {
         let compiled = MindMapInteropCodec.compileFromNote(note)
         let saved = persistAndInsert(compiled, makeActive: true)
         syncCrossLinks(for: saved)
-        showToast("Compiled mind map from \"\(saved.title)\"")
+        showToast(L10n.t("已从笔记「\(saved.title)」生成导图", "Generated Mind Map from \"\(saved.title)\""))
         return saved
     }
 
@@ -271,19 +349,7 @@ public final class MindMapStudioStore: ObservableObject {
         excerpts: [StudyExcerpt],
         targetDocumentId: UUID? = nil
     ) -> MindMapDocument {
-        let items: [MindMapExcerptImportItem] = excerpts.map { ex in
-            MindMapExcerptImportItem(
-                excerptId: ex.id,
-                parentExcerptId: ex.parentId,
-                title: ex.displayTitle,
-                quoteText: ex.quoteText,
-                commentText: ex.commentText,
-                pageIndex: ex.pageIndex,
-                colorHex: ex.colorHex,
-                tags: ex.tags,
-                linkedNoteId: ex.linkedNoteId
-            )
-        }
+        let items = excerpts.map(MindMapExcerptImportItem.init(excerpt:))
         return appendExcerptsToMindMap(
             documentTitle: documentTitle,
             studyDocId: studyDocId ?? excerpts.first?.documentId,
@@ -308,62 +374,20 @@ public final class MindMapStudioStore: ObservableObject {
             let rootId = UUID()
             targetDoc = MindMapDocument(
                 id: UUID(),
-                title: documentTitle.isEmpty ? "Study Synthesis Map" : documentTitle,
+                title: documentTitle.isEmpty ? L10n.t("精读综合导图", "Reader Synthesis Map") : documentTitle,
                 icon: "book.pages",
                 structureRaw: MindMapStructure.mindMap.rawValue,
                 themeId: "dawnPaper",
                 rootNodeId: rootId,
-                nodes: [MindMapNodeModel(id: rootId, parentId: nil, title: documentTitle.isEmpty ? "Study Synthesis" : documentTitle)],
+                nodes: [MindMapNodeModel(id: rootId, parentId: nil, title: documentTitle.isEmpty ? L10n.t("精读综合", "Reader Synthesis") : documentTitle)],
                 linkedStudyDocId: studyDocId
             )
         }
 
-        var excerptToNodeId: [UUID: UUID] = [:]
-        for n in targetDoc.nodes {
-            if let exId = n.linkedStudyExcerptId {
-                excerptToNodeId[exId] = n.id
-            }
-        }
-
-        // Two-pass import preserving parent-child excerpt hierarchy
-        for item in excerpts {
-            if let existingNodeId = excerptToNodeId[item.excerptId],
-               let nIdx = targetDoc.indexOfNode(id: existingNodeId) {
-                targetDoc.nodes[nIdx].title = item.title
-                targetDoc.nodes[nIdx].quoteText = item.quoteText.isEmpty ? nil : item.quoteText
-                targetDoc.nodes[nIdx].noteText = item.commentText
-                targetDoc.nodes[nIdx].sourcePageIndex = item.pageIndex
-                targetDoc.nodes[nIdx].colorHex = item.colorHex
-                targetDoc.nodes[nIdx].labels = item.tags
-                continue
-            }
-            let created = targetDoc.addChildTopic(
-                to: targetDoc.rootNodeId,
-                title: item.title,
-                noteText: item.commentText,
-                colorHex: item.colorHex,
-                labels: item.tags,
-                linkedNoteId: item.linkedNoteId,
-                linkedStudyDocumentId: studyDocId,
-                linkedStudyExcerptId: item.excerptId,
-                sourcePageIndex: item.pageIndex,
-                quoteText: item.quoteText.isEmpty ? nil : item.quoteText
-            )
-            excerptToNodeId[item.excerptId] = created.id
-        }
-
-        for item in excerpts {
-            if let pExId = item.parentExcerptId,
-               let myNodeId = excerptToNodeId[item.excerptId],
-               let parentNodeId = excerptToNodeId[pExId] {
-                _ = targetDoc.reparentNode(nodeId: myNodeId, newParentId: parentNodeId)
-            }
-        }
-
-        targetDoc.normalizeTreeInvariants()
+        _ = targetDoc.mergeStudyExcerpts(excerpts, documentId: studyDocId)
         let saved = persistAndInsert(targetDoc, makeActive: true)
         syncCrossLinks(for: saved)
-        showToast("Synced \(excerpts.count) study excerpt\(excerpts.count == 1 ? "" : "s") to Mind Map")
+        showToast(L10n.t("已同步 \(excerpts.count) 条精读摘录至思维导图", "Synced \(excerpts.count) reader excerpts to Mind Map"))
         return saved
     }
 
@@ -381,7 +405,7 @@ public final class MindMapStudioStore: ObservableObject {
                     draft.nodes[idx].linkedNoteId = createdNoteId
                 }
             }
-            showToast("Bound topic to Note")
+            showToast(L10n.t("已关联主题至独立笔记", "Linked topic to note"))
         }
     }
 
@@ -391,7 +415,7 @@ public final class MindMapStudioStore: ObservableObject {
                 draft.nodes[idx].linkedNoteId = noteId
             }
         }
-        showToast("Linked topic to Note")
+        showToast(L10n.t("已绑定既有笔记", "Bound existing note"))
     }
 
     public func unbindNote(from nodeId: UUID) {
@@ -403,13 +427,10 @@ public final class MindMapStudioStore: ObservableObject {
     }
 
     public func exportActiveMindMapToNote() {
+        commitInlineEditing()
         guard let doc = activeDocument else { return }
-        let md = MindMapInteropCodec.exportMarkdownOutline(document: doc)
-        if let noteId = onExportToNote?(doc, md) {
-            mutateActiveDocument { draft in
-                draft.linkedNoteId = noteId
-            }
-            showToast("Exported Mind Map to Notes")
+        if onExportToNote?(doc, MindMapInteropCodec.compileToNoteDocument(doc)) != nil {
+            reloadDocuments()
         }
     }
 
@@ -465,6 +486,33 @@ public final class MindMapStudioStore: ObservableObject {
         }
     }
 
+    public func revealNode(_ id: UUID) {
+        guard let document = activeDocument, let topic = document.node(id: id) else { return }
+        relationshipSourceNodeId = nil
+        var parentId = topic.parentId
+        var collapsedAncestors: Set<UUID> = []
+        while let id = parentId, let parent = document.node(id: id) {
+            if parent.isCollapsed { collapsedAncestors.insert(id) }
+            parentId = parent.parentId
+        }
+        if !collapsedAncestors.isEmpty {
+            mutateActiveDocument { draft in
+                for index in draft.nodes.indices where collapsedAncestors.contains(draft.nodes[index].id) {
+                    draft.nodes[index].isCollapsed = false
+                }
+            }
+        }
+        activeSubMode = .map
+        selectNode(id)
+        revealRequestToken = UUID()
+    }
+
+    public func centerOnFocusedNode() {
+        guard let id = focusedNodeId, let frame = activeLayout.nodeFrames[id] else { return }
+        canvasOffset = CGSize(width: -frame.midX * canvasScale, height: -frame.midY * canvasScale)
+        revealRequestToken = nil
+    }
+
     public func beginInlineEditing(nodeId: UUID? = nil) {
         guard let doc = activeDocument else { return }
         let targetId = nodeId ?? focusedNodeId ?? doc.rootNodeId
@@ -501,7 +549,7 @@ public final class MindMapStudioStore: ObservableObject {
         let parentId = focusedNodeId ?? doc.rootNodeId
         var createdId: UUID?
         mutateActiveDocument { draft in
-            let child = draft.addChildTopic(to: parentId, title: "Subtopic")
+            let child = draft.addChildTopic(to: parentId, title: L10n.t("子主题", "Subtopic"))
             createdId = child.id
         }
         if let cid = createdId {
@@ -517,7 +565,10 @@ public final class MindMapStudioStore: ObservableObject {
         let anchorId = focusedNodeId ?? doc.rootNodeId
         var createdId: UUID?
         mutateActiveDocument { draft in
-            let sib = draft.addSiblingTopic(after: anchorId, title: anchorId == draft.rootNodeId ? "Main Topic" : "Subtopic")
+            let sib = draft.addSiblingTopic(
+                after: anchorId,
+                title: anchorId == draft.rootNodeId ? L10n.t("主要主题", "Main Topic") : L10n.t("子主题", "Subtopic")
+            )
             createdId = sib.id
         }
         if let cid = createdId {
@@ -532,7 +583,7 @@ public final class MindMapStudioStore: ObservableObject {
         let pt = worldPoint ?? CGPoint(x: 280, y: -180)
         var createdId: UUID?
         mutateActiveDocument { draft in
-            let fl = draft.addFloatingTopic(title: "Floating Topic", at: MindMapPoint(pt))
+            let fl = draft.addFloatingTopic(title: L10n.t("自由主题", "Floating Topic"), at: MindMapPoint(pt))
             createdId = fl.id
         }
         if let cid = createdId {
@@ -547,8 +598,8 @@ public final class MindMapStudioStore: ObservableObject {
         if editingNodeId != nil { return }
         let targets = selectedNodeIds.isEmpty ? (focusedNodeId.map { Set([$0]) } ?? []) : selectedNodeIds
         let deletable = targets.filter { $0 != doc.rootNodeId }
-        guard !deletable.isEmpty else { return }
-        let nextFocus = doc.node(id: deletable.first!)?.parentId ?? doc.rootNodeId
+        guard let firstDeletable = deletable.first else { return }
+        let nextFocus = doc.node(id: firstDeletable)?.parentId ?? doc.rootNodeId
         mutateActiveDocument { draft in
             for id in deletable {
                 _ = draft.deleteSubtree(nodeId: id)
@@ -562,6 +613,120 @@ public final class MindMapStudioStore: ObservableObject {
         guard let targetId = focusedNodeId else { return }
         mutateActiveDocument { draft in
             draft.toggleCollapse(nodeId: targetId)
+        }
+    }
+
+    /// Spatial & structural keyboard arrow navigation (`↑` `↓` `←` `→`) across all 7 MindMap layouts and floating topics.
+    public func navigateFocus(dx: Int, dy: Int) {
+        guard editingNodeId == nil, (dx != 0 || dy != 0), let doc = activeDocument else { return }
+        let layout = activeLayout
+        let currentId = focusedNodeId ?? selectedNodeIds.first ?? doc.rootNodeId
+        guard let origin = layout.nodeCenters[currentId],
+              let currentNode = doc.node(id: currentId) else {
+            selectNode(doc.rootNodeId)
+            return
+        }
+
+        let currentSide = layout.nodeSides[currentId] ?? .center
+        let dirX = CGFloat(dx)
+        let dirY = CGFloat(dy)
+
+        // 1. Sibling step along secondary axis (e.g. ↑/↓ in horizontal trees, ←/→ in orgChart/timeline)
+        if let parentId = currentNode.parentId,
+           let parentCenter = layout.nodeCenters[parentId] {
+            let parentVecX = abs(origin.x - parentCenter.x)
+            let parentVecY = abs(origin.y - parentCenter.y)
+            let treeFlowsHorizontally = parentVecX >= parentVecY
+
+            let siblingIds = doc.children(of: parentId).map(\.id).filter { sibId in
+                guard sibId != currentId, !layout.hiddenNodeIds.contains(sibId) else { return false }
+                return (layout.nodeSides[sibId] ?? .center) == currentSide
+            }
+
+            if treeFlowsHorizontally && dy != 0 {
+                var bestSibId: UUID?
+                var bestDeltaY = CGFloat.greatestFiniteMagnitude
+                for sibId in siblingIds {
+                    guard let c = layout.nodeCenters[sibId] else { continue }
+                    let matchesDir = dy > 0 ? (c.y > origin.y + 4) : (c.y < origin.y - 4)
+                    let delta = abs(c.y - origin.y)
+                    if matchesDir && delta < bestDeltaY {
+                        bestDeltaY = delta
+                        bestSibId = sibId
+                    }
+                }
+                if let nextSibId = bestSibId {
+                    selectNode(nextSibId)
+                    return
+                }
+            } else if !treeFlowsHorizontally && dx != 0 {
+                var bestSibId: UUID?
+                var bestDeltaX = CGFloat.greatestFiniteMagnitude
+                for sibId in siblingIds {
+                    guard let c = layout.nodeCenters[sibId] else { continue }
+                    let matchesDir = dx > 0 ? (c.x > origin.x + 4) : (c.x < origin.x - 4)
+                    let delta = abs(c.x - origin.x)
+                    if matchesDir && delta < bestDeltaX {
+                        bestDeltaX = delta
+                        bestSibId = sibId
+                    }
+                }
+                if let nextSibId = bestSibId {
+                    selectNode(nextSibId)
+                    return
+                }
+            }
+
+            // 2. Step back toward structural parent when pressing in parent's primary direction
+            let toParentX = parentCenter.x - origin.x
+            let toParentY = parentCenter.y - origin.y
+            let parentForward = toParentX * dirX + toParentY * dirY
+            let parentLateral = abs(toParentX * dirY + toParentY * dirX)
+            if parentForward > 8 && parentForward >= parentLateral * 0.65 {
+                selectNode(parentId)
+                return
+            }
+        }
+
+        // 3. Step outward into visible children lying in the pressed direction
+        var bestChildId: UUID?
+        var bestChildDist = CGFloat.greatestFiniteMagnitude
+        for child in doc.children(of: currentId) where !layout.hiddenNodeIds.contains(child.id) {
+            guard let childCenter = layout.nodeCenters[child.id] else { continue }
+            let vx = childCenter.x - origin.x
+            let vy = childCenter.y - origin.y
+            let forward = vx * dirX + vy * dirY
+            let lateral = abs(vx * dirY + vy * dirX)
+            guard forward > 8, forward >= lateral * 0.35 else { continue }
+            let dist = hypot(vx, vy)
+            if dist < bestChildDist {
+                bestChildDist = dist
+                bestChildId = child.id
+            }
+        }
+        if let chosenChildId = bestChildId {
+            selectNode(chosenChildId)
+            return
+        }
+
+        // 4. Spatial directional cone fallback across cousins & floating topics
+        var bestCandidateId: UUID?
+        var bestScore = CGFloat.greatestFiniteMagnitude
+        for (candId, candCenter) in layout.nodeCenters where candId != currentId && !layout.hiddenNodeIds.contains(candId) {
+            let vx = candCenter.x - origin.x
+            let vy = candCenter.y - origin.y
+            let forward = vx * dirX + vy * dirY
+            let lateral = abs(vx * dirY + vy * dirX)
+            guard forward > 6, lateral <= forward * 2.4 else { continue }
+            let score = forward + lateral * 2.35
+            if score < bestScore {
+                bestScore = score
+                bestCandidateId = candId
+            }
+        }
+
+        if let nextId = bestCandidateId {
+            selectNode(nextId)
         }
     }
 
@@ -617,10 +782,10 @@ public final class MindMapStudioStore: ObservableObject {
         let extraIds = selectedNodeIds.count > 1 ? Array(selectedNodeIds) : []
         mutateActiveDocument { draft in
             draft.annotations.boundaries.append(
-                MindMapBoundary(rootNodeId: rootId, nodeIds: extraIds, title: "Group", colorHex: "#3B82F6")
+                MindMapBoundary(rootNodeId: rootId, nodeIds: extraIds, title: L10n.t("分组边界", "Boundary"), colorHex: "#3B82F6")
             )
         }
-        showToast("Added Boundary")
+        showToast(L10n.t("已添加外框边界", "Added boundary"))
     }
 
     public func addSummaryForFocused() {
@@ -636,29 +801,30 @@ public final class MindMapStudioStore: ObservableObject {
         }
         mutateActiveDocument { draft in
             if draft.children(of: parentId).isEmpty {
-                _ = draft.addChildTopic(to: parentId, title: "Point 1")
+                _ = draft.addChildTopic(to: parentId, title: L10n.t("要点 1", "Point 1"))
             }
             draft.annotations.summaries.append(
-                MindMapSummary(parentNodeId: parentId, title: "Key Takeaway", colorHex: "#8B5CF6")
+                MindMapSummary(parentNodeId: parentId, title: L10n.t("核心归纳", "Summary"), colorHex: "#8B5CF6")
             )
         }
-        showToast("Added Curly-Brace Summary")
+        showToast(L10n.t("已添加大括号概要", "Added summary"))
     }
 
     public func beginRelationshipLinking() {
         guard let fid = focusedNodeId ?? activeDocument?.rootNodeId else { return }
         relationshipSourceNodeId = fid
-        showToast("Click another topic to connect Relationship")
+        showToast(L10n.t("请点击目标主题以建立跨分支关联线", "Click a target topic to create a relationship"))
     }
 
-    public func addRelationship(from sourceId: UUID, to targetId: UUID, label: String = "Related") {
+    public func addRelationship(from sourceId: UUID, to targetId: UUID, label: String? = nil) {
         guard sourceId != targetId else { return }
+        let resolvedLabel = label ?? L10n.t("关联", "Related")
         mutateActiveDocument { draft in
             draft.annotations.relationships.append(
-                MindMapRelationship(sourceNodeId: sourceId, targetNodeId: targetId, label: label, colorHex: "#F97316")
+                MindMapRelationship(sourceNodeId: sourceId, targetNodeId: targetId, label: resolvedLabel, colorHex: "#F97316")
             )
         }
-        showToast("Connected cross-branch Relationship")
+        showToast(L10n.t("已建立跨分支关联线", "Added relationship"))
     }
 
     // MARK: - Format Painter
@@ -672,7 +838,7 @@ public final class MindMapStudioStore: ObservableObject {
             stickerRaw: node.stickerRaw,
             labels: node.labels
         )
-        showToast("Copied topic style")
+        showToast(L10n.t("已复制主题样式 (⌥⌘C)", "Copied topic style (⌥⌘C)"))
     }
 
     public func pasteStyleToSelection() {
@@ -690,22 +856,40 @@ public final class MindMapStudioStore: ObservableObject {
                 }
             }
         }
-        showToast("Pasted topic style")
+        showToast(L10n.t("已粘贴主题样式 (⌥⌘V)", "Pasted topic style (⌥⌘V)"))
     }
 
     // MARK: - Viewport Camera Controls
 
-    public func requestFitToScreen() {
+    public private(set) var prefersReadableFit = false
+
+    public func requestFitToScreen(prioritizesTopicReadability: Bool = false) {
+        prefersReadableFit = prioritizesTopicReadability
         fitRequestToken = UUID()
     }
 
-    public func fitViewport(in canvasSize: CGSize) {
+    public func fitViewport(in canvasSize: CGSize, prioritizesTopicReadability: Bool = false) {
         guard canvasSize.width > 40, canvasSize.height > 40 else { return }
         let snap = activeLayout
         let bounds = snap.worldBounds
-        let scaleX = (canvasSize.width * 0.86) / max(160, bounds.width)
-        let scaleY = (canvasSize.height * 0.84) / max(120, bounds.height)
-        let clampedScale = min(1.15, max(0.38, min(scaleX, scaleY)))
+        let scaleX = (canvasSize.width * 0.88) / max(160, bounds.width)
+        let scaleY = (canvasSize.height * 0.82) / max(120, bounds.height)
+        let clampedScale = min(1.08, max(0.34, min(scaleX, scaleY)))
+        // Only enforce a minimum readability floor on massive maps that would otherwise shrink below 44%;
+        // standard and compact (960x640) windows fit 100% of topics cleanly inside the viewport without right-edge clipping.
+        let readableScale: CGFloat = 0.44
+        if prioritizesTopicReadability, clampedScale < readableScale, let root = activeDocument?.rootNodeId,
+           let frame = snap.nodeFrames[root] {
+            canvasScale = readableScale
+            let left = frame.minX * canvasScale
+            let right = frame.maxX * canvasScale
+            let fittedX = -bounds.midX * canvasScale
+            canvasOffset = CGSize(
+                width: min(max(fittedX, 24 - canvasSize.width * 0.5 - left), canvasSize.width * 0.5 - 24 - right),
+                height: -frame.midY * canvasScale
+            )
+            return
+        }
         canvasScale = clampedScale
         canvasOffset = CGSize(
             width: -bounds.midX * clampedScale,
@@ -716,44 +900,95 @@ public final class MindMapStudioStore: ObservableObject {
     public func zoomBy(factor: CGFloat) {
         let next = min(2.4, max(0.30, canvasScale * factor))
         canvasScale = next
+        let pct = Int(round(next * 100))
+        showToast(L10n.t("画布缩放 \(pct)%", "Zoom \(pct)%"))
     }
 
     public func resetZoom() {
         fitViewport(in: canvasViewportSize)
+        let pct = Int(round(canvasScale * 100))
+        showToast(L10n.t("已适配全图 (\(pct)%)", "Fit to Screen (\(pct)%)"))
+    }
+
+    // MARK: - Unified Bidirectional Canvas DSL (`AexusCanvasDSL`)
+
+    public func exportDSL() -> String {
+        guard let doc = activeDocument else {
+            return AexusCanvasDSL.format(CanvasDSLDocument(kind: .mindmap, title: L10n.t("未命名思维导图", "Untitled Mind Map")))
+        }
+        return AexusCanvasDSL.format(AexusCanvasDSL.fromMindMapDocument(doc))
+    }
+
+    public func applyExternalDocument(_ nextDoc: MindMapDocument) {
+        var normalized = nextDoc
+        if let current = activeDocument {
+            normalized.folderId = normalized.folderId ?? current.folderId
+            normalized.isFavorite = current.isFavorite
+        }
+        normalized.normalizeTreeInvariants()
+        redoStack.removeAll()
+        replaceActiveDocument(with: normalized, recordUndo: true)
+        focusedNodeId = normalized.rootNodeId
+        selectedNodeIds = [normalized.rootNodeId]
+        requestFitToScreen()
+        showToast(L10n.t("已从 DSL 应用思维导图（\(normalized.nodes.count) 主题）", "Applied Mind Map from DSL (\(normalized.nodes.count) topics)"))
+    }
+
+    @discardableResult
+    public func applyDSL(_ text: String) -> Result<Void, [CanvasDSLDiagnostic]> {
+        switch AexusCanvasDSL.parse(text) {
+        case .failure(let diagnostics):
+            return .failure(diagnostics)
+        case .success(let dslDoc):
+            var adjusted = dslDoc
+            let trimmed = adjusted.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let existing = activeDocument,
+               (trimmed.isEmpty || trimmed == "Untitled Canvas" || trimmed == "Untitled Mind Map" || trimmed == "未命名思维导图") {
+                adjusted.title = existing.title
+            }
+            let converted = AexusCanvasDSL.toMindMapDocument(adjusted, existingId: activeDocument?.id)
+            applyExternalDocument(converted)
+            return .success(())
+        }
+    }
+
+    @discardableResult
+    public func createFromDSLTemplate(_ template: CanvasDSLBuiltInTemplate, folderId: UUID? = nil) -> MindMapDocument? {
+        guard case .success(let dslDoc) = AexusCanvasDSL.applyTemplate(template.rawValue) else {
+            return nil
+        }
+        var doc = AexusCanvasDSL.toMindMapDocument(dslDoc)
+        doc.folderId = folderId
+        let saved = persistAndInsert(doc, makeActive: true)
+        focusedNodeId = saved.rootNodeId
+        selectedNodeIds = [saved.rootNodeId]
+        requestFitToScreen()
+        showToast(L10n.t("已创建 DSL 模板「\(saved.title)」", "Created from DSL template \"\(saved.title)\""))
+        return saved
     }
 
     // MARK: - Native File Import / Export Panels
 
     public func presentImportPanel() {
         let panel = NSOpenPanel()
-        panel.title = "Import Mind Map (.xmind, .opml, .md)"
+        panel.title = L10n.t("导入思维导图 (.xmind, .opml, .md, .drawio)", "Import Mind Map (.xmind, .opml, .md, .drawio)")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         var types: [UTType] = [.plainText, .xml, .data]
         if let xmindType = UTType(filenameExtension: "xmind") { types.insert(xmindType, at: 0) }
         if let opmlType = UTType(filenameExtension: "opml") { types.insert(opmlType, at: 1) }
+        if let drawioType = UTType(filenameExtension: "drawio") { types.insert(drawioType, at: 2) }
         panel.allowedContentTypes = types
 
         guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
-        let ext = url.pathExtension.lowercased()
-        let baseName = url.deletingPathExtension().lastPathComponent
-
-        let imported: MindMapDocument?
-        switch ext {
-        case "xmind":
-            imported = MindMapInteropCodec.importXmindData(data, fallbackTitle: baseName)
-        case "opml", "xml":
-            let str = String(data: data, encoding: .utf8) ?? ""
-            imported = MindMapInteropCodec.importOPML(str, fallbackTitle: baseName)
-        default:
-            let str = String(data: data, encoding: .utf8) ?? ""
-            imported = MindMapInteropCodec.importMarkdownOutline(str, fallbackTitle: baseName)
-        }
-
-        if let doc = imported {
-            persistAndInsert(doc, makeActive: true)
-            showToast("Imported \"\(doc.title)\"")
+        do {
+            let document = try MindMapInteropCodec.importWorkbook(from: data, filename: url.lastPathComponent)
+            let imported = persistAndInsert(document, makeActive: true)
+            selectDocument(imported.id)
+            showToast(L10n.t("已导入「\(imported.title)」", "Imported \"\(imported.title)\""))
+        } catch {
+            showToast(L10n.t("无法导入「\(url.lastPathComponent)」", "Could not import \"\(url.lastPathComponent)\""))
         }
     }
 
@@ -766,10 +1001,10 @@ public final class MindMapStudioStore: ObservableObject {
         public var id: String { rawValue }
         public var title: String {
             switch self {
-            case .xmind: return "XMind Workbook (.xmind)"
-            case .opml: return "OPML 2.0 Outline (.opml)"
-            case .markdown: return "Markdown Document (.md)"
-            case .svg: return "Vector Diagram (.svg)"
+            case .xmind: return L10n.t("XMind 工作簿 (.xmind)", "XMind Workbook (.xmind)")
+            case .opml: return L10n.t("OPML 2.0 大纲 (.opml)", "OPML 2.0 Outline (.opml)")
+            case .markdown: return L10n.t("Markdown 文档 (.md)", "Markdown Document (.md)")
+            case .svg: return L10n.t("矢量图 (.svg)", "Vector Diagram (.svg)")
             }
         }
         public var ext: String {
@@ -785,7 +1020,7 @@ public final class MindMapStudioStore: ObservableObject {
     public func presentExportPanel(kind: ExportKind) {
         guard let doc = activeDocument else { return }
         let panel = NSSavePanel()
-        panel.title = "Export \(kind.title)"
+        panel.title = L10n.t("导出 \(kind.title)", "Export \(kind.title)")
         let safeName = doc.title.replacingOccurrences(of: "/", with: "-")
         panel.nameFieldStringValue = "\(safeName).\(kind.ext)"
 
@@ -794,20 +1029,20 @@ public final class MindMapStudioStore: ObservableObject {
         case .xmind:
             if let data = MindMapInteropCodec.exportXmindData(document: doc) {
                 try? data.write(to: url)
-                showToast("Exported .xmind workbook")
+                showToast(L10n.t("已导出 .xmind 工作簿", "Exported .xmind workbook"))
             }
         case .opml:
             let xml = MindMapInteropCodec.exportOPML(document: doc)
             try? xml.data(using: .utf8)?.write(to: url)
-            showToast("Exported .opml outline")
+            showToast(L10n.t("已导出 .opml 大纲", "Exported .opml outline"))
         case .markdown:
             let md = MindMapInteropCodec.exportMarkdownOutline(document: doc)
             try? md.data(using: .utf8)?.write(to: url)
-            showToast("Exported Markdown outline")
+            showToast(L10n.t("已导出 Markdown 大纲", "Exported Markdown outline"))
         case .svg:
             let svg = MindMapInteropCodec.exportSVG(document: doc)
             try? svg.data(using: .utf8)?.write(to: url)
-            showToast("Exported Vector SVG")
+            showToast(L10n.t("已导出矢量 SVG", "Exported vector SVG"))
         }
     }
 
@@ -854,9 +1089,6 @@ public final class MindMapStudioStore: ObservableObject {
             outgoing.append((.studyDocument, sId, nil, nil))
         }
         for node in doc.nodes {
-            if let nId = node.linkedNoteId {
-                outgoing.append((.note, nId, nil, node.id.uuidString))
-            }
             if let exId = node.linkedStudyExcerptId {
                 outgoing.append((.studyExcerpt, exId, nil, node.id.uuidString))
             }
@@ -878,11 +1110,15 @@ public final class MindMapStudioStore: ObservableObject {
     }
 
     public func showToast(_ message: String) {
-        statusToastMessage = message
+        withAnimation(MindMapStudioMotion.snappySpring) {
+            statusToastMessage = message
+        }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             if self.statusToastMessage == message {
-                self.statusToastMessage = nil
+                withAnimation(MindMapStudioMotion.microHover) {
+                    self.statusToastMessage = nil
+                }
             }
         }
     }

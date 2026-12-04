@@ -4,7 +4,7 @@ import AppKit
 import PDFKit
 import AexusCore
 
-// MARK: - Unified Multi-Format MarginNote Study Document Reader (.pdf / .epub / .markdown / .text)
+// MARK: - Super Reader Multi-Format Document View (.pdf / .epub / .web / .html / .markdown / .plainText / .richText / .image)
 
 public struct StudyDocumentReaderView: View {
     public let document: StudyDocument
@@ -13,8 +13,10 @@ public struct StudyDocumentReaderView: View {
     public let selectedExcerptId: UUID?
     public let externalController: StudyReaderController?
     public let jumpRequest: StudyReaderJumpRequest?
+    public let onApplyJumpRequest: (UUID) -> Void
     public let snapshotDirectoryURL: URL?
     public let accentColor: Color
+    public let accentHex: String
     public let onCreateExcerpt: (StudyExcerptDraft) -> Void
     public let onSelectExcerpt: (StudyExcerpt) -> Void
     public let onDeleteExcerpt: ((UUID) -> Void)?
@@ -23,20 +25,9 @@ public struct StudyDocumentReaderView: View {
     public let onClearPageInkStrokes: ((Int) -> Void)?
     public let onUpdateReadingPosition: (_ currentPage: Int, _ progress: Double) -> Void
     public let onChangePaperTone: (StudyPaperTone) -> Void
+    public let onBookmarkChange: ((StudyBookmark, Bool) -> Void)?
 
     @StateObject private var internalController = StudyReaderController()
-    @State private var loadedPDFDocument: PDFDocument? = nil
-    @State private var loadedFlowBook: StudyFlowBook = .empty()
-    @State private var pdfOutlineItems: [StudyOutlineItem] = []
-    @State private var searchHits: [StudySearchHit] = []
-    @State private var activeSearchHitIndex: Int = 0
-    @State private var bookmarks: [StudyBookmarkItem] = []
-    @State private var pageInputText: String = "1"
-    @State private var isColorPopoverPresented: Bool = false
-    @State private var isDisplayPopoverPresented: Bool = false
-    @State private var showHighlights: Bool = true
-    @State private var showMarginNotes: Bool = true
-    @State private var loadErrorMessage: String? = nil
 
     private var activeController: StudyReaderController {
         externalController ?? internalController
@@ -49,8 +40,10 @@ public struct StudyDocumentReaderView: View {
         selectedExcerptId: UUID? = nil,
         controller: StudyReaderController? = nil,
         jumpRequest: StudyReaderJumpRequest? = nil,
+        onApplyJumpRequest: @escaping (UUID) -> Void = { _ in },
         snapshotDirectoryURL: URL? = nil,
         accentColor: Color = Color(studyHex: StudyDesignTokens.defaultAccentHex),
+        accentHex: String = StudyDesignTokens.defaultAccentHex,
         onCreateExcerpt: @escaping (StudyExcerptDraft) -> Void = { _ in },
         onSelectExcerpt: @escaping (StudyExcerpt) -> Void = { _ in },
         onDeleteExcerpt: ((UUID) -> Void)? = nil,
@@ -58,7 +51,8 @@ public struct StudyDocumentReaderView: View {
         onDeleteInkStroke: @escaping (UUID) -> Void = { _ in },
         onClearPageInkStrokes: ((Int) -> Void)? = nil,
         onUpdateReadingPosition: @escaping (_ currentPage: Int, _ progress: Double) -> Void = { _, _ in },
-        onChangePaperTone: @escaping (StudyPaperTone) -> Void = { _ in }
+        onChangePaperTone: @escaping (StudyPaperTone) -> Void = { _ in },
+        onBookmarkChange: ((StudyBookmark, Bool) -> Void)? = nil
     ) {
         self.document = document
         self.excerpts = excerpts
@@ -66,8 +60,10 @@ public struct StudyDocumentReaderView: View {
         self.selectedExcerptId = selectedExcerptId
         self.externalController = controller
         self.jumpRequest = jumpRequest
+        self.onApplyJumpRequest = onApplyJumpRequest
         self.snapshotDirectoryURL = snapshotDirectoryURL
         self.accentColor = accentColor
+        self.accentHex = accentHex
         self.onCreateExcerpt = onCreateExcerpt
         self.onSelectExcerpt = onSelectExcerpt
         self.onDeleteExcerpt = onDeleteExcerpt
@@ -76,6 +72,7 @@ public struct StudyDocumentReaderView: View {
         self.onClearPageInkStrokes = onClearPageInkStrokes
         self.onUpdateReadingPosition = onUpdateReadingPosition
         self.onChangePaperTone = onChangePaperTone
+        self.onBookmarkChange = onBookmarkChange
     }
 
     /// Convenience initializer accepting `storageRootURL` (automatically scoping snapshots under `<storageRootURL>/Snapshots`).
@@ -86,8 +83,10 @@ public struct StudyDocumentReaderView: View {
         selectedExcerptId: UUID? = nil,
         controller: StudyReaderController? = nil,
         jumpRequest: StudyReaderJumpRequest? = nil,
+        onApplyJumpRequest: @escaping (UUID) -> Void = { _ in },
         storageRootURL: URL?,
         accentColor: Color = Color(studyHex: StudyDesignTokens.defaultAccentHex),
+        accentHex: String = StudyDesignTokens.defaultAccentHex,
         onCreateExcerpt: @escaping (StudyExcerptDraft) -> Void = { _ in },
         onSelectExcerpt: @escaping (StudyExcerpt) -> Void = { _ in },
         onDeleteExcerpt: ((UUID) -> Void)? = nil,
@@ -95,7 +94,8 @@ public struct StudyDocumentReaderView: View {
         onDeleteInkStroke: @escaping (UUID) -> Void = { _ in },
         onClearPageInkStrokes: ((Int) -> Void)? = nil,
         onUpdateReadingPosition: @escaping (_ currentPage: Int, _ progress: Double) -> Void = { _, _ in },
-        onChangePaperTone: @escaping (StudyPaperTone) -> Void = { _ in }
+        onChangePaperTone: @escaping (StudyPaperTone) -> Void = { _ in },
+        onBookmarkChange: ((StudyBookmark, Bool) -> Void)? = nil
     ) {
         self.init(
             document: document,
@@ -104,8 +104,10 @@ public struct StudyDocumentReaderView: View {
             selectedExcerptId: selectedExcerptId,
             controller: controller,
             jumpRequest: jumpRequest,
+            onApplyJumpRequest: onApplyJumpRequest,
             snapshotDirectoryURL: storageRootURL?.appendingPathComponent("Snapshots", isDirectory: true),
             accentColor: accentColor,
+            accentHex: accentHex,
             onCreateExcerpt: onCreateExcerpt,
             onSelectExcerpt: onSelectExcerpt,
             onDeleteExcerpt: onDeleteExcerpt,
@@ -113,7 +115,8 @@ public struct StudyDocumentReaderView: View {
             onDeleteInkStroke: onDeleteInkStroke,
             onClearPageInkStrokes: onClearPageInkStrokes,
             onUpdateReadingPosition: onUpdateReadingPosition,
-            onChangePaperTone: onChangePaperTone
+            onChangePaperTone: onChangePaperTone,
+            onBookmarkChange: onBookmarkChange
         )
     }
 
@@ -124,21 +127,12 @@ public struct StudyDocumentReaderView: View {
             inkStrokes: inkStrokes,
             selectedExcerptId: selectedExcerptId,
             controller: activeController,
+            showsStandaloneProgressHairline: externalController == nil,
             jumpRequest: jumpRequest,
+            onApplyJumpRequest: onApplyJumpRequest,
             snapshotDirectoryURL: snapshotDirectoryURL,
             accentColor: accentColor,
-            loadedPDFDocument: $loadedPDFDocument,
-            loadedFlowBook: $loadedFlowBook,
-            pdfOutlineItems: $pdfOutlineItems,
-            searchHits: $searchHits,
-            activeSearchHitIndex: $activeSearchHitIndex,
-            bookmarks: $bookmarks,
-            pageInputText: $pageInputText,
-            isColorPopoverPresented: $isColorPopoverPresented,
-            isDisplayPopoverPresented: $isDisplayPopoverPresented,
-            showHighlights: $showHighlights,
-            showMarginNotes: $showMarginNotes,
-            loadErrorMessage: $loadErrorMessage,
+            accentHex: accentHex,
             onCreateExcerpt: onCreateExcerpt,
             onSelectExcerpt: onSelectExcerpt,
             onDeleteExcerpt: onDeleteExcerpt,
@@ -146,12 +140,13 @@ public struct StudyDocumentReaderView: View {
             onDeleteInkStroke: onDeleteInkStroke,
             onClearPageInkStrokes: onClearPageInkStrokes,
             onUpdateReadingPosition: onUpdateReadingPosition,
-            onChangePaperTone: onChangePaperTone
+            onChangePaperTone: onChangePaperTone,
+            onBookmarkChange: onBookmarkChange
         )
     }
 }
 
-// MARK: - Observed Inner Container (Reacts cleanly to `@ObservedObject controller`)
+// MARK: - Observed Inner Container (Background Cached Loading + Quiet Distraction-Free Reader Surface)
 
 private struct StudyDocumentReaderBodyView: View {
     let document: StudyDocument
@@ -159,22 +154,12 @@ private struct StudyDocumentReaderBodyView: View {
     let inkStrokes: [StudyInkStroke]
     let selectedExcerptId: UUID?
     @ObservedObject var controller: StudyReaderController
+    let showsStandaloneProgressHairline: Bool
     let jumpRequest: StudyReaderJumpRequest?
+    let onApplyJumpRequest: (UUID) -> Void
     let snapshotDirectoryURL: URL?
     let accentColor: Color
-
-    @Binding var loadedPDFDocument: PDFDocument?
-    @Binding var loadedFlowBook: StudyFlowBook
-    @Binding var pdfOutlineItems: [StudyOutlineItem]
-    @Binding var searchHits: [StudySearchHit]
-    @Binding var activeSearchHitIndex: Int
-    @Binding var bookmarks: [StudyBookmarkItem]
-    @Binding var pageInputText: String
-    @Binding var isColorPopoverPresented: Bool
-    @Binding var isDisplayPopoverPresented: Bool
-    @Binding var showHighlights: Bool
-    @Binding var showMarginNotes: Bool
-    @Binding var loadErrorMessage: String?
+    let accentHex: String
 
     let onCreateExcerpt: (StudyExcerptDraft) -> Void
     let onSelectExcerpt: (StudyExcerpt) -> Void
@@ -184,11 +169,88 @@ private struct StudyDocumentReaderBodyView: View {
     let onClearPageInkStrokes: ((Int) -> Void)?
     let onUpdateReadingPosition: (_ currentPage: Int, _ progress: Double) -> Void
     let onChangePaperTone: (StudyPaperTone) -> Void
+    let onBookmarkChange: ((StudyBookmark, Bool) -> Void)?
+
+    @ObservedObject private var i18n = AexusLocalization.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    private enum ToolbarPanel { case page, annotation, more }
+
+    private struct CompareThumbnail {
+        weak var document: PDFDocument?
+        var pageIndex = -1
+        var rotation = 0
+        var image: NSImage?
+
+        func matches(_ document: PDFDocument, pageIndex: Int, rotation: Int) -> Bool {
+            self.document === document
+                && self.pageIndex == pageIndex
+                && self.rotation == rotation
+                && image != nil
+        }
+    }
+
+    @MainActor
+    private final class CompareThumbnailResult {
+        var image: NSImage?
+    }
 
     @State private var localPaperTone: StudyPaperTone = .paper
+    @State private var loadedContent: StudyLoadedDocumentContent? = nil
+    @State private var isLoadingDocument: Bool = false
+    @State private var loadTask: Task<Void, Never>? = nil
+    @State private var loadedSourceIdentity: [String] = []
+    @State private var loadErrorMessage: String? = nil
+
+    @State private var searchHits: [StudySearchHit] = []
+    @State private var pdfSearchMatches: [UUID: StudyPDFSourceGeometry.SearchMatch] = [:]
+    @State private var activeSearchHitIndex: Int = 0
+    @State private var searchDebounceTask: Task<Void, Never>? = nil
+
+    @State private var bookmarks: [StudyBookmarkItem] = []
+    @State private var pageInputText: String = "1"
+    @State private var toolbarPanel: ToolbarPanel? = nil
+    @State private var compareThumbnailCache = CompareThumbnail()
+
+    @FocusState private var isSearchInputFocused: Bool
+    @FocusState private var isPageInputFocused: Bool
+
+    private var effectivePaperTone: StudyPaperTone {
+        if localPaperTone == .paper && colorScheme == .dark && !controller.hasExplicitPaperToneOverride {
+            return .dark
+        }
+        return localPaperTone
+    }
+
+    private var sourceIdentity: [String] { [document.id.uuidString, document.filePath, document.format.rawValue] }
+
+    private var loadedPDFDocument: PDFDocument? {
+        if case .pdf(let pdf, _) = loadedContent { return pdf }
+        return nil
+    }
+
+    private var loadedRichPayload: StudyRichDocumentPayload? {
+        if case .rich(let payload) = loadedContent { return payload }
+        return nil
+    }
 
     private var effectiveOutline: [StudyOutlineItem] {
-        document.format == .pdf ? pdfOutlineItems : loadedFlowBook.outline
+        switch loadedContent {
+        case .pdf(_, let outline): return outline
+        case .rich(let payload): return payload.outline
+        case .image, .none: return []
+        }
+    }
+
+    private var availableModes: [StudyReaderInteractionMode] {
+        switch document.format {
+        case .pdf:
+            return StudyReaderInteractionMode.allCases
+        case .image:
+            return []
+        default:
+            return [.selectText]
+        }
     }
 
     private var currentPageStrokeCount: Int {
@@ -200,418 +262,451 @@ private struct StudyDocumentReaderBodyView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            readerToolbar
-            readingProgressHairline
+        let _ = i18n.isEnglish
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let sideDrawer = canDockDrawerToSide(in: width)
+            let readerLayout = sideDrawer ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
 
-            if controller.isSearchBarVisible {
-                inlineSearchBar
-                StudyHairlineDivider(axis: .horizontal)
-            }
+            VStack(spacing: 0) {
+                if showsStandaloneProgressHairline { readingProgressHairline }
+                if controller.isSearchBarVisible { readerSearchBar }
 
-            HStack(spacing: 0) {
-                if controller.isDrawerVisible {
-                    StudyReaderSidebarDrawer(
-                        document: document,
-                        pdfDocument: loadedPDFDocument,
-                        outlineItems: effectiveOutline,
-                        searchHits: searchHits,
-                        bookmarks: bookmarks,
-                        excerpts: excerpts,
-                        controller: controller,
-                        accentColor: accentColor,
-                        onSelectOutline: { item in
-                            controller.scrollToPageAndHighlight(
-                                pageIndex: item.pageIndex,
-                                chapterId: item.chapterId
-                            )
-                        },
-                        onSelectSearchHit: { hit in
-                            controller.scrollToPageAndHighlight(
-                                pageIndex: hit.pageIndex,
-                                rect: hit.normalizedRect,
-                                chapterId: hit.chapterId,
-                                quoteText: hit.matchedText
-                            )
-                        },
-                        onToggleBookmark: { pageIdx in
-                            toggleBookmark(at: pageIdx)
-                        },
-                        onRemoveBookmark: { id in
-                            bookmarks.removeAll { $0.id == id }
-                            persistBookmarksLocally(bookmarks, documentId: document.id)
-                        }
-                    )
-                    StudyHairlineDivider(axis: .vertical)
-                }
-
-                ZStack(alignment: .bottom) {
-                    mainDocumentStage
-
-                    if controller.interactionMode == .inkAnnotation {
-                        StudyFloatingInkPaletteView(
-                            controller: controller,
-                            accentColor: accentColor,
-                            pageStrokeCount: currentPageStrokeCount,
-                            onUndoLastStroke: undoLastStrokeOnCurrentPage,
-                            onClearPageStrokes: clearStrokesOnCurrentPage,
-                            onCloseInkMode: {
-                                withAnimation(StudyDesignTokens.microSpring) {
-                                    controller.interactionMode = .selectText
-                                }
-                            }
-                        )
-                        .padding(.bottom, 16)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                readerLayout {
+                    if controller.isDrawerVisible {
+                        readerDrawer(fillsWidth: !sideDrawer)
+                            .frame(height: sideDrawer ? nil : min(170, max(110, geometry.size.height * 0.30)))
+                        StudyHairlineDivider(axis: sideDrawer ? .vertical : .horizontal)
                     }
+                    mainDocumentStage
+                        .frame(width: readerViewportWidth(in: width, drawerVisible: controller.isDrawerVisible))
+                        .frame(maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+
+                if document.format != .image {
+                    readerBottomStrip(width: width)
+                }
             }
         }
-        .background(StudyDesignTokens.editorBackground)
+        .background(StudyPaperTonePalette.palette(for: effectivePaperTone).backgroundColor)
         .onAppear {
             localPaperTone = document.paperTone
-            reloadDocumentSource()
-            if let jumpRequest {
-                controller.applyJumpRequest(jumpRequest)
-            }
+            controller.hasExplicitPaperToneOverride = false
+            startAsyncDocumentLoad()
         }
-        .onChange(of: document.id) { _, _ in
+        .onChange(of: sourceIdentity) { _, _ in
             localPaperTone = document.paperTone
-            reloadDocumentSource()
+            controller.hasExplicitPaperToneOverride = false
+            controller.useOriginalWebLayout = false
+            toolbarPanel = nil
+            compareThumbnailCache = CompareThumbnail()
+            startAsyncDocumentLoad()
         }
-        .onChange(of: document.filePath) { _, _ in
-            reloadDocumentSource()
+        .onChange(of: document.metadata.bookmarks) { _, updated in
+            if onBookmarkChange != nil { bookmarks = updated }
         }
         .onChange(of: document.paperTone) { _, newTone in
-            if localPaperTone != newTone {
-                localPaperTone = newTone
-            }
+            controller.hasExplicitPaperToneOverride = true
+            if localPaperTone != newTone { localPaperTone = newTone }
+        }
+        .onChange(of: colorScheme) { _, _ in
+            controller.hasExplicitPaperToneOverride = false
         }
         .onChange(of: controller.currentPageIndex) { _, newIdx in
             pageInputText = "\(newIdx + 1)"
         }
+        .onDisappear {
+            cancelPendingSearch()
+            loadTask?.cancel()
+        }
         .onChange(of: controller.searchQuery) { _, newQuery in
-            executeFullTextSearch(query: newQuery)
+            if controller.pulseTarget?.isSearchMatch == true {
+                controller.dismissPulse()
+            }
+            scheduleSearch(query: newQuery)
+        }
+        .onChange(of: isDocumentSearchVisible) { _, _ in
+            restoreVisibleSearch()
+        }
+        .onChange(of: controller.isSearchBarVisible) { _, visible in
+            if visible && !isDrawerSearchVisible { isSearchInputFocused = true }
+        }
+        .onChange(of: isDrawerSearchVisible) { _, visible in
+            if !visible && controller.isSearchBarVisible { isSearchInputFocused = true }
+        }
+        .onChange(of: controller.bookmarkToggleToken) { _, _ in
+            toggleBookmark(at: controller.currentPageIndex)
         }
         .onChange(of: jumpRequest?.id) { _, _ in
-            if let jumpRequest {
-                controller.applyJumpRequest(jumpRequest)
-            }
+            applyPendingJump()
         }
     }
 
-    // MARK: - Top Toolbar (Responsive Full / Compact Split Layout)
-
-    private var readerToolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            readerToolbarRow(isCompact: false)
-            readerToolbarRow(isCompact: true)
-        }
-        .frame(height: 42)
-        .background(StudyDesignTokens.sidebarBackground)
+    private func applyPendingJump() {
+        guard let jumpRequest, loadErrorMessage == nil, loadedContent != nil else { return }
+        controller.applyJumpRequest(jumpRequest)
+        onApplyJumpRequest(jumpRequest.id)
     }
 
-    private func readerToolbarRow(isCompact: Bool) -> some View {
-        HStack(spacing: isCompact ? 4 : 6) {
-            // 1. Left Drawer Toggle
-            Button {
-                controller.toggleDrawer()
-            } label: {
-                Image(systemName: "sidebar.leading")
-                    .font(.system(size: 13.5, weight: controller.isDrawerVisible ? .semibold : .medium))
-                    .foregroundStyle(controller.isDrawerVisible ? accentColor : StudyDesignTokens.secondaryText)
-                    .frame(width: 27, height: 27)
-                    .background(
-                        controller.isDrawerVisible ? StudyDesignTokens.selectedFill(accent: accentColor) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help("目录 / 缩略图 / 搜索 / 书签导航")
-            .studyPointingHand()
+    // MARK: - Optional Compact Reader Navigation Drawer (Thumbnails / Contents / Search / Bookmarks)
 
-            StudyHairlineDivider(axis: .vertical)
-                .frame(height: 15)
-
-            // 2. Page / Chapter Stepper & Jump Input
-            HStack(spacing: 2) {
-                Button {
-                    controller.previousPage()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(controller.currentPageIndex > 0 ? StudyDesignTokens.primaryText : StudyDesignTokens.tertiaryText)
-                        .frame(width: 20, height: 24)
+    private func readerDrawer(fillsWidth: Bool) -> some View {
+        StudyReaderSidebarDrawer(
+            document: document,
+            pdfDocument: loadedPDFDocument,
+            outlineItems: effectiveOutline,
+            searchHits: searchHits,
+            bookmarks: bookmarks,
+            excerpts: excerpts,
+            controller: controller,
+            accentColor: accentColor,
+            fillsWidth: fillsWidth,
+            activeSearchHitID: searchHits.indices.contains(activeSearchHitIndex) ? searchHits[activeSearchHitIndex].id : nil,
+            onSelectOutline: { item in
+                controller.scrollToPageAndHighlight(pageIndex: item.pageIndex, chapterId: item.chapterId)
+            },
+            onSelectSearchHit: { hit in
+                if let index = searchHits.firstIndex(where: { $0.id == hit.id }) {
+                    activeSearchHitIndex = index
                 }
-                .buttonStyle(.plain)
-                .disabled(controller.currentPageIndex <= 0)
-                .studyPointingHand(controller.currentPageIndex > 0)
+                openSearchHit(hit)
+            },
+            onToggleBookmark: toggleBookmark,
+            onRemoveBookmark: removeBookmark,
+            onSubmitSearch: { stepSearchHit(delta: 1) }
+        )
+    }
 
-                TextField("1", text: $pageInputText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .multilineTextAlignment(.center)
-                    .frame(width: 30, height: 21)
-                    .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .onSubmit {
-                        if let parsed = Int(pageInputText.trimmingCharacters(in: .whitespaces)), parsed >= 1 {
-                            controller.goToPage(parsed - 1)
-                        } else {
-                            pageInputText = "\(controller.currentPageIndex + 1)"
+    // MARK: - Quiet Single-Row Bottom Reader Controls (Ultra-Low Chrome)
+
+    private func readerBottomStrip(width: CGFloat) -> some View {
+        let labeled = width >= 540
+        let compact = width < 360
+        let showPaging = document.format == .pdf || (loadedRichPayload?.chapters.count ?? 1) > 1
+        let showPDFZoom = document.format == .pdf && width >= 430
+        let supportsWebToggle = loadedRichPayload?.supportsReaderModeToggle == true
+
+        return VStack(spacing: 0) {
+            StudyHairlineDivider(axis: .horizontal)
+
+            if let toolbarPanel {
+                switch toolbarPanel {
+                case .page:
+                    pageJumpControls
+                case .annotation:
+                    annotationControls
+                case .more:
+                    HStack(spacing: 6) {
+                        ForEach(availableModes.filter { $0 != .selectText }) { mode in
+                            modeButton(mode, labeled: true)
+                        }
+                        autoExcerptButton(labeled: true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                }
+                StudyHairlineDivider(axis: .horizontal)
+            } else if document.format == .pdf && controller.interactionMode == .inkAnnotation {
+                StudyFloatingInkPaletteView(
+                    controller: controller,
+                    accentColor: accentColor,
+                    pageStrokeCount: currentPageStrokeCount,
+                    onUndoLastStroke: undoLastStrokeOnCurrentPage,
+                    onClearPageStrokes: clearStrokesOnCurrentPage,
+                    onCloseInkMode: { setMode(.selectText) }
+                )
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .frame(width: width)
+                StudyHairlineDivider(axis: .horizontal)
+            }
+
+            HStack(spacing: compact ? 3 : 6) {
+                if document.format == .pdf {
+                    if compact {
+                        modeButton(.selectText, labeled: false)
+                    } else {
+                        ForEach(availableModes) { mode in
+                            modeButton(mode, labeled: labeled)
                         }
                     }
-
-                Text("/\(max(1, controller.totalPageCount))")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(StudyDesignTokens.secondaryText)
-                    .fixedSize()
-
-                Button {
-                    controller.nextPage()
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(controller.currentPageIndex + 1 < controller.totalPageCount ? StudyDesignTokens.primaryText : StudyDesignTokens.tertiaryText)
-                        .frame(width: 20, height: 24)
                 }
-                .buttonStyle(.plain)
-                .disabled(controller.currentPageIndex + 1 >= controller.totalPageCount)
-                .studyPointingHand(controller.currentPageIndex + 1 < controller.totalPageCount)
-            }
 
-            StudyHairlineDivider(axis: .vertical)
-                .frame(height: 15)
+                annotationButton(labeled: labeled)
 
-            // 3. Three Primary MarginNote Interaction Modes + Auto-Excerpt + Color Swatch
-            HStack(spacing: 2) {
-                ForEach(StudyReaderInteractionMode.allCases) { mode in
-                    if mode != .rectSnapshot || document.format == .pdf {
-                        let isSelected = controller.interactionMode == mode
-                        Button {
-                            withAnimation(StudyDesignTokens.microSpring) {
-                                controller.interactionMode = mode
-                            }
-                        } label: {
-                            HStack(spacing: 3.5) {
-                                Image(systemName: mode.systemImage)
-                                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                                if !isCompact {
-                                    Text(mode.title)
-                                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                                        .lineLimit(1)
-                                        .fixedSize()
-                                }
-                            }
-                            .padding(.horizontal, isCompact ? 7 : 8)
-                            .padding(.vertical, 4.5)
-                            .background(
-                                isSelected ? StudyDesignTokens.cardBackground : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                            .foregroundStyle(isSelected ? accentColor : StudyDesignTokens.secondaryText)
+                if compact && document.format == .pdf {
+                    readerButton(L10n.t("更多", "More"), icon: "ellipsis", selected: toolbarPanel == .more) {
+                        toggleToolbarPanel(.more)
+                    }
+                } else {
+                    autoExcerptButton(labeled: labeled)
+                }
+
+                Spacer(minLength: 4)
+
+                // Calm non-overlapping Web Reader / Original toggle right inside bottom strip
+                if supportsWebToggle {
+                    HStack(spacing: 2) {
+                        webLayoutModeChip(L10n.t("纯净阅读", "Reader"), active: !controller.useOriginalWebLayout) {
+                            controller.useOriginalWebLayout = false
                         }
-                        .buttonStyle(.plain)
-                        .help(mode.tooltip)
-                        .studyPointingHand()
+                        webLayoutModeChip(L10n.t("原始网页", "Original"), active: controller.useOriginalWebLayout) {
+                            controller.useOriginalWebLayout = true
+                        }
                     }
+                    .padding(2)
+                    .background(StudyDesignTokens.secondarySurface, in: Capsule())
                 }
-            }
-            .padding(2)
-            .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
 
-            // Auto-Excerpt (`划词即摘`) Bolt Toggle
-            Button {
-                controller.isAutoExcerptEnabled.toggle()
-            } label: {
-                HStack(spacing: 2.5) {
-                    Image(systemName: controller.isAutoExcerptEnabled ? "bolt.fill" : "bolt")
-                        .font(.system(size: 11.5, weight: .semibold))
-                    if !isCompact {
-                        Text("即摘")
-                            .font(.system(size: 11, weight: .semibold))
-                            .fixedSize()
-                    }
+                if showPDFZoom {
+                    pdfCompactZoomControl
                 }
-                .padding(.horizontal, isCompact ? 6 : 7)
-                .padding(.vertical, 4.5)
-                .background(
-                    controller.isAutoExcerptEnabled ? accentColor.opacity(0.18) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                        .stroke(controller.isAutoExcerptEnabled ? accentColor.opacity(0.45) : StudyDesignTokens.subtleBorder, lineWidth: 0.6)
-                )
-                .foregroundStyle(controller.isAutoExcerptEnabled ? accentColor : StudyDesignTokens.secondaryText)
+
+                if showPaging {
+                    pageStepper
+                } else if let domain = document.sourceDomain {
+                    Button {
+                        if let raw = document.sourceURL, let url = URL(string: raw) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 10.5))
+                            Text(domain)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(StudyDesignTokens.tertiaryText)
+                        .padding(.horizontal, 6)
+                        .frame(height: 24)
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: true))
+                    .help(L10n.t("在浏览器中打开原网页", "Open Original Web Page in Browser"))
+                    .studyPointingHand()
+                } else {
+                    Text(document.format.displayName)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(StudyDesignTokens.tertiaryText)
+                        .padding(.horizontal, 4)
+                }
             }
-            .buttonStyle(.plain)
-            .help("划词即摘：开启后划词或框选松手立即生成摘录卡")
+            .padding(.horizontal, compact ? 8 : 12)
+            .frame(height: 32)
+        }
+        .background(StudyDesignTokens.listBackground)
+    }
+
+    private func webLayoutModeChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                .padding(.horizontal, 7.5)
+                .padding(.vertical, 2.5)
+                .background(active ? StudyDesignTokens.cardBackground : Color.clear, in: Capsule())
+                .foregroundStyle(active ? accentColor : StudyDesignTokens.secondaryText)
+        }
+        .buttonStyle(.plain)
+        .studyPointingHand()
+    }
+
+    private var pdfCompactZoomControl: some View {
+        HStack(spacing: 1) {
+            Button(action: controller.zoomOut) {
+                Image(systemName: "minus")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 20, height: 22)
+            }
+            .buttonStyle(AexusTactileButtonStyle(cornerRadius: 5, showHoverBackground: true))
+            .help(L10n.t("缩小页面", "Zoom Out"))
             .studyPointingHand()
 
-            // Active Highlighter Swatch Picker Popover
-            Button {
-                isColorPopoverPresented.toggle()
-            } label: {
-                Circle()
-                    .fill(Color(studyHex: controller.activeHighlightColorHex))
-                    .frame(width: 15, height: 15)
-                    .overlay(Circle().stroke(Color.black.opacity(0.18), lineWidth: 0.75))
-                    .frame(width: 24, height: 24)
+            Button(action: controller.resetZoom) {
+                Text("\(Int((controller.zoomScale * 100).rounded()))%")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .frame(minWidth: 34, minHeight: 22)
             }
-            .buttonStyle(.plain)
-            .help("选择默认高亮摘录颜色与样式")
+            .buttonStyle(AexusTactileButtonStyle(cornerRadius: 5, showHoverBackground: true))
+            .help(L10n.t("重置缩放以适应宽度", "Reset Zoom to Fit"))
             .studyPointingHand()
-            .popover(isPresented: $isColorPopoverPresented, arrowEdge: .bottom) {
-                highlighterStylePopoverContent
+
+            Button(action: controller.zoomIn) {
+                Image(systemName: "plus")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 20, height: 22)
             }
+            .buttonStyle(AexusTactileButtonStyle(cornerRadius: 5, showHoverBackground: true))
+            .help(L10n.t("放大页面", "Zoom In"))
+            .studyPointingHand()
+        }
+        .foregroundStyle(StudyDesignTokens.secondaryText)
+    }
 
-            Spacer(minLength: 2)
+    private func readerViewportWidth(in width: CGFloat, drawerVisible: Bool) -> CGFloat {
+        let drawerWidth = StudyReaderSidebarDrawer.drawerWidth + StudyHairlineDivider.thickness
+        return max(1, width - (drawerVisible && canDockDrawerToSide(in: width) ? drawerWidth : 0))
+    }
 
-            // 4. Zoom Controls
-            HStack(spacing: 1) {
-                Button {
-                    controller.zoomOut()
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(width: 20, height: 24)
-                }
-                .buttonStyle(.plain)
-                .studyPointingHand()
+    private func canDockDrawerToSide(in width: CGFloat) -> Bool {
+        width >= StudyReaderSidebarDrawer.drawerWidth + StudyHairlineDivider.thickness + 320
+    }
 
-                Button {
-                    controller.resetZoom()
-                } label: {
-                    Text("\(Int((controller.zoomScale * 100).rounded()))%")
+    private var pageStepper: some View {
+        HStack(spacing: 0) {
+            readerButton(L10n.t("上一页", "Previous"), icon: "chevron.left",
+                         help: L10n.t("上一页 / 上一章", "Previous Page / Chapter"),
+                         enabled: controller.currentPageIndex > 0, action: controller.previousPage)
+
+            Button {
+                pageInputText = "\(controller.currentPageIndex + 1)"
+                toggleToolbarPanel(.page)
+            } label: {
+                HStack(spacing: 3) {
+                    if isCurrentPageBookmarked {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(accentColor)
+                    }
+                    Text("\(controller.currentPageIndex + 1) / \(max(1, controller.totalPageCount))")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .fixedSize()
-                        .frame(minWidth: 36)
                 }
-                .buttonStyle(.plain)
-                .help("点击重置为 100% 适应页宽")
-                .studyPointingHand()
-
-                Button {
-                    controller.zoomIn()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(width: 20, height: 24)
-                }
-                .buttonStyle(.plain)
-                .studyPointingHand()
+                .padding(.horizontal, 6)
+                .frame(minWidth: 34, minHeight: 24)
+                .background(toolbarPanel == .page ? StudyDesignTokens.selectedFill(accent: accentColor) : .clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(StudyDesignTokens.secondaryText)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(StudyDesignTokens.secondaryText)
-
-            if !isCompact {
-                StudyHairlineDivider(axis: .vertical)
-                    .frame(height: 15)
-
-                // 5. Paper Tone Switcher (Full mode shows labels; Compact mode puts dots in compact pill)
-                paperToneSegmentSwitcher(compact: false)
-            } else {
-                paperToneSegmentSwitcher(compact: true)
-            }
-
-            // 6. Display & Spread Options (PDF Dual Compare, Spread, Rotate, Highlights)
-            if document.format == .pdf {
-                Button {
-                    controller.toggleCompareSplit()
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 12.5, weight: controller.isCompareSplitVisible ? .semibold : .medium))
-                        .foregroundStyle(controller.isCompareSplitVisible ? accentColor : StudyDesignTokens.secondaryText)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("双页同屏对照阅读")
-                .studyPointingHand()
-            }
-
-            Button {
-                isDisplayPopoverPresented.toggle()
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(StudyDesignTokens.secondaryText)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .help("版式、旋转与标注显隐设置")
+            .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: true))
             .studyPointingHand()
-            .popover(isPresented: $isDisplayPopoverPresented, arrowEdge: .bottom) {
-                displayOptionsPopoverContent
-            }
+            .accessibilityLabel(L10n.t("跳页或书签", "Jump to Page or Bookmark"))
+            .help(L10n.t("快速跳页或收藏当前页", "Jump to Page or Bookmark"))
 
-            // 7. Bookmark & Full-Text Search (`⌘F`)
-            Button {
-                toggleBookmark(at: controller.currentPageIndex)
-            } label: {
-                Image(systemName: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(isCurrentPageBookmarked ? accentColor : StudyDesignTokens.secondaryText)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .help(isCurrentPageBookmarked ? "取消本页书签" : "添加本页书签")
-            .studyPointingHand()
-
-            Button {
-                controller.toggleSearch()
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5, weight: controller.isSearchBarVisible ? .semibold : .medium))
-                    .foregroundStyle(controller.isSearchBarVisible ? accentColor : StudyDesignTokens.secondaryText)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("f", modifiers: [.command])
-            .help("在文献中搜索 (⌘F)")
-            .studyPointingHand()
+            readerButton(L10n.t("下一页", "Next"), icon: "chevron.right",
+                         help: L10n.t("下一页 / 下一章", "Next Page / Chapter"),
+                         enabled: controller.currentPageIndex + 1 < controller.totalPageCount, action: controller.nextPage)
         }
-        .padding(.horizontal, isCompact ? 8 : 10)
     }
 
-    private func paperToneSegmentSwitcher(compact: Bool) -> some View {
-        HStack(spacing: compact ? 2 : 3) {
-            ForEach(StudyPaperTone.allCases, id: \.rawValue) { tone in
-                let pal = StudyPaperTonePalette.palette(for: tone)
-                let isSelected = localPaperTone == tone
-                Button {
-                    localPaperTone = tone
-                    onChangePaperTone(tone)
-                } label: {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(Color(studyHex: pal.dotHex))
-                            .frame(width: compact ? 10 : 9, height: compact ? 10 : 9)
-                            .overlay(
-                                Circle()
-                                    .stroke(isSelected ? accentColor : Color.gray.opacity(0.45), lineWidth: isSelected ? 1.5 : 0.75)
-                            )
-                        if !compact {
-                            Text(pal.displayName)
-                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
-                    }
-                    .padding(.horizontal, compact ? 4.5 : 6.5)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        isSelected ? StudyDesignTokens.selectedFill(accent: accentColor) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    )
-                    .foregroundStyle(isSelected ? accentColor : StudyDesignTokens.secondaryText)
-                }
-                .buttonStyle(.plain)
-                .help("切换\(pal.displayName)护眼阅读模式")
-                .studyPointingHand()
-            }
+    private func modeButton(_ mode: StudyReaderInteractionMode, labeled: Bool) -> some View {
+        readerButton(mode.shortTitle, icon: mode.systemImage, labeled: labeled,
+                     selected: mode == controller.interactionMode, help: mode.tooltip) {
+            setMode(mode)
         }
-        .padding(2)
-        .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+    }
+
+    private func setMode(_ mode: StudyReaderInteractionMode) {
+        toolbarPanel = nil
+        controller.interactionMode = mode
+    }
+
+    private func annotationButton(labeled: Bool) -> some View {
+        Button { toggleToolbarPanel(.annotation) } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Color(studyHex: controller.activeHighlightColorHex))
+                    .frame(width: 10.5, height: 10.5)
+                    .overlay(Circle().strokeBorder(.primary.opacity(0.18), lineWidth: 0.9))
+                if labeled {
+                    Text(L10n.t("高亮", "Highlight"))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(StudyDesignTokens.secondaryText)
+                }
+            }
+            .fixedSize()
+            .padding(.horizontal, labeled ? 6 : 4)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(toolbarPanel == .annotation ? StudyDesignTokens.selectedFill(accent: accentColor) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: true))
+        .studyPointingHand()
+        .help(L10n.t("选择高亮颜色与标记样式", "Highlight Color & Style"))
+    }
+
+    private func autoExcerptButton(labeled: Bool) -> some View {
+        readerButton(
+            L10n.t("即摘", "Auto"),
+            icon: controller.isAutoExcerptEnabled ? "bolt.fill" : "bolt",
+            labeled: labeled,
+            selected: controller.isAutoExcerptEnabled,
+            help: L10n.t("划词即摘：选中文本松手立即发送到思维导图", "Instant Excerpt: auto-send selected text straight to Mind Map")
+        ) {
+            withAnimation(StudyDesignTokens.microSpring) { controller.isAutoExcerptEnabled.toggle() }
+        }
+    }
+
+    private func readerButton(
+        _ title: String, icon: String, labeled: Bool = false, selected: Bool = false,
+        help: String? = nil, enabled: Bool = true, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .medium))
+                if labeled { Text(title).font(.system(size: 11.5, weight: .medium)) }
+            }
+            .fixedSize()
+            .padding(.horizontal, labeled ? 6 : 3.5)
+            .frame(minWidth: 24, minHeight: 24)
+            .background(selected ? StudyDesignTokens.selectedFill(accent: accentColor) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .foregroundStyle(selected ? accentColor : StudyDesignTokens.secondaryText)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: !selected && enabled))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.38)
+        .studyPointingHand(enabled)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(help ?? title)
+    }
+
+    private func toggleToolbarPanel(_ panel: ToolbarPanel) {
+        toolbarPanel = toolbarPanel == panel ? nil : panel
+    }
+
+    private var readerSearchBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if isDrawerSearchVisible {
+                    Spacer(minLength: 0)
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(accentColor)
+                        TextField(L10n.t("在当前文档中查找…", "Find in document…"), text: $controller.searchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .focused($isSearchInputFocused)
+                            .onSubmit { stepSearchHit(delta: 1) }
+                    }
+                    .transition(.identity)
+                }
+
+                let hasQuery = !controller.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if !searchHits.isEmpty || (hasQuery && !isDrawerSearchVisible) {
+                    Text(searchHits.isEmpty ? L10n.t("无匹配", "No matches") : "\(min(activeSearchHitIndex + 1, searchHits.count))/\(searchHits.count)")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(StudyDesignTokens.secondaryText)
+                        .fixedSize()
+                }
+                if searchHits.count > 1 {
+                    readerButton(L10n.t("上一个", "Previous"), icon: "chevron.up") { stepSearchHit(delta: -1) }
+                    readerButton(L10n.t("下一个", "Next"), icon: "chevron.down") { stepSearchHit(delta: 1) }
+                }
+                readerButton(L10n.t("关闭搜索", "Close Find"), icon: "xmark") { controller.isSearchBarVisible = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            StudyHairlineDivider(axis: .horizontal)
+        }
+        .background(StudyDesignTokens.listBackground)
     }
 
     private var readingProgressHairline: some View {
@@ -620,291 +715,282 @@ private struct StudyDocumentReaderBodyView: View {
                 Rectangle()
                     .fill(StudyDesignTokens.hairlineDivider)
                 Rectangle()
-                    .fill(accentColor.opacity(0.85))
+                    .fill(accentColor.opacity(0.88))
                     .frame(width: max(0, min(geo.size.width, geo.size.width * CGFloat(controller.readingProgress))))
                     .animation(.easeOut(duration: 0.18), value: controller.readingProgress)
             }
         }
-        .frame(height: 2)
+        .frame(height: 1.5)
     }
 
-    private var inlineSearchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12))
-                .foregroundStyle(StudyDesignTokens.secondaryText)
-
-            TextField("在当前文献中查找关键词…", text: $controller.searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .onSubmit {
-                    stepSearchHit(delta: 1)
-                }
-
-            if !controller.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-                Text(searchHits.isEmpty ? "0 匹配" : "\(min(activeSearchHitIndex + 1, searchHits.count)) / \(searchHits.count)")
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(StudyDesignTokens.secondaryText)
+    private var annotationControls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                annotationSwatches
+                annotationStyles(labeled: true)
             }
-
-            if searchHits.count > 1 {
-                Button {
-                    stepSearchHit(delta: -1)
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    stepSearchHit(delta: 1)
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
+            HStack(spacing: 5) {
+                annotationSwatches
+                annotationStyles(labeled: false)
             }
-
-            Button {
-                controller.isSearchBarVisible = false
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(StudyDesignTokens.tertiaryText)
-                    .frame(width: 22, height: 22)
+            VStack(spacing: 2) {
+                annotationSwatches
+                annotationStyles(labeled: false)
             }
-            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var annotationSwatches: some View {
+        HStack(spacing: 2) {
+            ForEach(StudyDesignTokens.highlightSwatches) { swatch in
+                let selected = swatch.hex.caseInsensitiveCompare(controller.activeHighlightColorHex) == .orderedSame
+                Button { controller.activeHighlightColorHex = swatch.hex } label: {
+                    Circle()
+                        .fill(swatch.color)
+                        .frame(width: 14, height: 14)
+                        .overlay(Circle().strokeBorder(.primary.opacity(selected ? 0.85 : 0.16),
+                                                       lineWidth: selected ? 1.5 : 0.9))
+                        .frame(width: 22, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AexusTactileButtonStyle(cornerRadius: 6, showHoverBackground: true))
+                .studyPointingHand()
+                .accessibilityLabel(swatch.localizedLabel)
+                .help(swatch.localizedLabel)
+            }
+        }
+        .fixedSize()
+    }
+
+    private func annotationStyles(labeled: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(StudyReaderAnnotationStyle.allCases.filter { $0 != .box || document.format == .pdf }) { style in
+                readerButton(style.title, icon: style.systemImage, labeled: labeled,
+                             selected: controller.activeAnnotationStyle == style) {
+                    controller.activeAnnotationStyle = style
+                }
+            }
+        }
+        .fixedSize()
+    }
+
+    private var pageJumpControls: some View {
+        HStack(spacing: 7) {
+            Text(document.format == .pdf ? L10n.t("跳转到页", "Go to Page") : L10n.t("跳转到章", "Go to Chapter"))
+                .font(.system(size: 12, weight: .medium))
+                .fixedSize()
+            TextField(L10n.t("页码", "Page"), text: $pageInputText)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+                .focused($isPageInputFocused)
+                .frame(width: 52)
+                .onSubmit(commitPageJump)
+            Button(L10n.t("前往", "Go"), action: commitPageJump)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            Spacer(minLength: 0)
+            readerButton(
+                isCurrentPageBookmarked ? L10n.t("取消书签", "Remove Bookmark") : L10n.t("收藏本页", "Bookmark Page"),
+                icon: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark",
+                labeled: true,
+                selected: isCurrentPageBookmarked
+            ) {
+                toggleBookmark(at: controller.currentPageIndex)
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(StudyDesignTokens.listBackground)
+        .frame(minHeight: 34)
+        .onAppear { isPageInputFocused = true }
     }
 
-    // MARK: - Popovers
-
-    private var highlighterStylePopoverContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("高亮颜色")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(StudyDesignTokens.secondaryText)
-
-            HStack(spacing: 8) {
-                ForEach(StudyDesignTokens.highlightSwatches) { swatch in
-                    let isSelected = swatch.hex.caseInsensitiveCompare(controller.activeHighlightColorHex) == .orderedSame
-                    Button {
-                        controller.activeHighlightColorHex = swatch.hex
-                    } label: {
-                        VStack(spacing: 3) {
-                            Circle()
-                                .fill(swatch.color)
-                                .frame(width: 20, height: 20)
-                                .overlay(
-                                    Circle()
-                                        .stroke(isSelected ? StudyDesignTokens.primaryText : Color.black.opacity(0.14), lineWidth: isSelected ? 2 : 0.75)
-                                )
-                            Text(swatch.label)
-                                .font(.system(size: 10))
-                                .foregroundStyle(StudyDesignTokens.secondaryText)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .studyPointingHand()
-                }
-            }
-
-            Divider()
-
-            Text("标记样式")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(StudyDesignTokens.secondaryText)
-
-            HStack(spacing: 6) {
-                ForEach(StudyReaderAnnotationStyle.allCases) { style in
-                    let isSelected = controller.activeAnnotationStyle == style
-                    Button {
-                        controller.activeAnnotationStyle = style
-                    } label: {
-                        Label(style.title, systemImage: style.systemImage)
-                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                isSelected ? StudyDesignTokens.selectedFill(accent: accentColor) : StudyDesignTokens.secondarySurface,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                            .foregroundStyle(isSelected ? accentColor : StudyDesignTokens.primaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .studyPointingHand()
-                }
-            }
+    private func commitPageJump() {
+        if let parsed = Int(pageInputText.trimmingCharacters(in: .whitespaces)), parsed >= 1 {
+            controller.goToPage(parsed - 1)
+            toolbarPanel = nil
+        } else {
+            pageInputText = "\(controller.currentPageIndex + 1)"
         }
-        .padding(12)
     }
 
-    private var displayOptionsPopoverContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if document.format == .pdf {
-                Text("PDF 页面版式")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(StudyDesignTokens.secondaryText)
-
-                HStack(spacing: 6) {
-                    ForEach(StudyReaderPageLayout.allCases) { layout in
-                        let isSelected = controller.pageLayout == layout
-                        Button {
-                            controller.pageLayout = layout
-                        } label: {
-                            Label(layout.title, systemImage: layout.systemImage)
-                                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    isSelected ? StudyDesignTokens.selectedFill(accent: accentColor) : StudyDesignTokens.secondarySurface,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
-                                .foregroundStyle(isSelected ? accentColor : StudyDesignTokens.primaryText)
-                        }
-                        .buttonStyle(.plain)
-                        .studyPointingHand()
-                    }
-
-                    Button {
-                        controller.rotateClockwise()
-                    } label: {
-                        Label("顺时针旋转 90°", systemImage: "rotate.right")
-                            .font(.system(size: 12))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .studyPointingHand()
-                }
-
-                Divider()
-            }
-
-            Toggle("显示正文高亮与摘录框", isOn: $showHighlights)
-                .font(.system(size: 12.5))
-
-            Toggle("显示页边批注胶囊 (Margin Pills)", isOn: $showMarginNotes)
-                .font(.system(size: 12.5))
-        }
-        .padding(12)
-        .frame(minWidth: 260)
-    }
-
-    // MARK: - Main Document Stage
+    // MARK: - Main Multi-Format Document Stage
 
     @ViewBuilder
     private var mainDocumentStage: some View {
-        if let err = loadErrorMessage {
-            VStack(spacing: 10) {
-                Image(systemName: "doc.text.magnifyingglass")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(StudyDesignTokens.tertiaryText)
-                Text("无法加载文献文件")
+        if isLoadingDocument || loadedSourceIdentity != sourceIdentity {
+            loadingSkeletonView
+        } else if let err = loadErrorMessage {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(StudyDesignTokens.secondarySurface)
+                        .frame(width: 52, height: 52)
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(StudyDesignTokens.tertiaryText)
+                }
+                Text(L10n.t("无法加载文档", "Unable to Load Document"))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.primaryText)
                 Text(err)
                     .font(.system(size: 12.5))
                     .foregroundStyle(StudyDesignTokens.secondaryText)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
+                    .padding(.horizontal, 36)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(StudyPaperTonePalette.palette(for: localPaperTone).backgroundColor)
-        } else if document.format == .pdf, let pdfDoc = loadedPDFDocument {
-            HStack(spacing: 0) {
-                StudyPDFKitBridgeView(
+            .background(StudyPaperTonePalette.palette(for: effectivePaperTone).backgroundColor)
+        } else {
+            switch loadedContent {
+            case .pdf(let pdfDoc, _):
+                HStack(spacing: 0) {
+                    StudyPDFKitBridgeView(
+                        document: document,
+                        pdfDocument: pdfDoc,
+                        excerpts: excerpts,
+                        inkStrokes: inkStrokes,
+                        selectedExcerptId: selectedExcerptId,
+                        controller: controller,
+                        paperTone: effectivePaperTone,
+                        snapshotDirectoryURL: snapshotDirectoryURL,
+                        accentColor: accentColor,
+                        showHighlights: controller.showHighlights,
+                        showMarginNotes: controller.showMarginNotes,
+                        onCreateExcerpt: onCreateExcerpt,
+                        onSelectExcerpt: onSelectExcerpt,
+                        onDeleteExcerpt: onDeleteExcerpt,
+                        onAddInkStroke: onAddInkStroke,
+                        onDeleteInkStroke: onDeleteInkStroke,
+                        onUpdateReadingPosition: onUpdateReadingPosition
+                    )
+
+                    if controller.isCompareSplitVisible {
+                        StudyHairlineDivider(axis: .vertical)
+                        pdfReferenceComparePane(pdfDoc: pdfDoc)
+                            .frame(minWidth: 240, idealWidth: 320, maxWidth: 420)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+
+            case .rich(let payload):
+                StudyRichWebReaderView(
                     document: document,
-                    pdfDocument: pdfDoc,
+                    payload: payload,
                     excerpts: excerpts,
-                    inkStrokes: inkStrokes,
                     selectedExcerptId: selectedExcerptId,
                     controller: controller,
-                    paperTone: localPaperTone,
-                    snapshotDirectoryURL: snapshotDirectoryURL,
+                    paperTone: effectivePaperTone,
                     accentColor: accentColor,
-                    showHighlights: showHighlights,
-                    showMarginNotes: showMarginNotes,
+                    accentHex: accentHex,
                     onCreateExcerpt: onCreateExcerpt,
                     onSelectExcerpt: onSelectExcerpt,
-                    onDeleteExcerpt: onDeleteExcerpt,
-                    onAddInkStroke: onAddInkStroke,
-                    onDeleteInkStroke: onDeleteInkStroke,
                     onUpdateReadingPosition: onUpdateReadingPosition
                 )
 
-                if controller.isCompareSplitVisible {
-                    StudyHairlineDivider(axis: .vertical)
-                    pdfReferenceComparePane(pdfDoc: pdfDoc)
-                        .frame(minWidth: 240, idealWidth: 320, maxWidth: 420)
-                }
+            case .image(let img, let pixelSize, _):
+                StudyImageReaderView(
+                    document: document,
+                    image: img,
+                    pixelSize: pixelSize,
+                    excerpts: excerpts,
+                    selectedExcerptId: selectedExcerptId,
+                    controller: controller,
+                    paperTone: effectivePaperTone,
+                    snapshotDirectoryURL: snapshotDirectoryURL,
+                    accentColor: accentColor,
+                    onCreateExcerpt: onCreateExcerpt,
+                    onSelectExcerpt: onSelectExcerpt
+                )
+
+            case .none:
+                loadingSkeletonView
             }
-        } else {
-            StudyFlowReaderView(
-                document: document,
-                book: loadedFlowBook,
-                excerpts: excerpts,
-                inkStrokes: inkStrokes,
-                selectedExcerptId: selectedExcerptId,
-                controller: controller,
-                paperTone: localPaperTone,
-                accentColor: accentColor,
-                onCreateExcerpt: onCreateExcerpt,
-                onSelectExcerpt: onSelectExcerpt,
-                onAddInkStroke: onAddInkStroke,
-                onDeleteInkStroke: onDeleteInkStroke,
-                onUpdateReadingPosition: onUpdateReadingPosition
-            )
         }
+    }
+
+    private var loadingSkeletonView: some View {
+        let palette = StudyPaperTonePalette.palette(for: effectivePaperTone)
+        return VStack(alignment: .leading, spacing: 14) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(palette.surfaceColor)
+                .frame(width: 240, height: 22)
+            ForEach(0..<5, id: \.self) { idx in
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(palette.surfaceColor.opacity(0.85))
+                    .frame(height: 13)
+                    .frame(maxWidth: idx == 4 ? 320 : .infinity)
+            }
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(L10n.t("正在解析文档…", "Preparing document…"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.mutedForegroundColor)
+            }
+            .padding(.top, 8)
+            Spacer()
+        }
+        .padding(.horizontal, 44)
+        .padding(.top, 42)
+        .frame(maxWidth: 740, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.backgroundColor)
     }
 
     private func pdfReferenceComparePane(pdfDoc: PDFDocument) -> some View {
         let clampedIdx = min(max(0, controller.comparePageIndex), max(0, pdfDoc.pageCount - 1))
-        let img = pdfDoc.page(at: clampedIdx)?.thumbnail(of: CGSize(width: 720, height: 980), for: .cropBox)
+        let requestedRotation = controller.pageRotationDegrees
+        let request = StudyPDFThumbnailRequestID(
+            document: pdfDoc,
+            documentId: document.id,
+            pageIndex: clampedIdx,
+            rotation: requestedRotation,
+            targetSize: CGSize(width: 720, height: 980),
+            generation: nil
+        )
+        let img = compareThumbnailCache.matches(
+            pdfDoc, pageIndex: clampedIdx, rotation: requestedRotation
+        ) ? compareThumbnailCache.image : nil
 
         return VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Label("对照页 P.\(clampedIdx + 1)", systemImage: "rectangle.split.2x1")
+                Label(L10n.t("对照页 P.\(clampedIdx + 1)", "Compare P.\(clampedIdx + 1)"), systemImage: "rectangle.split.2x1")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.secondaryText)
 
                 Spacer()
 
-                Button {
-                    controller.comparePageIndex = max(0, clampedIdx - 1)
-                } label: {
+                Button { controller.comparePageIndex = max(0, clampedIdx - 1) } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 11, weight: .semibold))
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 5))
                 .disabled(clampedIdx <= 0)
+                .studyPointingHand(clampedIdx > 0)
 
-                Button {
-                    controller.comparePageIndex = min(max(0, pdfDoc.pageCount - 1), clampedIdx + 1)
-                } label: {
+                Button { controller.comparePageIndex = min(max(0, pdfDoc.pageCount - 1), clampedIdx + 1) } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 5))
                 .disabled(clampedIdx + 1 >= pdfDoc.pageCount)
+                .studyPointingHand(clampedIdx + 1 < pdfDoc.pageCount)
 
                 Button {
-                    controller.isCompareSplitVisible = false
+                    withAnimation(StudyDesignTokens.panelSpring) {
+                        controller.isCompareSplitVisible = false
+                    }
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(StudyDesignTokens.tertiaryText)
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 5))
+                .studyPointingHand()
             }
             .padding(.horizontal, 10)
             .frame(height: 34)
@@ -919,176 +1005,234 @@ private struct StudyDocumentReaderBodyView: View {
                         .scaledToFit()
                         .padding(12)
                         .shadow(color: Color.black.opacity(0.08), radius: 5, x: 0, y: 2)
+                } else {
+                    ProgressView()
+                        .padding(.top, 60)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(StudyPaperTonePalette.palette(for: localPaperTone).backgroundColor)
+            .background(StudyPaperTonePalette.palette(for: effectivePaperTone).backgroundColor)
+        }
+        .task(id: request) {
+            guard !Task.isCancelled,
+                  !compareThumbnailCache.matches(
+                    pdfDoc, pageIndex: clampedIdx, rotation: requestedRotation
+                  ) else { return }
+            guard let page = pdfDoc.page(at: clampedIdx) else { return }
+            let targetSourceIdentity = sourceIdentity
+            let result = CompareThumbnailResult()
+            nonisolated(unsafe) let unsafePage = page
+            await StudyWorkAdmission.shared.run(kind: .pdf, priority: .userInitiated) {
+                let rendered = unsafePage.thumbnail(of: CGSize(width: 720, height: 980), for: .cropBox)
+                await MainActor.run { result.image = rendered }
+            }
+            let currentIndex = min(max(0, controller.comparePageIndex), max(0, pdfDoc.pageCount - 1))
+            guard !Task.isCancelled,
+                  targetSourceIdentity == sourceIdentity,
+                  loadedPDFDocument === pdfDoc,
+                  controller.pageRotationDegrees == requestedRotation,
+                  currentIndex == clampedIdx,
+                  let rendered = result.image else { return }
+            compareThumbnailCache = CompareThumbnail(
+                document: pdfDoc,
+                pageIndex: clampedIdx,
+                rotation: requestedRotation,
+                image: rendered
+            )
         }
     }
 
-    // MARK: - Document Loading, Outline Extraction & Full-Text Search
+    // MARK: - Asynchronous Cached Off-Main-Thread Document Loading
 
-    private func reloadDocumentSource() {
+    private func startAsyncDocumentLoad() {
+        loadTask?.cancel()
+        cancelPendingSearch()
         loadErrorMessage = nil
+        controller.resetNavigation()
+        if document.format != .pdf {
+            if controller.activeAnnotationStyle == .box { controller.activeAnnotationStyle = .highlight }
+            if controller.interactionMode == .rectSnapshot || controller.interactionMode == .inkAnnotation {
+                controller.interactionMode = .selectText
+            }
+        }
+        pdfSearchMatches = [:]
         searchHits = []
         activeSearchHitIndex = 0
         bookmarks = loadMergedBookmarks(for: document)
 
-        let fileURL = URL(fileURLWithPath: document.filePath)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            loadErrorMessage = "未找到文件：\(document.filePath)"
-            controller.totalPageCount = max(1, document.pageCount)
-            return
-        }
+        let targetIdentity = sourceIdentity
+        let doc = document
+        let fileURL = URL(fileURLWithPath: doc.filePath)
+        let formatKind = StudyReaderContentKind.resolve(format: doc.format, fileURL: fileURL)
 
-        switch document.format {
-        case .pdf:
-            guard let pdf = PDFDocument(url: fileURL), pdf.pageCount > 0 else {
-                loadErrorMessage = "PDF 文件损坏或受密码保护：\(fileURL.lastPathComponent)"
-                return
-            }
-            loadedPDFDocument = pdf
-            pdfOutlineItems = extractPDFOutline(from: pdf)
-            controller.totalPageCount = max(1, pdf.pageCount)
-            let startPage = min(max(0, document.currentPage), max(0, pdf.pageCount - 1))
-            controller.currentPageIndex = startPage
-            controller.readingProgress = document.readingProgress > 0
-                ? document.readingProgress
-                : (pdf.pageCount > 1 ? Double(startPage + 1) / Double(pdf.pageCount) : 1.0)
-            pageInputText = "\(startPage + 1)"
+        isLoadingDocument = true
+        loadTask = Task {
+            do {
+                let content = try await StudyDocumentContentCache.shared.load(
+                    documentId: doc.id,
+                    fileURL: fileURL,
+                    formatKind: formatKind,
+                    fallbackTitle: doc.title,
+                    sourceURL: doc.sourceURL ?? doc.metadata.sourceURL
+                )
+                guard !Task.isCancelled, targetIdentity == sourceIdentity else { return }
 
-        case .epub:
-            loadedPDFDocument = nil
-            let book = StudyEPUBParser.loadBook(from: fileURL, fallbackTitle: document.title)
-            loadedFlowBook = book
-            let count = max(1, book.chapters.count)
-            controller.totalPageCount = count
-            let startCh = min(max(0, document.currentPage), count - 1)
-            controller.currentPageIndex = startCh
-            controller.readingProgress = count > 1 ? Double(startCh + 1) / Double(count) : 1.0
-            pageInputText = "\(startCh + 1)"
+                loadedContent = content
+                loadedSourceIdentity = targetIdentity
+                isLoadingDocument = false
 
-        case .markdown, .text:
-            loadedPDFDocument = nil
-            let book = StudyMarkdownFlowParser.loadBook(from: fileURL, format: document.format, fallbackTitle: document.title)
-            loadedFlowBook = book
-            let count = max(1, book.chapters.count)
-            controller.totalPageCount = count
-            let startCh = min(max(0, document.currentPage), count - 1)
-            controller.currentPageIndex = startCh
-            controller.readingProgress = count > 1 ? Double(startCh + 1) / Double(count) : 1.0
-            pageInputText = "\(startCh + 1)"
-        }
-    }
+                switch content {
+                case .pdf(let pdf, _):
+                    let count = max(1, pdf.pageCount)
+                    controller.totalPageCount = count
+                    let startPage = min(max(0, doc.currentPage), count - 1)
+                    controller.currentPageIndex = startPage
+                    controller.readingProgress = doc.readingProgress > 0
+                        ? doc.readingProgress
+                        : (count > 1 ? Double(startPage + 1) / Double(count) : 1.0)
+                    pageInputText = "\(startPage + 1)"
 
-    private func extractPDFOutline(from pdf: PDFDocument) -> [StudyOutlineItem] {
-        guard let root = pdf.outlineRoot else { return [] }
-        func walk(_ parent: PDFOutline, level: Int) -> [StudyOutlineItem] {
-            var items: [StudyOutlineItem] = []
-            for idx in 0..<parent.numberOfChildren {
-                guard let child = parent.child(at: idx) else { continue }
-                let label = child.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let destPage = child.destination?.page.map { pdf.index(for: $0) } ?? 0
-                let safePage = destPage == NSNotFound ? 0 : max(0, destPage)
-                let sub = walk(child, level: level + 1)
-                if !label.isEmpty || !sub.isEmpty {
-                    items.append(
-                        StudyOutlineItem(
-                            id: "pdf-toc-\(level)-\(idx)-\(safePage)",
-                            title: label.isEmpty ? "第 \(safePage + 1) 页" : label,
-                            pageIndex: safePage,
-                            level: level,
-                            children: sub
-                        )
-                    )
+                case .rich(let payload):
+                    let count = max(1, payload.chapters.count)
+                    controller.totalPageCount = count
+                    let startCh = min(max(0, doc.currentPage), count - 1)
+                    controller.currentPageIndex = startCh
+                    controller.readingProgress = doc.readingProgress > 0
+                        ? doc.readingProgress
+                        : (count > 1 ? Double(startCh + 1) / Double(count) : 1.0)
+                    pageInputText = "\(startCh + 1)"
+
+                case .image:
+                    controller.totalPageCount = 1
+                    controller.currentPageIndex = 0
+                    controller.readingProgress = 1.0
+                    pageInputText = "1"
                 }
+
+                if doc.pageCount != controller.totalPageCount {
+                    onUpdateReadingPosition(controller.currentPageIndex, controller.readingProgress)
+                }
+                applyPendingJump()
+                restoreVisibleSearch()
+            } catch {
+                guard !Task.isCancelled, targetIdentity == sourceIdentity else { return }
+                loadedContent = nil
+                loadedSourceIdentity = targetIdentity
+                isLoadingDocument = false
+                loadErrorMessage = error.localizedDescription
+                controller.totalPageCount = max(1, doc.pageCount)
             }
-            return items
         }
-        return walk(root, level: 0)
     }
 
-    private func executeFullTextSearch(query rawQuery: String) {
-        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+    // MARK: - Asynchronous Full-Text Search
+
+    private var isDrawerSearchVisible: Bool { controller.isDrawerVisible && controller.activeDrawerTab == .search }
+    private var isDocumentSearchVisible: Bool { controller.isSearchBarVisible || isDrawerSearchVisible }
+
+    private func cancelPendingSearch() {
+        searchDebounceTask?.cancel()
+        searchDebounceTask = nil
+    }
+
+    private func restoreVisibleSearch() {
+        guard isDocumentSearchVisible, searchDebounceTask == nil else { return }
+        scheduleSearch(query: controller.searchQuery)
+    }
+
+    private func scheduleSearch(query rawQuery: String) {
+        cancelPendingSearch()
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            pdfSearchMatches = [:]
             searchHits = []
             activeSearchHitIndex = 0
             return
         }
+        guard loadErrorMessage == nil, let content = loadedContent else { return }
 
-        if document.format == .pdf, let pdf = loadedPDFDocument {
-            let selections = pdf.findString(trimmed, withOptions: [.caseInsensitive, .diacriticInsensitive])
-            var hits: [StudySearchHit] = []
-            hits.reserveCapacity(min(150, selections.count))
+        searchDebounceTask = Task {
+            try? await Task.sleep(nanoseconds: 140_000_000)
+            guard !Task.isCancelled else { return }
+            switch content {
+            case .pdf(let pdf, _):
+                nonisolated(unsafe) let unsafePDF = pdf
+                let matches = await Task.detached(priority: .userInitiated) {
+                    StudyPDFSourceGeometry.searchMatches(in: unsafePDF, query: query)
+                }.value
+                guard !Task.isCancelled else { return }
+                pdfSearchMatches = Dictionary(uniqueKeysWithValues: matches.map { ($0.hit.id, $0) })
+                searchHits = matches.map(\.hit)
+                activeSearchHitIndex = 0
 
-            for sel in selections.prefix(150) {
-                guard let page = sel.pages.first else { continue }
-                let pageIdx = pdf.index(for: page)
-                guard pageIdx != NSNotFound else { continue }
-                let bounds = sel.bounds(for: page)
-                let norm = StudyPDFCoordinateMapper.normalizedRect(from: bounds, on: page)
-                let matched = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? trimmed
-                let snippet = makePDFSearchSnippet(on: page, matching: matched)
-                hits.append(
-                    StudySearchHit(
-                        pageIndex: pageIdx,
-                        snippet: snippet,
-                        matchedText: matched,
-                        normalizedRect: norm
-                    )
-                )
+            case .rich(let payload):
+                let hits = await Task.detached(priority: .userInitiated) {
+                    payload.search(query: query)
+                }.value
+                guard !Task.isCancelled else { return }
+                pdfSearchMatches = [:]
+                searchHits = hits
+                activeSearchHitIndex = 0
+
+            case .image:
+                searchHits = []
+                activeSearchHitIndex = 0
             }
-            searchHits = hits
-            activeSearchHitIndex = 0
-        } else {
-            searchHits = loadedFlowBook.search(query: trimmed, maxResults: 150)
-            activeSearchHitIndex = 0
         }
-    }
-
-    private func makePDFSearchSnippet(on page: PDFPage, matching needle: String) -> String {
-        guard let pageText = page.string, !pageText.isEmpty else { return needle }
-        let collapsed = pageText.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        guard let found = collapsed.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) else {
-            return String(collapsed.prefix(90))
-        }
-        let start = collapsed.index(found.lowerBound, offsetBy: -32, limitedBy: collapsed.startIndex) ?? collapsed.startIndex
-        let end = collapsed.index(found.upperBound, offsetBy: 48, limitedBy: collapsed.endIndex) ?? collapsed.endIndex
-        let lead = start > collapsed.startIndex ? "…" : ""
-        let trail = end < collapsed.endIndex ? "…" : ""
-        return lead + String(collapsed[start..<end]) + trail
     }
 
     private func stepSearchHit(delta: Int) {
         guard !searchHits.isEmpty else { return }
         let next = (activeSearchHitIndex + delta + searchHits.count) % searchHits.count
         activeSearchHitIndex = next
-        let hit = searchHits[next]
+        openSearchHit(searchHits[next])
+    }
+
+    private func openSearchHit(_ hit: StudySearchHit) {
         controller.scrollToPageAndHighlight(
             pageIndex: hit.pageIndex,
-            rect: hit.normalizedRect,
+            rect: pdfSearchMatches[hit.id]?.verifiedRect,
             chapterId: hit.chapterId,
-            quoteText: hit.matchedText
+            quoteText: hit.matchedText,
+            isSearchMatch: true
         )
     }
 
+    // MARK: - Bookmarks & Ink Helpers
+
     private func toggleBookmark(at pageIndex: Int) {
-        if let existingIdx = bookmarks.firstIndex(where: { $0.pageIndex == pageIndex }) {
-            bookmarks.remove(at: existingIdx)
+        if let existing = bookmarks.first(where: { $0.pageIndex == pageIndex }) {
+            removeBookmark(existing.id)
         } else {
             let label: String = {
                 if document.format == .pdf {
-                    return "第 \(pageIndex + 1) 页书签"
+                    return L10n.t("第 \(pageIndex + 1) 页书签", "Page \(pageIndex + 1)")
                 }
-                if pageIndex >= 0, pageIndex < loadedFlowBook.chapters.count {
-                    return loadedFlowBook.chapters[pageIndex].title
+                if let payload = loadedRichPayload, payload.chapters.indices.contains(pageIndex) {
+                    return payload.chapters[pageIndex].title
                 }
-                return "章节 \(pageIndex + 1)"
+                return L10n.t("章节 \(pageIndex + 1)", "Chapter \(pageIndex + 1)")
             }()
-            bookmarks.append(StudyBookmarkItem(pageIndex: pageIndex, label: label))
-            bookmarks.sort { $0.pageIndex < $1.pageIndex }
+            let chapterId = document.format == .pdf ? nil : loadedRichPayload?.chapters.first(where: { $0.index == pageIndex })?.id
+            let bookmark = StudyBookmarkItem(pageIndex: pageIndex, chapterId: chapterId, label: label)
+            if let onBookmarkChange {
+                onBookmarkChange(bookmark, false)
+            } else {
+                bookmarks.append(bookmark)
+                bookmarks.sort { $0.pageIndex < $1.pageIndex }
+                persistBookmarksLocally(bookmarks, documentId: document.id)
+            }
         }
-        persistBookmarksLocally(bookmarks, documentId: document.id)
+    }
+
+    private func removeBookmark(_ id: UUID) {
+        guard let index = bookmarks.firstIndex(where: { $0.id == id }) else { return }
+        if let onBookmarkChange {
+            onBookmarkChange(bookmarks[index], true)
+        } else {
+            bookmarks.remove(at: index)
+            persistBookmarksLocally(bookmarks, documentId: document.id)
+        }
     }
 
     private func bookmarkStorageKey(for documentId: UUID) -> String {
@@ -1096,15 +1240,10 @@ private struct StudyDocumentReaderBodyView: View {
     }
 
     private func loadMergedBookmarks(for doc: StudyDocument) -> [StudyBookmarkItem] {
+        if onBookmarkChange != nil { return doc.metadata.bookmarks }
         var mergedByPage: [Int: StudyBookmarkItem] = [:]
         for bm in doc.metadata.bookmarks {
-            mergedByPage[bm.pageIndex] = StudyBookmarkItem(
-                id: bm.id,
-                pageIndex: bm.pageIndex,
-                chapterId: bm.chapterId,
-                label: bm.label,
-                createdAt: bm.createdAt
-            )
+            mergedByPage[bm.pageIndex] = bm
         }
         if let raw = UserDefaults.standard.data(forKey: bookmarkStorageKey(for: doc.id)),
            let stored = try? JSONDecoder().decode([StudyBookmarkItem].self, from: raw) {
@@ -1133,8 +1272,7 @@ private struct StudyDocumentReaderBodyView: View {
         if let onClearPageInkStrokes {
             onClearPageInkStrokes(currentIdx)
         } else {
-            let pageIds = inkStrokes.filter { $0.pageIndex == currentIdx }.map(\.id)
-            for id in pageIds {
+            for id in inkStrokes.filter({ $0.pageIndex == currentIdx }).map(\.id) {
                 onDeleteInkStroke(id)
             }
         }

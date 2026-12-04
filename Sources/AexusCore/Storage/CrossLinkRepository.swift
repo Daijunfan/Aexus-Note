@@ -23,11 +23,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
 
     public init(database: DatabaseManager, ensureSchema: Bool = true) {
         self.database = database
-        if ensureSchema {
-            try? database.perform { conn in
-                try Self.ensureSchemaOnConnection(conn)
-            }
-        }
+        // `DatabaseManager.init` guarantees v6+ `entity_cross_links` and indexes exist.
+        _ = ensureSchema
     }
 
     /// Idempotently ensures `entity_cross_links` and its indexes exist without altering `PRAGMA user_version`.
@@ -240,38 +237,53 @@ public final class CrossLinkRepository: @unchecked Sendable {
         subId: String? = nil
     ) throws -> [EntityCrossLink] {
         let cleanSub = CrossLinkIDCodec.cleanSubId(subId)
-        return try database.perform { conn in
-            if let cleanSub {
-                return try conn.query(
-                    """
-                    SELECT \(Self.selectColumns)
-                    FROM entity_cross_links
-                    WHERE (source_kind = ? AND UPPER(source_id) = UPPER(?) AND source_sub_id = ?)
-                       OR (target_kind = ? AND UPPER(target_id) = UPPER(?) AND target_sub_id = ?)
-                    ORDER BY created_at DESC, id ASC;
-                    """,
-                    params: [
-                        .text(kind.rawValue), .uuid(id), .text(cleanSub),
-                        .text(kind.rawValue), .uuid(id), .text(cleanSub)
-                    ],
-                    map: Self.mapRow
-                )
-            }
+        return try database.read { conn in
+            try Self.links(for: kind, id: id, cleanSub: cleanSub, on: conn)
+        }
+    }
+
+    private static func links(
+        for kind: CrossLinkEntityKind,
+        id: UUID,
+        cleanSub: String?,
+        on conn: DatabaseConnection
+    ) throws -> [EntityCrossLink] {
+        if let cleanSub {
             return try conn.query(
                 """
                 SELECT \(Self.selectColumns)
                 FROM entity_cross_links
-                WHERE (source_kind = ? AND UPPER(source_id) = UPPER(?))
-                   OR (target_kind = ? AND UPPER(target_id) = UPPER(?))
+                WHERE source_kind = ? AND UPPER(source_id) = UPPER(?) AND source_sub_id = ?
+                UNION
+                SELECT \(Self.selectColumns)
+                FROM entity_cross_links
+                WHERE target_kind = ? AND UPPER(target_id) = UPPER(?) AND target_sub_id = ?
                 ORDER BY created_at DESC, id ASC;
                 """,
                 params: [
-                    .text(kind.rawValue), .uuid(id),
-                    .text(kind.rawValue), .uuid(id)
+                    .text(kind.rawValue), .uuid(id), .text(cleanSub),
+                    .text(kind.rawValue), .uuid(id), .text(cleanSub)
                 ],
                 map: Self.mapRow
             )
         }
+        return try conn.query(
+            """
+            SELECT \(Self.selectColumns)
+            FROM entity_cross_links
+            WHERE source_kind = ? AND UPPER(source_id) = UPPER(?)
+            UNION
+            SELECT \(Self.selectColumns)
+            FROM entity_cross_links
+            WHERE target_kind = ? AND UPPER(target_id) = UPPER(?)
+            ORDER BY created_at DESC, id ASC;
+            """,
+            params: [
+                .text(kind.rawValue), .uuid(id),
+                .text(kind.rawValue), .uuid(id)
+            ],
+            map: Self.mapRow
+        )
     }
 
     /// String-ID convenience overload for `links(for:id:subId:)`.
@@ -290,7 +302,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
         targetKind: CrossLinkEntityKind? = nil,
         relationType: String? = nil
     ) throws -> [EntityCrossLink] {
-        try database.perform { conn in
+        try database.read { conn in
             var sql = """
             SELECT \(Self.selectColumns)
             FROM entity_cross_links
@@ -317,7 +329,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
         sourceKind: CrossLinkEntityKind? = nil,
         relationType: String? = nil
     ) throws -> [EntityCrossLink] {
-        try database.perform { conn in
+        try database.read { conn in
             var sql = """
             SELECT \(Self.selectColumns)
             FROM entity_cross_links
@@ -339,11 +351,67 @@ public final class CrossLinkRepository: @unchecked Sendable {
 
     /// Fetches all cross-links stored in the database.
     public func fetchAllLinks() throws -> [EntityCrossLink] {
-        try database.perform { conn in
+        try database.read { conn in
             try conn.query(
                 "SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;",
                 map: Self.mapRow
             )
+        }
+    }
+
+    /// Graph links address live entities. Mind-map topics are expressed as a map UUID plus an exact topic anchor.
+    public func graphLinks(scopedTo scope: CrossLinkEndpoint? = nil) throws -> [EntityCrossLink] {
+        let isMindMapScope = scope.map { $0.kind == .mindMap || $0.kind == .mindMapNode } ?? false
+        return try database.readTransaction { conn in
+            let candidates: [EntityCrossLink]
+            if let scope, !isMindMapScope {
+                candidates = try Self.links(
+                    for: scope.kind, id: scope.entityId,
+                    cleanSub: CrossLinkIDCodec.cleanSubId(scope.subId), on: conn
+                )
+            } else {
+                candidates = try conn.query(
+                    "SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;",
+                    map: Self.mapRow
+                )
+            }
+            var cache: [CrossLinkEndpoint: CrossLinkEndpoint?] = [:]
+            var maps: [UUID: MindMapDocument?] = [:]
+            func resolved(_ endpoint: CrossLinkEndpoint) throws -> CrossLinkEndpoint? {
+                guard endpoint.kind == .mindMap || endpoint.kind == .mindMapNode else { return endpoint }
+                if let cached = cache[endpoint] { return cached }
+                let target = try MindMapRepository.resolveLinkTarget(endpoint, on: conn, documents: &maps)
+                let result = target.map {
+                    CrossLinkEndpoint(kind: .mindMap, id: $0.document.id, subId: $0.topic?.id.uuidString)
+                }
+                cache.updateValue(result, forKey: endpoint)
+                return result
+            }
+            let mindMapScope = try isMindMapScope ? scope.flatMap(resolved) : nil
+            if isMindMapScope && mindMapScope == nil { return [] }
+            let scopedTopicIds: Set<UUID> = mindMapScope.map { endpoint in
+                if let topic = endpoint.subId.flatMap(UUID.init(uuidString:)) { return [topic] }
+                return Set((maps[endpoint.entityId] ?? nil)?.nodes.map(\.id) ?? [])
+            } ?? []
+            func matches(_ endpoint: CrossLinkEndpoint, scope: CrossLinkEndpoint) -> Bool {
+                endpoint.kind == scope.kind && endpoint.entityId == scope.entityId
+                    && (scope.subId == nil || endpoint.subId == scope.subId)
+            }
+            func couldMatch(_ endpoint: CrossLinkEndpoint, scope: CrossLinkEndpoint) -> Bool {
+                guard endpoint.kind == .mindMap || endpoint.kind == .mindMapNode else { return false }
+                if endpoint.kind == .mindMapNode, endpoint.subId == nil { return scopedTopicIds.contains(endpoint.entityId) }
+                return endpoint.entityId == scope.entityId
+            }
+            return try candidates.compactMap { edge in
+                if let mindMapScope, !couldMatch(edge.sourceEndpoint, scope: mindMapScope),
+                   !couldMatch(edge.targetEndpoint, scope: mindMapScope) { return nil }
+                guard let source = try resolved(edge.sourceEndpoint), let target = try resolved(edge.targetEndpoint) else { return nil }
+                if let mindMapScope, !matches(source, scope: mindMapScope), !matches(target, scope: mindMapScope) { return nil }
+                var link = edge
+                (link.sourceKind, link.sourceId, link.sourceSubId) = (source.kind, source.entityId, source.subId)
+                (link.targetKind, link.targetId, link.targetSubId) = (target.kind, target.entityId, target.subId)
+                return link
+            }
         }
     }
 
@@ -373,40 +441,74 @@ public final class CrossLinkRepository: @unchecked Sendable {
         id: UUID,
         unlockedNoteIds: Set<UUID> = []
     ) throws -> [ResolvedCrossLinkSummary] {
-        try database.perform { conn in
-            let edges = try conn.query(
-                """
-                SELECT \(Self.selectColumns)
-                FROM entity_cross_links
-                WHERE (source_kind = ? AND UPPER(source_id) = UPPER(?))
-                   OR (target_kind = ? AND UPPER(target_id) = UPPER(?))
-                ORDER BY created_at DESC, id ASC;
-                """,
-                params: [
-                    .text(kind.rawValue), .uuid(id),
-                    .text(kind.rawValue), .uuid(id)
-                ],
-                map: Self.mapRow
-            )
+        try AexusPerfMetrics.shared.measure(.crossLinkResolve) {
+            try database.readTransaction { conn in
+                try Self.resolvedBacklinks(for: kind, id: id, unlockedNoteIds: unlockedNoteIds, on: conn)
+            }
+        }
+    }
 
-            return try edges.compactMap { edge in
-                let isOutgoing = (edge.sourceKind == kind && edge.sourceId == id)
-                let direction: CrossLinkDirection = isOutgoing ? .outgoing : .incoming
-                let counterpart = isOutgoing ? edge.targetEndpoint : edge.sourceEndpoint
-                let meta = try Self.lookupCounterpartMetadata(
+    internal static func resolvedBacklinks(
+        for kind: CrossLinkEntityKind,
+        id: UUID,
+        unlockedNoteIds: Set<UUID> = [],
+        on conn: DatabaseConnection
+    ) throws -> [ResolvedCrossLinkSummary] {
+        let edges = try Self.links(for: kind, id: id, cleanSub: nil, on: conn)
+        guard !edges.isEmpty else { return [] }
+        let endpoints = Set(edges.map { edge in
+            let isOutgoing = edge.sourceKind == kind && edge.sourceId == id
+            return isOutgoing ? edge.targetEndpoint : edge.sourceEndpoint
+        })
+        let scalarRows = try Self.prefetchScalarMetadata(for: endpoints, on: conn)
+
+        var metadataCache: [CrossLinkEndpoint: (title: String, subtitle: String, iconName: String, isRedactedLocked: Bool)] = [:]
+        var maps: [UUID: MindMapDocument?] = [:]
+        var pages: [UUID: BlockPage?] = [:]
+        metadataCache.reserveCapacity(edges.count)
+
+        return try edges.map { edge in
+            let isOutgoing = (edge.sourceKind == kind && edge.sourceId == id)
+            let direction: CrossLinkDirection = isOutgoing ? .outgoing : .incoming
+            let counterpart = isOutgoing ? edge.targetEndpoint : edge.sourceEndpoint
+            let meta: (title: String, subtitle: String, iconName: String, isRedactedLocked: Bool)
+            if let cached = metadataCache[counterpart] {
+                meta = cached
+            } else {
+                let resolved = try Self.lookupCounterpartMetadata(
                     for: counterpart,
                     unlockedNoteIds: unlockedNoteIds,
-                    on: conn
+                    on: conn,
+                    scalarRows: scalarRows,
+                    maps: &maps,
+                    pages: &pages
                 )
-                return ResolvedCrossLinkSummary(
-                    link: edge,
-                    direction: direction,
-                    counterpart: counterpart,
-                    title: meta.title,
-                    subtitle: meta.subtitle,
-                    iconName: meta.iconName,
-                    isRedactedLocked: meta.isRedactedLocked
-                )
+                metadataCache[counterpart] = resolved
+                meta = resolved
+            }
+            return ResolvedCrossLinkSummary(
+                link: edge,
+                direction: direction,
+                counterpart: counterpart,
+                title: meta.title,
+                subtitle: meta.subtitle,
+                iconName: meta.iconName,
+                isRedactedLocked: meta.isRedactedLocked
+            )
+        }
+    }
+
+    public func displayTitles(for endpoints: Set<CrossLinkEndpoint>) throws -> [CrossLinkEndpoint: String] {
+        guard !endpoints.isEmpty else { return [:] }
+        return try database.readTransaction { conn in
+            let scalarRows = try Self.prefetchScalarMetadata(for: endpoints, on: conn)
+            var maps: [UUID: MindMapDocument?] = [:]
+            var pages: [UUID: BlockPage?] = [:]
+            return try endpoints.reduce(into: [:]) { titles, endpoint in
+                titles[endpoint] = try Self.lookupCounterpartMetadata(
+                    for: endpoint, unlockedNoteIds: [], on: conn,
+                    scalarRows: scalarRows, maps: &maps, pages: &pages
+                ).title
             }
         }
     }
@@ -745,15 +847,14 @@ public final class CrossLinkRepository: @unchecked Sendable {
     private static func lookupCounterpartMetadata(
         for endpoint: CrossLinkEndpoint,
         unlockedNoteIds: Set<UUID>,
-        on conn: DatabaseConnection
+        on conn: DatabaseConnection,
+        scalarRows: ScalarMetadataRows,
+        maps: inout [UUID: MindMapDocument?],
+        pages: inout [UUID: BlockPage?]
     ) throws -> (title: String, subtitle: String, iconName: String, isRedactedLocked: Bool) {
         switch endpoint.kind {
         case .note:
-            if let row: (title: String, snippet: String, isLocked: Bool, isDeleted: Bool) = try conn.queryOne(
-                "SELECT title, snippet, is_locked, is_deleted FROM notes WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1), $0.bool(2), $0.bool(3)) }
-            ) {
+            if let row = scalarRows.notes[endpoint.entityId] {
                 let redacted = row.isLocked && !unlockedNoteIds.contains(endpoint.entityId)
                 if redacted {
                     return ("Locked Note", "Protected", "lock.fill", true)
@@ -765,11 +866,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
             return ("Deleted Note", "", "doc.text", false)
 
         case .studyDocument:
-            if let row: (title: String, format: String, pageCount: Int) = try conn.queryOne(
-                "SELECT title, format, page_count FROM study_documents WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1), $0.int(2)) }
-            ) {
+            if let row = scalarRows.studyDocuments[endpoint.entityId] {
                 return (
                     row.title.isEmpty ? "Study Document" : row.title,
                     "\(row.format.uppercased()) · \(row.pageCount)p",
@@ -780,11 +877,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
             return ("Study Document", "", "book.pages", false)
 
         case .studyExcerpt:
-            if let row: (cardTitle: String, quoteText: String, pageIndex: Int) = try conn.queryOne(
-                "SELECT card_title, quote_text, page_index FROM study_excerpts WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1), $0.int(2)) }
-            ) {
+            if let row = scalarRows.studyExcerpts[endpoint.entityId] {
                 let headline = row.cardTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallback = String(row.quoteText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
                 let resolvedTitle = !headline.isEmpty ? headline : (!fallback.isEmpty ? fallback : "Study Excerpt")
@@ -793,22 +886,28 @@ public final class CrossLinkRepository: @unchecked Sendable {
             return ("Study Excerpt", "", "highlighter", false)
 
         case .studyFlashcard:
-            if let row: (front: String, deck: String) = try conn.queryOne(
-                "SELECT front, deck_name FROM study_flashcards WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1)) }
-            ) {
+            if let row = scalarRows.studyFlashcards[endpoint.entityId] {
                 let cleanFront = String(row.front.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
                 return (cleanFront.isEmpty ? "Flashcard" : cleanFront, row.deck, "rectangle.on.rectangle.angled", false)
             }
             return ("Flashcard", "", "rectangle.on.rectangle.angled", false)
 
         case .blockPage:
-            if let row: (title: String, icon: String, isDeleted: Bool) = try conn.queryOne(
-                "SELECT title, icon, is_deleted FROM block_pages WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1), $0.bool(2)) }
-            ) {
+            if let blockId = endpoint.subId.flatMap(UUID.init(uuidString:)) {
+                let page: BlockPage?
+                if let cached = pages[endpoint.entityId] {
+                    page = cached
+                } else {
+                    page = try BlockPageRepository.fetchPage(id: endpoint.entityId, on: conn)
+                    pages.updateValue(page, forKey: endpoint.entityId)
+                }
+                if let page, let block = BlockTreeEngine.findBlock(id: blockId, in: page.blocks) {
+                    let text = block.ownPlainText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    let name = text.isEmpty ? block.type.displayName : String(text.prefix(72))
+                    return ("\(name) · \(page.displayTitle)", page.isDeleted ? "Trash" : block.type.displayName, block.type.systemImage, false)
+                }
+            }
+            if let row = scalarRows.blockPages[endpoint.entityId] {
                 let cleanTitle = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let icon = row.icon.isEmpty ? "doc.richtext" : row.icon
                 return (
@@ -821,11 +920,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
             return ("Workspace Page", "", "doc.richtext", false)
 
         case .workspaceDatabase:
-            if let row: (title: String, icon: String) = try conn.queryOne(
-                "SELECT title, icon FROM workspace_databases WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1)) }
-            ) {
+            if let row = scalarRows.workspaceDatabases[endpoint.entityId] {
                 return (
                     row.title.isEmpty ? "Untitled Database" : row.title,
                     "Structured Database",
@@ -836,39 +931,26 @@ public final class CrossLinkRepository: @unchecked Sendable {
             return ("Database", "", "tablecells", false)
 
         case .workspaceItem:
-            if let title = try conn.queryOne(
-                "SELECT title FROM workspace_items WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { $0.string(0) }
-            ) {
+            if let title = scalarRows.workspaceItems[endpoint.entityId] {
                 return (title.isEmpty ? "Untitled Item" : title, "Database Item", "checklist", false)
             }
             return ("Database Item", "", "checklist", false)
 
         case .mindMap, .mindMapNode:
-            if let row: (title: String, icon: String, nodeCount: Int) = try conn.queryOne(
-                "SELECT title, icon, node_count FROM mindmap_documents WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1), $0.int(2)) }
-            ) {
-                let sub = endpoint.kind == .mindMapNode
-                    ? (endpoint.subId.map { "Topic · \($0)" } ?? "Mind Map Topic")
-                    : "\(row.nodeCount) topics"
+            if let target = try MindMapRepository.resolveLinkTarget(endpoint, on: conn, documents: &maps) {
+                let map = target.document
                 return (
-                    row.title.isEmpty ? "Untitled Mind Map" : row.title,
-                    sub,
-                    row.icon.isEmpty ? "arrow.triangle.branch" : row.icon,
+                    target.topic?.displayTitle ?? (map.title.isEmpty ? "Untitled Mind Map" : map.title),
+                    target.topic == nil ? "\(map.nodeCount) topics" : map.title,
+                    map.icon.isEmpty ? "arrow.triangle.branch" : map.icon,
                     false
                 )
             }
-            return (endpoint.kind.displayName, endpoint.subId ?? "", endpoint.kind.systemImage, false)
+            let missing = endpoint.kind == .mindMapNode || endpoint.subId != nil ? "Missing Mind Map Topic" : "Missing Mind Map"
+            return (missing, "", endpoint.kind.systemImage, false)
 
         case .drawioDiagram:
-            if let row: (title: String, icon: String) = try conn.queryOne(
-                "SELECT title, icon FROM drawio_diagrams WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(endpoint.entityId)],
-                map: { ($0.string(0), $0.string(1)) }
-            ) {
+            if let row = scalarRows.drawioDiagrams[endpoint.entityId] {
                 return (
                     row.title.isEmpty ? "Untitled Diagram" : row.title,
                     endpoint.subId ?? "Draw.io Diagram",

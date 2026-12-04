@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import PDFKit
+import ImageIO
 import UniformTypeIdentifiers
 import AexusCore
 
@@ -139,6 +140,12 @@ public enum AttachmentStoreLocator {
         let safe = max(0, count)
         return safe == 1 ? "1 page" : "\(safe) pages"
     }
+
+    /// Formats a localized PDF page count label (`"1 页"` / `"1 page"`, `"12 页"` / `"12 pages"`).
+    public static func localizedPageCount(_ count: Int) -> String {
+        let safe = max(0, count)
+        return L10n.t("\(safe) 页", safe == 1 ? "1 page" : "\(safe) pages")
+    }
 }
 
 // MARK: - Web Bookmark Helpers
@@ -234,6 +241,7 @@ public struct AttachmentCardView: View {
     public let onDeleteBlock: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var resolvedFile: ResolvedAttachmentFile?
     @State private var hasLoaded = false
@@ -265,16 +273,79 @@ public struct AttachmentCardView: View {
     }
 
     private var cardBackground: Color {
-        colorScheme == .dark
-            ? Color(nsColor: .controlBackgroundColor)
-            : Color(nsColor: .windowBackgroundColor)
+        AexusTokens.elevatedCard
     }
 
     private var borderColor: Color {
-        colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.11)
+        isHovering ? AexusTokens.glassBorder : AexusTokens.hairline
+    }
+
+    @ViewBuilder
+    private func attachmentIconPill(
+        systemImage: String,
+        help: String,
+        isDestructive: Bool = false,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(
+                    isDisabled
+                        ? AexusTokens.tertiaryInk
+                        : (isDestructive ? Color.red.opacity(0.85) : AexusTokens.secondaryInk)
+                )
+                .frame(width: 26, height: 25)
+                .background(
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                        .fill(AexusTokens.subtleControlFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                        .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                )
+        }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: !isDisabled))
+        .disabled(isDisabled)
+        .aexusPointingHand(!isDisabled)
+        .help(help)
+    }
+
+    @ViewBuilder
+    private func attachmentLabelPill(
+        title: String,
+        systemImage: String,
+        help: String? = nil,
+        isDestructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(isDestructive ? Color.red.opacity(0.85) : AexusTokens.primaryInk)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                    .fill(isDestructive ? Color.red.opacity(0.09) : AexusTokens.subtleControlFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                    .strokeBorder(isDestructive ? Color.red.opacity(0.22) : AexusTokens.hairline, lineWidth: 0.7)
+            )
+        }
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+        .aexusPointingHand()
+        .help(help ?? title)
     }
 
     public var body: some View {
+        let _ = l10n.language
         Group {
             if let file = resolvedFile {
                 switch file.kind {
@@ -291,10 +362,11 @@ public struct AttachmentCardView: View {
                 ProgressView()
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
         .padding(.vertical, 6)
+        .animation(AexusMotion.microHover, value: isHovering)
         .onHover { hovering in
             isHovering = hovering
         }
@@ -323,19 +395,20 @@ public struct AttachmentCardView: View {
                             .frame(maxWidth: .infinity, maxHeight: 420)
                             .background(
                                 colorScheme == .dark
-                                    ? Color.black.opacity(0.25)
-                                    : Color.black.opacity(0.025)
+                                    ? Color.black.opacity(0.22)
+                                    : AexusTokens.warmCanvasBackdrop
                             )
+                            .aexusPointingHand()
                             .onTapGesture(count: 2) {
                                 triggerQuickLook(file.fileURL)
                             }
                     } else {
                         HStack(spacing: 8) {
                             Image(systemName: "photo")
-                                .foregroundStyle(.secondary)
-                            Text("Unable to decode image preview")
+                                .foregroundStyle(AexusTokens.secondaryInk)
+                            Text(L10n.t("无法解码图片预览", "Unable to decode image preview"))
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AexusTokens.secondaryInk)
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 120)
@@ -343,18 +416,20 @@ public struct AttachmentCardView: View {
 
                     // Hover floating action pill
                     if isHovering {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 4) {
                             if !isReadOnly {
                                 Button {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                    withAnimation(AexusMotion.snappySpring) {
                                         displaySize = .small
                                     }
                                 } label: {
                                     Image(systemName: "rectangle.compress.vertical")
                                         .font(.system(size: 11.5, weight: .semibold))
+                                        .frame(width: 24, height: 22)
                                 }
-                                .buttonStyle(.plain)
-                                .help("View as Small")
+                                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                                .aexusPointingHand()
+                                .help(L10n.t("以小图显示", "View as Small"))
                             }
 
                             Button {
@@ -362,77 +437,98 @@ public struct AttachmentCardView: View {
                             } label: {
                                 Image(systemName: "eye")
                                     .font(.system(size: 11.5, weight: .semibold))
+                                    .frame(width: 24, height: 22)
                             }
-                            .buttonStyle(.plain)
-                            .help("Quick Look")
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                            .aexusPointingHand()
+                            .help(L10n.t("快速查看", "Quick Look"))
 
                             Button {
                                 revealInFinder(file.fileURL)
                             } label: {
                                 Image(systemName: "folder")
                                     .font(.system(size: 11.5, weight: .semibold))
+                                    .frame(width: 24, height: 22)
                             }
-                            .buttonStyle(.plain)
-                            .help("Reveal in Finder")
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                            .aexusPointingHand()
+                            .help(L10n.t("在访达中显示", "Reveal in Finder"))
 
                             if !isReadOnly, let onDeleteBlock {
                                 Button(role: .destructive, action: onDeleteBlock) {
                                     Image(systemName: "trash")
                                         .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(.red)
+                                        .foregroundStyle(Color.red.opacity(0.85))
+                                        .frame(width: 24, height: 22)
                                 }
-                                .buttonStyle(.plain)
-                                .help("Delete Attachment")
+                                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                                .aexusPointingHand()
+                                .help(L10n.t("删除附件", "Delete Attachment"))
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
                         .background(.ultraThinMaterial, in: Capsule())
-                        .overlay(Capsule().stroke(borderColor, lineWidth: 0.75))
+                        .overlay(Capsule().strokeBorder(AexusTokens.glassBorder, lineWidth: 0.75))
+                        .shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3)
                         .padding(10)
-                        .transition(.opacity)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
                     }
                 }
 
-                Divider()
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(height: 0.8)
 
                 // Caption footer
                 HStack(spacing: 8) {
                     Image(systemName: file.kind == .sketch ? "scribble" : "photo")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(accentGold)
                     Text(file.filename)
                         .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AexusTokens.primaryInk)
                         .lineLimit(1)
                     if let px = imagePixelSize, px.width > 0, px.height > 0 {
                         Text("\(Int(px.width)) × \(Int(px.height))")
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                     }
                     Text("• \(AttachmentStoreLocator.formatByteSize(file.byteSize))")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                     Spacer()
 
                     if !isReadOnly {
-                        Button("Small") {
-                            withAnimation(.easeInOut(duration: 0.16)) {
+                        Button {
+                            withAnimation(AexusMotion.snappySpring) {
                                 displaySize = .small
                             }
+                        } label: {
+                            Text(L10n.t("小图", "Small"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(AexusTokens.secondaryInk)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
                         }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                        .aexusPointingHand()
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.vertical, 7.5)
                 .background(cardBackground)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: isHovering ? 1.0 : 0.85)
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? (isHovering ? 0.22 : 0.14) : (isHovering ? 0.06 : 0.025)),
+                radius: isHovering ? 8 : 4,
+                x: 0,
+                y: isHovering ? 3 : 1
             )
             .contextMenu {
                 imageContextMenu(file: file)
@@ -447,22 +543,23 @@ public struct AttachmentCardView: View {
                             .aspectRatio(contentMode: .fill)
                     } else {
                         ZStack {
-                            Color.secondary.opacity(0.12)
+                            AexusTokens.subtleControlFill
                             Image(systemName: "photo")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AexusTokens.secondaryInk)
                         }
                     }
                 }
                 .frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(borderColor, lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous)
+                        .strokeBorder(AexusTokens.hairline, lineWidth: 0.75)
                 )
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(file.filename)
                         .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AexusTokens.primaryInk)
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         if let px = imagePixelSize, px.width > 0, px.height > 0 {
@@ -472,63 +569,59 @@ public struct AttachmentCardView: View {
                         Text(AttachmentStoreLocator.formatByteSize(file.byteSize))
                     }
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
                 }
 
                 Spacer()
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if !isReadOnly {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
+                        attachmentIconPill(
+                            systemImage: "rectangle.expand.vertical",
+                            help: L10n.t("以大图显示", "View as Large")
+                        ) {
+                            withAnimation(AexusMotion.snappySpring) {
                                 displaySize = .large
                             }
-                        } label: {
-                            Image(systemName: "rectangle.expand.vertical")
-                                .font(.system(size: 12.5))
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("View as Large")
                     }
 
-                    Button {
+                    attachmentIconPill(systemImage: "eye", help: L10n.t("快速查看", "Quick Look")) {
                         triggerQuickLook(file.fileURL)
-                    } label: {
-                        Image(systemName: "eye")
-                            .font(.system(size: 12.5))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Quick Look")
 
-                    Button {
+                    attachmentIconPill(systemImage: "folder", help: L10n.t("在访达中显示", "Reveal in Finder")) {
                         revealInFinder(file.fileURL)
-                    } label: {
-                        Image(systemName: "folder")
-                            .font(.system(size: 12.5))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Reveal in Finder")
 
                     if !isReadOnly, let onDeleteBlock {
-                        Button(role: .destructive, action: onDeleteBlock) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 12.5))
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help("Delete Attachment")
+                        attachmentIconPill(
+                            systemImage: "trash",
+                            help: L10n.t("删除附件", "Delete Attachment"),
+                            isDestructive: true,
+                            action: onDeleteBlock
+                        )
                     }
                 }
+                .opacity(isHovering ? 1.0 : 0.72)
             }
             .padding(10)
-            .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(cardBackground)
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? (isHovering ? 0.22 : 0.12) : (isHovering ? 0.06 : 0.02)),
+                        radius: isHovering ? 7 : 3,
+                        x: 0,
+                        y: isHovering ? 2.5 : 1
+                    )
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: isHovering ? 1.0 : 0.85)
+            )
+            .offset(y: isHovering ? -1 : 0)
+            .aexusPointingHand()
             .onTapGesture(count: 2) {
                 triggerQuickLook(file.fileURL)
             }
@@ -541,25 +634,25 @@ public struct AttachmentCardView: View {
     @ViewBuilder
     private func imageContextMenu(file: ResolvedAttachmentFile) -> some View {
         if !isReadOnly {
-            Button(displaySize == .large ? "View as Small" : "View as Large") {
+            Button(displaySize == .large ? L10n.t("以小图显示", "View as Small") : L10n.t("以大图显示", "View as Large")) {
                 displaySize = (displaySize == .large ? .small : .large)
             }
         }
-        Button("Quick Look") {
+        Button(L10n.t("快速查看", "Quick Look")) {
             triggerQuickLook(file.fileURL)
         }
-        Button("Reveal in Finder") {
+        Button(L10n.t("在访达中显示", "Reveal in Finder")) {
             revealInFinder(file.fileURL)
         }
         if let nsImage = loadedImage {
-            Button("Copy Image") {
+            Button(L10n.t("拷贝图片", "Copy Image")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.writeObjects([nsImage])
             }
         }
         if !isReadOnly, let onDeleteBlock {
             Divider()
-            Button("Delete Attachment", role: .destructive, action: onDeleteBlock)
+            Button(L10n.t("删除附件", "Delete Attachment"), role: .destructive, action: onDeleteBlock)
         }
     }
 
@@ -576,111 +669,105 @@ public struct AttachmentCardView: View {
                     Image(systemName: "doc.richtext.fill")
                         .font(.system(size: 15))
                         .foregroundStyle(.red)
+                        .frame(width: 28, height: 28)
+                        .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 1) {
                         Text(file.filename)
                             .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(AexusTokens.primaryInk)
                             .lineLimit(1)
-                        Text("\(AttachmentStoreLocator.formatPageCount(totalPages)) • \(AttachmentStoreLocator.formatByteSize(file.byteSize))")
+                        Text("\(AttachmentStoreLocator.localizedPageCount(totalPages)) • \(AttachmentStoreLocator.formatByteSize(file.byteSize))")
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(AexusTokens.secondaryInk)
                     }
 
                     Spacer()
 
                     if totalPages > 1 {
-                        HStack(spacing: 4) {
-                            Button {
+                        HStack(spacing: 5) {
+                            attachmentIconPill(
+                                systemImage: "chevron.left",
+                                help: L10n.t("上一页", "Previous Page"),
+                                isDisabled: currentPDFPage <= 1
+                            ) {
                                 currentPDFPage = max(1, currentPDFPage - 1)
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 11, weight: .semibold))
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(currentPDFPage <= 1)
 
                             Text("\(currentPDFPage) / \(totalPages)")
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(AexusTokens.secondaryInk)
+                                .padding(.horizontal, 2)
 
-                            Button {
+                            attachmentIconPill(
+                                systemImage: "chevron.right",
+                                help: L10n.t("下一页", "Next Page"),
+                                isDisabled: currentPDFPage >= totalPages
+                            ) {
                                 currentPDFPage = min(totalPages, currentPDFPage + 1)
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(currentPDFPage >= totalPages)
                         }
                     }
 
                     if !isReadOnly {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
+                        attachmentLabelPill(
+                            title: L10n.t("收起", "Compact"),
+                            systemImage: "rectangle.compress.vertical",
+                            help: L10n.t("以紧凑卡片显示", "View as Compact")
+                        ) {
+                            withAnimation(AexusMotion.snappySpring) {
                                 displaySize = .small
                             }
-                        } label: {
-                            Label("Compact", systemImage: "rectangle.compress.vertical")
-                                .font(.system(size: 11, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
                     }
 
-                    Button {
+                    attachmentIconPill(systemImage: "eye", help: L10n.t("快速查看", "Quick Look")) {
                         triggerQuickLook(file.fileURL)
-                    } label: {
-                        Image(systemName: "eye")
-                            .font(.system(size: 12))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .help("Quick Look")
 
-                    Button {
+                    attachmentIconPill(systemImage: "folder", help: L10n.t("在访达中显示", "Reveal in Finder")) {
                         revealInFinder(file.fileURL)
-                    } label: {
-                        Image(systemName: "folder")
-                            .font(.system(size: 12))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .help("Reveal in Finder")
 
                     if !isReadOnly, let onDeleteBlock {
-                        Button(role: .destructive, action: onDeleteBlock) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 12))
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help("Delete PDF")
+                        attachmentIconPill(
+                            systemImage: "trash",
+                            help: L10n.t("删除 PDF", "Delete PDF"),
+                            isDestructive: true,
+                            action: onDeleteBlock
+                        )
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(cardBackground)
+                .padding(.vertical, 8.5)
+                .background(AexusTokens.sidebarSurface)
 
-                Divider()
+                Rectangle()
+                    .fill(AexusTokens.hairline)
+                    .frame(height: 0.8)
 
                 // Inline PDFKit PDFView
                 if let pdfDocument {
                     InlinePDFKitView(document: pdfDocument, currentPage: $currentPDFPage)
                         .frame(height: 440)
                 } else {
-                    Text("Unable to render PDF document.")
+                    Text(L10n.t("无法渲染 PDF 文档。", "Unable to render PDF document."))
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                         .frame(maxWidth: .infinity)
                         .frame(height: 120)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: isHovering ? 1.0 : 0.85)
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? (isHovering ? 0.22 : 0.14) : (isHovering ? 0.06 : 0.025)),
+                radius: isHovering ? 8 : 4,
+                x: 0,
+                y: isHovering ? 3 : 1
             )
             .contextMenu {
                 pdfContextMenu(file: file)
@@ -703,79 +790,81 @@ public struct AttachmentCardView: View {
                     }
                 }
                 .frame(width: 48, height: 60)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(borderColor, lineWidth: 0.75)
+                    RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                        .strokeBorder(AexusTokens.hairline, lineWidth: 0.75)
                 )
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text("PDF")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
-                            .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
+                            .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         Text(file.filename)
                             .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AexusTokens.primaryInk)
                             .lineLimit(1)
                     }
-                    Text("\(AttachmentStoreLocator.formatPageCount(totalPages)) • \(AttachmentStoreLocator.formatByteSize(file.byteSize))")
+                    Text("\(AttachmentStoreLocator.localizedPageCount(totalPages)) • \(AttachmentStoreLocator.formatByteSize(file.byteSize))")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
 
                 Spacer()
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if !isReadOnly {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
+                        attachmentLabelPill(
+                            title: L10n.t("展开", "Expand"),
+                            systemImage: "rectangle.expand.vertical",
+                            help: L10n.t("展开内联 PDF 预览", "View Expanded Inline PDF")
+                        ) {
+                            withAnimation(AexusMotion.snappySpring) {
                                 displaySize = .large
                             }
-                        } label: {
-                            Label("Expand", systemImage: "rectangle.expand.vertical")
-                                .font(.system(size: 11.5, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
 
-                    Button {
+                    attachmentIconPill(systemImage: "eye", help: L10n.t("快速查看", "Quick Look")) {
                         triggerQuickLook(file.fileURL)
-                    } label: {
-                        Image(systemName: "eye")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Quick Look")
 
-                    Button {
+                    attachmentIconPill(systemImage: "folder", help: L10n.t("在访达中显示", "Reveal in Finder")) {
                         revealInFinder(file.fileURL)
-                    } label: {
-                        Image(systemName: "folder")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Reveal in Finder")
 
                     if !isReadOnly, let onDeleteBlock {
-                        Button(role: .destructive, action: onDeleteBlock) {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .help("Delete PDF")
+                        attachmentIconPill(
+                            systemImage: "trash",
+                            help: L10n.t("删除 PDF", "Delete PDF"),
+                            isDestructive: true,
+                            action: onDeleteBlock
+                        )
                     }
                 }
+                .opacity(isHovering ? 1.0 : 0.72)
             }
             .padding(10)
-            .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(cardBackground)
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? (isHovering ? 0.22 : 0.12) : (isHovering ? 0.06 : 0.02)),
+                        radius: isHovering ? 7 : 3,
+                        x: 0,
+                        y: isHovering ? 2.5 : 1
+                    )
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: isHovering ? 1.0 : 0.85)
+            )
+            .offset(y: isHovering ? -1 : 0)
+            .aexusPointingHand()
             .onTapGesture(count: 2) {
                 triggerQuickLook(file.fileURL)
             }
@@ -788,22 +877,22 @@ public struct AttachmentCardView: View {
     @ViewBuilder
     private func pdfContextMenu(file: ResolvedAttachmentFile) -> some View {
         if !isReadOnly {
-            Button(displaySize == .large ? "View as Compact" : "View as Expanded") {
+            Button(displaySize == .large ? L10n.t("以紧凑卡片显示", "View as Compact") : L10n.t("以展开视图显示", "View as Expanded")) {
                 displaySize = (displaySize == .large ? .small : .large)
             }
         }
-        Button("Quick Look") {
+        Button(L10n.t("快速查看", "Quick Look")) {
             triggerQuickLook(file.fileURL)
         }
-        Button("Reveal in Finder") {
+        Button(L10n.t("在访达中显示", "Reveal in Finder")) {
             revealInFinder(file.fileURL)
         }
-        Button("Open in Default App") {
+        Button(L10n.t("在默认应用中打开", "Open in Default App")) {
             NSWorkspace.shared.open(file.fileURL)
         }
         if !isReadOnly, let onDeleteBlock {
             Divider()
-            Button("Delete Attachment", role: .destructive, action: onDeleteBlock)
+            Button(L10n.t("删除附件", "Delete Attachment"), role: .destructive, action: onDeleteBlock)
         }
     }
 
@@ -821,76 +910,79 @@ public struct AttachmentCardView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(file.filename)
                     .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(AexusTokens.primaryInk)
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
                     if !file.fileExtension.isEmpty {
                         Text(file.fileExtension.uppercased())
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundStyle(AexusTokens.secondaryInk)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     Text(AttachmentStoreLocator.formatByteSize(file.byteSize))
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                 }
             }
 
             Spacer()
 
-            HStack(spacing: 6) {
-                Button {
+            HStack(spacing: 5) {
+                attachmentIconPill(systemImage: "eye", help: L10n.t("快速查看", "Quick Look")) {
                     triggerQuickLook(file.fileURL)
-                } label: {
-                    Image(systemName: "eye")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Quick Look")
 
-                Button {
+                attachmentIconPill(systemImage: "folder", help: L10n.t("在访达中显示", "Reveal in Finder")) {
                     revealInFinder(file.fileURL)
-                } label: {
-                    Image(systemName: "folder")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Reveal in Finder")
 
                 if !isReadOnly, let onDeleteBlock {
-                    Button(role: .destructive, action: onDeleteBlock) {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("Delete Attachment")
+                    attachmentIconPill(
+                        systemImage: "trash",
+                        help: L10n.t("删除附件", "Delete Attachment"),
+                        isDestructive: true,
+                        action: onDeleteBlock
+                    )
                 }
             }
+            .opacity(isHovering ? 1.0 : 0.72)
         }
         .padding(11)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(cardBackground)
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? (isHovering ? 0.22 : 0.12) : (isHovering ? 0.06 : 0.02)),
+                    radius: isHovering ? 7 : 3,
+                    x: 0,
+                    y: isHovering ? 2.5 : 1
+                )
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: isHovering ? 1.0 : 0.85)
+        )
+        .offset(y: isHovering ? -1 : 0)
+        .aexusPointingHand()
         .onTapGesture(count: 2) {
             triggerQuickLook(file.fileURL)
         }
         .contextMenu {
-            Button("Quick Look") {
+            Button(L10n.t("快速查看", "Quick Look")) {
                 triggerQuickLook(file.fileURL)
             }
-            Button("Open in Default App") {
+            Button(L10n.t("在默认应用中打开", "Open in Default App")) {
                 NSWorkspace.shared.open(file.fileURL)
             }
-            Button("Reveal in Finder") {
+            Button(L10n.t("在访达中显示", "Reveal in Finder")) {
                 revealInFinder(file.fileURL)
             }
             if !isReadOnly, let onDeleteBlock {
                 Divider()
-                Button("Delete Attachment", role: .destructive, action: onDeleteBlock)
+                Button(L10n.t("删除附件", "Delete Attachment"), role: .destructive, action: onDeleteBlock)
             }
         }
     }
@@ -900,30 +992,33 @@ public struct AttachmentCardView: View {
     private var missingAttachmentView: some View {
         HStack(spacing: 10) {
             Image(systemName: "doc.questionmark")
-                .font(.system(size: 20))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(AexusTokens.secondaryInk)
+                .frame(width: 34, height: 34)
+                .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: AexusTokens.Radius.sm, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text("Attachment Unavailable")
+                Text(L10n.t("附件不可用", "Attachment Unavailable"))
                     .font(.system(size: 13, weight: .semibold))
                 Text("ID: \(attachmentId.uuidString.prefix(8))")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AexusTokens.secondaryInk)
             }
             Spacer()
             if !isReadOnly, let onDeleteBlock {
-                Button(role: .destructive, action: onDeleteBlock) {
-                    Label("Remove", systemImage: "trash")
-                        .font(.system(size: 11.5))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                attachmentLabelPill(
+                    title: L10n.t("移除", "Remove"),
+                    systemImage: "trash",
+                    help: L10n.t("移除缺失的附件引用", "Remove missing attachment reference"),
+                    isDestructive: true,
+                    action: onDeleteBlock
+                )
             }
         }
         .padding(12)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: 0.85)
         )
     }
 
@@ -943,9 +1038,16 @@ public struct AttachmentCardView: View {
 
         switch found.kind {
         case .image, .sketch:
-            if let img = NSImage(contentsOf: found.fileURL) {
+            if let img = AexusRenderCache.shared.thumbnail(for: found.fileURL, maxPixelSize: 1200)
+                ?? NSImage(contentsOf: found.fileURL) {
                 loadedImage = img
-                if let rep = img.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+                if let source = CGImageSourceCreateWithURL(found.fileURL as CFURL, nil),
+                   let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                   let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
+                   let ph = props[kCGImagePropertyPixelHeight] as? CGFloat,
+                   pw > 0, ph > 0 {
+                    imagePixelSize = CGSize(width: pw, height: ph)
+                } else if let rep = img.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
                     imagePixelSize = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
                 } else {
                     imagePixelSize = img.size
@@ -954,7 +1056,8 @@ public struct AttachmentCardView: View {
         case .pdf:
             if let doc = PDFDocument(url: found.fileURL) {
                 pdfDocument = doc
-                pdfThumbnail = doc.page(at: 0)?.thumbnail(of: NSSize(width: 96, height: 120), for: .cropBox)
+                pdfThumbnail = AexusRenderCache.shared.pdfThumbnail(for: found.fileURL, pageIndex: 0, maxDimension: 140)
+                    ?? doc.page(at: 0)?.thumbnail(of: NSSize(width: 96, height: 120), for: .cropBox)
             }
         case .file, .audio:
             break
@@ -1055,6 +1158,7 @@ public struct WebBookmarkCardView: View {
     public let onDeleteBlock: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering = false
     @State private var copiedRecently = false
     @State private var copyFeedbackTask: DispatchWorkItem?
@@ -1092,22 +1196,14 @@ public struct WebBookmarkCardView: View {
     }
 
     private var cardBackground: Color {
-        if colorScheme == .dark {
-            return isHovering
-                ? Color(nsColor: .controlBackgroundColor).opacity(1.0)
-                : Color(nsColor: .controlBackgroundColor).opacity(0.82)
-        } else {
-            return isHovering
-                ? Color(nsColor: .windowBackgroundColor)
-                : Color(nsColor: .controlBackgroundColor).opacity(0.65)
-        }
+        AexusTokens.elevatedCard
     }
 
     private var borderColor: Color {
         if isHovering {
-            return accentGold.opacity(0.55)
+            return accentGold.opacity(0.50)
         }
-        return colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.11)
+        return AexusTokens.hairline
     }
 
     private var domainBadgeColor: Color {
@@ -1124,10 +1220,11 @@ public struct WebBookmarkCardView: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         HStack(alignment: .center, spacing: 12) {
             // Left Safari / Domain badge
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: AexusTokens.Radius.md, style: .continuous)
                     .fill(domainBadgeColor.opacity(colorScheme == .dark ? 0.22 : 0.14))
                     .frame(width: 46, height: 46)
                 Image(systemName: "safari")
@@ -1140,27 +1237,28 @@ public struct WebBookmarkCardView: View {
                 HStack(spacing: 5) {
                     Text(displayTitle)
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(AexusTokens.primaryInk)
                         .lineLimit(1)
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isHovering ? accentGold : AexusTokens.secondaryInk)
+                        .offset(x: isHovering ? 1 : 0, y: isHovering ? -1 : 0)
                 }
 
                 if let descriptionText, !descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(descriptionText)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(AexusTokens.secondaryInk)
                         .lineLimit(2)
                 }
 
                 HStack(spacing: 5) {
                     Image(systemName: "globe")
                         .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(AexusTokens.tertiaryInk)
                     Text(compactURL)
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(AexusTokens.tertiaryInk)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -1169,64 +1267,95 @@ public struct WebBookmarkCardView: View {
             Spacer(minLength: 8)
 
             // Quick Actions
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Button {
                     copyLink()
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 3.5) {
                         Image(systemName: copiedRecently ? "checkmark" : "link")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 11, weight: .semibold))
                         if copiedRecently {
-                            Text("Copied")
-                                .font(.system(size: 11, weight: .medium))
+                            Text(L10n.t("已拷贝", "Copied"))
+                                .font(.system(size: 10.5, weight: .semibold))
                         }
                     }
-                    .foregroundStyle(copiedRecently ? accentGold : .secondary)
+                    .foregroundStyle(copiedRecently ? accentGold : AexusTokens.secondaryInk)
+                    .padding(.horizontal, copiedRecently ? 8 : 0)
+                    .frame(minWidth: 26, minHeight: 25)
+                    .background(
+                        RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                            .fill(copiedRecently ? accentGold.opacity(0.14) : AexusTokens.subtleControlFill)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                            .strokeBorder(copiedRecently ? accentGold.opacity(0.32) : AexusTokens.hairline, lineWidth: 0.7)
+                    )
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("Copy Link")
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(L10n.t("拷贝链接", "Copy Link"))
 
                 if !isReadOnly, let onDeleteBlock {
                     Button(role: .destructive, action: onDeleteBlock) {
                         Image(systemName: "trash")
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(AexusTokens.secondaryInk)
+                            .frame(width: 26, height: 25)
+                            .background(
+                                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                    .fill(AexusTokens.subtleControlFill)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: AexusTokens.Radius.xs, style: .continuous)
+                                    .strokeBorder(AexusTokens.hairline, lineWidth: 0.7)
+                            )
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("Delete Bookmark")
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: AexusTokens.Radius.xs, showHoverBackground: true))
+                    .aexusPointingHand()
+                    .help(L10n.t("删除书签", "Delete Bookmark"))
                 }
             }
-            .opacity(isHovering || copiedRecently ? 1.0 : 0.72)
+            .opacity(isHovering || copiedRecently ? 1.0 : 0.68)
         }
-        .padding(11)
-        .background(cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(cardBackground)
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? (isHovering ? 0.24 : 0.12) : (isHovering ? 0.065 : 0.02)),
+                    radius: isHovering ? 8 : 3,
+                    x: 0,
+                    y: isHovering ? 3 : 1
+                )
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(borderColor, lineWidth: 1)
+                .strokeBorder(borderColor, lineWidth: isHovering ? 1.0 : 0.85)
         )
+        .offset(y: isHovering ? -1.2 : 0)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .aexusPointingHand()
         .onTapGesture {
             openInBrowser()
         }
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.14)) {
+            withAnimation(AexusMotion.microHover) {
                 isHovering = hovering
             }
         }
         .contextMenu {
-            Button("Open in Browser") {
+            Button(L10n.t("在浏览器中打开", "Open in Browser")) {
                 openInBrowser()
             }
             .disabled(resolvedURL == nil)
 
-            Button("Copy Link") {
+            Button(L10n.t("拷贝链接", "Copy Link")) {
                 copyLink()
             }
 
             if !isReadOnly, let onDeleteBlock {
                 Divider()
-                Button("Delete Bookmark", role: .destructive, action: onDeleteBlock)
+                Button(L10n.t("删除书签", "Delete Bookmark"), role: .destructive, action: onDeleteBlock)
             }
         }
         .padding(.vertical, 6)

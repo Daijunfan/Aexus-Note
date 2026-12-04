@@ -43,6 +43,8 @@ public struct StudyFlashcardReviewView: View {
     private let repository: StudyRepository?
     private let documentId: UUID?
     private let documentTitle: String?
+    private let reviewScopeAllDocuments: Bool
+    private let openingCardId: UUID?
     private let externalCards: [StudyFlashcard]?
     private let excerpts: [StudyExcerpt]
     private let deckFilter: String?
@@ -89,8 +91,11 @@ public struct StudyFlashcardReviewView: View {
 
     public init(
         flashcards: [StudyFlashcard],
+        reviewRepository: StudyRepository? = nil,
         excerpts: [StudyExcerpt] = [],
         documentTitle: String? = nil,
+        reviewScopeAllDocuments: Bool = false,
+        openingCardId: UUID? = nil,
         accentColor: Color = Color(studyHex: StudyDesignTokens.defaultAccentHex),
         accentHex: String = StudyDesignTokens.defaultAccentHex,
         scheduler: FSRSScheduler = .standard,
@@ -101,9 +106,11 @@ public struct StudyFlashcardReviewView: View {
         onDeleteCard: ((_ cardId: UUID) -> Void)? = nil,
         onJumpToExcerpt: ((_ excerptId: UUID) -> Void)? = nil
     ) {
-        self.repository = nil
+        self.repository = reviewRepository
         self.documentId = excerpts.first?.documentId ?? flashcards.first?.documentId
         self.documentTitle = documentTitle
+        self.reviewScopeAllDocuments = reviewScopeAllDocuments
+        self.openingCardId = openingCardId
         self.externalCards = flashcards
         self.excerpts = excerpts
         self.deckFilter = nil
@@ -135,6 +142,8 @@ public struct StudyFlashcardReviewView: View {
         self.repository = repository
         self.documentId = document?.id
         self.documentTitle = document?.title
+        self.reviewScopeAllDocuments = document == nil
+        self.openingCardId = nil
         self.externalCards = nil
         self.excerpts = excerpts
         self.deckFilter = deckName
@@ -169,20 +178,19 @@ public struct StudyFlashcardReviewView: View {
         Dictionary(uniqueKeysWithValues: excerpts.map { ($0.id, $0) })
     }
 
-    private var mastery: FlashcardMasteryBreakdown {
-        FlashcardMasteryBreakdown(cards: allCards, asOf: Date())
+    private var activeQueue: [StudyFlashcard] {
+        reviewQueue(from: allCards, asOf: Date())
     }
 
-    private var activeQueue: [StudyFlashcard] {
-        let now = Date()
-        let base: [StudyFlashcard]
+    private func reviewQueue(from cards: [StudyFlashcard], asOf now: Date) -> [StudyFlashcard] {
+        let eligible: [StudyFlashcard]
         switch queueMode {
         case .dueOnly:
-            base = allCards.filter { $0.dueAt <= now }
+            eligible = cards.filter { $0.dueAt <= now }
         case .practiceAll:
-            base = allCards.filter { !completedInSessionIds.contains($0.id) }
+            eligible = cards.filter { !completedInSessionIds.contains($0.id) }
         }
-        return base.sorted { lhs, rhs in
+        return eligible.sorted { lhs, rhs in
             if lhs.dueAt != rhs.dueAt { return lhs.dueAt < rhs.dueAt }
             return lhs.createdAt < rhs.createdAt
         }
@@ -206,11 +214,6 @@ public struct StudyFlashcardReviewView: View {
             return matched
         }
         return queue.first
-    }
-
-    private var currentCardIndexInQueue: Int {
-        guard let current = currentCard else { return 0 }
-        return activeQueue.firstIndex(where: { $0.id == current.id }) ?? 0
     }
 
     private var unlinkedExcerptsCount: Int {
@@ -238,13 +241,20 @@ public struct StudyFlashcardReviewView: View {
     // MARK: Body
 
     public var body: some View {
+        let cards = allCards
+        let now = Date()
+        let mastery = FlashcardMasteryBreakdown(cards: cards, asOf: now)
+        let queue = displayMode == .stage ? reviewQueue(from: cards, asOf: now) : []
+        let index = currentCardId.flatMap { id in queue.firstIndex { $0.id == id } } ?? 0
+        let deckCounts = rawCards.reduce(into: [String: Int]()) { $0[$1.deckName, default: 0] += 1 }
+
         VStack(spacing: 0) {
-            reviewTopBar
+            reviewTopBar(mastery: mastery)
             StudyHairlineDivider(axis: .horizontal)
-            masteryDistributionStrip
-            if availableDeckNames.count > 1 {
+            masteryDistributionStrip(mastery)
+            if deckCounts.count > 1 {
                 StudyHairlineDivider(axis: .horizontal)
-                deckFilterStrip
+                deckFilterStrip(counts: deckCounts)
             }
             StudyHairlineDivider(axis: .horizontal)
 
@@ -254,10 +264,10 @@ public struct StudyFlashcardReviewView: View {
 
                 if displayMode == .browser {
                     cardBrowserListView
-                } else if allCards.isEmpty {
+                } else if cards.isEmpty {
                     emptyDeckPlaceholder
-                } else if let card = currentCard {
-                    activeReviewCabin(for: card)
+                } else if queue.indices.contains(index) {
+                    activeReviewCabin(for: queue[index], index: index, count: queue.count)
                 } else {
                     allCaughtUpState
                 }
@@ -292,6 +302,15 @@ public struct StudyFlashcardReviewView: View {
         .onDisappear {
             removeKeyboardShortcuts()
         }
+        .onChange(of: openingCardId, initial: true) { _, id in
+            guard let id, rawCards.contains(where: { $0.id == id }) else { return }
+            displayMode = .stage
+            queueMode = .practiceAll
+            selectedDeckName = nil
+            completedInSessionIds.remove(id)
+            currentCardId = id
+            resetCardFaceState()
+        }
         .onChange(of: rawCards) { _, _ in
             if let selectedDeckName, !availableDeckNames.contains(selectedDeckName) {
                 self.selectedDeckName = nil
@@ -309,33 +328,51 @@ public struct StudyFlashcardReviewView: View {
 
     // MARK: - 1. Top Control Header
 
-    private var reviewTopBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 7) {
+    private var reviewTitle: String? {
+        selectedDeckName ?? deckFilter ?? (reviewScopeAllDocuments ? "全书架" : documentTitle)
+    }
+
+    private func reviewTopBar(mastery: FlashcardMasteryBreakdown) -> some View {
+        ViewThatFits(in: .horizontal) {
+            reviewTopBarContent(compact: false, mastery: mastery)
+            reviewTopBarContent(compact: true, mastery: mastery)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(StudyDesignTokens.sidebarBackground)
+    }
+
+    private func reviewTopBarContent(compact: Bool, mastery: FlashcardMasteryBreakdown) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
+            HStack(spacing: 6) {
                 Image(systemName: "rectangle.stack.badge.play")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(StudyDesignTokens.accessibleAccentText(for: accentHex))
 
-                Text("FSRS 记忆舱")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(StudyDesignTokens.primaryText)
-                    .lineLimit(1)
-
-                if let docTitle = documentTitle, !docTitle.isEmpty {
-                    Text("· \(docTitle)")
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(StudyDesignTokens.secondaryText)
+                if !compact {
+                    Text("FSRS 记忆舱")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(StudyDesignTokens.primaryText)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                        .fixedSize()
+
+                    if let reviewTitle, !reviewTitle.isEmpty {
+                        Text("· \(reviewTitle)")
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundStyle(StudyDesignTokens.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
             }
 
-            if reviewStreak >= 2 {
+            if !compact && reviewStreak >= 2 {
                 HStack(spacing: 4) {
                     Image(systemName: "flame.fill")
                         .font(.system(size: 11, weight: .semibold))
                     Text("连胜 \(reviewStreak)")
                         .font(.system(size: 11.5, weight: .semibold))
+                        .fixedSize()
                 }
                 .foregroundStyle(Color(studyHex: "#FF9500"))
                 .padding(.horizontal, 8)
@@ -346,7 +383,7 @@ public struct StudyFlashcardReviewView: View {
                 )
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
             // Queue Scope Switcher (Due Only vs Practice All)
             HStack(spacing: 2) {
@@ -365,8 +402,9 @@ public struct StudyFlashcardReviewView: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(mode.title)
+                            Text(compact ? (mode == .dueOnly ? "待复习" : "全部") : mode.title)
                                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                .fixedSize()
                             Text("\(badgeCount)")
                                 .font(.system(size: 10.5, weight: .bold, design: .rounded))
                                 .padding(.horizontal, 5)
@@ -377,7 +415,7 @@ public struct StudyFlashcardReviewView: View {
                                 )
                         }
                         .foregroundStyle(isSelected ? StudyDesignTokens.primaryText : StudyDesignTokens.secondaryText)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, compact ? 6.5 : 8)
                         .padding(.vertical, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -420,11 +458,14 @@ public struct StudyFlashcardReviewView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles.rectangle.stack")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text(unlinkedExcerptsCount > 0 ? "摘录制卡 (\(unlinkedExcerptsCount))" : "同步摘录卡")
-                            .font(.system(size: 11.5, weight: .medium))
+                        if !compact {
+                            Text(unlinkedExcerptsCount > 0 ? "摘录制卡 (\(unlinkedExcerptsCount))" : "同步摘录卡")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .fixedSize()
+                        }
                     }
                     .foregroundStyle(StudyDesignTokens.accessibleAccentText(for: accentHex))
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, compact ? 7 : 9)
                     .padding(.vertical, 5)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -475,15 +516,11 @@ public struct StudyFlashcardReviewView: View {
                 .help("撤销上一次评分 (⌘Z)")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(StudyDesignTokens.sidebarBackground)
     }
 
     // MARK: - 2. Mastery Distribution & Multi-Deck Strips
 
-    private var masteryDistributionStrip: some View {
-        let m = mastery
+    private func masteryDistributionStrip(_ m: FlashcardMasteryBreakdown) -> some View {
         let total = max(1, m.totalCount)
 
         return VStack(spacing: 6) {
@@ -540,7 +577,7 @@ public struct StudyFlashcardReviewView: View {
         .background(StudyDesignTokens.listBackground)
     }
 
-    private var deckFilterStrip: some View {
+    private func deckFilterStrip(counts: [String: Int]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 deckPillButton(title: "全部卡组 (\(rawCards.count))", isSelected: selectedDeckName == nil) {
@@ -549,8 +586,8 @@ public struct StudyFlashcardReviewView: View {
                     syncCurrentCardSelection()
                 }
 
-                ForEach(availableDeckNames, id: \.self) { deck in
-                    let count = rawCards.filter { $0.deckName == deck }.count
+                ForEach(counts.keys.sorted(), id: \.self) { deck in
+                    let count = counts[deck, default: 0]
                     deckPillButton(title: "\(deck) (\(count))", isSelected: selectedDeckName == deck) {
                         selectedDeckName = deck
                         resetCardFaceState()
@@ -721,7 +758,7 @@ public struct StudyFlashcardReviewView: View {
 
     // MARK: - 4. Active Flashcard Stage & Rating Dock
 
-    private func activeReviewCabin(for card: StudyFlashcard) -> some View {
+    private func activeReviewCabin(for card: StudyFlashcard, index: Int, count: Int) -> some View {
         let linkedExcerpt = card.excerptId.flatMap { excerptsById[$0] }
         let previews = scheduler.orderedPreviews(for: card, now: Date())
         let parsedCloze: ParsedCloze? = {
@@ -749,10 +786,10 @@ public struct StudyFlashcardReviewView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .disabled(activeQueue.count <= 1)
-                    .studyPointingHand(activeQueue.count > 1)
+                    .disabled(count <= 1)
+                    .studyPointingHand(count > 1)
 
-                    Text("进度 \(currentCardIndexInQueue + 1) / \(activeQueue.count)")
+                    Text("进度 \(index + 1) / \(count)")
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(StudyDesignTokens.secondaryText)
 
@@ -768,8 +805,8 @@ public struct StudyFlashcardReviewView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .disabled(activeQueue.count <= 1)
-                    .studyPointingHand(activeQueue.count > 1)
+                    .disabled(count <= 1)
+                    .studyPointingHand(count > 1)
                 }
 
                 Spacer()
@@ -823,14 +860,14 @@ public struct StudyFlashcardReviewView: View {
 
                         Spacer()
 
-                        if let excerpt = linkedExcerpt {
+                        if let excerptId = card.excerptId, let onJumpToExcerptCallback {
                             Button {
-                                onJumpToExcerptCallback?(excerpt.id)
+                                onJumpToExcerptCallback(excerptId)
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "doc.text.magnifyingglass")
                                         .font(.system(size: 11, weight: .semibold))
-                                    Text(excerpt.pageBadgeText)
+                                    Text(linkedExcerpt?.pageBadgeText ?? "原文")
                                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                                     Image(systemName: "arrow.up.right")
                                         .font(.system(size: 9.5, weight: .bold))
@@ -845,7 +882,7 @@ public struct StudyFlashcardReviewView: View {
                             }
                             .buttonStyle(.plain)
                             .studyPointingHand()
-                            .help("定位回原文 \(excerpt.pageBadgeText)")
+                            .help("定位到原文摘录")
                         }
 
                         if canPersistDirectCardEdits {
@@ -1141,7 +1178,7 @@ public struct StudyFlashcardReviewView: View {
                     .stroke(color.opacity(0.42), lineWidth: 1.0)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 10, showHoverBackground: false))
         .studyPointingHand()
         .help("\(preview.rating.displayName) (\(preview.rating.shortcutLabel)) — 下次复习：\(preview.formattedInterval)")
     }
@@ -1347,24 +1384,33 @@ public struct StudyFlashcardReviewView: View {
                     )
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
-                Button("取消") {
-                    isNewCardPopoverPresented = false
+                Button(action: { isNewCardPopoverPresented = false }) {
+                    Text("取消")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(StudyDesignTokens.secondaryText)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: false))
+                .studyPointingHand()
 
-                Button("创建闪卡") {
-                    createNewFlashcardFromDraft()
+                Button(action: { createNewFlashcardFromDraft() }) {
+                    Text("创建闪卡")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StudyDesignTokens.contrastingForeground(forHex: accentHex))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 5.5)
+                        .background(accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(accentColor)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: false))
                 .disabled(
                     newClozeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         && newFrontDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
+                .studyPointingHand()
             }
         }
         .padding(16)
@@ -1412,20 +1458,29 @@ public struct StudyFlashcardReviewView: View {
                     )
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
-                Button("取消") {
-                    isEditCardPopoverPresented = false
+                Button(action: { isEditCardPopoverPresented = false }) {
+                    Text("取消")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(StudyDesignTokens.secondaryText)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
+                        .background(StudyDesignTokens.secondarySurface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: false))
+                .studyPointingHand()
 
-                Button("保存修改") {
-                    saveEditedCard(original: card)
+                Button(action: { saveEditedCard(original: card) }) {
+                    Text("保存修改")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(StudyDesignTokens.contrastingForeground(forHex: accentHex))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 5.5)
+                        .background(accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(accentColor)
-                .controlSize(.small)
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: false))
+                .studyPointingHand()
             }
         }
         .padding(16)
@@ -1437,7 +1492,7 @@ public struct StudyFlashcardReviewView: View {
     private func stepQueueCard(delta: Int) {
         let queue = activeQueue
         guard queue.count > 1 else { return }
-        let idx = currentCardIndexInQueue
+        let idx = currentCardId.flatMap { id in queue.firstIndex { $0.id == id } } ?? 0
         let nextIdx = (idx + delta + queue.count) % queue.count
         withAnimation(StudyDesignTokens.microSpring) {
             currentCardId = queue[nextIdx].id
@@ -1483,8 +1538,16 @@ public struct StudyFlashcardReviewView: View {
     }
 
     private func submitGrade(_ rating: FlashcardRating, for card: StudyFlashcard) {
-        let now = Date()
-        let updated = scheduler.schedule(card: card, rating: rating, now: now)
+        let updated: StudyFlashcard
+        if let repository {
+            guard let saved = try? repository.recordFlashcardReview(card: card, rating: rating, scheduler: scheduler) else {
+                flashBanner("未能保存评分")
+                return
+            }
+            updated = saved.card
+        } else {
+            updated = scheduler.schedule(card: card, rating: rating)
+        }
         let prevStreak = reviewStreak
 
         undoStack.append(
@@ -1508,30 +1571,41 @@ public struct StudyFlashcardReviewView: View {
 
         if let onGradeCardCallback {
             onGradeCardCallback(card, rating, updated)
-        } else if let repository {
-            _ = try? repository.saveFlashcard(updated, preserveUpdatedAt: true)
+        } else {
             reloadRepositoryCardsIfNeeded()
             onStatsChangedCallback?()
         }
 
         withAnimation(StudyDesignTokens.panelSpring) {
             resetCardFaceState()
-            let remaining = activeQueue.filter { $0.id != card.id }
-            currentCardId = remaining.first?.id ?? activeQueue.first?.id
+            let queue = activeQueue
+            currentCardId = queue.first(where: { $0.id != card.id })?.id ?? queue.first?.id
         }
     }
 
     private func performUndoLastGrade() {
-        guard let last = undoStack.popLast() else { return }
+        guard let last = undoStack.last else { return }
+        let restored: StudyFlashcard
+        if let repository {
+            guard let saved = try? repository.undoLastFlashcardReview(
+                id: last.updatedCard.id, sessionReview: (last.updatedCard, last.previousCard)
+            ) else {
+                flashBanner("未能撤销这次评分")
+                return
+            }
+            restored = saved
+        } else {
+            restored = last.previousCard
+        }
+        undoStack.removeLast()
         reviewStreak = last.previousStreak
         let prevCount = sessionCountsByRating[last.rating, default: 0]
         sessionCountsByRating[last.rating] = max(0, prevCount - 1)
         completedInSessionIds.remove(last.previousCard.id)
 
         if let onUndoGradeCallback {
-            onUndoGradeCallback(last.previousCard)
-        } else if let repository {
-            _ = try? repository.saveFlashcard(last.previousCard, preserveUpdatedAt: true)
+            onUndoGradeCallback(restored)
+        } else {
             reloadRepositoryCardsIfNeeded()
             onStatsChangedCallback?()
         }
@@ -1562,10 +1636,16 @@ public struct StudyFlashcardReviewView: View {
         }
         updated.updatedAt = Date()
 
+        if let repository {
+            guard let saved = try? repository.updateFlashcardContent(updated) else {
+                flashBanner("未能保存闪卡修改")
+                return
+            }
+            updated = saved
+        }
         if let onUndoGradeCallback {
             onUndoGradeCallback(updated)
-        } else if let repository {
-            _ = try? repository.saveFlashcard(updated, preserveUpdatedAt: false)
+        } else {
             reloadRepositoryCardsIfNeeded()
             onStatsChangedCallback?()
         }

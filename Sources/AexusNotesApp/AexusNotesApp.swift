@@ -14,8 +14,17 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     private var isAwaitingDrawioTerminationFlush = false
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        if WindowManager.isActivationSuppressed {
+            let env = ProcessInfo.processInfo.environment
+            let isOffscreenAudit = (env["AEXUS_AUDIT_DIR"]?.isEmpty == false)
+                || (env["AEXUS_FUSION_AUDIT_DIR"]?.isEmpty == false)
+                || (env["AEXUS_COMMERCIAL_AUDIT_DIR"]?.isEmpty == false)
+                || env["XCTestConfigurationFilePath"] != nil
+            NSApp.setActivationPolicy(isOffscreenAudit ? .prohibited : .accessory)
+        } else {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         installZoomKeyMonitor()
         installTermSignalHandler()
     }
@@ -25,30 +34,59 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !isAwaitingDrawioTerminationFlush else { return .terminateNow }
-        appState?.flushPendingSaves(flushDrawioCanvas: false)
-        guard let appState,
-              appState.drawioStore.isBootstrapped,
-              appState.drawioStore.canvasController.isEngineReady,
-              appState.drawioStore.canvasController.activeDiagramId != nil else {
-            return .terminateNow
+        guard !isAwaitingDrawioTerminationFlush else { return .terminateLater }
+        guard let appState else { return .terminateNow }
+        if let failure = NativeEditorFlush.capturePendingDocumentChanges() {
+            recordTerminationFailure(failure)
+            return .terminateCancel
         }
+        let initial = appState.flushPendingSavesReportingOutcome(flushDrawioCanvas: false)
+        guard initial.isDrained else {
+            recordTerminationFailure(NativeWriteBarrierError(outcome: initial).localizedDescription)
+            return .terminateCancel
+        }
+        guard appState.drawioStore.isBootstrapped else { return .terminateNow }
         isAwaitingDrawioTerminationFlush = true
-        final class ReplyGate { var replied = false }
-        let gate = ReplyGate()
-        let finish: @MainActor () -> Void = { [weak self] in
-            guard !gate.replied else { return }
-            gate.replied = true
-            self?.isAwaitingDrawioTerminationFlush = false
-            NSApp.reply(toApplicationShouldTerminate: true)
-        }
-        appState.drawioStore.canvasController.flushSnapshotNow {
-            finish()
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            finish()
+        // The checked canvas callback may be synchronous when no canvas is active.
+        // Start it on the next main-queue turn, after returning terminateLater.
+        DispatchQueue.main.async { [weak self, weak appState] in
+            guard let self, let appState else {
+                self?.isAwaitingDrawioTerminationFlush = false
+                sender.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            appState.drawioStore.flushSnapshotForTermination { [weak self, weak appState] result in
+                guard let self, let appState else {
+                    self?.isAwaitingDrawioTerminationFlush = false
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                self.isAwaitingDrawioTerminationFlush = false
+                if case .failure(let error) = result {
+                    self.recordTerminationFailure(error.localizedDescription)
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                if let failure = NativeEditorFlush.capturePendingDocumentChanges() {
+                    self.recordTerminationFailure(failure)
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                let final = appState.flushPendingSavesReportingOutcome(flushDrawioCanvas: false)
+                guard final.isDrained else {
+                    self.recordTerminationFailure(NativeWriteBarrierError(outcome: final).localizedDescription)
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                sender.reply(toApplicationShouldTerminate: true)
+            }
         }
         return .terminateLater
+    }
+
+    private func recordTerminationFailure(_ description: String) {
+        // Keep failure observable without presenting a modal window during SIGTERM/update.
+        NSLog("Aexus-Note retained pending changes; termination cancelled: %@", description)
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -66,8 +104,8 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
         guard termSignalSource == nil else { return }
         signal(SIGTERM, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler { [weak self] in
-            self?.appState?.flushPendingSaves(flushDrawioCanvas: false)
+        source.setEventHandler {
+            // SIGTERM follows the same checked native/canvas durability path as ordinary Quit.
             NSApp.terminate(nil)
         }
         source.resume()
@@ -78,6 +116,19 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
         guard zoomKeyMonitor == nil else { return }
         zoomKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            // Support ⌥⌘← / ⌥⌘→ Back / Forward alongside ⌘[ / ⌘]
+            if flags == [.command, .option] && (event.keyCode == 123 || event.keyCode == 124) {
+                guard let appState = self?.appState, NSApp.keyWindow?.attachedSheet == nil else { return event }
+                if event.keyCode == 123 && appState.sidebarStore.canNavigateBack {
+                    DispatchQueue.main.async { appState.navigateBack() }
+                    return nil
+                }
+                if event.keyCode == 124 && appState.sidebarStore.canNavigateForward {
+                    DispatchQueue.main.async { appState.navigateForward() }
+                    return nil
+                }
+                return event
+            }
             guard flags.contains(.command),
                   !flags.contains(.option),
                   !flags.contains(.control) else {
@@ -130,21 +181,30 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                         }
                     }
                 }
-                if let appState = self?.appState,
-                   appState.sidebarStore.centerMode == .databaseStudio {
-                    if flags.contains(.shift) {
-                        if appState.workspaceStore.canRedo {
-                            withAnimation(WorkspaceDesignTokens.microSpring) {
-                                appState.workspaceStore.redoLastAction()
-                            }
-                            return nil
+                if let appState = self?.appState {
+                    let isWorkspaceDatabaseActive: Bool = {
+                        if appState.sidebarStore.centerMode == .databaseStudio { return true }
+                        if appState.sidebarStore.centerMode == .blockWorkspace,
+                           case .database = appState.blockWorkspaceStore.activeSurface {
+                            return true
                         }
-                    } else {
-                        if appState.workspaceStore.canUndo {
-                            withAnimation(WorkspaceDesignTokens.microSpring) {
-                                appState.workspaceStore.undoLastAction()
+                        return false
+                    }()
+                    if isWorkspaceDatabaseActive {
+                        if flags.contains(.shift) {
+                            if appState.workspaceStore.canRedo {
+                                withAnimation(WorkspaceDesignTokens.microSpring) {
+                                    appState.workspaceStore.redoLastAction()
+                                }
+                                return nil
                             }
-                            return nil
+                        } else {
+                            if appState.workspaceStore.canUndo {
+                                withAnimation(WorkspaceDesignTokens.microSpring) {
+                                    appState.workspaceStore.undoLastAction()
+                                }
+                                return nil
+                            }
                         }
                     }
                 }
@@ -177,32 +237,53 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                     appState.mindMapStore.redo()
                     return nil
                 }
-                if let appState = self?.appState,
-                   appState.sidebarStore.centerMode == .databaseStudio,
-                   appState.workspaceStore.canRedo {
-                    withAnimation(WorkspaceDesignTokens.microSpring) {
-                        appState.workspaceStore.redoLastAction()
+                if let appState = self?.appState {
+                    let isWorkspaceDatabaseActive: Bool = {
+                        if appState.sidebarStore.centerMode == .databaseStudio { return true }
+                        if appState.sidebarStore.centerMode == .blockWorkspace,
+                           case .database = appState.blockWorkspaceStore.activeSurface {
+                            return true
+                        }
+                        return false
+                    }()
+                    if isWorkspaceDatabaseActive, appState.workspaceStore.canRedo {
+                        withAnimation(WorkspaceDesignTokens.microSpring) {
+                            appState.workspaceStore.redoLastAction()
+                        }
+                        return nil
                     }
-                    return nil
                 }
                 return event
             }
+            // Match zoom shortcuts by BOTH physical keyCode (US/IME-safe) AND charactersIgnoringModifiers (non-US layouts).
+            // Never swallow the event if `appState` is nil so SwiftUI Menu `.keyboardShortcut` can still handle it.
+            let isZoomInKey = event.keyCode == 24 || event.keyCode == 69 || lowerChars == "=" || lowerChars == "+"
+            let isZoomOutKey = event.keyCode == 27 || event.keyCode == 78 || lowerChars == "-" || lowerChars == "_"
+            let isResetZoomKey = (!flags.contains(.shift) && (event.keyCode == 29 || lowerChars == "0")) || event.keyCode == 82
+
+            if isZoomInKey {
+                guard let appState = self?.appState else { return event }
+                DispatchQueue.main.async {
+                    appState.zoomIn()
+                }
+                return nil
+            }
+            if isZoomOutKey {
+                guard let appState = self?.appState else { return event }
+                DispatchQueue.main.async {
+                    appState.zoomOut()
+                }
+                return nil
+            }
+            if isResetZoomKey {
+                guard let appState = self?.appState else { return event }
+                DispatchQueue.main.async {
+                    appState.resetZoom()
+                }
+                return nil
+            }
+
             switch event.keyCode {
-            case 24, 69: // ⌘= / ⇧⌘= (⌘+) / Numpad +
-                DispatchQueue.main.async { [weak self] in
-                    self?.appState?.zoomIn()
-                }
-                return nil
-            case 27, 78: // ⌘- / ⇧⌘- / Numpad -
-                DispatchQueue.main.async { [weak self] in
-                    self?.appState?.zoomOut()
-                }
-                return nil
-            case 29 where !flags.contains(.shift), 82: // ⌘0 / Numpad 0
-                DispatchQueue.main.async { [weak self] in
-                    self?.appState?.resetZoom()
-                }
-                return nil
             case 51 where !flags.contains(.shift), 117 where !flags.contains(.shift): // ⌘⌫ (Delete) / ⌘⌦ (Forward Delete)
                 guard !event.isARepeat,
                       let keyWindow = NSApp.keyWindow,
@@ -232,10 +313,13 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                     }
                     return nil
                 }
-                // 3. Main window file/note selection -> Move to Trash (or Permanently Delete in Recently Deleted)
+                // 3. Main window file/folder/note selection -> Move to Trash (or Permanently Delete in Recently Deleted)
                 let isSecondaryNoteWindow = (keyWindow.identifier?.rawValue == "aexus.secondaryNoteWindow")
                     || keyWindow.title.hasPrefix("Quick Note")
-                if !isSecondaryNoteWindow && keyWindow.title == "Aexus Notes",
+                    || keyWindow.title.hasPrefix("快速笔记")
+                    || keyWindow.title == "Settings"
+                    || keyWindow.title == "设置"
+                if !isSecondaryNoteWindow && (keyWindow.title == "Aexus-Note" || keyWindow === NSApp.mainWindow),
                    let appState = self?.appState,
                    appState.canHandleCommandDelete {
                     DispatchQueue.main.async {
@@ -267,8 +351,16 @@ enum AexusNotesEntryPoint {
     @MainActor
     static func main() {
         #if DEBUG
+        if let dir = ProcessInfo.processInfo.environment["AEXUS_APPSTATE_REGRESSION_REPORT_DIR"], !dir.isEmpty {
+            AppStateRegressionRunner.run(outputDirectory: dir)
+            Foundation.exit(0)
+        }
         if let dir = ProcessInfo.processInfo.environment["AEXUS_FUSION_AUDIT_DIR"], !dir.isEmpty {
             OffscreenVisualAudit.runFusionAudit(outputDirectory: dir)
+            Foundation.exit(0)
+        }
+        if let dir = ProcessInfo.processInfo.environment["AEXUS_COMMERCIAL_AUDIT_DIR"], !dir.isEmpty {
+            OffscreenVisualAudit.runCommercialPolishAudit(outputDirectory: dir)
             Foundation.exit(0)
         }
         if let dir = ProcessInfo.processInfo.environment["AEXUS_AUDIT_DIR"], !dir.isEmpty {
@@ -283,10 +375,13 @@ enum AexusNotesEntryPoint {
 struct AexusNotesApp: App {
     @NSApplicationDelegateAdaptor(AexusNotesAppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
+    @ObservedObject private var l10n = AexusLocalization.shared
 
     var body: some Scene {
+        let _ = l10n.language
+
         // Primary 3-Pane Workspace Window
-        WindowGroup("Aexus Notes", id: "main") {
+        WindowGroup("Aexus-Note", id: "main") {
             MainWorkspaceView(appState: appState)
                 .frame(minWidth: 860, minHeight: 540)
                 .onAppear {
@@ -302,8 +397,12 @@ struct AexusNotesApp: App {
         }
 
         // Dedicated Quick Note Window (⌃⌥⌘N)
-        Window("Quick Note", id: "quick-note") {
-            let activeQuickNote = appState.quickNoteId.flatMap { appState.note(for: $0) }
+        Window(L10n.t("快速笔记", "Quick Note"), id: "quick-note") {
+            PreparedNoteBodyHost(appState: appState, noteID: appState.quickNoteId) { activeQuickNote, isPreparing in
+                Group {
+                    if isPreparing {
+                        AexusTokens.canvasPaper
+                    } else {
             QuickNoteWindowView(
                 note: appState.quickNoteBinding,
                 settings: appState.settings,
@@ -403,19 +502,25 @@ struct AexusNotesApp: App {
                     )
                 }
             )
+                    }
+                }
+            }
+            .observeAexusLanguage()
             .preferredColorScheme(appState.preferredColorScheme)
             .tint(appState.accentColor)
             .frame(minWidth: 360, minHeight: 340)
             .onAppear {
+                appDelegate.appState = appState
                 appState.ensureQuickNoteReady()
             }
         }
         .defaultSize(width: 440, height: 520)
 
         // Detached Individual Note Windows (double-click or Open in New Window)
-        WindowGroup("Note", id: "detached-note", for: UUID.self) { $noteId in
+        WindowGroup(L10n.t("笔记", "Note"), id: "detached-note", for: UUID.self) { $noteId in
+            PreparedNoteBodyHost(appState: appState, noteID: noteId) { preparedNote, isPreparing in
             Group {
-                if let noteId, let current = appState.note(for: noteId) {
+                if let noteId, let current = preparedNote {
                     DetachedNoteWindowView(
                         note: appState.detachedNoteBinding(for: noteId),
                         settings: appState.settings,
@@ -502,15 +607,41 @@ struct AexusNotesApp: App {
                             )
                         }
                     )
+                } else if isPreparing {
+                    AexusTokens.canvasPaper
                 } else {
-                    Text("No note selected")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 12) {
+                        Image(systemName: "note.text")
+                            .font(.system(size: 28, weight: .medium))
+                            .foregroundStyle(appState.sidebarStore.accessibleAccentColor)
+                        Text(L10n.t("未选择独立窗口笔记", "No Note Selected"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(AexusTokens.primaryInk)
+                        Button {
+                            WindowManager.shared.bringMainWindowToFront()
+                        } label: {
+                            Text(L10n.t("返回主工作台", "Return to Main Window"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(AexusTokens.subtleControlFill, in: Capsule())
+                                .foregroundStyle(AexusTokens.primaryInk)
+                        }
+                        .buttonStyle(AexusTactileButtonStyle(cornerRadius: 999))
+                        .aexusPointingHand()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AexusTokens.canvasPaper)
                 }
             }
+            }
+            .observeAexusLanguage()
             .preferredColorScheme(appState.preferredColorScheme)
             .tint(appState.accentColor)
             .frame(minWidth: 420, minHeight: 380)
+            .onAppear {
+                appDelegate.appState = appState
+            }
         }
         .defaultSize(width: 580, height: 640)
 
@@ -543,6 +674,7 @@ struct AexusNotesApp: App {
                     appState.restoreBackup()
                 }
             )
+            .observeAexusLanguage()
             .preferredColorScheme(appState.preferredColorScheme)
             .tint(appState.accentColor)
         }
@@ -554,8 +686,10 @@ struct AexusNotesApp: App {
 private struct AexusMenuCommands: Commands {
     @ObservedObject var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
+    @ObservedObject private var pageLibraryStore: PageLibraryStore
     @ObservedObject private var drawioCanvasController: DrawioCanvasController
     @ObservedObject private var windowManager = WindowManager.shared
+    @ObservedObject private var l10n = AexusLocalization.shared
     @FocusedValue(\.editorCommandController) private var focusedController: EditorCommandController?
     @FocusedValue(\.focusedSceneNote) private var focusedSceneNote: Note?
     @FocusedValue(\.isMainWorkspaceScene) private var isMainWorkspaceScene: Bool?
@@ -564,6 +698,7 @@ private struct AexusMenuCommands: Commands {
     init(appState: AppState) {
         self.appState = appState
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
+        self._pageLibraryStore = ObservedObject(wrappedValue: appState.pageLibraryStore)
         self._drawioCanvasController = ObservedObject(wrappedValue: appState.drawioStore.canvasController)
     }
 
@@ -620,58 +755,106 @@ private struct AexusMenuCommands: Commands {
         activeEditorController.send(command)
     }
 
+    private static func localizedHighlightName(_ color: HighlightColor) -> String {
+        switch color {
+        case .purple: return L10n.t("紫色", "Purple")
+        case .pink: return L10n.t("粉色", "Pink")
+        case .orange: return L10n.t("橙色", "Orange")
+        case .mint: return L10n.t("薄荷绿", "Mint")
+        case .blue: return L10n.t("蓝色", "Blue")
+        }
+    }
+
+    private static func localizedTextColorName(_ preset: TextColorPreset) -> String {
+        switch preset.name.lowercased() {
+        case "red": return L10n.t("红色", "Red")
+        case "orange": return L10n.t("橙色", "Orange")
+        case "amber", "yellow": return L10n.t("琥珀黄", "Amber")
+        case "green": return L10n.t("绿色", "Green")
+        case "teal", "mint": return L10n.t("青色", "Teal")
+        case "blue": return L10n.t("蓝色", "Blue")
+        case "indigo": return L10n.t("靛蓝", "Indigo")
+        case "purple": return L10n.t("紫色", "Purple")
+        case "pink": return L10n.t("粉色", "Pink")
+        case "brown": return L10n.t("棕色", "Brown")
+        case "gray", "grey", "graphite": return L10n.t("灰色", "Gray")
+        default: return preset.name
+        }
+    }
+
     var body: some Commands {
+        let _ = l10n.language
+
         // File -> New / Import / Export / Print
         CommandGroup(replacing: .newItem) {
-            Button("Quick Open…") {
+            Button(L10n.t("快速跳转…", "Quick Open…")) {
                 appState.toggleQuickSwitcher()
             }
             .keyboardShortcut("o", modifiers: .command)
+            .disabled(sidebarStore.isOnboardingPresented)
 
             Divider()
 
-            Button("New Note") {
-                _ = appState.createNewNote()
+            Button(L10n.t("新建笔记", "New Note")) {
+                let destination = sidebarStore.activeSidebarTab == .explorer && sidebarStore.explorerScope == .tree
+                    ? appState.pageTreeCreationDestination : nil
+                if sidebarStore.activeSidebarTab == .explorer && sidebarStore.explorerScope != .tree {
+                    _ = appState.createNewNote()
+                } else {
+                    _ = appState.createPage(.notes, in: destination)
+                }
             }
             .keyboardShortcut("n", modifiers: .command)
 
-            Button("New Quick Note") {
-                appState.ensureQuickNoteReady()
+            Button(L10n.t("新建块页面", "New Block Page")) {
+                let destination = sidebarStore.activeSidebarTab == .explorer && sidebarStore.explorerScope == .tree
+                    ? appState.pageTreeCreationDestination : nil
+                _ = appState.createPage(.notion, in: destination)
+            }
+            .keyboardShortcut("n", modifiers: [.option, .command])
+
+            Button(L10n.t("新建快速笔记", "New Quick Note")) {
+                guard appState.flushPendingSavesReportingOutcome(flushDrawioCanvas: false).isDrained,
+                      appState.ensureQuickNoteReadyReportingSuccess() else { return }
                 openWindow(id: "quick-note")
             }
             .keyboardShortcut("n", modifiers: [.control, .option, .command])
 
-            Button("New Note from Template…") {
+            Button(L10n.t("从模板新建笔记…", "New Note from Template…")) {
                 sidebarStore.isTemplatePickerPresented = true
             }
 
             Divider()
 
-            Button("New Folder") {
-                _ = appState.createFolder(name: "New Folder")
+            Button(L10n.t("新建文件夹", "New Folder")) {
+                _ = appState.createFolderAndBeginInlineRename()
             }
             .keyboardShortcut("n", modifiers: [.shift, .command])
 
-            Button("New Smart Folder…") {
+            Button(L10n.t("新建智能文件夹…", "New Smart Folder…")) {
                 appState.openNewSmartFolderSheet()
             }
 
             Divider()
 
-            Button("Duplicate Note") {
+            Button(L10n.t("复制笔记副本", "Duplicate Note")) {
                 if let target = effectiveMenuNote {
                     appState.duplicateNote(noteId: target.id)
                 }
             }
             .disabled(effectiveMenuNote == nil || (isMainSceneActive && isDrawioCanvasFocused))
 
-            Button(sidebarStore.selectedDestination == .recentlyDeleted ? "Delete Permanently" : "Move to Trash") {
+            Button(
+                sidebarStore.selectedDestination == .recentlyDeleted
+                    ? L10n.t("永久删除", "Delete Permanently")
+                    : L10n.t("移到废纸篓", "Move to Trash")
+            ) {
                 appState.handleCommandDelete()
             }
             .keyboardShortcut(.delete, modifiers: .command)
             .disabled(!isMainSceneActive || !appState.canHandleCommandDelete)
 
-            Button("Open Note in New Window") {
+            Button(L10n.t("在新窗口中打开笔记", "Open Note in New Window")) {
                 if let target = effectiveMenuNote {
                     openWindow(id: "detached-note", value: target.id)
                 } else if isMainSceneActive, let id = sidebarStore.selectedNoteId {
@@ -682,12 +865,12 @@ private struct AexusMenuCommands: Commands {
 
             Divider()
 
-            Menu("Import") {
-                Button("Import Files…") { appState.importFiles() }
-                Button("Import Folder…") { appState.importFolder() }
+            Menu(L10n.t("导入", "Import")) {
+                Button(L10n.t("导入文件…", "Import Files…")) { appState.importFiles() }
+                Button(L10n.t("导入文件夹…", "Import Folder…")) { appState.importFolder() }
             }
 
-            Menu("Export") {
+            Menu(L10n.t("导出", "Export")) {
                 ForEach(NoteExportFormat.allCases) { format in
                     Button(format.displayName) {
                         if let active = effectiveMenuNote {
@@ -697,24 +880,24 @@ private struct AexusMenuCommands: Commands {
                     .disabled(effectiveMenuNote == nil || (isMainSceneActive && isDrawioCanvasFocused))
                 }
                 Divider()
-                Button("Export All Notes as Markdown…") {
+                Button(L10n.t("导出全部笔记为 Markdown…", "Export All Notes as Markdown…")) {
                     appState.exportAllMarkdown()
                 }
             }
 
-            Menu("Backup") {
-                Button("Create Backup (.aexusbackup)…") { appState.createBackup() }
-                Button("Restore Backup…") { appState.restoreBackup() }
+            Menu(L10n.t("备份", "Backup")) {
+                Button(L10n.t("创建备份 (.aexusbackup)…", "Create Backup (.aexusbackup)…")) { appState.createBackup() }
+                Button(L10n.t("恢复备份…", "Restore Backup…")) { appState.restoreBackup() }
             }
 
             Divider()
 
-            Button("Attach File…") {
+            Button(L10n.t("添加附件…", "Attach File…")) {
                 sendFormat(.insertAttachment)
             }
             .disabled(!canFormat)
 
-            Button("Close All Locked Notes") {
+            Button(L10n.t("锁定全部加密笔记", "Close All Locked Notes")) {
                 appState.lockAllNotes()
             }
             .keyboardShortcut("l", modifiers: .command)
@@ -722,7 +905,7 @@ private struct AexusMenuCommands: Commands {
 
         // File -> Print (⌘P)
         CommandGroup(replacing: .printItem) {
-            Button("Print / Save as PDF…") {
+            Button(L10n.t("打印 / 存储为 PDF…", "Print / Save as PDF…")) {
                 if !isMainSceneActive {
                     if let sceneNote = focusedSceneNote {
                         appState.printActiveNote(explicitNote: sceneNote)
@@ -746,9 +929,18 @@ private struct AexusMenuCommands: Commands {
             .disabled(!canPrintOrExportPDF)
         }
 
-        // Edit -> Undo / Redo (⌘Z, ⇧⌘Z) — Draw.io -> native NSTextView in noteEditor -> WorkspaceStore only in databaseStudio
+        // Edit -> Undo / Redo (⌘Z, ⇧⌘Z)
         CommandGroup(replacing: .undoRedo) {
-            Button("Undo") {
+            let isWorkspaceDatabaseActive: Bool = {
+                if sidebarStore.centerMode == .databaseStudio { return true }
+                if sidebarStore.centerMode == .blockWorkspace,
+                   case .database = appState.blockWorkspaceStore.activeSurface {
+                    return true
+                }
+                return false
+            }()
+
+            Button(L10n.t("撤销", "Undo")) {
                 if let drawio = AexusDrawioWKWebView.focusedController {
                     guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return }
                     drawio.performCommand("undo")
@@ -759,7 +951,7 @@ private struct AexusMenuCommands: Commands {
                     tv.undoManager?.undo()
                 } else if sidebarStore.centerMode == .mindmapStudio && appState.mindMapStore.canUndo {
                     appState.mindMapStore.undo()
-                } else if sidebarStore.centerMode == .databaseStudio && appState.workspaceStore.canUndo {
+                } else if isWorkspaceDatabaseActive && appState.workspaceStore.canUndo {
                     withAnimation(WorkspaceDesignTokens.microSpring) {
                         appState.workspaceStore.undoLastAction()
                     }
@@ -769,7 +961,7 @@ private struct AexusMenuCommands: Commands {
             }
             .keyboardShortcut("z", modifiers: .command)
 
-            Button("Redo") {
+            Button(L10n.t("重做", "Redo")) {
                 if let drawio = AexusDrawioWKWebView.focusedController {
                     guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return }
                     drawio.performCommand("redo")
@@ -780,7 +972,7 @@ private struct AexusMenuCommands: Commands {
                     tv.undoManager?.redo()
                 } else if sidebarStore.centerMode == .mindmapStudio && appState.mindMapStore.canRedo {
                     appState.mindMapStore.redo()
-                } else if sidebarStore.centerMode == .databaseStudio && appState.workspaceStore.canRedo {
+                } else if isWorkspaceDatabaseActive && appState.workspaceStore.canRedo {
                     withAnimation(WorkspaceDesignTokens.microSpring) {
                         appState.workspaceStore.redoLastAction()
                     }
@@ -791,11 +983,33 @@ private struct AexusMenuCommands: Commands {
             .keyboardShortcut("z", modifiers: [.shift, .command])
         }
 
-        // Edit -> Find Commands (⌘F, ⌥⌘F, ⇧⌘F)
+        // Edit -> Find & Global Omni-Search Commands (⌘K, ⌘F, ⌥⌘F, ⇧⌘F)
         CommandGroup(after: .textEditing) {
             Divider()
 
-            Button("Find in Note…") {
+            Button(L10n.t("全局搜索…", "Global Search…")) {
+                if (isDrawioCanvasFocused || AexusDrawioWKWebView.focusedController != nil),
+                   drawioCanvasController.selectionCount > 0 {
+                    drawioCanvasController.performCommand("editLink")
+                    return
+                }
+                if canFormat,
+                   let tv = NSApp.keyWindow?.firstResponder as? NSTextView,
+                   tv.isEditable,
+                   tv.selectedRange().length > 0 {
+                    if let focused = focusedController, focused !== appState.editorCommandController {
+                        focused.send(.insertLink(targetTitle: ""))
+                    } else {
+                        appState.isAddLinkSheetPresented = true
+                    }
+                    return
+                }
+                appState.toggleGlobalSearch()
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .disabled(sidebarStore.isOnboardingPresented)
+
+            Button(L10n.t("在笔记中查找…", "Find in Note…")) {
                 if let drawio = AexusDrawioWKWebView.focusedController {
                     drawio.performCommand("find")
                 } else if isMainSceneActive
@@ -809,129 +1023,131 @@ private struct AexusMenuCommands: Commands {
             .keyboardShortcut("f", modifiers: .command)
             .disabled(!(canFormat || (isMainSceneActive && sidebarStore.centerMode == .drawioStudio)))
 
-            Button("Search Notes…") {
+            Button(L10n.t("搜索笔记…", "Search Notes…")) {
                 appState.focusSearch(allNotesScope: false)
             }
             .keyboardShortcut("f", modifiers: [.option, .command])
+            .disabled(sidebarStore.isOnboardingPresented)
 
-            Button("Search All Notes…") {
+            Button(L10n.t("搜索全部内容…", "Search Everything…")) {
                 appState.focusSearch(allNotesScope: true)
             }
             .keyboardShortcut("f", modifiers: [.shift, .command])
+            .disabled(sidebarStore.isOnboardingPresented)
         }
 
-        // Format Menu (Apple Notes Sequoia exact shortcuts; isolated from focused Draw.io canvas)
-        CommandMenu("Format") {
-            Section("Paragraph Style") {
-                Button("Title") { sendFormat(.title) }
+        // Format Menu
+        CommandMenu(L10n.t("格式", "Format")) {
+            Section(L10n.t("段落样式", "Paragraph Style")) {
+                Button(L10n.t("标题", "Title")) { sendFormat(.title) }
                     .keyboardShortcut("t", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Heading") { sendFormat(.heading) }
+                Button(L10n.t("一级标题", "Heading")) { sendFormat(.heading) }
                     .keyboardShortcut("h", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Subheading") { sendFormat(.subheading) }
+                Button(L10n.t("二级标题", "Subheading")) { sendFormat(.subheading) }
                     .keyboardShortcut("j", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Body") { sendFormat(.body) }
+                Button(L10n.t("正文", "Body")) { sendFormat(.body) }
                     .keyboardShortcut("b", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Monostyled") { sendFormat(.monostyled) }
+                Button(L10n.t("等宽文本", "Monostyled")) { sendFormat(.monostyled) }
                     .keyboardShortcut("m", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Block Quote") { sendFormat(.blockQuote) }
+                Button(L10n.t("引用", "Block Quote")) { sendFormat(.blockQuote) }
                     .keyboardShortcut("'", modifiers: .command)
                     .disabled(!canFormat)
 
                 Divider()
 
-                Button("Checklist") { sendFormat(.checklist) }
+                Button(L10n.t("核对清单", "Checklist")) { sendFormat(.checklist) }
                     .keyboardShortcut("l", modifiers: [.shift, .command])
                     .disabled(!canFormat)
 
-                Button("Bulleted List") { sendFormat(.bulletList) }
+                Button(L10n.t("项目符号列表", "Bulleted List")) { sendFormat(.bulletList) }
                     .disabled(!canFormat)
 
-                Button("Dashed List") { sendFormat(.dashedList) }
+                Button(L10n.t("短横线列表", "Dashed List")) { sendFormat(.dashedList) }
                     .disabled(!canFormat)
 
-                Button("Numbered List") { sendFormat(.numberedList) }
+                Button(L10n.t("编号列表", "Numbered List")) { sendFormat(.numberedList) }
                     .disabled(!canFormat)
             }
 
             Divider()
 
-            Section("Font") {
-                Button("Bold") { sendFormat(.bold) }
+            Section(L10n.t("字体", "Font")) {
+                Button(L10n.t("粗体", "Bold")) { sendFormat(.bold) }
                     .keyboardShortcut("b", modifiers: .command)
                     .disabled(!canFormat)
 
-                Button("Italic") { sendFormat(.italic) }
+                Button(L10n.t("斜体", "Italic")) { sendFormat(.italic) }
                     .keyboardShortcut("i", modifiers: .command)
                     .disabled(!canFormat)
 
-                Button("Underline") { sendFormat(.underline) }
+                Button(L10n.t("下划线", "Underline")) { sendFormat(.underline) }
                     .keyboardShortcut("u", modifiers: .command)
                     .disabled(!canFormat)
 
-                Button("Strikethrough") { sendFormat(.strikethrough) }
+                Button(L10n.t("删除线", "Strikethrough")) { sendFormat(.strikethrough) }
                     .disabled(!canFormat)
 
-                Button("Inline Code") { sendFormat(.inlineCode) }
+                Button(L10n.t("行内代码", "Inline Code")) { sendFormat(.inlineCode) }
                     .disabled(!canFormat)
 
                 Divider()
 
-                Button("Bigger") { sendFormat(.increaseFontSize) }
+                Button(L10n.t("增大字号", "Bigger")) { sendFormat(.increaseFontSize) }
                     .disabled(!canFormat)
 
-                Button("Smaller") { sendFormat(.decreaseFontSize) }
+                Button(L10n.t("减小字号", "Smaller")) { sendFormat(.decreaseFontSize) }
                     .disabled(!canFormat)
 
-                Button("Reset Font Size") { sendFormat(.resetFontSize) }
+                Button(L10n.t("重置字号", "Reset Font Size")) { sendFormat(.resetFontSize) }
                     .disabled(!canFormat)
 
-                Menu("Highlight") {
+                Menu(L10n.t("高亮", "Highlight")) {
                     ForEach(HighlightColor.allCases, id: \.self) { color in
-                        Button(color.displayName) {
+                        Button(Self.localizedHighlightName(color)) {
                             sendFormat(.highlight(color))
                         }
                     }
                     Divider()
-                    Button("Remove Highlight") {
+                    Button(L10n.t("移除高亮", "Remove Highlight")) {
                         sendFormat(.highlight(nil))
                     }
                 }
                 .disabled(!canFormat)
 
-                Menu("Text Color") {
+                Menu(L10n.t("文字颜色", "Text Color")) {
                     ForEach(TextColorPreset.colorPresets) { preset in
-                        Button(preset.name) {
+                        Button(Self.localizedTextColorName(preset)) {
                             sendFormat(.setTextColor(preset.hex))
                         }
                     }
                     Divider()
-                    Button("Custom Color…") {
+                    Button(L10n.t("自定颜色…", "Custom Color…")) {
                         sendFormat(.showCustomColorPanel)
                     }
-                    Button("Reset to Default") {
+                    Button(L10n.t("恢复默认颜色", "Reset to Default")) {
                         sendFormat(.setTextColor(nil))
                     }
                 }
                 .disabled(!canFormat)
 
-                Button("Clear Formatting") { sendFormat(.clearFormatting) }
+                Button(L10n.t("清除格式", "Clear Formatting")) { sendFormat(.clearFormatting) }
                     .disabled(!canFormat)
             }
 
             Divider()
 
-            Section("Insert") {
-                Button("Add Link…") {
+            Section(L10n.t("插入", "Insert")) {
+                Button(L10n.t("添加链接…", "Add Link…")) {
                     if isDrawioCanvasFocused || AexusDrawioWKWebView.focusedController != nil {
                         drawioCanvasController.performCommand("editLink")
                         return
@@ -942,38 +1158,38 @@ private struct AexusMenuCommands: Commands {
                         appState.isAddLinkSheetPresented = true
                     }
                 }
-                .keyboardShortcut("k", modifiers: .command)
+                .keyboardShortcut("k", modifiers: [.option, .command])
                 .disabled(!(canFormat || isDrawioCanvasFocused))
 
-                Button("Table") { sendFormat(.insertTable) }
+                Button(L10n.t("表格", "Table")) { sendFormat(.insertTable) }
                     .keyboardShortcut("t", modifiers: [.option, .command])
                     .disabled(!canFormat)
 
-                Button("Inline Sketch") { sendFormat(.insertSketch) }
+                Button(L10n.t("手绘草图", "Inline Sketch")) { sendFormat(.insertSketch) }
                     .disabled(!canFormat)
 
-                Button("Audio Recording") { sendFormat(.insertAudio) }
+                Button(L10n.t("语音录制", "Audio Recording")) { sendFormat(.insertAudio) }
                     .disabled(!canFormat)
 
-                Button("LaTeX Equation") { sendFormat(.insertLaTeX(nil)) }
+                Button(L10n.t("LaTeX 公式", "LaTeX Equation")) { sendFormat(.insertLaTeX(nil)) }
                     .disabled(!canFormat)
 
-                Button("Horizontal Divider") { sendFormat(.insertDivider) }
+                Button(L10n.t("分隔线", "Horizontal Divider")) { sendFormat(.insertDivider) }
                     .disabled(!canFormat)
 
                 Divider()
 
-                Button("Inline Database Block") {
+                Button(L10n.t("嵌入数据表", "Inline Database Block")) {
                     sendFormat(.insertDatabase(.table))
                 }
                 .disabled(!canFormat)
 
-                Button("Kanban Board Block") {
+                Button(L10n.t("嵌入看板块", "Kanban Board Block")) {
                     sendFormat(.insertDatabase(.board))
                 }
                 .disabled(!canFormat)
 
-                Button("List Database Block") {
+                Button(L10n.t("嵌入列表数据库", "List Database Block")) {
                     sendFormat(.insertDatabase(.list))
                 }
                 .disabled(!canFormat)
@@ -981,30 +1197,30 @@ private struct AexusMenuCommands: Commands {
 
             Divider()
 
-            Menu("Checklist Actions") {
-                Button("Check All") { sendFormat(.checkAll) }
-                Button("Uncheck All") { sendFormat(.uncheckAll) }
-                Button("Delete Checked Items") { sendFormat(.deleteChecked) }
+            Menu(L10n.t("清单操作", "Checklist Actions")) {
+                Button(L10n.t("全部勾选", "Check All")) { sendFormat(.checkAll) }
+                Button(L10n.t("全部取消勾选", "Uncheck All")) { sendFormat(.uncheckAll) }
+                Button(L10n.t("删除已勾选项目", "Delete Checked Items")) { sendFormat(.deleteChecked) }
             }
             .disabled(!canFormat)
 
-            Menu("Outline & Indentation") {
-                Button("Indent") { sendFormat(.indent) }
-                Button("Outdent") { sendFormat(.outdent) }
-                Button("Move Line Up") { sendFormat(.moveLineUp) }
-                Button("Move Line Down") { sendFormat(.moveLineDown) }
+            Menu(L10n.t("大纲与缩进", "Outline & Indentation")) {
+                Button(L10n.t("增加缩进", "Indent")) { sendFormat(.indent) }
+                Button(L10n.t("减少缩进", "Outdent")) { sendFormat(.outdent) }
+                Button(L10n.t("上移一行", "Move Line Up")) { sendFormat(.moveLineUp) }
+                Button(L10n.t("下移一行", "Move Line Down")) { sendFormat(.moveLineDown) }
                 Divider()
-                Button("Collapse All Headings") { sendFormat(.collapseAllHeadings) }
-                Button("Expand All Headings") { sendFormat(.expandAllHeadings) }
+                Button(L10n.t("折叠全部标题", "Collapse All Headings")) { sendFormat(.collapseAllHeadings) }
+                Button(L10n.t("展开全部标题", "Expand All Headings")) { sendFormat(.expandAllHeadings) }
             }
             .disabled(!canFormat)
         }
 
-        // View Menu (⌘1/2/3/4, ⌥⌘S, ⌥⌘I, ⌥⌘D, ⌃1-6 Sidebar Tabs)
+        // View Menu (⌘1/2/3/4/5/6/7/8, ⌘[/⌘], ⌥⌘S, ⌥⌘I, ⌥⌘D, Language Switcher)
         CommandGroup(after: .sidebar) {
             Divider()
 
-            Button("as List") {
+            Button(L10n.t("列表视图", "as List")) {
                 if sidebarStore.centerMode == .drawioStudio {
                     appState.drawioStore.canvasController.flushSnapshotNow()
                 }
@@ -1014,13 +1230,14 @@ private struct AexusMenuCommands: Commands {
                 if sidebarStore.activeSidebarTab == .drawio
                     || sidebarStore.activeSidebarTab == .study
                     || sidebarStore.activeSidebarTab == .workspace
-                    || sidebarStore.activeSidebarTab == .mindmap {
+                    || sidebarStore.activeSidebarTab == .mindmap
+                    || sidebarStore.activeSidebarTab == .graph {
                     sidebarStore.activeSidebarTab = .explorer
                 }
             }
             .keyboardShortcut("1", modifiers: .command)
 
-            Button("as Gallery") {
+            Button(L10n.t("画廊视图", "as Gallery")) {
                 if sidebarStore.centerMode == .drawioStudio {
                     appState.drawioStore.canvasController.flushSnapshotNow()
                 }
@@ -1030,13 +1247,14 @@ private struct AexusMenuCommands: Commands {
                 if sidebarStore.activeSidebarTab == .drawio
                     || sidebarStore.activeSidebarTab == .study
                     || sidebarStore.activeSidebarTab == .workspace
-                    || sidebarStore.activeSidebarTab == .mindmap {
+                    || sidebarStore.activeSidebarTab == .mindmap
+                    || sidebarStore.activeSidebarTab == .graph {
                     sidebarStore.activeSidebarTab = .explorer
                 }
             }
             .keyboardShortcut("2", modifiers: .command)
 
-            Button("Show Attachments Browser") {
+            Button(L10n.t("附件中心", "Show Attachments Browser")) {
                 if sidebarStore.centerMode == .drawioStudio {
                     appState.drawioStore.canvasController.flushSnapshotNow()
                 }
@@ -1046,156 +1264,172 @@ private struct AexusMenuCommands: Commands {
             }
             .keyboardShortcut("3", modifiers: .command)
 
-            Button("Show Knowledge Graph") {
-                if sidebarStore.centerMode == .drawioStudio {
-                    appState.drawioStore.canvasController.flushSnapshotNow()
-                }
-                appState.isFocusMode = false
-                sidebarStore.centerMode = .noteEditor
-                sidebarStore.viewMode = .graph
-            }
-            .keyboardShortcut("4", modifiers: .command)
+            Divider()
 
-            Button("Draw.io Studio") {
-                appState.openDrawioStudio()
-            }
-            .keyboardShortcut("5", modifiers: .command)
-
-            Button("Study Studio") {
+            Button(L10n.t("超级阅读器 (Reader)", "Super Reader (Reader)")) {
                 appState.openStudyStudio()
             }
             .keyboardShortcut("6", modifiers: .command)
 
-            Button("Pages & Databases") {
+            Button(L10n.t("页面与数据库", "Pages & Databases")) {
                 appState.openBlockWorkspace()
             }
             .keyboardShortcut("7", modifiers: .command)
 
-            Button("Mind Maps") {
+            Button(L10n.t("Pad · 思维导图", "Pad · Mind Map")) {
                 appState.openMindMapStudio()
             }
             .keyboardShortcut("8", modifiers: .command)
 
+            Button(L10n.t("Pad · 节点流图", "Pad · Node Flow")) {
+                appState.openDrawioStudio()
+            }
+            .keyboardShortcut("5", modifiers: .command)
+
+            Button(L10n.t("Pad · 笔记拓扑", "Pad · Note Topology")) {
+                appState.openNoteTopologyStudio()
+            }
+            .keyboardShortcut("4", modifiers: .command)
+
             Divider()
 
-            Button("Zoom In") {
+            Button(L10n.t("放大", "Zoom In")) {
                 appState.zoomIn()
             }
             .keyboardShortcut("=", modifiers: .command)
 
-            Button("Zoom Out") {
+            Button(L10n.t("缩小", "Zoom Out")) {
                 appState.zoomOut()
             }
             .keyboardShortcut("-", modifiers: .command)
 
-            Button("Actual Size") {
+            Button(L10n.t("实际大小", "Actual Size")) {
                 appState.resetZoom()
             }
             .keyboardShortcut("0", modifiers: .command)
 
             Divider()
 
-            Button("Back") {
+            Button(
+                sidebarStore.activeDiagramReturnTarget.map { target in
+                    L10n.t("返回节点流图 · \(target.displayLabel)", "Back to Node Flow · \(target.displayLabel)")
+                } ?? L10n.t("返回", "Back")
+            ) {
                 appState.navigateBack()
             }
-            .keyboardShortcut(.leftArrow, modifiers: [.option, .command])
+            .keyboardShortcut("[", modifiers: .command)
             .disabled(!sidebarStore.canNavigateBack)
 
-            Button("Forward") {
+            Button(L10n.t("前进", "Forward")) {
                 appState.navigateForward()
             }
-            .keyboardShortcut(.rightArrow, modifiers: [.option, .command])
+            .keyboardShortcut("]", modifiers: .command)
             .disabled(!sidebarStore.canNavigateForward)
 
             Divider()
 
-            Button("Toggle Sidebar") {
+            Button(L10n.t("切换侧边栏", "Toggle Sidebar")) {
                 appState.toggleSidebarPanel()
             }
             .keyboardShortcut("s", modifiers: [.option, .command])
 
-            Button(appState.isInspectorVisible ? "Hide Inspector" : "Show Inspector") {
+            Button(
+                appState.isInspectorVisible
+                    ? L10n.t("隐藏右侧检查器", "Hide Inspector")
+                    : L10n.t("显示右侧检查器", "Show Inspector")
+            ) {
                 appState.toggleInspector()
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
 
-            Button(appState.isFocusMode ? "Exit Focus Mode" : "Enter Focus Mode") {
+            Button(
+                appState.isFocusMode
+                    ? L10n.t("退出专注模式", "Exit Focus Mode")
+                    : L10n.t("进入专注模式", "Enter Focus Mode")
+            ) {
                 appState.toggleFocusMode()
             }
             .keyboardShortcut("d", modifiers: [.option, .command])
 
             Divider()
 
-            Button("Explorer") {
+            Menu(L10n.t("语言 / Language", "Language / 语言")) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Button {
+                        l10n.setLanguage(lang)
+                    } label: {
+                        if l10n.language == lang {
+                            Label(lang.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(lang.displayName)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            Button(L10n.t("Notes · 笔记与页面", "Notes & Pages")) {
                 appState.selectSidebarTab(.explorer)
             }
             .keyboardShortcut("1", modifiers: .control)
 
-            Button("Search") {
-                appState.selectSidebarTab(.search)
-            }
-            .keyboardShortcut("2", modifiers: .control)
-
-            Button("Tags & Smart Folders") {
+            Button(L10n.t("标签与智能文件夹", "Tags & Smart Folders")) {
                 appState.selectSidebarTab(.tagsAndSmart)
             }
             .keyboardShortcut("3", modifiers: .control)
 
-            Button("Attachments") {
+            Button(L10n.t("附件中心", "Attachments")) {
                 appState.selectSidebarTab(.attachments)
             }
             .keyboardShortcut("4", modifiers: .control)
 
-            Button("Knowledge Graph") {
-                appState.selectSidebarTab(.graph)
-            }
-            .keyboardShortcut("5", modifiers: .control)
-
-            Button("Draw.io Studio") {
-                appState.selectSidebarTab(.drawio)
-            }
-            .keyboardShortcut("7", modifiers: .control)
-
-            Button("Recently Deleted") {
+            Button(L10n.t("最近删除", "Recently Deleted")) {
                 appState.selectSidebarTab(.trash)
             }
             .keyboardShortcut("6", modifiers: .control)
-
-            Button("Study Studio Panel") {
-                appState.selectSidebarTab(.study)
-            }
-            .keyboardShortcut("8", modifiers: .control)
-
-            Button("Pages & Databases Panel") {
-                appState.selectSidebarTab(.workspace)
-            }
-            .keyboardShortcut("9", modifiers: .control)
-
-            Button("Mind Maps Panel") {
-                appState.selectSidebarTab(.mindmap)
-            }
-            .keyboardShortcut("0", modifiers: .control)
         }
 
         // Window Menu -> Float on Top & Quick Note
         CommandGroup(after: .windowArrangement) {
             Divider()
 
-            Toggle("Float on Top", isOn: Binding(
+            Toggle(L10n.t("窗口置顶", "Float on Top"), isOn: Binding(
                 get: { windowManager.isKeyWindowFloating || (NSApp.keyWindow?.level == .floating) },
                 set: { _ in
                     let isFloating = WindowManager.shared.toggleKeyWindowFloating()
                     appState.isMainWindowFloating = NSApp.mainWindow?.level == .floating
                     appState.showToast(
-                        isFloating ? "Window floating on top" : "Float on Top disabled",
+                        isFloating
+                            ? L10n.t("窗口已置顶显示", "Window floating on top")
+                            : L10n.t("已取消窗口置顶", "Float on Top disabled"),
                         icon: isFloating ? "pin.fill" : "pin.slash"
                     )
                 }
             ))
 
-            Button("Show Quick Note") {
-                appState.ensureQuickNoteReady()
+            Button(L10n.t("显示快速笔记窗口", "Show Quick Note")) {
+                guard appState.flushPendingSavesReportingOutcome(flushDrawioCanvas: false).isDrained,
+                      appState.ensureQuickNoteReadyReportingSuccess() else { return }
                 openWindow(id: "quick-note")
+            }
+        }
+
+        // Help Menu -> Interactive Welcome Guide, Keyboard Shortcuts (`⌘/`), & Sample Workspace
+        CommandGroup(replacing: .help) {
+            Button(L10n.t("欢迎与交互功能导览…", "Welcome & Interactive Tour…")) {
+                appState.presentOnboarding()
+            }
+
+            Button(L10n.t("快捷键速查…", "Keyboard Shortcuts…")) {
+                appState.toggleShortcutCheatSheet()
+            }
+            .keyboardShortcut("/", modifiers: .command)
+
+            Divider()
+
+            Button(L10n.t("载入全功能示例工作区", "Load Showcase Sample Workspace")) {
+                appState.seedFullShowcaseWorkspace()
             }
         }
     }

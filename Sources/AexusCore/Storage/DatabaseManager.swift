@@ -73,12 +73,16 @@ public struct SQLiteRow {
 
     public func string(_ column: Int32) -> String {
         guard let cString = sqlite3_column_text(statement, column) else { return "" }
-        return String(cString: cString)
+        let length = Int(sqlite3_column_bytes(statement, column))
+        guard length > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: cString, count: length), as: UTF8.self)
     }
 
     public func optionalString(_ column: Int32) -> String? {
         guard !isNull(column), let cString = sqlite3_column_text(statement, column) else { return nil }
-        return String(cString: cString)
+        let length = Int(sqlite3_column_bytes(statement, column))
+        guard length > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: cString, count: length), as: UTF8.self)
     }
 
     public func int(_ column: Int32) -> Int {
@@ -128,15 +132,45 @@ public struct SQLiteRow {
     }
 }
 
-/// Non-reentrant database connection passed inside serialized queue closures.
+/// A connection valid only within its synchronous writer or read-lease closure.
+/// Neither this wrapper nor SQLiteRow values may escape that scope or change threads.
 public struct DatabaseConnection {
     private let db: OpaquePointer
+    private let statementCache: SQLiteStatementCache
 
-    fileprivate init(db: OpaquePointer) {
+    init(db: OpaquePointer, statementCache: SQLiteStatementCache) {
         self.db = db
+        self.statementCache = statementCache
     }
 
+    var cachedStatementCount: Int { statementCache.count }
+    var statementRecencyCount: Int { statementCache.recencyCount }
+    var statementCacheCapacity: Int { statementCache.capacity }
+    var cachedStatementSQLs: [String] { statementCache.cachedSQLs }
+    var isInTransaction: Bool { sqlite3_get_autocommit(db) == 0 }
+
     public func execute(_ sql: String) throws {
+        let isTransactionControl = sql == "BEGIN IMMEDIATE;" || sql == "BEGIN DEFERRED;"
+            || sql == "COMMIT;" || sql == "ROLLBACK;"
+        if !isTransactionControl { statementCache.invalidateAll() }
+        try executeSQL(sql)
+    }
+
+    /// Joins an existing snapshot; only the scope opening it commits or rolls back.
+    func withReadTransaction<T>(_ work: (DatabaseConnection) throws -> T) throws -> T {
+        if isInTransaction { return try work(self) }
+        try executeSQL("BEGIN DEFERRED;")
+        do {
+            let value = try work(self)
+            try executeSQL("COMMIT;")
+            return value
+        } catch {
+            try? executeSQL("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func executeSQL(_ sql: String) throws {
         var errorMessage: UnsafeMutablePointer<CChar>?
         let rc = sqlite3_exec(db, sql, nil, nil, &errorMessage)
         if rc != SQLITE_OK {
@@ -149,8 +183,8 @@ public struct DatabaseConnection {
     @discardableResult
     public func run(_ sql: String, params: [SQLiteValue] = []) throws -> Int {
         let statement = try prepare(sql, params: params)
-        defer { sqlite3_finalize(statement) }
-        let rc = sqlite3_step(statement)
+        defer { statementCache.checkin(statement) }
+        let rc = sqlite3_step(statement.pointer)
         guard rc == SQLITE_DONE || rc == SQLITE_ROW else {
             throw DatabaseError.stepFailed(currentErrorMessage())
         }
@@ -159,12 +193,12 @@ public struct DatabaseConnection {
 
     public func query<T>(_ sql: String, params: [SQLiteValue] = [], map: (SQLiteRow) throws -> T) throws -> [T] {
         let statement = try prepare(sql, params: params)
-        defer { sqlite3_finalize(statement) }
+        defer { statementCache.checkin(statement) }
         var results: [T] = []
         while true {
-            let rc = sqlite3_step(statement)
+            let rc = sqlite3_step(statement.pointer)
             if rc == SQLITE_ROW {
-                results.append(try map(SQLiteRow(statement: statement)))
+                results.append(try map(SQLiteRow(statement: statement.pointer)))
             } else if rc == SQLITE_DONE {
                 break
             } else {
@@ -174,29 +208,56 @@ public struct DatabaseConnection {
         return results
     }
 
+    /// Visits borrowed rows until exhaustion or until visit returns false.
+    /// False stops after the current row without another SQLite step.
+    func visitRows(
+        _ sql: String,
+        params: [SQLiteValue] = [],
+        visit: (SQLiteRow) throws -> Bool
+    ) throws {
+        let statement = try prepare(sql, params: params)
+        defer { statementCache.checkin(statement) }
+        while true {
+            let result = sqlite3_step(statement.pointer)
+            if result == SQLITE_ROW {
+                guard try visit(SQLiteRow(statement: statement.pointer)) else { return }
+            } else if result == SQLITE_DONE {
+                return
+            } else {
+                throw DatabaseError.stepFailed(currentErrorMessage())
+            }
+        }
+    }
+
     public func queryOne<T>(_ sql: String, params: [SQLiteValue] = [], map: (SQLiteRow) throws -> T) throws -> T? {
-        try query(sql, params: params, map: map).first
+        let statement = try prepare(sql, params: params)
+        defer { statementCache.checkin(statement) }
+        let rc = sqlite3_step(statement.pointer)
+        if rc == SQLITE_ROW {
+            return try map(SQLiteRow(statement: statement.pointer))
+        } else if rc == SQLITE_DONE {
+            return nil
+        } else {
+            throw DatabaseError.stepFailed(currentErrorMessage())
+        }
     }
 
     public func scalarInt(_ sql: String, params: [SQLiteValue] = []) throws -> Int {
         try queryOne(sql, params: params) { $0.int(0) } ?? 0
     }
 
-    private func prepare(_ sql: String, params: [SQLiteValue]) throws -> OpaquePointer {
-        var statement: OpaquePointer?
-        let rc = sqlite3_prepare_v2(db, sql, -1, &statement, nil)
-        guard rc == SQLITE_OK, let prepared = statement else {
-            throw DatabaseError.prepareFailed(currentErrorMessage())
-        }
+    private func prepare(_ sql: String, params: [SQLiteValue]) throws -> SQLiteStatementCache.Statement {
+        let statement = try statementCache.checkout(sql, on: db)
         for (offset, value) in params.enumerated() {
             let index = Int32(offset + 1)
-            let bindRC = bind(value, at: index, in: prepared)
+            let bindRC = bind(value, at: index, in: statement.pointer)
             if bindRC != SQLITE_OK {
-                sqlite3_finalize(prepared)
-                throw DatabaseError.prepareFailed("Bind failed at parameter \(index): \(currentErrorMessage())")
+                let message = currentErrorMessage()
+                statementCache.checkin(statement)
+                throw DatabaseError.prepareFailed("Bind failed at parameter \(index): \(message)")
             }
         }
-        return prepared
+        return statement
     }
 
     private func bind(_ value: SQLiteValue, at index: Int32, in statement: OpaquePointer) -> Int32 {
@@ -227,58 +288,148 @@ public struct DatabaseConnection {
 
 /// Thread-safe SQLite3 manager with WAL mode, foreign keys, and FTS5 indexing.
 public final class DatabaseManager: @unchecked Sendable {
-    public static let currentSchemaVersion: Int = 6
+    public static let currentSchemaVersion: Int = 7
 
     public let databaseURL: URL
     private let queue = DispatchQueue(label: "com.aexus.notes.database")
+    private let writerQueueKey = DispatchSpecificKey<UInt8>()
     private var db: OpaquePointer?
+    private let statementCache = SQLiteStatementCache(maxEntries: 128)
+    // Installed after migrations, before this instance is published; never reassigned.
+    private var readPool: WALReadPool?
 
-    public static func defaultDatabaseURL() -> URL {
-        AttachmentStore.defaultBaseURL().appendingPathComponent("aexus_notes.sqlite")
+    public static func defaultAppSupportURL() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return appSupport.appendingPathComponent("AexusNotes", isDirectory: true)
     }
 
-    public init(databaseURL: URL = DatabaseManager.defaultDatabaseURL()) throws {
+    public static func resolveEnvironmentPath(_ raw: String, isDirectory: Bool = false) -> URL {
+        let expanded = (raw as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return URL(fileURLWithPath: expanded, isDirectory: isDirectory).standardizedFileURL
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        return URL(fileURLWithPath: expanded, isDirectory: isDirectory, relativeTo: cwd).standardizedFileURL
+    }
+
+    public static func defaultDatabaseURL() -> URL {
+        if let raw = ProcessInfo.processInfo.environment["AEXUS_DB_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return resolveEnvironmentPath(raw, isDirectory: false)
+        }
+        return defaultAppSupportURL().appendingPathComponent("aexus_notes.sqlite")
+    }
+
+    public convenience init(databaseURL: URL = DatabaseManager.defaultDatabaseURL()) throws {
+        try self.init(databaseURL: databaseURL, maximumReaderCount: 4)
+    }
+
+    /// A zero reader limit retains serialized access; file-backed WAL stores default to four.
+    public init(databaseURL: URL, maximumReaderCount: Int) throws {
         self.databaseURL = databaseURL
-        if !databaseURL.path.contains(":memory:") {
+        queue.setSpecific(key: writerQueueKey, value: 1)
+        let isMemory = databaseURL.path.contains(":memory:")
+        if !isMemory {
             let parentDir = databaseURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
         }
 
         var handle: OpaquePointer?
-        let path = databaseURL.path.contains(":memory:") ? ":memory:" : databaseURL.path
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let path = isMemory ? ":memory:" : databaseURL.path
+        // The writer queue and each exclusive read lease own separate NOMUTEX handles.
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
         let rc = sqlite3_open_v2(path, &handle, flags, nil)
         guard rc == SQLITE_OK, let openedDB = handle else {
             let msg = handle.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "Error code \(rc)"
-            if let handle { sqlite3_close(handle) }
+            if let handle { sqlite3_close_v2(handle) }
             throw DatabaseError.openFailed(msg)
         }
-        self.db = openedDB
+        db = openedDB
         sqlite3_busy_timeout(openedDB, 5000)
 
-        try perform { conn in
-            try conn.execute("PRAGMA journal_mode = WAL;")
-            try conn.execute("PRAGMA foreign_keys = ON;")
-            try Self.createSchema(on: conn)
-            try Self.migrateIfNeeded(on: conn)
+        do {
+            let journalMode = try perform { conn in
+                try conn.execute("PRAGMA journal_mode = WAL;")
+                try conn.execute("PRAGMA synchronous = NORMAL;")
+                try conn.execute("PRAGMA foreign_keys = ON;")
+                try conn.execute("PRAGMA temp_store = MEMORY;")
+                try conn.execute("PRAGMA cache_size = -32000;")
+                if !isMemory {
+                    // Pooled reads own file mappings; avoid mapping the same database on the writer.
+                    let currentJournalMode = try conn.queryOne("PRAGMA journal_mode;") { $0.string(0) } ?? ""
+                    let writerMappingLimit = maximumReaderCount > 0 && currentJournalMode.lowercased() == "wal" ? 0 : 268435456
+                    try conn.execute("PRAGMA mmap_size = \(writerMappingLimit);")
+                    try conn.execute("PRAGMA wal_autocheckpoint = 1000;")
+                }
+                try Self.createSchema(on: conn)
+                try Self.migrateIfNeeded(on: conn)
+                try Self.ensureStudyDocumentColumns(on: conn)
+                try Self.ensurePerformanceIndexes(on: conn)
+                return try conn.queryOne("PRAGMA journal_mode;") { $0.string(0) } ?? ""
+            }
+            let readerCount = max(0, min(16, maximumReaderCount))
+            if !isMemory, readerCount > 0, journalMode.lowercased() == "wal" {
+                readPool = WALReadPool(path: path, maximumReaderCount: readerCount)
+            }
+        } catch {
+            statementCache.invalidateAll()
+            sqlite3_close_v2(openedDB)
+            db = nil
+            throw error
         }
     }
 
     deinit {
+        readPool?.close()
+        statementCache.invalidateAll()
         if let db {
-            sqlite3_close(db)
+            sqlite3_exec(db, "PRAGMA optimize;", nil, nil, nil)
+            sqlite3_close_v2(db)
         }
     }
 
-    /// Executes database operations synchronously on the serial DB queue.
+    /// Queue-local checks used by durable write endpoints and synchronous drain barriers.
+    var isExecutingOnWriterQueue: Bool {
+        DispatchQueue.getSpecific(key: writerQueueKey) != nil
+    }
+
+    var isExecutingWriterTransaction: Bool {
+        guard isExecutingOnWriterQueue, let db else { return false }
+        return sqlite3_get_autocommit(db) == 0
+    }
+
+    /// Synchronous writer access. Reentrant calls share the current writer transaction.
     @discardableResult
     public func perform<T>(_ work: (DatabaseConnection) throws -> T) throws -> T {
-        try queue.sync {
-            guard let db else {
-                throw DatabaseError.openFailed("Database connection is closed")
-            }
-            return try work(DatabaseConnection(db: db))
+        if DispatchQueue.getSpecific(key: writerQueueKey) != nil {
+            return try withWriterConnection(work)
         }
+        return try queue.sync { try withWriterConnection(work) }
+    }
+
+    private func withWriterConnection<T>(_ work: (DatabaseConnection) throws -> T) throws -> T {
+        guard let db else {
+            throw DatabaseError.openFailed("Database connection is closed")
+        }
+        return try work(DatabaseConnection(db: db, statementCache: statementCache))
+    }
+
+    /// Borrows a read-only WAL connection, or the writer for memory/non-WAL stores.
+    /// Calls made inside writer work always observe that writer's uncommitted changes.
+    @discardableResult
+    public func read<T>(_ work: (DatabaseConnection) throws -> T) throws -> T {
+        if DispatchQueue.getSpecific(key: writerQueueKey) != nil {
+            return try withWriterConnection(work)
+        }
+        guard let readPool else { return try perform(work) }
+        return try readPool.withConnection(work)
+    }
+
+    /// Pins one snapshot across all queries and nested reads in this synchronous scope.
+    @discardableResult
+    public func readTransaction<T>(_ work: (DatabaseConnection) throws -> T) throws -> T {
+        try read { try $0.withReadTransaction(work) }
     }
 
     /// Runs a block inside an explicit SQLite `BEGIN IMMEDIATE` transaction.
@@ -337,6 +488,21 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
+    /// Returns SQLite `PRAGMA data_version` for detecting writes committed by other connections/processes.
+    public func dataVersion() throws -> Int {
+        try perform { conn in
+            try conn.scalarInt("PRAGMA data_version;")
+        }
+    }
+
+    /// Runs `PRAGMA integrity_check;` and returns `"ok"` when healthy or newline-joined diagnostics otherwise.
+    public func integrityCheck() throws -> String {
+        try perform { conn in
+            let rows = try conn.query("PRAGMA integrity_check;") { $0.string(0) }
+            return rows.isEmpty ? "ok" : rows.joined(separator: "\n")
+        }
+    }
+
     private static func migrateIfNeeded(on conn: DatabaseConnection) throws {
         let existingVersion = try conn.scalarInt("PRAGMA user_version;")
         guard existingVersion < currentSchemaVersion else { return }
@@ -358,12 +524,64 @@ public final class DatabaseManager: @unchecked Sendable {
             if existingVersion < 6 {
                 try migrateToV6(on: conn)
             }
+            if try conn.scalarInt("PRAGMA user_version;") < 7 {
+                try migrateToV7(on: conn)
+            }
             try conn.execute("PRAGMA user_version = \(currentSchemaVersion);")
             try conn.execute("COMMIT;")
         } catch {
             try? conn.execute("ROLLBACK;")
             throw error
         }
+    }
+
+    /// Idempotently ensures Super Reader multi-format columns (`source_url`, `file_extension`) exist
+    /// on both newly created and existing databases without breaking legacy schema versions.
+    private static func ensureStudyDocumentColumns(on conn: DatabaseConnection) throws {
+        let cols: [String] = try conn.query("PRAGMA table_info(study_documents);") { $0.string(1) }
+        guard !cols.isEmpty else { return }
+        if !cols.contains("source_url") {
+            try conn.execute("ALTER TABLE study_documents ADD COLUMN source_url TEXT;")
+        }
+        if !cols.contains("file_extension") {
+            try conn.execute("ALTER TABLE study_documents ADD COLUMN file_extension TEXT;")
+        }
+    }
+
+    /// Idempotently creates non-breaking performance indexes on both newly created and existing v7 databases
+    /// without bumping `currentSchemaVersion`.
+    private static func ensurePerformanceIndexes(on conn: DatabaseConnection) throws {
+        try conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_notes_deleted_pinned_updated
+            ON notes(is_deleted, is_pinned DESC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notes_has_links
+            ON notes(is_deleted, is_locked, has_links) WHERE has_links = 1;
+        CREATE INDEX IF NOT EXISTS idx_cross_links_source_upper
+            ON entity_cross_links(source_kind, UPPER(source_id));
+        CREATE INDEX IF NOT EXISTS idx_cross_links_target_upper
+            ON entity_cross_links(target_kind, UPPER(target_id));
+        CREATE INDEX IF NOT EXISTS idx_study_excerpts_doc_page
+            ON study_excerpts(document_id, page_index, sort_order ASC);
+        CREATE INDEX IF NOT EXISTS idx_study_flashcards_doc_due
+            ON study_flashcards(document_id, due_at ASC);
+        CREATE INDEX IF NOT EXISTS idx_study_flashcards_excerpt
+            ON study_flashcards(excerpt_id);
+        CREATE INDEX IF NOT EXISTS idx_block_pages_active_sort
+            ON block_pages(is_deleted, is_template, sort_order ASC, created_at ASC);
+        """)
+    }
+
+    private static func migrateToV7(on conn: DatabaseConnection) throws {
+        try conn.execute("""
+        ALTER TABLE notes ADD COLUMN parent_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL;
+        ALTER TABLE notes ADD COLUMN parent_page_id TEXT REFERENCES block_pages(id) ON DELETE SET NULL;
+        ALTER TABLE notes ADD COLUMN page_trash_root_id TEXT;
+        ALTER TABLE block_pages ADD COLUMN parent_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL;
+        ALTER TABLE block_pages ADD COLUMN page_trash_root_id TEXT;
+        CREATE INDEX idx_notes_parent_note ON notes(parent_note_id);
+        CREATE INDEX idx_notes_parent_page ON notes(parent_page_id);
+        CREATE INDEX idx_block_pages_parent_note ON block_pages(parent_note_id);
+        """)
     }
 
     /// Idempotent, non-destructive v5 -> v6 migration introducing MarginNote Study Studio tables,
@@ -385,7 +603,9 @@ public final class DatabaseManager: @unchecked Sendable {
             linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
             metadata_json TEXT NOT NULL DEFAULT '{}',
             created_at REAL NOT NULL,
-            updated_at REAL NOT NULL
+            updated_at REAL NOT NULL,
+            source_url TEXT,
+            file_extension TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_study_documents_updated

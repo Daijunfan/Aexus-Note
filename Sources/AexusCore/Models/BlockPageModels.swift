@@ -157,6 +157,10 @@ public enum BlockPageCoverPreset: String, Codable, CaseIterable, Hashable, Senda
     case royal
     case rose
     case graphite
+    case sunset
+    case sand
+    case aurora
+    case midnight
 
     public var id: String { rawValue }
 
@@ -170,6 +174,10 @@ public enum BlockPageCoverPreset: String, Codable, CaseIterable, Hashable, Senda
         case .royal: return "Royal Iris"
         case .rose: return " Velvet Rose"
         case .graphite: return "Carbon Mist"
+        case .sunset: return "Amber Sunset"
+        case .sand: return "Golden Sand"
+        case .aurora: return "Nordic Aurora"
+        case .midnight: return "Midnight Ink"
         }
     }
 
@@ -183,6 +191,10 @@ public enum BlockPageCoverPreset: String, Codable, CaseIterable, Hashable, Senda
         case .royal: return ("#EDE2FA", "#D3B8F3")
         case .rose: return ("#FCE2EA", "#F4B9CC")
         case .graphite: return ("#E8E9EC", "#CFD2D9")
+        case .sunset: return ("#FFE5D2", "#FFF0D6")
+        case .sand: return ("#FBF0D4", "#F4E1B2")
+        case .aurora: return ("#D3F6F2", "#DCF0FF")
+        case .midnight: return ("#DCE1F7", "#E8ECFC")
         }
     }
 
@@ -196,6 +208,10 @@ public enum BlockPageCoverPreset: String, Codable, CaseIterable, Hashable, Senda
         case .royal: return ("#332248", "#211630")
         case .rose: return ("#40202C", "#2A151D")
         case .graphite: return ("#2B2D31", "#1D1E22")
+        case .sunset: return ("#3F2519", "#462E19")
+        case .sand: return ("#3B3019", "#2D2516")
+        case .aurora: return ("#143437", "#1B3045")
+        case .midnight: return ("#15192C", "#202746")
         }
     }
 }
@@ -387,9 +403,9 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
     public var systemImage: String {
         switch self {
         case .paragraph: return "text.alignleft"
-        case .heading1: return "textformat.size.larger"
-        case .heading2: return "textformat.size"
-        case .heading3: return "textformat.size.smaller"
+        case .heading1: return "list.dash.header.rectangle"
+        case .heading2: return "text.justify.left"
+        case .heading3: return "doc.plaintext"
         case .todo: return "checkmark.square"
         case .bulletList: return "list.bullet"
         case .numberedList: return "list.number"
@@ -783,6 +799,17 @@ public struct PageBlock: Identifiable, Codable, Hashable, Sendable {
         }
         return bookmarkURL ?? ""
     }
+
+    /// Editable text for rich runs originating in Notes, without replacing the stored runs.
+    public var inlineMarkdownText: String {
+        guard let runs = matchingRichRuns else { return text }
+        return ImportExportService().renderMarkdownRuns(runs)
+    }
+
+    fileprivate var matchingRichRuns: [TextRun]? {
+        guard !richRuns.isEmpty, text.isEmpty || text == richRuns.map(\.text).joined() else { return nil }
+        return richRuns
+    }
 }
 
 // MARK: - BlockPage Entity (1:1 Aligned with Schema v6 `block_pages`)
@@ -816,7 +843,7 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
         parentPageId: UUID? = nil,
         folderId: UUID? = nil,
         title: String = "Untitled",
-        icon: String = "doc.richtext",
+        icon: String = "",
         coverStyle: String? = nil,
         isFavorite: Bool = false,
         isTemplate: Bool = false,
@@ -833,7 +860,7 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
         self.parentPageId = parentPageId
         self.folderId = folderId
         self.title = title
-        self.icon = icon.isEmpty ? "doc.richtext" : icon
+        self.icon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
         self.coverStyle = coverStyle
         self.isFavorite = isFavorite
         self.isTemplate = isTemplate
@@ -976,7 +1003,8 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
                 numberedCounter = 0
             }
 
-            let content = block.ownPlainText
+            let inline = block.type == .codeBlock || block.type == .equation ? "" : block.inlineMarkdownText
+            let content = inline.isEmpty ? block.ownPlainText : inline
             switch block.type {
             case .paragraph:
                 out.append(content.isEmpty ? "" : "\(prefixPad)\(content)")
@@ -1144,6 +1172,7 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
     /// Converts this `BlockPage` into an Apple Notes `NoteDocument` for 1-click export/sync back to Notes.
     public func toNoteDocument() -> NoteDocument {
         var segments: [DocumentSegment] = []
+        let markdown = ImportExportService()
         var currentParagraphs: [RichParagraph] = [
             RichParagraph(style: .title, runs: [TextRun(text: displayTitle)])
         ]
@@ -1158,7 +1187,7 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
             for block in items {
                 let indent = min(6, block.indentLevel + extraIndent)
                 let text = block.ownPlainText
-                let runs = block.richRuns.isEmpty ? [TextRun(text: text)] : block.richRuns
+                let runs = block.matchingRichRuns ?? markdown.parseInlineRuns(text)
 
                 switch block.type {
                 case .paragraph:
@@ -1384,8 +1413,122 @@ public struct FlattenedBlockEntry: Equatable, Sendable {
     public let siblingIndex: Int
 }
 
+public struct BlockPageSearchMatch: Sendable {
+    public let blockId: UUID?
+    public let snippet: String
+    public let location: String?
+}
+
+extension BlockPage {
+    /// A title or property leads to the page. A body match leads to the individual block.
+    public func searchMatches(terms: [String], limit: Int) -> [BlockPageSearchMatch] {
+        let terms = terms.map { $0.lowercased() }.filter { !$0.isEmpty }
+        guard !terms.isEmpty, limit > 0 else { return [] }
+        let title = displayTitle.lowercased()
+        let contentTerms = terms.filter { !title.contains($0) }
+        if contentTerms.isEmpty {
+            return [.init(blockId: nil, snippet: snippet, location: nil)]
+        }
+
+        func matches(_ text: String) -> Bool {
+            let lower = text.lowercased()
+            return contentTerms.allSatisfy { lower.contains($0) }
+        }
+
+        func excerpt(_ text: String) -> String {
+            let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let firstTerm = contentTerms[0]
+            let hit = line.range(of: firstTerm, options: [.caseInsensitive])?.lowerBound ?? line.startIndex
+            let start = line.index(hit, offsetBy: -32, limitedBy: line.startIndex) ?? line.startIndex
+            let length = max(140, firstTerm.count + 32)
+            let end = line.index(start, offsetBy: length, limitedBy: line.endIndex) ?? line.endIndex
+            return (start == line.startIndex ? "" : "…") + line[start..<end] + (end == line.endIndex ? "" : "…")
+        }
+
+        let entries = BlockTreeEngine.flattenBlocks(blocks)
+        var entriesById: [UUID: FlattenedBlockEntry]?
+        var results: [BlockPageSearchMatch] = []
+        for entry in entries {
+            let text = entry.block.ownPlainText
+            guard !text.isEmpty, matches(text) else { continue }
+            if entriesById == nil {
+                entriesById = Dictionary(uniqueKeysWithValues: entries.map { ($0.block.id, $0) })
+            }
+            var current = entry
+            var path: [String] = []
+            while let parentId = current.parentBlockId, let parent = entriesById?[parentId] {
+                if let columnId = current.columnId, let index = parent.block.columns.firstIndex(where: { $0.id == columnId }) {
+                    path.append("第 \(index + 1) 列")
+                } else if parent.block.type == .toggle, !parent.block.ownPlainText.isEmpty {
+                    path.append(String(parent.block.ownPlainText.prefix(45)))
+                }
+                current = parent
+            }
+            results.append(.init(blockId: entry.block.id, snippet: excerpt(text),
+                                 location: path.isEmpty ? nil : path.reversed().joined(separator: " · ")))
+            if results.count == limit { return results }
+        }
+        if results.isEmpty, let property = userVisibleProperties.first(where: { matches("\($0.key) \($0.value)") }) {
+            return [.init(blockId: nil, snippet: excerpt("\(property.key)：\(property.value)"), location: nil)]
+        }
+        return results
+    }
+}
+
 /// Pure, deterministic tree operations ported from `Aexus-Bot` `mission-notebook/core/blocks.ts` & `DocumentOutlineRail.tsx`.
 public enum BlockTreeEngine {
+    public static func parseMarkdown(_ markdown: String) -> [PageBlock] {
+        let lines = markdown
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+        var blocks: [PageBlock] = []
+        var inCode = false
+        var codeLang = "swift"
+        var codeLines: [String] = []
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if inCode {
+                if trimmed.hasPrefix("```") {
+                    blocks.append(.codeBlock(codeLines.joined(separator: "\n"), language: codeLang))
+                    inCode = false
+                    codeLines = []
+                } else {
+                    codeLines.append(line)
+                }
+                continue
+            }
+            if trimmed.hasPrefix("```") {
+                inCode = true
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                codeLang = lang.isEmpty ? "swift" : lang
+                codeLines = []
+                continue
+            }
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("### ") {
+                blocks.append(.heading3(String(trimmed.dropFirst(4))))
+            } else if trimmed.hasPrefix("## ") {
+                blocks.append(.heading2(String(trimmed.dropFirst(3))))
+            } else if trimmed.hasPrefix("# ") {
+                blocks.append(.heading1(String(trimmed.dropFirst(2))))
+            } else if trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
+                blocks.append(.todo(String(trimmed.dropFirst(6)), isChecked: true))
+            } else if trimmed.hasPrefix("- [ ] ") {
+                blocks.append(.todo(String(trimmed.dropFirst(6)), isChecked: false))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                blocks.append(.bulletList(String(trimmed.dropFirst(2))))
+            } else if trimmed.hasPrefix("> ") {
+                blocks.append(.quote(String(trimmed.dropFirst(2))))
+            } else if trimmed == "---" {
+                blocks.append(.divider())
+            } else {
+                blocks.append(.paragraph(line))
+            }
+        }
+        return blocks.isEmpty ? [.paragraph("")] : blocks
+    }
+
     public static let maxTraversalDepth = 32
 
     /// Flattens a recursive block tree (including nested `.toggle` children and `.columnList` columns) in document order.
@@ -1439,16 +1582,23 @@ public enum BlockTreeEngine {
 
     /// Clones a block (and all nested children/columns) with brand-new UUIDs while preserving `syncedSourceId` / `targetPageId`.
     public static func cloneWithFreshIDs(_ block: PageBlock) -> PageBlock {
+        cloneWithFreshIDs(block, blockIds: [:]) { _ in }
+    }
+
+    internal static func cloneWithFreshIDs(
+        _ block: PageBlock, blockIds: [UUID: UUID], update: (inout PageBlock) -> Void
+    ) -> PageBlock {
         var copy = block
-        copy.id = UUID()
+        copy.id = blockIds[block.id] ?? UUID()
         copy.columns = block.columns.map { col in
             PageColumn(
                 id: UUID(),
                 widthRatio: col.widthRatio,
-                blocks: col.blocks.map(cloneWithFreshIDs)
+                blocks: col.blocks.map { cloneWithFreshIDs($0, blockIds: blockIds, update: update) }
             )
         }
-        copy.children = block.children.map(cloneWithFreshIDs)
+        copy.children = block.children.map { cloneWithFreshIDs($0, blockIds: blockIds, update: update) }
+        update(&copy)
         return copy
     }
 

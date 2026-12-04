@@ -427,7 +427,7 @@ final class RichEditorTests: XCTestCase {
         let doc = NoteDocument.empty()
         let noteId = UUID()
         let store = AttachmentStore(baseURL: FileManager.default.temporaryDirectory)
-        let summary = NoteSummary(id: UUID(), title: "Demo", folderName: "Notes")
+        let summary = AexusEditor.NoteSummary(id: UUID(), title: "Demo", folderName: "Notes")
 
         let _ = NoteEditorView(
             document: .constant(doc),
@@ -577,8 +577,8 @@ final class RichEditorTests: XCTestCase {
         let firstId = UUID()
         let secondId = UUID()
         tv.availableNotes = [
-            NoteSummary(id: firstId, title: "Duplicate Title", folderName: "Work"),
-            NoteSummary(id: secondId, title: "Duplicate Title", folderName: "Personal")
+            AexusEditor.NoteSummary(id: firstId, title: "Duplicate Title", folderName: "Work"),
+            AexusEditor.NoteSummary(id: secondId, title: "Duplicate Title", folderName: "Personal")
         ]
         var createdTitles: [String] = []
         tv.onCreateNoteLink = { title in
@@ -893,6 +893,10 @@ final class RichEditorTests: XCTestCase {
     }
 
     func testContextMenuIncludesTextColorHighlightAndTaskInspector() throws {
+        let prevLang = L10n.currentLanguage
+        L10n.setLanguage(.en)
+        defer { L10n.setLanguage(prevLang) }
+
         XCTAssertEqual(TextColorPreset.palette.count, 11)
         XCTAssertEqual(TextColorPreset.colorPresets.count, 10)
 
@@ -1389,6 +1393,9 @@ final class RichEditorTests: XCTestCase {
     }
 
     func testContextMenuCheckmarksDarkPresetHexMatch() throws {
+        let previousLanguage = L10n.currentLanguage
+        L10n.setLanguage(.en)
+        defer { L10n.setLanguage(previousLanguage) }
         let tv = AppleNotesTextView.makeTextKit1TextView()
         tv.loadParagraphs([
             RichParagraph(style: .body, runs: [TextRun(text: "Dark mode crimson", textColorHex: "#F87171")])

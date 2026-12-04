@@ -11,6 +11,7 @@ public struct BlockWorkspaceSidebarPanel: View {
     public let onEnsureWorkspaceActive: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isFavoritesExpanded: Bool = true
     @State private var isPagesExpanded: Bool = true
     @State private var isDatabasesExpanded: Bool = true
@@ -32,7 +33,11 @@ public struct BlockWorkspaceSidebarPanel: View {
     }
 
     private var z: CGFloat {
-        min(1.4, max(1.0, uiZoomScale))
+        min(1.4, max(0.8, uiZoomScale))
+    }
+
+    private var compactZ: CGFloat {
+        min(1.2, max(0.85, uiZoomScale))
     }
 
     private var trimmedFilter: String {
@@ -42,7 +47,8 @@ public struct BlockWorkspaceSidebarPanel: View {
     private var filteredSearchPages: [BlockPage] {
         guard !trimmedFilter.isEmpty else { return [] }
         return store.pages.filter { page in
-            page.displayTitle.lowercased().contains(trimmedFilter)
+            page.localizedDisplayTitle.lowercased().contains(trimmedFilter)
+                || page.displayTitle.lowercased().contains(trimmedFilter)
                 || page.plainText.lowercased().contains(trimmedFilter)
         }
     }
@@ -54,6 +60,7 @@ public struct BlockWorkspaceSidebarPanel: View {
     }
 
     public var body: some View {
+        let _ = l10n.language
         VStack(spacing: 0) {
             panelHeader
             BlockWorkspaceHairline(.horizontal)
@@ -109,11 +116,10 @@ public struct BlockWorkspaceSidebarPanel: View {
         HStack(spacing: 5) {
             HStack(spacing: 6) {
                 Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 13.5 * min(1.15, z), weight: .semibold))
+                    .font(.system(size: 13.5 * compactZ, weight: .semibold))
                     .foregroundStyle(accentColor)
-                Text("PAGES & DB")
-                    .font(.system(size: 15 * min(1.15, z), weight: .bold))
-                    .tracking(0.5)
+                Text(L10n.t("页面与数据库", "Pages & Databases"))
+                    .font(.system(size: 14 * compactZ, weight: .bold))
                     .foregroundStyle(BlockWorkspaceTheme.secondaryText)
             }
 
@@ -127,10 +133,11 @@ public struct BlockWorkspaceSidebarPanel: View {
                     .font(.system(size: 14 * min(1.15, z), weight: .medium))
                     .foregroundStyle(BlockWorkspaceTheme.secondaryText)
                     .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .help("导入本地 Markdown (.md) 为块级页面")
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("导入本地 Markdown (.md) 为块级页面", "Import Local Markdown (.md) as Block Page"))
 
             Button {
                 activateWorkspace()
@@ -141,36 +148,39 @@ public struct BlockWorkspaceSidebarPanel: View {
                     .font(.system(size: 14 * min(1.15, z), weight: .medium))
                     .foregroundStyle(Color(wsHex: "#E5A900"))
                     .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .help("打开 Notion 模板中心")
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("打开 Notion 模板中心", "Open Template Gallery"))
 
             Button {
                 activateWorkspace()
-                _ = store.createStructuredDatabase(title: "新建结构化数据库", selectImmediately: true)
+                _ = store.createStructuredDatabase(title: L10n.t("新建结构化数据库", "New Structured Database"), selectImmediately: true)
             } label: {
                 Image(systemName: "tablecells.badge.ellipsis")
                     .font(.system(size: 14 * min(1.15, z), weight: .medium))
                     .foregroundStyle(BlockWorkspaceTheme.secondaryText)
                     .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .help("新建 6 视图结构化数据库")
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("新建 6 视图结构化数据库", "New 6-View Structured Database"))
 
             Button {
                 activateWorkspace()
-                _ = store.createPage(title: "无标题页面", icon: "doc.richtext", coverStyle: BlockWorkspaceCoverPreset.paper.rawValue)
+                _ = store.createPage(title: L10n.t("无标题页面", "Untitled Page"), icon: "doc.richtext", coverStyle: BlockWorkspaceCoverPreset.paper.rawValue)
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 15.5 * min(1.15, z), weight: .semibold))
                     .foregroundStyle(BlockWorkspaceTheme.secondaryText)
                     .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .help("新建空白块级页面")
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("新建空白块级页面", "New Blank Block Page"))
         }
         .padding(.horizontal, 14)
         .frame(height: round(54 * min(1.2, z)))
@@ -181,7 +191,7 @@ public struct BlockWorkspaceSidebarPanel: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12 * min(1.15, z)))
                 .foregroundStyle(BlockWorkspaceTheme.secondaryText)
-            TextField("快速检索页面、块内容或数据库…", text: $store.sidebarFilterText)
+            TextField(L10n.t("快速检索页面、块内容或数据库…", "Search pages, blocks, or databases…"), text: $store.sidebarFilterText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5 * min(1.15, z)))
             if !store.sidebarFilterText.isEmpty {
@@ -189,10 +199,12 @@ public struct BlockWorkspaceSidebarPanel: View {
                     store.sidebarFilterText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
+                        .font(.system(size: 12 * compactZ))
                         .foregroundStyle(BlockWorkspaceTheme.tertiaryText)
                 }
                 .buttonStyle(.plain)
+                .aexusPointingHand()
+                .help(L10n.t("清空搜索", "Clear Search"))
             }
         }
         .padding(.horizontal, 9)
@@ -205,7 +217,7 @@ public struct BlockWorkspaceSidebarPanel: View {
     private var quickNavigationSection: some View {
         VStack(spacing: 3) {
             sidebarActionRow(
-                title: "Home 指挥台",
+                title: L10n.t("Home 指挥台", "Home Deck"),
                 systemImage: "house",
                 tintHex: nil,
                 isSelected: store.activeSurface == .home,
@@ -218,7 +230,7 @@ public struct BlockWorkspaceSidebarPanel: View {
             }
 
             sidebarActionRow(
-                title: "今日情报与行动手记",
+                title: L10n.t("今日情报与行动手记", "Daily Brief"),
                 systemImage: "sun.max.fill",
                 tintHex: "#FF9500",
                 isSelected: false,
@@ -234,7 +246,7 @@ public struct BlockWorkspaceSidebarPanel: View {
 
     private var favoritesSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            sectionHeader(title: "FAVORITES", count: store.favoritePages.count, isExpanded: $isFavoritesExpanded)
+            sectionHeader(title: L10n.t("收藏夹", "Favorites"), count: store.favoritePages.count, isExpanded: $isFavoritesExpanded)
             if isFavoritesExpanded {
                 VStack(spacing: 2) {
                     ForEach(store.favoritePages) { fav in
@@ -260,11 +272,11 @@ public struct BlockWorkspaceSidebarPanel: View {
     private var workspacePagesTreeSection: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                sectionHeader(title: "WORKSPACE PAGES", count: store.pages.count, isExpanded: $isPagesExpanded)
+                sectionHeader(title: L10n.t("工作区页面", "Workspace Pages"), count: store.pages.count, isExpanded: $isPagesExpanded)
                 Spacer()
                 Button {
                     activateWorkspace()
-                    _ = store.createPage(title: "无标题页面", icon: "doc.richtext", coverStyle: BlockWorkspaceCoverPreset.paper.rawValue)
+                    _ = store.createPage(title: L10n.t("无标题页面", "Untitled Page"), icon: "doc.richtext", coverStyle: BlockWorkspaceCoverPreset.paper.rawValue)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11.5 * z, weight: .semibold))
@@ -273,18 +285,18 @@ public struct BlockWorkspaceSidebarPanel: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("新建顶级页面")
+                .help(L10n.t("新建顶级页面", "New Top-Level Page"))
             }
 
             if isPagesExpanded {
                 if store.pageTree.isEmpty {
-                    Text("点击右侧 + 新建第一篇多列块级页面")
+                    Text(L10n.t("点击右侧 + 新建第一篇多列块级页面", "Click + to create your first multi-column block page"))
                         .font(.system(size: 12 * z))
                         .foregroundStyle(BlockWorkspaceTheme.tertiaryText)
                         .padding(.vertical, 6)
                         .padding(.horizontal, 6)
                 } else {
-                    VStack(spacing: 2) {
+                    LazyVStack(spacing: 2) {
                         ForEach(store.pageTree) { rootNode in
                             RecursivePageTreeBranch(
                                 node: rootNode,
@@ -305,12 +317,12 @@ public struct BlockWorkspaceSidebarPanel: View {
 
     private var filteredPagesFlatSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("MATCHING PAGES (\(filteredSearchPages.count))")
+            Text(L10n.t("匹配页面 (\(filteredSearchPages.count))", "Matching Pages (\(filteredSearchPages.count))"))
                 .font(.system(size: 11.5 * z, weight: .bold))
                 .foregroundStyle(BlockWorkspaceTheme.tertiaryText)
 
             if filteredSearchPages.isEmpty {
-                Text("没有匹配的块级页面")
+                Text(L10n.t("没有匹配的块级页面", "No matching pages"))
                     .font(.system(size: 12.5 * z))
                     .foregroundStyle(BlockWorkspaceTheme.secondaryText)
                     .padding(.vertical, 6)
@@ -338,7 +350,7 @@ public struct BlockWorkspaceSidebarPanel: View {
         let dbs = displayedDatabases
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                sectionHeader(title: "STRUCTURED DATABASES", count: dbs.count, isExpanded: $isDatabasesExpanded)
+                sectionHeader(title: L10n.t("结构化数据库", "Structured Databases"), count: dbs.count, isExpanded: $isDatabasesExpanded)
                 Spacer()
                 if store.allDatabases.count > store.standaloneDatabases.count {
                     Button {
@@ -349,11 +361,11 @@ public struct BlockWorkspaceSidebarPanel: View {
                             .foregroundStyle(showInlineDatabasesInList ? accentColor : BlockWorkspaceTheme.tertiaryText)
                     }
                     .buttonStyle(.plain)
-                    .help(showInlineDatabasesInList ? "隐藏内嵌数据库" : "同时显示页面内嵌数据库")
+                    .help(showInlineDatabasesInList ? L10n.t("隐藏内嵌数据库", "Hide Inline Databases") : L10n.t("同时显示页面内嵌数据库", "Show Inline Databases"))
                 }
                 Button {
                     activateWorkspace()
-                    _ = store.createStructuredDatabase(title: "新建结构化数据库", selectImmediately: true)
+                    _ = store.createStructuredDatabase(title: L10n.t("新建结构化数据库", "New Structured Database"), selectImmediately: true)
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 11.5 * z, weight: .semibold))
@@ -362,12 +374,12 @@ public struct BlockWorkspaceSidebarPanel: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("新建 6 视图结构化数据库")
+                .help(L10n.t("新建 6 视图结构化数据库", "New 6-View Structured Database"))
             }
 
             if isDatabasesExpanded {
                 if dbs.isEmpty {
-                    Text("暂无独立数据库，点击 + 创建多视图看板/表格")
+                    Text(L10n.t("暂无独立数据库，点击 + 创建多视图看板/表格", "No standalone databases yet. Click + to create a multi-view board/table."))
                         .font(.system(size: 12 * z))
                         .foregroundStyle(BlockWorkspaceTheme.tertiaryText)
                         .padding(.vertical, 6)
@@ -394,7 +406,7 @@ public struct BlockWorkspaceSidebarPanel: View {
                                             .foregroundStyle(BlockWorkspaceTheme.primaryText)
                                             .lineLimit(1)
                                         if let host = store.hostPage(forDatabase: db.id) {
-                                            Text("内嵌于 \(host.displayTitle)")
+                                            Text(L10n.t("内嵌于 \(host.localizedDisplayTitle)", "Embedded in \(host.localizedDisplayTitle)"))
                                                 .font(.system(size: 10.5 * min(1.1, z)))
                                                 .foregroundStyle(BlockWorkspaceTheme.tertiaryText)
                                                 .lineLimit(1)
@@ -415,7 +427,7 @@ public struct BlockWorkspaceSidebarPanel: View {
                                     activateWorkspace()
                                     store.selectDatabase(db.id)
                                 } label: {
-                                    Label("全屏打开多视图数据库", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    Label(L10n.t("全屏打开多视图数据库", "Open Database Full Screen"), systemImage: "arrow.up.left.and.arrow.down.right")
                                 }
 
                                 if case .page(let activePageId) = store.activeSurface,
@@ -424,7 +436,7 @@ public struct BlockWorkspaceSidebarPanel: View {
                                         host.blocks.append(.inlineDatabase(db.id, title: db.title))
                                         store.updatePageInMemoryAndScheduleSave(host, immediate: true)
                                     } label: {
-                                        Label("嵌入到当前打开页面", systemImage: "plus.rectangle.on.rectangle")
+                                        Label(L10n.t("嵌入到当前打开页面", "Embed in Current Page"), systemImage: "plus.rectangle.on.rectangle")
                                     }
                                 }
 
@@ -433,7 +445,7 @@ public struct BlockWorkspaceSidebarPanel: View {
                                 Button(role: .destructive) {
                                     store.deleteDatabase(id: db.id)
                                 } label: {
-                                    Label("删除数据库", systemImage: "trash")
+                                    Label(L10n.t("删除数据库", "Delete Database"), systemImage: "trash")
                                 }
                             }
                         }
@@ -454,17 +466,19 @@ public struct BlockWorkspaceSidebarPanel: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 12 * compactZ, weight: .semibold))
                         .foregroundStyle(Color(wsHex: "#E5A900"))
-                    Text("模板中心")
-                        .font(.system(size: 12, weight: .medium))
+                    Text(L10n.t("模板中心", "Templates"))
+                        .font(.system(size: 12 * compactZ, weight: .medium))
                         .foregroundStyle(BlockWorkspaceTheme.secondaryText)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(BlockWorkspaceTheme.secondaryChip(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("打开页面模板库", "Open Template Gallery"))
 
             Spacer()
 
@@ -473,20 +487,24 @@ public struct BlockWorkspaceSidebarPanel: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "trash")
-                        .font(.system(size: 12))
-                    Text("回收站")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12 * compactZ))
+                    Text(L10n.t("回收站", "Trash"))
+                        .font(.system(size: 12 * compactZ, weight: .medium))
                     if !store.deletedPages.isEmpty {
                         Text("\(store.deletedPages.count)")
-                            .font(.system(size: 10.5, weight: .bold))
+                            .font(.system(size: 10.5 * compactZ, weight: .bold))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(BlockWorkspaceTheme.secondaryChip(colorScheme), in: Capsule())
                     }
                 }
                 .foregroundStyle(BlockWorkspaceTheme.secondaryText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("查看已删除的块级页面", "View Deleted Pages"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -500,13 +518,14 @@ public struct BlockWorkspaceSidebarPanel: View {
 
     private func sectionHeader(title: String, count: Int, isExpanded: Binding<Bool>) -> some View {
         Button {
-            withAnimation(.snappy(duration: 0.18)) {
+            withAnimation(AexusMotion.snappySpring) {
                 isExpanded.wrappedValue.toggle()
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                Image(systemName: "chevron.right")
                     .font(.system(size: 9.5 * z, weight: .bold))
+                    .rotationEffect(.degrees(isExpanded.wrappedValue ? 90 : 0))
                     .foregroundStyle(BlockWorkspaceTheme.tertiaryText)
                     .frame(width: 11)
                 Text(title)
@@ -521,6 +540,7 @@ public struct BlockWorkspaceSidebarPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .aexusPointingHand()
     }
 
     private func sidebarActionRow(
@@ -555,13 +575,18 @@ public struct BlockWorkspaceSidebarPanel: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5.5)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                     .fill(isSelected ? BlockWorkspaceTheme.selectedRowFill(colorScheme, accent: accentColor) : Color.clear)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    .strokeBorder(isSelected ? BlockWorkspaceTheme.selectedRowBorder(accent: accentColor) : Color.clear, lineWidth: 0.75)
+            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 7.5, showHoverBackground: !isSelected))
+        .aexusPointingHand()
     }
 }
 
@@ -621,6 +646,7 @@ private struct SidebarPageTreeRow: View {
     let onActivateWorkspace: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovered: Bool = false
 
     private var isSelected: Bool {
@@ -632,6 +658,7 @@ private struct SidebarPageTreeRow: View {
     }
 
     var body: some View {
+        let _ = l10n.language
         let indent = CGFloat(min(depth, 7)) * 14.0
         HStack(spacing: 5) {
             if !isFavoriteShortcut {
@@ -661,15 +688,31 @@ private struct SidebarPageTreeRow: View {
             )
 
             if renamingPageId == node.page.id {
-                TextField("页面标题", text: $renameDraft)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13.5 * min(1.15, scale), weight: .semibold))
-                    .onSubmit {
-                        store.renamePage(id: node.page.id, newTitle: renameDraft)
-                        renamingPageId = nil
+                AexusStyledInlineRenameField(
+                    initialText: renameDraft.isEmpty ? node.page.localizedDisplayTitle : renameDraft,
+                    placeholder: L10n.t("页面标题", "Page title"),
+                    fontSize: 13.5 * min(1.15, scale),
+                    fontWeight: .semibold,
+                    accentColor: accentColor,
+                    fillColor: BlockWorkspaceTheme.editorCanvas(colorScheme),
+                    height: 22,
+                    onCommit: { newTitle, _ in
+                        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            store.renamePage(id: node.page.id, newTitle: trimmed)
+                        }
+                        if renamingPageId == node.page.id {
+                            renamingPageId = nil
+                        }
+                    },
+                    onCancel: { _ in
+                        if renamingPageId == node.page.id {
+                            renamingPageId = nil
+                        }
                     }
+                )
             } else {
-                Text(node.page.displayTitle)
+                Text(node.page.localizedDisplayTitle)
                     .font(.system(size: 13.5 * min(1.15, scale), weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(BlockWorkspaceTheme.primaryText)
                     .lineLimit(1)
@@ -681,7 +724,7 @@ private struct SidebarPageTreeRow: View {
                 Button {
                     onActivateWorkspace()
                     _ = store.createPage(
-                        title: "无标题子页面",
+                        title: L10n.t("无标题子页面", "Untitled Sub-page"),
                         icon: "doc.text",
                         parentPageId: node.page.id
                     )
@@ -693,7 +736,7 @@ private struct SidebarPageTreeRow: View {
                         .background(BlockWorkspaceTheme.secondaryChip(colorScheme), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("在此页面下新建子页面")
+                .help(L10n.t("在此页面下新建子页面", "Create Sub-page Inside"))
             } else if node.page.isFavorite && !isFavoriteShortcut {
                 Image(systemName: "star.fill")
                     .font(.system(size: 9.5))
@@ -716,11 +759,29 @@ private struct SidebarPageTreeRow: View {
                 .stroke(isSelected ? BlockWorkspaceTheme.selectedRowBorder(accent: accentColor) : Color.clear, lineWidth: 0.75)
         )
         .contentShape(Rectangle())
+        .aexusPointingHand()
         .onTapGesture {
+            guard renamingPageId != node.page.id else { return }
             onActivateWorkspace()
+            if !isFavoriteShortcut && !node.children.isEmpty {
+                if isSelected {
+                    withAnimation(.snappy(duration: 0.16)) {
+                        store.toggleExpanded(node.page.id)
+                    }
+                    return
+                } else if !isExpanded {
+                    withAnimation(.snappy(duration: 0.16)) {
+                        store.toggleExpanded(node.page.id)
+                    }
+                }
+            }
             store.selectPage(node.page.id)
         }
-        .onHover { isHovered = $0 }
+        .onHover { hovering in
+            withAnimation(AexusMotion.microHover) {
+                isHovered = hovering
+            }
+        }
         .draggable(node.page.id.uuidString)
         .dropDestination(for: String.self) { items, _ in
             guard let first = items.first, let draggedId = UUID(uuidString: first), draggedId != node.page.id else {
@@ -732,35 +793,35 @@ private struct SidebarPageTreeRow: View {
         .contextMenu {
             Button {
                 onActivateWorkspace()
-                _ = store.createPage(title: "无标题子页面", icon: "doc.text", parentPageId: node.page.id)
+                _ = store.createPage(title: L10n.t("无标题子页面", "Untitled Sub-page"), icon: "doc.text", parentPageId: node.page.id)
             } label: {
-                Label("新建子页面", systemImage: "doc.badge.plus")
+                Label(L10n.t("新建子页面", "New Sub-page"), systemImage: "doc.badge.plus")
             }
 
             Button {
-                renameDraft = node.page.displayTitle
+                renameDraft = node.page.localizedDisplayTitle
                 renamingPageId = node.page.id
             } label: {
-                Label("重命名页面…", systemImage: "pencil")
+                Label(L10n.t("重命名页面…", "Rename Page…"), systemImage: "pencil")
             }
 
             Button {
                 store.toggleFavorite(pageId: node.page.id)
             } label: {
-                Label(node.page.isFavorite ? "取消收藏" : "加入收藏夹", systemImage: node.page.isFavorite ? "star.slash" : "star")
+                Label(node.page.isFavorite ? L10n.t("取消收藏", "Remove from Favorites") : L10n.t("加入收藏夹", "Add to Favorites"), systemImage: node.page.isFavorite ? "star.slash" : "star")
             }
 
             Button {
                 _ = store.duplicatePage(id: node.page.id, includeSubpages: true)
             } label: {
-                Label("创建副本（含子页面）", systemImage: "plus.square.on.square")
+                Label(L10n.t("创建副本（含子页面）", "Duplicate (with Sub-pages)"), systemImage: "plus.square.on.square")
             }
 
             if node.page.parentPageId != nil {
                 Button {
                     store.movePage(id: node.page.id, toParent: nil)
                 } label: {
-                    Label("提升为顶级页面", systemImage: "arrow.up.to.line")
+                    Label(L10n.t("提升为顶级页面", "Move to Top Level"), systemImage: "arrow.up.to.line")
                 }
             }
 
@@ -769,33 +830,33 @@ private struct SidebarPageTreeRow: View {
             Button {
                 _ = store.embedNewDatabaseInPage(pageId: node.page.id)
             } label: {
-                Label("嵌入新建多视图数据库", systemImage: "tablecells.badge.ellipsis")
+                Label(L10n.t("嵌入新建多视图数据库", "Embed New Multi-View Database"), systemImage: "tablecells.badge.ellipsis")
             }
 
             Button {
                 store.syncOrExportPageToNote(node.page)
             } label: {
-                Label("同步 / 导出为传统笔记", systemImage: "note.text")
+                Label(L10n.t("同步 / 导出为传统笔记", "Sync / Export to Note"), systemImage: "note.text")
             }
 
             Button {
                 store.generateMindMap(from: node.page)
             } label: {
-                Label("一键编译为 XMind 思维导图", systemImage: "arrow.triangle.branch")
+                Label(L10n.t("一键编译为 XMind 思维导图", "Compile to XMind Mind Map"), systemImage: "arrow.triangle.branch")
             }
 
             if let onSendStudy = store.onSendPageToStudy {
                 Button {
                     onSendStudy(node.page)
                 } label: {
-                    Label("推送至 Study 精读中心", systemImage: "book.pages")
+                    Label(L10n.t("推送至 Study 精读中心", "Send to Study Reader"), systemImage: "book.pages")
                 }
             }
 
             Button {
                 store.copyMarkdownToClipboard(page: node.page)
             } label: {
-                Label("复制为 Markdown", systemImage: "doc.on.doc")
+                Label(L10n.t("复制为 Markdown", "Copy as Markdown"), systemImage: "doc.on.doc")
             }
 
             Divider()
@@ -803,7 +864,7 @@ private struct SidebarPageTreeRow: View {
             Button(role: .destructive) {
                 store.trashPage(id: node.page.id)
             } label: {
-                Label("移入回收站", systemImage: "trash")
+                Label(L10n.t("移入回收站", "Move to Trash"), systemImage: "trash")
             }
         }
     }

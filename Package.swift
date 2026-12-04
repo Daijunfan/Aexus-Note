@@ -1,5 +1,6 @@
 // swift-tools-version: 6.0
 import PackageDescription
+import Foundation
 
 let package = Package(
     name: "AexusNotes",
@@ -7,7 +8,9 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "AexusNotesApp", targets: ["AexusNotesApp"])
+        .executable(name: "AexusNotesApp", targets: ["AexusNotesApp"]),
+        .executable(name: "aexus", targets: ["AexusCLI"]),
+        .library(name: "AexusEngine", type: .dynamic, targets: ["AexusCore", "AexusGraph"])
     ],
     targets: [
         .target(
@@ -54,6 +57,13 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ]
         ),
+        .executableTarget(
+            name: "AexusCLI",
+            dependencies: ["AexusCore", "AexusGraph"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
         .testTarget(
             name: "AexusCoreTests",
             dependencies: ["AexusCore"],
@@ -91,3 +101,11 @@ let package = Package(
         )
     ]
 )
+
+// A distribution consumer owns the original launcher/UI module names. Excluding
+// those targets here prevents duplicate modules while both executables consume
+// the same dynamic product. Normal developer builds and all tests keep the full graph.
+if ProcessInfo.processInfo.environment["AEXUS_DISTRIBUTION_ENGINE_ONLY"] == "1" {
+    package.products = package.products.filter { $0.name == "AexusEngine" }
+    package.targets = package.targets.filter { ["AexusCore", "AexusGraph"].contains($0.name) }
+}

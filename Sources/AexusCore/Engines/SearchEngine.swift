@@ -29,8 +29,22 @@ public struct SearchResult: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Combines SQLite FTS5 prefix search with structured `SearchFilter` predicates.
+public struct AttachmentSearchResult: Sendable {
+    public let attachment: Attachment
+    public let noteTitle: String
+    public let highlightedSnippet: String
+}
+
+/// Ranks FTS5 and localized substring candidates using lightweight metadata projections.
+/// Returned results retain complete Note payloads, hydrated only after ranking.
 public final class SearchEngine: Sendable {
+    private static let tagTrimCharacters = CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines)
+
+    private struct FTSMatch {
+        let rowID: Int64
+        let rank: Double
+    }
+
     private let repository: NoteRepository
     private let database: DatabaseManager
 
@@ -39,137 +53,481 @@ public final class SearchEngine: Sendable {
         self.database = database
     }
 
+    public func searchAttachments(
+        query: String,
+        filters: Set<SearchFilter> = [],
+        folderId: UUID? = nil,
+        limit: Int = 50
+    ) throws -> [AttachmentSearchResult] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty, limit > 0, !filters.contains(.locked) else { return [] }
+        let predicates = Self.buildSQLFilterPredicates(hasTextQuery: true, filters: filters, folderId: folderId)
+        let tagFilters = Self.extractNormalizedTagFilters(from: filters)
+        guard tagFilters.allSatisfy(\.isValid) else { return [] }
+
+        return try repository.searchAttachments(
+            matching: needle, ownerWhere: predicates.whereSQL, params: predicates.params,
+            substringAnchors: Self.hanSearchAnchors(in: [needle]),
+            matchesTags: tagFilters.isEmpty ? nil : { Self.matchesTags($0, filters: tagFilters) },
+            limit: limit
+        ).map { attachment, noteTitle in
+            let source = attachment.ocrText.flatMap { $0.isEmpty ? nil : $0 } ?? attachment.mimeType
+            let snippet: String
+            if let match = source.range(of: needle, options: .caseInsensitive, locale: .current) {
+                let start = source.index(match.lowerBound, offsetBy: -36, limitedBy: source.startIndex) ?? source.startIndex
+                let end = source.index(match.upperBound, offsetBy: 90, limitedBy: source.endIndex) ?? source.endIndex
+                snippet = (start == source.startIndex ? "" : "…") +
+                    source[start..<match.lowerBound] + "<mark>" + source[match] + "</mark>" +
+                    source[match.upperBound..<end] + (end == source.endIndex ? "" : "…")
+            } else {
+                snippet = String(source.prefix(140))
+            }
+            return AttachmentSearchResult(attachment: attachment, noteTitle: noteTitle, highlightedSnippet: snippet)
+        }
+    }
+
+    /// Identifies aggregate OCR-only note hits when their matching attachments can be shown directly.
+    public func attachmentOnlyNoteIds(
+        query: String, notes: [SearchResult], attachments: [AttachmentSearchResult]
+    ) throws -> Set<UUID> {
+        let owners = Set(attachments.map(\.attachment.noteId))
+        let overlapping = notes.filter { owners.contains($0.id) }
+        guard !overlapping.isEmpty else { return [] }
+
+        let chunks = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        let terms = Self.tokenizeQuery(query)
+        var bodyMatches: Set<UUID> = []
+        if !terms.isEmpty {
+            let ftsQuery = "{title plain_text tags}: (" + Self.prefixFTSQuery(terms) + ")"
+            let ids = overlapping.map { $0.id.uuidString }
+            let json = try JSONEncoder().encode(ids)
+            bodyMatches = try database.read { conn in
+                Set(try conn.query(
+                    """
+                    SELECT note_id FROM notes_fts
+                    WHERE notes_fts MATCH ? AND note_id IN (SELECT value FROM json_each(?));
+                    """,
+                    params: [.text(ftsQuery), .text(String(decoding: json, as: UTF8.self))]
+                ) { try $0.uuid(0) })
+            }
+        }
+
+        let usesSubstringSearch = terms.isEmpty || query.unicodeScalars.contains { !$0.isASCII }
+        return Set(overlapping.compactMap { result in
+            if bodyMatches.contains(result.id) { return nil }
+            let note = result.note
+            if usesSubstringSearch, chunks.allSatisfy({ chunk in
+                note.title.localizedCaseInsensitiveContains(chunk)
+                    || note.plainText.localizedCaseInsensitiveContains(chunk)
+                    || note.tags.contains { $0.localizedCaseInsensitiveContains(chunk) }
+            }) { return nil }
+            return result.id
+        })
+    }
+
     public func search(
         query: String,
         filters: Set<SearchFilter> = [],
         folderId: UUID? = nil,
         limit: Int = 100
     ) throws -> [SearchResult] {
+        guard limit > 0 else { return [] }
+
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasTextQuery = !trimmedQuery.isEmpty
+        if filters.contains(.locked), hasTextQuery || filters.count > 1 {
+            return []
+        }
+
         let terms = Self.tokenizeQuery(trimmedQuery)
-        let containsNonASCII = trimmedQuery.unicodeScalars.contains { !$0.isASCII }
+        let containsNonASCII = hasTextQuery && trimmedQuery.unicodeScalars.contains { !$0.isASCII }
         let needsSubstringCheck = hasTextQuery && (terms.isEmpty || containsNonASCII)
+        let subsystem: AexusPerfSubsystem = needsSubstringCheck ? .substringSearch : .ftsSearch
 
-        let ftsMatches: [UUID: (snippet: String, rank: Double)]
-        if !terms.isEmpty {
-            let ftsQuery = terms.map { term in
-                let escaped = term.replacingOccurrences(of: "\"", with: "\"\"")
-                return "\"\(escaped)\"*"
-            }.joined(separator: " ")
-            ftsMatches = try queryFTS(ftsQuery: ftsQuery, limit: max(limit * 2, 100))
-            if ftsMatches.isEmpty && !needsSubstringCheck {
-                return []
-            }
-        } else {
-            ftsMatches = [:]
-        }
-
-        let candidates: [Note]
-        if let folderId {
-            candidates = try repository.fetchNotes(inFolder: folderId, includeDeleted: false)
-        } else {
-            candidates = try repository.fetchAllNotes(includeDeleted: false)
-        }
-
-        let ocrByNote: [UUID: String]
-        if needsSubstringCheck {
-            let allAttachments = try repository.fetchAllAttachments()
-            var grouped: [UUID: [String]] = [:]
-            for att in allAttachments {
-                if let ocr = att.ocrText, !ocr.isEmpty {
-                    grouped[att.noteId, default: []].append(ocr)
+        return try AexusPerfMetrics.shared.measure(subsystem) {
+            try Task.checkCancellation()
+            // Nested synchronous repository/read calls reuse this committed reader snapshot.
+            return try database.readTransaction { _ in
+                try Task.checkCancellation()
+                let sqlPredicates = Self.buildSQLFilterPredicates(
+                    hasTextQuery: hasTextQuery, filters: filters, folderId: folderId
+                )
+                let ftsMatches: [UUID: FTSMatch]
+                if !terms.isEmpty {
+                    let candidateLimit = limit > Int.max / 2 ? Int.max : max(limit * 2, 100)
+                    ftsMatches = try queryFTS(
+                        ftsQuery: Self.prefixFTSQuery(terms),
+                        noteWhereClause: sqlPredicates.whereSQL,
+                        noteParams: sqlPredicates.params,
+                        limit: candidateLimit
+                    )
+                    if ftsMatches.isEmpty && !needsSubstringCheck { return [] }
+                } else {
+                    ftsMatches = [:]
                 }
-            }
-            ocrByNote = grouped.mapValues { $0.joined(separator: "\n") }
-        } else {
-            ocrByNote = [:]
-        }
 
-        let displayTerms = !terms.isEmpty ? terms : (hasTextQuery ? [trimmedQuery] : [])
-        let queryChunks = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
-
-        var results: [SearchResult] = []
-        for note in candidates {
-            if hasTextQuery && note.isLocked {
-                // Defensive privacy guard: locked notes never match text search queries.
-                continue
-            }
-
-            if hasTextQuery {
-                let matchedByFTS = ftsMatches[note.id] != nil
-                if needsSubstringCheck {
-                    let ocrText = ocrByNote[note.id] ?? ""
-                    let haystack = [note.title, note.plainText, note.tags.joined(separator: " "), ocrText].joined(separator: "\n")
-                    let matchedAllChunks = !queryChunks.isEmpty && queryChunks.allSatisfy {
-                        haystack.localizedCaseInsensitiveContains($0)
-                    }
-                    if !matchedAllChunks && !(matchedByFTS && terms.count == queryChunks.count) {
-                        continue
-                    }
-                } else if !matchedByFTS {
-                    continue
+                let displayTerms = !terms.isEmpty ? terms : (hasTextQuery ? [trimmedQuery] : [])
+                let normalizedTagFilters = Self.extractNormalizedTagFilters(from: filters)
+                let candidates: [(rawID: String, summary: NoteSummary)]
+                if !hasTextQuery {
+                    candidates = try repository.fetchNoteSummaryRowsMatchingSQLWhere(
+                        whereClause: sqlPredicates.whereSQL, params: sqlPredicates.params
+                    )
+                } else if !needsSubstringCheck {
+                    candidates = try repository.fetchNoteSummaries(
+                        ids: Array(ftsMatches.keys), includeDeleted: false
+                    ).map { (rawID: $0.id.uuidString, summary: $0) }
+                } else {
+                    let queryChunks = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+                    let matchedIds = try findSubstringCandidateNoteIds(
+                        queryChunks: queryChunks,
+                        termsCount: terms.count,
+                        ftsMatches: ftsMatches,
+                        normalizedTagFilters: normalizedTagFilters,
+                        whereClause: sqlPredicates.whereSQL,
+                        params: sqlPredicates.params
+                    )
+                    if matchedIds.isEmpty { return [] }
+                    candidates = try repository.fetchNoteSummaries(ids: matchedIds, includeDeleted: false)
+                        .map { (rawID: $0.id.uuidString, summary: $0) }
                 }
+                guard !candidates.isEmpty else { return [] }
+
+                let now = Date()
+                var ranked: [(rawID: String, summary: NoteSummary, score: Double)] = []
+                ranked.reserveCapacity(candidates.count)
+                for candidate in candidates {
+                    try Task.checkCancellation()
+                    let note = candidate.summary
+                    if hasTextQuery && note.isLocked { continue }
+                    guard Self.matchesTagAndResidualFilters(
+                        note, filters: filters, normalizedTagFilters: normalizedTagFilters
+                    ) else { continue }
+
+                    let titleBoost: Double = displayTerms.contains(where: {
+                        note.title.localizedCaseInsensitiveContains($0)
+                    }) ? 5.0 : 0.0
+                    let ftsScore = ftsMatches[note.id].map { max(0.1, -$0.rank) } ?? (hasTextQuery ? 1.0 : 0.0)
+                    let recencyBoost = max(0, 1.0 / (1.0 + now.timeIntervalSince(note.updatedAt) / 86_400.0))
+                    let totalScore = ftsScore + titleBoost + recencyBoost + (note.isPinned ? 0.5 : 0.0)
+                    ranked.append((candidate.rawID, note, totalScore))
+                }
+                ranked.sort { lhs, rhs in
+                    if lhs.score != rhs.score { return lhs.score > rhs.score }
+                    return lhs.summary.updatedAt > rhs.summary.updatedAt
+                }
+                try Task.checkCancellation()
+                let winners = ranked.prefix(limit)
+                guard !winners.isEmpty else { return [] }
+                let winnerIds = winners.map { $0.summary.id }
+                let notesByRawID = try repository.fetchNotesByRawIDs(
+                    winners.map { $0.rawID }, includeDeleted: false
+                )
+
+                let snippets: [Int64: String]
+                if terms.isEmpty {
+                    snippets = [:]
+                } else {
+                    snippets = try queryFTSSnippets(
+                        ftsQuery: Self.prefixFTSQuery(terms),
+                        rowIDs: winnerIds.compactMap { ftsMatches[$0]?.rowID }
+                    )
+                }
+
+                var results: [SearchResult] = []
+                results.reserveCapacity(winners.count)
+                for winner in winners {
+                    try Task.checkCancellation()
+                    guard let note = notesByRawID[winner.rawID] else { continue }
+                    let snippetText: String
+                    if let rowID = ftsMatches[note.id]?.rowID,
+                       let matchSnippet = snippets[rowID], !matchSnippet.isEmpty {
+                        snippetText = matchSnippet
+                    } else {
+                        snippetText = Self.buildSnippet(for: note, terms: displayTerms)
+                    }
+                    results.append(SearchResult(
+                        note: note, highlightedSnippet: snippetText,
+                        matchedTerms: displayTerms, score: winner.score
+                    ))
+                }
+                return results
             }
-
-            guard matchesFilters(note, filters: filters) else { continue }
-
-            let matchInfo = ftsMatches[note.id]
-            let titleBoost: Double = displayTerms.contains(where: { note.title.localizedCaseInsensitiveContains($0) }) ? 5.0 : 0.0
-            let ftsScore = matchInfo.map { max(0.1, -$0.rank) } ?? (hasTextQuery ? 1.0 : 0.0)
-            let recencyBoost = max(0, 1.0 / (1.0 + Date().timeIntervalSince(note.updatedAt) / 86_400.0))
-            let totalScore = ftsScore + titleBoost + recencyBoost + (note.isPinned ? 0.5 : 0.0)
-
-            let snippetText: String
-            if let matchSnippet = matchInfo?.snippet, !matchSnippet.isEmpty {
-                snippetText = matchSnippet
-            } else {
-                snippetText = Self.buildSnippet(for: note, terms: displayTerms)
-            }
-
-            results.append(SearchResult(
-                note: note,
-                highlightedSnippet: snippetText,
-                matchedTerms: displayTerms,
-                score: totalScore
-            ))
         }
-
-        results.sort { lhs, rhs in
-            if lhs.score != rhs.score {
-                return lhs.score > rhs.score
-            }
-            return lhs.note.updatedAt > rhs.note.updatedAt
-        }
-        return Array(results.prefix(limit))
     }
 
-    private func queryFTS(ftsQuery: String, limit: Int) throws -> [UUID: (snippet: String, rank: Double)] {
-        try database.perform { conn in
+    // MARK: - SQLite FTS5 & Lightweight Substring Pre-Filtering
+
+    private func queryFTS(
+        ftsQuery: String,
+        noteWhereClause: String,
+        noteParams: [SQLiteValue],
+        limit: Int
+    ) throws -> [UUID: FTSMatch] {
+        try database.read { conn in
+            try Task.checkCancellation()
+            var allParams: [SQLiteValue] = [.text(ftsQuery)]
+            allParams.append(contentsOf: noteParams)
+            allParams.append(.int(Int64(limit)))
+
             let rows = try conn.query(
                 """
-                SELECT note_id, snippet(notes_fts, 2, '<mark>', '</mark>', '…', 18), bm25(notes_fts)
+                SELECT rowid, note_id, bm25(notes_fts)
                 FROM notes_fts
                 WHERE notes_fts MATCH ?
+                  AND note_id IN (SELECT id FROM notes n WHERE \(noteWhereClause))
                 ORDER BY bm25(notes_fts)
                 LIMIT ?;
                 """,
-                params: [.text(ftsQuery), .int(Int64(limit))]
-            ) { row -> (UUID?, String, Double) in
-                (UUID(uuidString: row.string(0)), row.string(1), row.double(2))
+                params: allParams
+            ) { row -> (UUID?, FTSMatch) in
+                try Task.checkCancellation()
+                return (UUID(uuidString: row.string(1)), FTSMatch(rowID: row.int64(0), rank: row.double(2)))
             }
-
-            var lookup: [UUID: (snippet: String, rank: Double)] = [:]
-            for (id, snippet, rank) in rows {
-                if let id {
-                    lookup[id] = (snippet, rank)
-                }
+            var lookup: [UUID: FTSMatch] = [:]
+            lookup.reserveCapacity(rows.count)
+            for (id, match) in rows {
+                // Preserve the original last-row-wins pairing if an index contains duplicate note IDs.
+                if let id { lookup[id] = match }
             }
             return lookup
         }
     }
 
-    private func matchesFilters(_ note: Note, filters: Set<SearchFilter>) -> Bool {
+    private func queryFTSSnippets(ftsQuery: String, rowIDs: [Int64]) throws -> [Int64: String] {
+        guard !rowIDs.isEmpty else { return [:] }
+        let encodedIds = try JSONEncoder().encode(rowIDs)
+        return try database.read { conn in
+            try Task.checkCancellation()
+            let rows = try conn.query(
+                """
+                SELECT rowid, snippet(notes_fts, 2, '<mark>', '</mark>', '…', 18)
+                FROM notes_fts
+                WHERE notes_fts MATCH ?
+                  AND rowid IN (SELECT value FROM json_each(?));
+                """,
+                params: [.text(ftsQuery), .text(String(decoding: encodedIds, as: UTF8.self))]
+            ) { row -> (Int64, String) in
+                try Task.checkCancellation()
+                return (row.int64(0), row.string(1))
+            }
+            var snippets: [Int64: String] = [:]
+            snippets.reserveCapacity(rows.count)
+            for (rowID, snippet) in rows {
+                snippets[rowID] = snippet
+            }
+            return snippets
+        }
+    }
+
+    private func findSubstringCandidateNoteIds(
+        queryChunks: [String],
+        termsCount: Int,
+        ftsMatches: [UUID: FTSMatch],
+        normalizedTagFilters: [(exact: String, prefixWithSlash: String, isValid: Bool)],
+        whereClause: String,
+        params: [SQLiteValue]
+    ) throws -> [UUID] {
+        // Reject fast if a `.tag("")` invalid filter was supplied.
+        if normalizedTagFilters.contains(where: { !$0.isValid }) {
+            return []
+        }
+
+        let anchors = Self.hanSearchAnchors(in: queryChunks)
+        var candidateClause = ""
+        var candidateParams = params
+        if !anchors.isEmpty {
+            // Han has no case, so SQLite can prefilter on a literal anchor before Swift
+            // verifies the entire query with the original localized matching rules.
+            let predicates = anchors.map { _ in
+                """
+                instr(n.title, ?) > 0 OR instr(n.plain_text, ?) > 0 OR instr(n.tags_json, ?) > 0
+                  OR (n.has_attachments = 1 AND EXISTS (
+                    SELECT 1 FROM attachments a WHERE a.note_id = n.id AND instr(a.ocr_text, ?) > 0
+                  ))
+                """
+            }
+            var alternatives = predicates
+            for anchor in anchors { candidateParams.append(contentsOf: Array(repeating: .text(anchor), count: 4)) }
+            // An older database can store a tag with JSON escape sequences.
+            alternatives.append("n.tags_json GLOB ?")
+            candidateParams.append(.text("*\\u*"))
+            if termsCount == queryChunks.count, !ftsMatches.isEmpty {
+                alternatives.append("n.id IN (SELECT value FROM json_each(?))")
+                let ids = try JSONEncoder().encode(ftsMatches.keys.map(\.uuidString))
+                candidateParams.append(.text(String(decoding: ids, as: UTF8.self)))
+            }
+            candidateClause = "AND (\(alternatives.joined(separator: " OR ")))"
+        }
+
+        return try database.read { conn in
+            try Task.checkCancellation()
+            let decoder = JSONDecoder()
+            let sql = """
+            SELECT n.id,
+                   n.title,
+                   n.plain_text,
+                   n.tags_json,
+                   CASE WHEN n.has_attachments = 1 THEN COALESCE((
+                       SELECT group_concat(a.ocr_text, char(10))
+                       FROM attachments a
+                       WHERE a.note_id = n.id AND a.ocr_text IS NOT NULL AND a.ocr_text != ''
+                   ), '') ELSE '' END
+            FROM notes n
+            WHERE \(whereClause) \(candidateClause);
+            """
+
+            var matchedIds: [UUID] = []
+            _ = try conn.query(sql, params: candidateParams) { row -> Void in
+                try Task.checkCancellation()
+                let noteId = try row.uuid(0)
+                let title = row.string(1)
+                let plainText = row.string(2)
+                let tagsJSON = row.string(3)
+                let ocrText = row.string(4)
+
+                let tags: [String]
+                if tagsJSON.isEmpty || tagsJSON == "[]" {
+                    tags = []
+                } else {
+                    tags = (try? decoder.decode([String].self, from: Data(tagsJSON.utf8))) ?? []
+                }
+
+                if !normalizedTagFilters.isEmpty {
+                    for tagFilter in normalizedTagFilters {
+                        let ok = tags.contains { raw in
+                            let lower = raw.lowercased()
+                            return lower == tagFilter.exact || lower.hasPrefix(tagFilter.prefixWithSlash)
+                        }
+                        if !ok { return }
+                    }
+                }
+
+                let matchedByFTS = ftsMatches[noteId] != nil
+                if matchedByFTS && termsCount == queryChunks.count && !queryChunks.isEmpty {
+                    matchedIds.append(noteId)
+                    return
+                }
+
+                guard !queryChunks.isEmpty else { return }
+                let tagsJoined = tags.isEmpty ? "" : tags.joined(separator: " ")
+                let matchedAllChunks = queryChunks.allSatisfy { chunk in
+                    title.localizedCaseInsensitiveContains(chunk)
+                        || plainText.localizedCaseInsensitiveContains(chunk)
+                        || (!tagsJoined.isEmpty && tagsJoined.localizedCaseInsensitiveContains(chunk))
+                        || (!ocrText.isEmpty && ocrText.localizedCaseInsensitiveContains(chunk))
+                }
+                if matchedAllChunks {
+                    matchedIds.append(noteId)
+                }
+            }
+            return matchedIds
+        }
+    }
+
+    private static let hanCanonicalAlternates: [UnicodeScalar: [String]] = {
+        var result: [UnicodeScalar: [String]] = [:]
+        for range in [0xF900...0xFAFF, 0x2F800...0x2FA1F] {
+            for value in range {
+                guard let scalar = UnicodeScalar(value) else { continue }
+                let raw = String(scalar)
+                let canonical = raw.precomposedStringWithCanonicalMapping
+                if canonical.unicodeScalars.count == 1, let base = canonical.unicodeScalars.first, base != scalar {
+                    result[base, default: [String(base)]].append(raw)
+                }
+            }
+        }
+        return result
+    }()
+
+    private static func hanSearchAnchors(in chunks: [String]) -> [String] {
+        var longest = ""
+        var alternate: [String] = []
+        for chunk in chunks {
+            var segment = String.UnicodeScalarView()
+            for scalar in chunk.precomposedStringWithCanonicalMapping.unicodeScalars {
+                switch scalar.value {
+                case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0x20000...0x2EE5F, 0x30000...0x323AF:
+                    if let forms = hanCanonicalAlternates[scalar] {
+                        if alternate.isEmpty || forms.count < alternate.count { alternate = forms }
+                        segment.removeAll(keepingCapacity: true)
+                    } else {
+                        segment.append(scalar)
+                        if segment.count > longest.unicodeScalars.count { longest = String(segment) }
+                    }
+                default:
+                    segment.removeAll(keepingCapacity: true)
+                }
+            }
+        }
+        return longest.isEmpty ? alternate : [longest]
+    }
+
+    private static func buildSQLFilterPredicates(
+        hasTextQuery: Bool,
+        filters: Set<SearchFilter>,
+        folderId: UUID?
+    ) -> (whereSQL: String, params: [SQLiteValue]) {
+        var clauses: [String] = ["n.is_deleted = 0"]
+        var params: [SQLiteValue] = []
+
+        if let folderId {
+            clauses.append("n.folder_id = ?")
+            params.append(.uuid(folderId))
+        }
+
+        if hasTextQuery {
+            clauses.append("n.is_locked = 0")
+        } else if filters.contains(.locked) {
+            clauses.append("n.is_locked = 1")
+        } else if !filters.isEmpty {
+            clauses.append("n.is_locked = 0")
+        }
+
+        for filter in filters {
+            switch filter {
+            case .locked:
+                break // Handled above
+            case .checklists:
+                clauses.append("n.has_checklist = 1")
+            case .attachments:
+                clauses.append("n.has_attachments = 1")
+            case .tables:
+                clauses.append("n.has_tables = 1")
+            case .drawings:
+                clauses.append("n.has_sketches = 1")
+            case .links:
+                clauses.append("n.has_links = 1")
+            case .math:
+                clauses.append("n.has_math = 1")
+            case .pinned:
+                clauses.append("n.is_pinned = 1")
+            case .tag:
+                clauses.append("n.tags_json != '[]'")
+            }
+        }
+
+        return (clauses.joined(separator: " AND "), params)
+    }
+
+    private static func extractNormalizedTagFilters(
+        from filters: Set<SearchFilter>
+    ) -> [(exact: String, prefixWithSlash: String, isValid: Bool)] {
+        var out: [(exact: String, prefixWithSlash: String, isValid: Bool)] = []
+        for filter in filters {
+            if case .tag(let rawTag) = filter {
+                let needle = rawTag.trimmingCharacters(in: tagTrimCharacters).lowercased()
+                out.append((exact: needle, prefixWithSlash: needle + "/", isValid: !needle.isEmpty))
+            }
+        }
+        return out
+    }
+
+    private static func matchesTagAndResidualFilters(
+        _ note: NoteSummary,
+        filters: Set<SearchFilter>,
+        normalizedTagFilters: [(exact: String, prefixWithSlash: String, isValid: Bool)]
+    ) -> Bool {
         for filter in filters {
             switch filter {
             case .locked:
@@ -188,21 +546,32 @@ public final class SearchEngine: Sendable {
                 if note.isLocked || !note.hasMath { return false }
             case .pinned:
                 if note.isLocked || !note.isPinned { return false }
-            case .tag(let rawTag):
+            case .tag:
                 if note.isLocked { return false }
-                let needle = rawTag.trimmingCharacters(in: CharacterSet(charactersIn: "#")).lowercased()
-                let hasTag = note.tags.contains {
-                    let lower = $0.lowercased()
-                    return lower == needle || lower.hasPrefix(needle + "/")
-                }
-                if !hasTag { return false }
             }
         }
-        return true
+        return matchesTags(note.tags, filters: normalizedTagFilters)
+    }
+
+    private static func matchesTags(_ tags: [String], filters: [(exact: String, prefixWithSlash: String, isValid: Bool)]) -> Bool {
+        filters.allSatisfy { filter in
+            filter.isValid && tags.contains {
+                let lower = $0.lowercased()
+                return lower == filter.exact || lower.hasPrefix(filter.prefixWithSlash)
+            }
+        }
+    }
+
+    private static func prefixFTSQuery(_ terms: [String]) -> String {
+        terms.map { term in
+            let escaped = term.replacingOccurrences(of: "\"", with: "\"\"")
+            return "\"\(escaped)\"*"
+        }.joined(separator: " ")
     }
 
     private static func tokenizeQuery(_ query: String) -> [String] {
-        query
+        guard !query.isEmpty else { return [] }
+        return query
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -212,14 +581,55 @@ public final class SearchEngine: Sendable {
         if note.isLocked {
             return "Locked Note"
         }
-        let base = note.snippet.isEmpty ? note.plainText : note.snippet
-        guard !terms.isEmpty else { return String(base.prefix(160)) }
-        var highlighted = String(base.prefix(160))
-        for term in terms {
-            if let range = highlighted.range(of: term, options: [.caseInsensitive]) {
-                let matched = String(highlighted[range])
-                highlighted.replaceSubrange(range, with: "<mark>\(matched)</mark>")
+        let defaultBase = note.snippet.isEmpty ? note.plainText : note.snippet
+        guard !terms.isEmpty else { return String(defaultBase.prefix(160)) }
+
+        // Choose a 160-char window that actually contains the first matched term when the match occurs deeper in plainText.
+        let windowSource: String
+        let leadingPrefix = String(defaultBase.prefix(160))
+        if terms.contains(where: { leadingPrefix.range(of: $0, options: [.caseInsensitive]) != nil }) {
+            windowSource = leadingPrefix
+        } else if let fullHit = terms.lazy.compactMap({ term in
+            note.plainText.range(of: term, options: [.caseInsensitive])
+        }).first {
+            let fullText = note.plainText
+            let startIdx = fullText.index(fullHit.lowerBound, offsetBy: -60, limitedBy: fullText.startIndex) ?? fullText.startIndex
+            let endIdx = fullText.index(startIdx, offsetBy: 160, limitedBy: fullText.endIndex) ?? fullText.endIndex
+            let rawSlice = fullText[startIdx..<endIdx]
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefixEllipsis = startIdx > fullText.startIndex ? "…" : ""
+            let suffixEllipsis = endIdx < fullText.endIndex ? "…" : ""
+            windowSource = prefixEllipsis + rawSlice + suffixEllipsis
+        } else {
+            windowSource = leadingPrefix
+        }
+
+        // Collect non-overlapping case-insensitive match ranges on the clean text before injecting <mark> tags,
+        // preventing corrupted nested markup when search terms include 'm', 'a', 'r', 'k' or overlapping prefixes.
+        var candidateRanges: [Range<String.Index>] = []
+        let sortedTerms = terms.filter { !$0.isEmpty }.sorted { $0.count > $1.count }
+        for term in sortedTerms {
+            var searchStart = windowSource.startIndex
+            while searchStart < windowSource.endIndex,
+                  let found = windowSource.range(of: term, options: [.caseInsensitive], range: searchStart..<windowSource.endIndex) {
+                let overlapsExisting = candidateRanges.contains { existing in
+                    found.lowerBound < existing.upperBound && existing.lowerBound < found.upperBound
+                }
+                if !overlapsExisting {
+                    candidateRanges.append(found)
+                }
+                searchStart = found.upperBound
             }
+        }
+
+        guard !candidateRanges.isEmpty else { return windowSource }
+        candidateRanges.sort { $0.lowerBound < $1.lowerBound }
+
+        var highlighted = windowSource
+        for range in candidateRanges.reversed() {
+            let matched = String(highlighted[range])
+            highlighted.replaceSubrange(range, with: "<mark>\(matched)</mark>")
         }
         return highlighted
     }

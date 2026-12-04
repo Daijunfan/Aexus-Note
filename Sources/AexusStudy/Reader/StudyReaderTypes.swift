@@ -40,13 +40,17 @@ public struct StudyPaperTonePalette: Equatable, Sendable {
         NSColor.fromStudyHex(foregroundHex)
     }
 
+    public var localizedName: String {
+        L10n.t(displayName, englishName)
+    }
+
     public static func palette(for tone: StudyPaperTone) -> StudyPaperTonePalette {
         switch tone {
         case .paper:
             return StudyPaperTonePalette(
                 tone: .paper,
                 displayName: "原纸",
-                englishName: "Light Paper",
+                englishName: "Original",
                 backgroundHex: "#FFFFFF",
                 surfaceHex: "#F9F8F5",
                 foregroundHex: "#181A1F",
@@ -56,8 +60,8 @@ public struct StudyPaperTonePalette: Equatable, Sendable {
         case .sepia:
             return StudyPaperTonePalette(
                 tone: .sepia,
-                displayName: "护眼羊皮",
-                englishName: "Warm Sepia",
+                displayName: "暖纸",
+                englishName: "Warm Paper",
                 backgroundHex: "#F6EFE2",
                 surfaceHex: "#EEE4D1",
                 foregroundHex: "#3B2F1E",
@@ -67,10 +71,10 @@ public struct StudyPaperTonePalette: Equatable, Sendable {
         case .dark:
             return StudyPaperTonePalette(
                 tone: .dark,
-                displayName: "夜间墨黑",
-                englishName: "Night Dark",
-                backgroundHex: "#15171C",
-                surfaceHex: "#1D2028",
+                displayName: "暗夜",
+                englishName: "Dark Dim",
+                backgroundHex: "#16181D",
+                surfaceHex: "#1E2128",
                 foregroundHex: "#E2E6EE",
                 mutedForegroundHex: "#98A1B3",
                 dotHex: "#1A1D24"
@@ -105,15 +109,23 @@ public enum StudyReaderInteractionMode: String, CaseIterable, Identifiable, Hash
 
     public var title: String {
         switch self {
-        case .selectText: return "划词摘录"
-        case .rectSnapshot: return "框选摘图"
-        case .inkAnnotation: return "手写批注"
+        case .selectText: return L10n.t("划词摘录", "Select Text")
+        case .rectSnapshot: return L10n.t("框选摘图", "Area Crop")
+        case .inkAnnotation: return L10n.t("手写批注", "Ink")
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .selectText: return L10n.t("划词", "Select")
+        case .rectSnapshot: return L10n.t("框选", "Crop")
+        case .inkAnnotation: return L10n.t("手写", "Ink")
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .selectText: return "character.cursor.ibeam"
+        case .selectText: return "cursorarrow"
         case .rectSnapshot: return "crop"
         case .inkAnnotation: return "pencil.tip.crop.circle"
         }
@@ -121,9 +133,9 @@ public enum StudyReaderInteractionMode: String, CaseIterable, Identifiable, Hash
 
     public var tooltip: String {
         switch self {
-        case .selectText: return "阅读与文本划词高亮摘录（按住 ⌥ 拖拽可临时框选截图）"
-        case .rectSnapshot: return "矩形框选截图摘录：拖拽框选任意图表/公式生成高清摘录卡"
-        case .inkAnnotation: return "压感平滑手写批注：钢笔 / 荧光笔 / 橡皮擦"
+        case .selectText: return L10n.t("文本划词高亮并摘录到思维导图（按住 ⌥ 拖拽可框选截图）", "Select text to highlight and send to Mind Map (Option-drag to crop)")
+        case .rectSnapshot: return L10n.t("矩形框选图表或公式，直接生成思维导图摘录卡", "Drag to capture any diagram or formula into the Mind Map")
+        case .inkAnnotation: return L10n.t("压感平滑手写批注：钢笔 / 荧光笔 / 橡皮擦", "Smooth pressure-sensitive ink: Pen / Highlighter / Eraser")
         }
     }
 }
@@ -137,12 +149,21 @@ public enum StudyReaderAnnotationStyle: String, Codable, CaseIterable, Identifia
 
     public var id: String { rawValue }
 
+    var excerptKind: StudyExcerptKind {
+        switch self {
+        case .highlight: return .text
+        case .underline: return .underline
+        case .strikethrough: return .strikethrough
+        case .box: return .box
+        }
+    }
+
     public var title: String {
         switch self {
-        case .highlight: return "荧光"
-        case .underline: return "下划线"
-        case .strikethrough: return "删除线"
-        case .box: return "边框"
+        case .highlight: return L10n.t("荧光", "Highlight")
+        case .underline: return L10n.t("下划线", "Underline")
+        case .strikethrough: return L10n.t("删除线", "Strike")
+        case .box: return L10n.t("边框", "Box")
         }
     }
 
@@ -165,8 +186,8 @@ public enum StudyReaderPageLayout: String, Codable, CaseIterable, Identifiable, 
 
     public var title: String {
         switch self {
-        case .singleContinuous: return "单页连续"
-        case .twoPageSpread: return "双页对开"
+        case .singleContinuous: return L10n.t("单页连续", "Continuous")
+        case .twoPageSpread: return L10n.t("双页对开", "Two-Page")
         }
     }
 
@@ -189,10 +210,10 @@ public enum StudyReaderDrawerTab: String, CaseIterable, Identifiable, Hashable, 
 
     public var title: String {
         switch self {
-        case .thumbnails: return "缩略图"
-        case .outline: return "目录"
-        case .search: return "搜索"
-        case .bookmarks: return "书签"
+        case .thumbnails: return L10n.t("缩略图", "Pages")
+        case .outline: return L10n.t("目录", "Contents")
+        case .search: return L10n.t("搜索", "Search")
+        case .bookmarks: return L10n.t("书签", "Bookmarks")
         }
     }
 
@@ -206,83 +227,10 @@ public enum StudyReaderDrawerTab: String, CaseIterable, Identifiable, Hashable, 
     }
 }
 
-/// Hierarchical Table of Contents item across PDF `PDFOutline`, EPUB NCX/Nav, and Markdown headings.
-public struct StudyOutlineItem: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public let pageIndex: Int
-    public let chapterId: String?
-    public let level: Int
-    public let children: [StudyOutlineItem]
+public typealias StudyOutlineItem = AexusCore.StudyOutlineItem
+public typealias StudySearchHit = AexusCore.StudySearchHit
 
-    public init(
-        id: String = UUID().uuidString,
-        title: String,
-        pageIndex: Int,
-        chapterId: String? = nil,
-        level: Int = 0,
-        children: [StudyOutlineItem] = []
-    ) {
-        self.id = id
-        self.title = title
-        self.pageIndex = max(0, pageIndex)
-        self.chapterId = chapterId
-        self.level = max(0, level)
-        self.children = children
-    }
-}
-
-/// Full-text search hit within a PDF, EPUB, Markdown, or plain-text document.
-public struct StudySearchHit: Identifiable, Equatable, Hashable, Sendable {
-    public let id: UUID
-    public let pageIndex: Int
-    public let chapterId: String?
-    public let chapterTitle: String?
-    public let snippet: String
-    public let matchedText: String
-    public let normalizedRect: StudyNormalizedRect?
-
-    public init(
-        id: UUID = UUID(),
-        pageIndex: Int,
-        chapterId: String? = nil,
-        chapterTitle: String? = nil,
-        snippet: String,
-        matchedText: String,
-        normalizedRect: StudyNormalizedRect? = nil
-    ) {
-        self.id = id
-        self.pageIndex = max(0, pageIndex)
-        self.chapterId = chapterId
-        self.chapterTitle = chapterTitle
-        self.snippet = snippet
-        self.matchedText = matchedText
-        self.normalizedRect = normalizedRect
-    }
-}
-
-/// Reader bookmark item persisted inside `StudyDocument.metadataJSON` or local state.
-public struct StudyBookmarkItem: Identifiable, Codable, Equatable, Hashable, Sendable {
-    public var id: UUID
-    public var pageIndex: Int
-    public var chapterId: String?
-    public var label: String
-    public var createdAt: Date
-
-    public init(
-        id: UUID = UUID(),
-        pageIndex: Int,
-        chapterId: String? = nil,
-        label: String,
-        createdAt: Date = Date()
-    ) {
-        self.id = id
-        self.pageIndex = max(0, pageIndex)
-        self.chapterId = chapterId
-        self.label = label
-        self.createdAt = createdAt
-    }
-}
+public typealias StudyBookmarkItem = StudyBookmark
 
 /// Declarative jump & pulse-highlight request (alternative or companion to `StudyReaderController`).
 public struct StudyReaderJumpRequest: Identifiable, Equatable, Hashable, Sendable {
@@ -318,6 +266,7 @@ public struct StudyPulseHighlightTarget: Identifiable, Equatable, Sendable {
     public let chapterId: String?
     public let quoteText: String?
     public let excerptId: UUID?
+    public let isSearchMatch: Bool
     public let triggeredAt: Date
 
     public init(
@@ -327,6 +276,7 @@ public struct StudyPulseHighlightTarget: Identifiable, Equatable, Sendable {
         chapterId: String? = nil,
         quoteText: String? = nil,
         excerptId: UUID? = nil,
+        isSearchMatch: Bool = false,
         triggeredAt: Date = Date()
     ) {
         self.id = id
@@ -335,6 +285,7 @@ public struct StudyPulseHighlightTarget: Identifiable, Equatable, Sendable {
         self.chapterId = chapterId
         self.quoteText = quoteText
         self.excerptId = excerptId
+        self.isSearchMatch = isSearchMatch
         self.triggeredAt = triggeredAt
     }
 }
@@ -444,6 +395,12 @@ public final class StudyReaderController: ObservableObject {
     @Published public var isSearchBarVisible: Bool = false
     @Published public var searchQuery: String = ""
 
+    @Published public var showHighlights: Bool = true
+    @Published public var showMarginNotes: Bool = true
+    @Published public var useOriginalWebLayout: Bool = false
+    @Published public var hasExplicitPaperToneOverride: Bool = false
+    @Published public private(set) var bookmarkToggleToken: Int = 0
+
     @Published public private(set) var pulseTarget: StudyPulseHighlightTarget? = nil
     @Published public private(set) var navigationRequestToken: Int = 0
     @Published public private(set) var requestedPageIndex: Int? = nil
@@ -452,6 +409,7 @@ public final class StudyReaderController: ObservableObject {
     @Published public private(set) var zoomResetToken: Int = 0
 
     private var pulseDismissWorkItem: DispatchWorkItem?
+    var captureViewportBeforeDrawerResize: ((CGFloat) -> Void)?
 
     public init() {}
 
@@ -461,9 +419,10 @@ public final class StudyReaderController: ObservableObject {
         rect: StudyNormalizedRect? = nil,
         chapterId: String? = nil,
         quoteText: String? = nil,
-        excerptId: UUID? = nil
+        excerptId: UUID? = nil,
+        isSearchMatch: Bool = false
     ) {
-        let clamped = max(0, pageIndex)
+        let clamped = max(0, min(max(0, totalPageCount - 1), pageIndex))
         currentPageIndex = clamped
         requestedPageIndex = clamped
         requestedChapterId = chapterId
@@ -474,7 +433,8 @@ public final class StudyReaderController: ObservableObject {
             rect: rect,
             chapterId: chapterId,
             quoteText: quoteText,
-            excerptId: excerptId
+            excerptId: excerptId,
+            isSearchMatch: isSearchMatch
         )
         pulseTarget = target
 
@@ -504,13 +464,6 @@ public final class StudyReaderController: ObservableObject {
     }
 
     public func applyJumpRequest(_ request: StudyReaderJumpRequest) {
-        if let existing = pulseTarget,
-           existing.pageIndex == request.pageIndex,
-           existing.rect == request.rect,
-           existing.chapterId == request.chapterId,
-           Date().timeIntervalSince(existing.triggeredAt) < 0.20 {
-            return
-        }
         scrollToPageAndHighlight(
             pageIndex: request.pageIndex,
             rect: request.rect,
@@ -520,8 +473,20 @@ public final class StudyReaderController: ObservableObject {
         )
     }
 
+    func dismissPulse() {
+        pulseDismissWorkItem?.cancel()
+        pulseTarget = nil
+    }
+
+    func resetNavigation() {
+        dismissPulse()
+        requestedChapterId = nil
+        requestedPageIndex = nil
+    }
+
     public func goToPage(_ pageIndex: Int) {
         let clamped = max(0, min(max(0, totalPageCount - 1), pageIndex))
+        resetNavigation()
         currentPageIndex = clamped
         requestedPageIndex = clamped
         navigationRequestToken &+= 1
@@ -562,22 +527,13 @@ public final class StudyReaderController: ObservableObject {
     }
 
     public func toggleDrawer(tab: StudyReaderDrawerTab? = nil) {
-        if let tab {
-            if isDrawerVisible && activeDrawerTab == tab {
-                withAnimation(StudyDesignTokens.panelSpring) {
-                    isDrawerVisible = false
-                }
-            } else {
-                activeDrawerTab = tab
-                withAnimation(StudyDesignTokens.panelSpring) {
-                    isDrawerVisible = true
-                }
-            }
-        } else {
-            withAnimation(StudyDesignTokens.panelSpring) {
-                isDrawerVisible.toggle()
-            }
+        guard let tab else {
+            isDrawerVisible.toggle()
+            return
         }
+        let opensDrawer = !isDrawerVisible || activeDrawerTab != tab
+        if activeDrawerTab != tab { activeDrawerTab = tab }
+        isDrawerVisible = opensDrawer
     }
 
     public func toggleSearch() {
@@ -594,67 +550,42 @@ public final class StudyReaderController: ObservableObject {
             isCompareSplitVisible.toggle()
         }
     }
+
+    public func requestToggleCurrentPageBookmark() {
+        bookmarkToggleToken &+= 1
+    }
 }
 
 // MARK: - Curated Ink Color Swatches
 
 public enum StudyInkPalette {
     public static let swatches: [StudyColorSwatch] = [
-        StudyColorSwatch(key: "crimson", label: "朱红", hex: "#FF3B30"),
-        StudyColorSwatch(key: "cobalt", label: "钴蓝", hex: "#007AFF"),
-        StudyColorSwatch(key: "emerald", label: "翠绿", hex: "#34C759"),
-        StudyColorSwatch(key: "amber", label: "琥珀", hex: "#FF9500"),
-        StudyColorSwatch(key: "violet", label: "紫罗兰", hex: "#AF52DE"),
-        StudyColorSwatch(key: "charcoal", label: "碳黑", hex: "#1C1C1E")
+        StudyColorSwatch(key: "crimson", label: "朱红", englishLabel: "Crimson", hex: "#FF3B30"),
+        StudyColorSwatch(key: "cobalt", label: "钴蓝", englishLabel: "Cobalt", hex: "#007AFF"),
+        StudyColorSwatch(key: "emerald", label: "翠绿", englishLabel: "Emerald", hex: "#34C759"),
+        StudyColorSwatch(key: "amber", label: "琥珀", englishLabel: "Amber", hex: "#FF9500"),
+        StudyColorSwatch(key: "violet", label: "紫罗兰", englishLabel: "Violet", hex: "#AF52DE"),
+        StudyColorSwatch(key: "charcoal", label: "碳黑", englishLabel: "Charcoal", hex: "#1C1C1E")
     ]
 
-    public static let widthPresets: [(label: String, width: Double)] = [
-        ("细", 1.8),
-        ("中", 2.8),
-        ("粗", 4.6)
-    ]
+    public static var widthPresets: [(label: String, width: Double)] {
+        [
+            (L10n.t("细", "Fine"), 1.8),
+            (L10n.t("中", "Medium"), 2.8),
+            (L10n.t("粗", "Bold"), 4.6)
+        ]
+    }
 }
 
 // MARK: - Precision PDF <-> Normalized [0, 1] Coordinate & Snapshot Engine
 
 public enum StudyPDFCoordinateMapper {
-    /// Converts a `PDFPage`-space `CGRect` (bottom-left origin, respecting cropBox origin)
-    /// into a top-left origin normalized `[0, 1]` `StudyNormalizedRect`.
     public static func normalizedRect(from pdfRect: CGRect, on page: PDFPage) -> StudyNormalizedRect {
-        let bounds = page.bounds(for: .cropBox)
-        guard bounds.width > 0.5, bounds.height > 0.5 else {
-            return StudyNormalizedRect(x: 0, y: 0, width: 0, height: 0)
-        }
-
-        let localMinX = (pdfRect.minX - bounds.minX) / bounds.width
-        let localMaxX = (pdfRect.maxX - bounds.minX) / bounds.width
-        // PDF Y grows upward; normalized Y grows downward from top-left!
-        let localTopY = 1.0 - ((pdfRect.maxY - bounds.minY) / bounds.height)
-        let localBottomY = 1.0 - ((pdfRect.minY - bounds.minY) / bounds.height)
-
-        let clampedX = min(1.0, max(0.0, Double(min(localMinX, localMaxX))))
-        let clampedY = min(1.0, max(0.0, Double(min(localTopY, localBottomY))))
-        let clampedMaxX = min(1.0, max(clampedX, Double(max(localMinX, localMaxX))))
-        let clampedMaxY = min(1.0, max(clampedY, Double(max(localTopY, localBottomY))))
-
-        return StudyNormalizedRect(
-            x: clampedX,
-            y: clampedY,
-            width: max(0.0, clampedMaxX - clampedX),
-            height: max(0.0, clampedMaxY - clampedY)
-        )
+        StudyPDFSourceGeometry.normalizedRect(from: pdfRect, on: page)
     }
 
-    /// Converts a top-left normalized `[0, 1]` `StudyNormalizedRect` back into `PDFPage` cropBox coordinates.
     public static func pdfRect(from normalized: StudyNormalizedRect, on page: PDFPage) -> CGRect {
-        let bounds = page.bounds(for: .cropBox)
-        guard bounds.width > 0.5, bounds.height > 0.5 else { return .zero }
-
-        let x = bounds.minX + CGFloat(normalized.x) * bounds.width
-        let w = CGFloat(normalized.width) * bounds.width
-        let h = CGFloat(normalized.height) * bounds.height
-        let y = bounds.maxY - CGFloat(normalized.y) * bounds.height - h
-        return CGRect(x: x, y: y, width: max(0, w), height: max(0, h))
+        StudyPDFSourceGeometry.pdfRect(from: normalized, on: page)
     }
 
     /// Converts a top-left normalized `[0, 1]` rect into a top-left SwiftUI/flipped-NSView rect inside `pageFrame`.
@@ -691,85 +622,16 @@ public enum StudyPDFCoordinateMapper {
         )
     }
 
-    /// Renders a high-resolution (2x Retina) cropped PNG snapshot of `normalizedRect` on `page`,
-    /// and simultaneously extracts any underlying selectable text inside the region.
     public static func captureSnapshotPNG(
-        from page: PDFPage,
-        normalizedRect: StudyNormalizedRect,
-        scale: CGFloat = 2.0
+        from page: PDFPage, normalizedRect: StudyNormalizedRect, scale: CGFloat = 2.0
     ) -> (pngData: Data, extractedText: String)? {
-        guard normalizedRect.width > 0.005, normalizedRect.height > 0.005 else { return nil }
-        let targetPDFRect = pdfRect(from: normalizedRect, on: page)
-        guard targetPDFRect.width >= 2, targetPDFRect.height >= 2 else { return nil }
-
-        let maxPixelDimension: CGFloat = 1800
-        let rawPixelW = ceil(targetPDFRect.width * scale)
-        let rawPixelH = ceil(targetPDFRect.height * scale)
-        let downscale = min(1.0, maxPixelDimension / max(rawPixelW, rawPixelH))
-        let pixelW = max(2, Int((rawPixelW * downscale).rounded()))
-        let pixelH = max(2, Int((rawPixelH * downscale).rounded()))
-        let effectiveScale = scale * downscale
-
-        guard let bitmapRep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixelW,
-            pixelsHigh: pixelH,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ), let nsContext = NSGraphicsContext(bitmapImageRep: bitmapRep) else {
-            return nil
-        }
-
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsContext
-        let cg = nsContext.cgContext
-
-        cg.setFillColor(NSColor.white.cgColor)
-        cg.fill(CGRect(x: 0, y: 0, width: CGFloat(pixelW), height: CGFloat(pixelH)))
-
-        cg.saveGState()
-        cg.scaleBy(x: effectiveScale, y: effectiveScale)
-        cg.translateBy(x: -targetPDFRect.minX, y: -targetPDFRect.minY)
-        page.draw(with: .cropBox, to: cg)
-        cg.restoreGState()
-
-        NSGraphicsContext.restoreGraphicsState()
-
-        guard let pngData = bitmapRep.representation(using: .png, properties: [:]) else {
-            return nil
-        }
-
-        let extracted = page.selection(for: targetPDFRect)?
-            .string?
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-        return (pngData, extracted)
+        StudyPDFSourceGeometry.captureSnapshotPNG(from: page, normalizedRect: normalizedRect, scale: scale)
     }
 
-    /// Writes snapshot PNG bytes into `directoryURL` and returns the absolute file path.
     public static func saveSnapshotPNG(
-        _ pngData: Data,
-        documentId: UUID,
-        pageIndex: Int,
-        in directoryURL: URL?
+        _ pngData: Data, documentId: UUID, pageIndex: Int, in directoryURL: URL?
     ) -> String? {
-        let baseDir: URL = directoryURL ?? FileManager.default.temporaryDirectory
-            .appendingPathComponent("AexusStudySnapshots", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-            let filename = "snap_\(documentId.uuidString.prefix(8))_p\(pageIndex + 1)_\(UUID().uuidString.prefix(8)).png"
-            let fileURL = baseDir.appendingPathComponent(filename)
-            try pngData.write(to: fileURL, options: .atomic)
-            return fileURL.path
-        } catch {
-            return nil
-        }
+        StudyPDFSourceGeometry.saveSnapshotPNG(pngData, documentId: documentId, pageIndex: pageIndex, in: directoryURL)
     }
 }
 

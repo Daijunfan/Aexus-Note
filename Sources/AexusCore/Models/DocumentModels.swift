@@ -544,6 +544,14 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
         }
     }
 
+    fileprivate var referencedAttachmentId: UUID? {
+        switch self {
+        case .attachment(_, let id, _), .audio(_, let id, _, _): return id
+        case .sketch(_, let sketch): return sketch.previewAttachmentId
+        default: return nil
+        }
+    }
+
     public var plainText: String {
         switch self {
         case .richText(_, let paragraphs):
@@ -569,6 +577,80 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
 
 /// Versioned structured representation of a note's body.
 public struct NoteDocument: Codable, Hashable, Sendable {
+    public var referencedAttachmentIds: [UUID] {
+        segments.compactMap(\.referencedAttachmentId)
+    }
+
+    public func segmentId(forAttachment attachmentId: UUID) -> UUID? {
+        segments.first { $0.referencedAttachmentId == attachmentId }?.id
+    }
+
+    /// Resolves the first displayed search highlight to a paragraph when the excerpt identifies it.
+    public func paragraphId(matchingSearchSnippet snippet: String, terms: [String]) -> UUID? {
+        guard let line = snippet.split(separator: "\n").first(where: { $0.contains("<mark>") }),
+              let opening = line.range(of: "<mark>"),
+              let closing = line.range(of: "</mark>", range: opening.upperBound..<line.endIndex)
+        else { return nil }
+        let term = String(line[opening.upperBound..<closing.lowerBound])
+        guard terms.contains(where: {
+            !$0.isEmpty && term.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }) else { return nil }
+
+        let context = line
+            .replacingOccurrences(of: "<mark>", with: "")
+            .replacingOccurrences(of: "</mark>", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "…")))
+        var matches: [UUID] = []
+        var contextualMatches: [UUID] = []
+        for segment in segments {
+            guard case .richText(_, let paragraphs) = segment else { continue }
+            for paragraph in paragraphs {
+                let text = paragraph.plainText
+                guard text.localizedCaseInsensitiveContains(term) else { continue }
+                matches.append(paragraph.id)
+                if !context.isEmpty && text.localizedCaseInsensitiveContains(context) {
+                    contextualMatches.append(paragraph.id)
+                }
+            }
+        }
+        if contextualMatches.count == 1 { return contextualMatches.first }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    mutating func remapAttachmentReferences(_ ids: [UUID: UUID]) {
+        segments = segments.map { segment in
+            switch segment {
+            case .attachment(let id, let attachmentId, let size):
+                return .attachment(id: id, attachmentId: ids[attachmentId] ?? attachmentId, displaySize: size)
+            case .audio(let id, let attachmentId, let duration, let transcript):
+                return .audio(id: id, attachmentId: ids[attachmentId] ?? attachmentId, duration: duration, transcript: transcript)
+            case .sketch(let id, var sketch):
+                if let oldId = sketch.previewAttachmentId, let newId = ids[oldId] {
+                    sketch.previewAttachmentId = newId
+                }
+                return .sketch(id: id, sketchData: sketch)
+            default:
+                return segment
+            }
+        }
+    }
+
+    public mutating func removeAttachmentReferences(to attachmentId: UUID) {
+        segments = segments.compactMap { segment in
+            switch segment {
+            case .attachment(_, let id, _) where id == attachmentId:
+                return nil
+            case .audio(_, let id, _, _) where id == attachmentId:
+                return nil
+            case .sketch(let id, var payload) where payload.previewAttachmentId == attachmentId:
+                payload.previewAttachmentId = nil
+                return .sketch(id: id, sketchData: payload)
+            default:
+                return segment
+            }
+        }
+    }
+
     public static let currentSchemaVersion = 1
 
     public var schemaVersion: Int

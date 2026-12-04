@@ -25,6 +25,13 @@ public struct ParsedNoteReference: Hashable, Sendable {
 
 /// Parses `#tags` (including nested & CJK tags), `[[Note]]` / `>>Note` links, and plain-text metrics.
 public enum LinkAndTagParser {
+    private static let tagMemo = AexusTextMemo<[String]>(
+        maxCount: 512, maxCostBytes: 4 * 1024 * 1024
+    )
+    private static let referenceMemo = AexusTextMemo<[ParsedNoteReference]>(
+        maxCount: 512, maxCostBytes: 8 * 1024 * 1024
+    )
+
     private static let tagRegex: NSRegularExpression? = {
         // Preceded by start or whitespace/opening delimiter, followed by non-space tag body.
         // Captures tag name excluding the `#` prefix.
@@ -40,9 +47,27 @@ public enum LinkAndTagParser {
         try? NSRegularExpression(pattern: #"(?:^|(?<=[\s(\[{"'“‘]))>>([^\n<>]+)"#, options: [])
     }()
 
+    /// Cached thread-safe URL matcher avoiding `NSDataDetector` initialization on every paragraph.
+    private static let urlRegex: NSRegularExpression? = {
+        try? NSRegularExpression(
+            pattern: #"(?i)(?:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>")\]]+"#,
+            options: []
+        )
+    }()
+
+    private static let tagTrimCharacters: CharacterSet = CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines)
+
     /// Extracts deduplicated `#tag` names from plain text, ignoring URLs, hex colors (`#FFF`, `#E5A900`), and Markdown headings.
     public static func extractTags(from text: String) -> [String] {
-        guard !text.isEmpty, let regex = tagRegex else { return [] }
+        guard text.contains("#"), let regex = tagRegex else { return [] }
+        return tagMemo.value(for: text, costEstimator: { tags in
+            tags.reduce(0) { $0 + MemoryLayout<String>.stride + $1.utf8.count }
+        }) {
+            extractTagsUncached(from: text, regex: regex)
+        }
+    }
+
+    private static func extractTagsUncached(from text: String, regex: NSRegularExpression) -> [String] {
         let urlRanges = detectURLRanges(in: text)
         let nsText = text as NSString
         let fullRange = NSRange(location: 0, length: nsText.length)
@@ -53,7 +78,8 @@ public enum LinkAndTagParser {
             guard match.numberOfRanges > 1 else { continue }
             let fullMatchRange = match.range(at: 0)
             let captureRange = match.range(at: 1)
-            if urlRanges.contains(where: { NSIntersectionRange($0, fullMatchRange).length > 0 }) {
+            if !urlRanges.isEmpty,
+               urlRanges.contains(where: { NSIntersectionRange($0, fullMatchRange).length > 0 }) {
                 continue
             }
 
@@ -80,7 +106,7 @@ public enum LinkAndTagParser {
         var result: [String] = []
 
         func appendTag(_ raw: String) {
-            let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespacesAndNewlines))
+            let trimmed = raw.trimmingCharacters(in: tagTrimCharacters)
             guard !trimmed.isEmpty else { return }
             let key = trimmed.lowercased()
             if seen.insert(key).inserted {
@@ -96,8 +122,11 @@ public enum LinkAndTagParser {
                             appendTag(tagName)
                         }
                     }
-                    for parsed in extractTags(from: paragraph.plainText) {
-                        appendTag(parsed)
+                    let pText = paragraph.plainText
+                    if pText.contains("#") {
+                        for parsed in extractTags(from: pText) {
+                            appendTag(parsed)
+                        }
                     }
                 }
             }
@@ -107,19 +136,39 @@ public enum LinkAndTagParser {
 
     /// Extracts `[[Note Title]]` and `>>Note Title` references from plain text.
     public static func extractNoteReferences(from text: String) -> [ParsedNoteReference] {
-        guard !text.isEmpty else { return [] }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let hasWiki = text.contains("[[")
+        let hasQuick = text.contains(">>")
+        guard hasWiki || hasQuick else { return [] }
+        return referenceMemo.value(for: text, costEstimator: { references in
+            references.reduce(0) {
+                $0 + MemoryLayout<ParsedNoteReference>.stride
+                    + $1.targetTitle.utf8.count + $1.contextSnippet.utf8.count
+            }
+        }) {
+            extractNoteReferencesUncached(from: text, hasWiki: hasWiki, hasQuick: hasQuick)
+        }
+    }
+
+    private static func extractNoteReferencesUncached(
+        from text: String, hasWiki: Bool, hasQuick: Bool
+    ) -> [ParsedNoteReference] {
         var seenTitles = Set<String>()
         var refs: [ParsedNoteReference] = []
 
-        for line in lines {
+        for lineSub in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let lineHasWiki = hasWiki && lineSub.contains("[[")
+            let lineHasQuick = hasQuick && lineSub.contains(">>")
+            guard lineHasWiki || lineHasQuick else { continue }
+
+            let line = String(lineSub)
             let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedLine.isEmpty else { continue }
 
             let nsLine = line as NSString
             let fullRange = NSRange(location: 0, length: nsLine.length)
+            let snippet = String(trimmedLine.prefix(160))
 
-            if let wikiRegex = wikiLinkRegex {
+            if lineHasWiki, let wikiRegex = wikiLinkRegex {
                 for match in wikiRegex.matches(in: line, options: [], range: fullRange) where match.numberOfRanges > 1 {
                     let rawTitle = nsLine.substring(with: match.range(at: 1))
                         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -127,13 +176,13 @@ public enum LinkAndTagParser {
                     if !rawTitle.isEmpty && seenTitles.insert(key).inserted {
                         refs.append(ParsedNoteReference(
                             targetTitle: rawTitle,
-                            contextSnippet: String(trimmedLine.prefix(160))
+                            contextSnippet: snippet
                         ))
                     }
                 }
             }
 
-            if let quickRegex = quickLinkRegex {
+            if lineHasQuick, let quickRegex = quickLinkRegex {
                 for match in quickRegex.matches(in: line, options: [], range: fullRange) where match.numberOfRanges > 1 {
                     var rawTitle = nsLine.substring(with: match.range(at: 1))
                         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,7 +195,7 @@ public enum LinkAndTagParser {
                     if !rawTitle.isEmpty && seenTitles.insert(key).inserted {
                         refs.append(ParsedNoteReference(
                             targetTitle: rawTitle,
-                            contextSnippet: String(trimmedLine.prefix(160))
+                            contextSnippet: snippet
                         ))
                     }
                 }
@@ -161,13 +210,29 @@ public enum LinkAndTagParser {
         document: NoteDocument,
         knownNotes: [Note]
     ) -> [NoteLink] {
-        var titleLookup: [String: Note] = [:]
-        var idLookup: [UUID: Note] = [:]
-        for note in knownNotes where !note.isDeleted {
-            idLookup[note.id] = note
-            let key = note.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let targets: [(id: UUID, title: String)] = knownNotes.compactMap { note in
+            guard !note.isDeleted else { return nil }
+            return (note.id, note.title)
+        }
+        return extractLinks(sourceNoteId: sourceNoteId, document: document, noteTargets: targets)
+    }
+
+    /// Lightweight link resolver operating on `(id, title)` pairs without requiring full `NoteDocument` decodes.
+    public static func extractLinks(
+        sourceNoteId: UUID,
+        document: NoteDocument,
+        noteTargets: [(id: UUID, title: String)]
+    ) -> [NoteLink] {
+        var titleLookup: [String: (id: UUID, title: String)] = [:]
+        var idLookup: [UUID: String] = [:]
+        titleLookup.reserveCapacity(noteTargets.count)
+        idLookup.reserveCapacity(noteTargets.count)
+
+        for target in noteTargets {
+            idLookup[target.id] = target.title
+            let key = target.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !key.isEmpty && titleLookup[key] == nil {
-                titleLookup[key] = note
+                titleLookup[key] = target
             }
         }
 
@@ -176,30 +241,40 @@ public enum LinkAndTagParser {
         for segment in document.segments {
             guard case .richText(_, let paragraphs) = segment else { continue }
             for paragraph in paragraphs {
-                let context = String(paragraph.plainText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+                let pText = paragraph.plainText
+                var cachedContext: String?
+                func contextString() -> String {
+                    if let cachedContext { return cachedContext }
+                    let c = String(pText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160))
+                    cachedContext = c
+                    return c
+                }
+
                 for run in paragraph.runs {
                     if case .note(let targetId, let title)? = run.link, targetId != sourceNoteId {
-                        let resolvedTitle = idLookup[targetId]?.title ?? title
+                        let resolvedTitle = idLookup[targetId] ?? title
                         if linksByTarget[targetId] == nil {
                             linksByTarget[targetId] = NoteLink(
                                 sourceNoteId: sourceNoteId,
                                 targetNoteId: targetId,
                                 targetTitle: resolvedTitle,
-                                contextSnippet: context
+                                contextSnippet: contextString()
                             )
                         }
                     }
                 }
-                for ref in extractNoteReferences(from: paragraph.plainText) {
-                    if let targetNote = titleLookup[ref.targetTitle.lowercased()],
-                       targetNote.id != sourceNoteId,
-                       linksByTarget[targetNote.id] == nil {
-                        linksByTarget[targetNote.id] = NoteLink(
-                            sourceNoteId: sourceNoteId,
-                            targetNoteId: targetNote.id,
-                            targetTitle: targetNote.title,
-                            contextSnippet: ref.contextSnippet
-                        )
+                if pText.contains("[[") || pText.contains(">>") {
+                    for ref in extractNoteReferences(from: pText) {
+                        if let targetNote = titleLookup[ref.targetTitle.lowercased()],
+                           targetNote.id != sourceNoteId,
+                           linksByTarget[targetNote.id] == nil {
+                            linksByTarget[targetNote.id] = NoteLink(
+                                sourceNoteId: sourceNoteId,
+                                targetNoteId: targetNote.id,
+                                targetTitle: targetNote.title,
+                                contextSnippet: ref.contextSnippet
+                            )
+                        }
                     }
                 }
             }
@@ -217,7 +292,8 @@ public enum LinkAndTagParser {
     public static func addingNoteLink(
         to document: NoteDocument,
         targetId: UUID,
-        targetTitle: String
+        targetTitle: String,
+        checkTextReferences: Bool = true
     ) -> NoteDocument {
         let trimmedTitle = targetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = trimmedTitle.isEmpty ? "Untitled Note" : trimmedTitle
@@ -232,7 +308,7 @@ public enum LinkAndTagParser {
                         return document
                     }
                 }
-                if !trimmedTitle.isEmpty {
+                if checkTextReferences, !trimmedTitle.isEmpty {
                     let refs = extractNoteReferences(from: paragraph.plainText)
                     if refs.contains(where: { $0.targetTitle.lowercased() == lowerTarget }) {
                         return document
@@ -292,7 +368,7 @@ public enum LinkAndTagParser {
         return updated
     }
 
-    /// Removes all structured (`InlineLink.note`) and textual (`[[Title]]` / `>>Title`) links to `targetId` / `targetTitle`.
+    /// Unlinks the target while retaining authored labels and removing generated footer links.
     public static func removingNoteLink(
         from document: NoteDocument,
         targetId: UUID,
@@ -302,10 +378,10 @@ public enum LinkAndTagParser {
         let escapedTitle = NSRegularExpression.escapedPattern(for: trimmedTitle)
         let wikiRegex = trimmedTitle.isEmpty
             ? nil
-            : try? NSRegularExpression(pattern: #"\[\[\s*"# + escapedTitle + #"\s*\]\]"#, options: [.caseInsensitive])
+            : try? NSRegularExpression(pattern: #"\[\[\s*("# + escapedTitle + #")\s*\]\]"#, options: [.caseInsensitive])
         let quickRegex = trimmedTitle.isEmpty
             ? nil
-            : try? NSRegularExpression(pattern: #"(?:^|(?<=[\s(\[{"'“‘]))>>\s*"# + escapedTitle + #"(?=$|[\s.,;:!?)])"#, options: [.caseInsensitive])
+            : try? NSRegularExpression(pattern: #"(?:^|(?<=[\s(\[{"'“‘]))>>\s*("# + escapedTitle + #")(?=[\s.,;:!?)]*$)"#, options: [.caseInsensitive])
 
         var updated = document
         for segIdx in updated.segments.indices {
@@ -314,30 +390,35 @@ public enum LinkAndTagParser {
             nextParagraphs.reserveCapacity(paragraphs.count)
 
             for paragraph in paragraphs {
-                let wasFlowLinkLine = paragraph.style == .body && paragraph.runs.first?.text.hasPrefix("→ ") == true
+                let wasFlowLinkLine = paragraph.style == .body && paragraph.runs.first?.text == "→ "
+                    && paragraph.runs.dropFirst().allSatisfy { run in
+                        if case .note? = run.link { return true }
+                        return run.text == "  ·  " && run.link == nil
+                    }
                 var filteredRuns: [TextRun] = []
 
                 for run in paragraph.runs {
-                    if case .note(let existingId, _)? = run.link, existingId == targetId {
-                        continue
-                    }
                     var copy = run
-                    if let wikiRegex {
+                    if case .note(let existingId, _)? = run.link, existingId == targetId {
+                        if wasFlowLinkLine { continue }
+                        copy.link = nil
+                    }
+                    if let wikiRegex, copy.text.contains("[[") {
                         let ns = copy.text as NSString
                         copy.text = wikiRegex.stringByReplacingMatches(
                             in: copy.text,
                             options: [],
                             range: NSRange(location: 0, length: ns.length),
-                            withTemplate: ""
+                            withTemplate: "$1"
                         )
                     }
-                    if let quickRegex {
+                    if let quickRegex, copy.text.contains(">>") {
                         let ns = copy.text as NSString
                         copy.text = quickRegex.stringByReplacingMatches(
                             in: copy.text,
                             options: [],
                             range: NSRange(location: 0, length: ns.length),
-                            withTemplate: ""
+                            withTemplate: "$1"
                         )
                     }
                     filteredRuns.append(copy)
@@ -378,6 +459,7 @@ public enum LinkAndTagParser {
     /// Renders a clean plain-text representation of all segments in a `NoteDocument`.
     public static func renderPlainText(from document: NoteDocument) -> String {
         var blocks: [String] = []
+        blocks.reserveCapacity(document.segments.count * 2)
         for segment in document.segments {
             switch segment {
             case .richText(_, let paragraphs):
@@ -417,118 +499,217 @@ public enum LinkAndTagParser {
         return blocks.joined(separator: "\n")
     }
 
-    /// Computes note title, preview snippet, word/char counts, tags, and capability flags.
+    /// Computes note title, preview snippet, word/char counts, tags, and capability flags in a single pass.
     public static func analyze(document: NoteDocument, attachments: [Attachment] = []) -> DocumentMetrics {
-        let plainText = renderPlainText(from: document)
-        let lines = plainText
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        AexusPerfMetrics.shared.measure(.linkParse) {
+            var blocks: [String] = []
+            blocks.reserveCapacity(document.segments.count * 2)
 
-        let title = lines.first ?? "New Note"
-        var snippet = lines.dropFirst().joined(separator: " ")
-        let tags = extractTags(from: document)
+            var seenTags = Set<String>()
+            var tags: [String] = []
 
-        var hasChecklist = false
-        var hasAttachments = !attachments.isEmpty
-        var hasTables = false
-        var hasSketches = false
-        var hasLinks = false
-        var hasMath = false
-        var thumbnailId = attachments.first(where: { $0.kind == .image || $0.kind == .sketch })?.id
+            @inline(__always)
+            func appendTag(_ raw: String) {
+                let trimmed = raw.trimmingCharacters(in: tagTrimCharacters)
+                guard !trimmed.isEmpty else { return }
+                if seenTags.insert(trimmed.lowercased()).inserted {
+                    tags.append(trimmed)
+                }
+            }
 
-        for segment in document.segments {
-            switch segment {
-            case .richText(_, let paragraphs):
-                for paragraph in paragraphs {
-                    if paragraph.style == .checklist {
-                        hasChecklist = true
-                    }
-                    let lineText = paragraph.plainText
-                    if !extractNoteReferences(from: lineText).isEmpty {
-                        hasLinks = true
-                    }
-                    for run in paragraph.runs {
-                        if run.link != nil {
+            var hasChecklist = false
+            var hasAttachments = !attachments.isEmpty
+            var hasTables = false
+            var hasSketches = false
+            var hasLinks = false
+            var hasMath = false
+            var thumbnailId = attachments.first(where: { $0.kind == .image || $0.kind == .sketch })?.id
+            var fallbackLatexSnippet: String?
+
+            for segment in document.segments {
+                switch segment {
+                case .richText(_, let paragraphs):
+                    for paragraph in paragraphs {
+                        if paragraph.style == .checklist {
+                            hasChecklist = true
+                        }
+                        for run in paragraph.runs {
+                            if let tagName = run.tagName {
+                                appendTag(tagName)
+                            }
+                            if run.link != nil {
+                                hasLinks = true
+                            }
+                            if run.mathResult != nil || run.latexExpression != nil {
+                                hasMath = true
+                            }
+                        }
+                        let pText = paragraph.plainText
+                        blocks.append(pText)
+
+                        if pText.contains("#") {
+                            for parsed in extractTags(from: pText) {
+                                appendTag(parsed)
+                            }
+                        }
+                        if !hasLinks && (pText.contains("[[") || pText.contains(">>")) && !extractNoteReferences(from: pText).isEmpty {
                             hasLinks = true
                         }
-                        if run.mathResult != nil || run.latexExpression != nil {
+                        if !hasMath && pText.contains("=") && MathNotesEngine.containsMathExpression(pText) {
                             hasMath = true
                         }
                     }
-                    if !hasMath && MathNotesEngine.containsMathExpression(lineText) {
-                        hasMath = true
+                case .table(_, let data):
+                    hasTables = true
+                    let tableText = data.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !tableText.isEmpty {
+                        blocks.append(tableText)
                     }
+                case .attachment(_, let attachmentId, _):
+                    hasAttachments = true
+                    if thumbnailId == nil {
+                        thumbnailId = attachments.first(where: { $0.id == attachmentId && ($0.kind == .image || $0.kind == .sketch) })?.id
+                    }
+                case .sketch(_, let sketchData):
+                    hasSketches = true
+                    if thumbnailId == nil {
+                        thumbnailId = sketchData.previewAttachmentId
+                    }
+                case .audio(_, _, _, let transcript):
+                    hasAttachments = true
+                    if let transcript, !transcript.isEmpty {
+                        blocks.append(transcript)
+                    }
+                case .bookmark(_, let url, let title, let description):
+                    hasLinks = true
+                    let parts = [title, description, url].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if !parts.isEmpty {
+                        blocks.append(parts.joined(separator: " — "))
+                    }
+                case .latex(_, let expression):
+                    hasMath = true
+                    let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        blocks.append(trimmed)
+                        if fallbackLatexSnippet == nil {
+                            fallbackLatexSnippet = trimmed
+                        }
+                    }
+                case .drawioDiagram(_, _, let caption):
+                    if let caption {
+                        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            blocks.append(trimmed)
+                        }
+                    }
+                case .divider, .database:
+                    break
                 }
-            case .table:
-                hasTables = true
-            case .attachment(_, let attachmentId, _):
-                hasAttachments = true
-                if thumbnailId == nil {
-                    thumbnailId = attachments.first(where: { $0.id == attachmentId && ($0.kind == .image || $0.kind == .sketch) })?.id
-                }
-            case .sketch(_, let sketchData):
-                hasSketches = true
-                if thumbnailId == nil {
-                    thumbnailId = sketchData.previewAttachmentId
-                }
-            case .audio:
-                hasAttachments = true
-            case .bookmark:
-                hasLinks = true
-            case .latex(_, let expression):
-                hasMath = true
-                let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
-                if snippet.isEmpty && !trimmed.isEmpty {
-                    snippet = trimmed
-                }
-            case .divider, .database, .drawioDiagram:
-                break
             }
+
+            let plainText = blocks.joined(separator: "\n")
+            var title = "New Note"
+            var foundTitle = false
+            var snippetParts: [String] = []
+            var snippetCharCount = 0
+
+            for rawLine in plainText.split(separator: "\n", omittingEmptySubsequences: true) {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if !foundTitle {
+                    title = trimmed
+                    foundTitle = true
+                } else if snippetCharCount < 260 {
+                    snippetParts.append(trimmed)
+                    snippetCharCount += trimmed.count + 1
+                } else {
+                    break
+                }
+            }
+
+            var snippet = snippetParts.joined(separator: " ")
+            if snippet.isEmpty, let fallbackLatexSnippet {
+                snippet = fallbackLatexSnippet
+            }
+
+            let words = plainText.split { $0.isWhitespace || $0.isNewline }.count
+            let characters = plainText.count
+
+            return DocumentMetrics(
+                title: title,
+                snippet: String(snippet.prefix(240)),
+                plainText: plainText,
+                tags: tags,
+                hasChecklist: hasChecklist,
+                hasAttachments: hasAttachments,
+                hasTables: hasTables,
+                hasSketches: hasSketches,
+                hasLinks: hasLinks,
+                hasMath: hasMath,
+                wordCount: words,
+                characterCount: characters,
+                thumbnailAttachmentId: thumbnailId
+            )
         }
-
-        let words = plainText.split { $0.isWhitespace || $0.isNewline }.count
-        let characters = plainText.count
-
-        return DocumentMetrics(
-            title: title,
-            snippet: String(snippet.prefix(240)),
-            plainText: plainText,
-            tags: tags,
-            hasChecklist: hasChecklist,
-            hasAttachments: hasAttachments,
-            hasTables: hasTables,
-            hasSketches: hasSketches,
-            hasLinks: hasLinks,
-            hasMath: hasMath,
-            wordCount: words,
-            characterCount: characters,
-            thumbnailAttachmentId: thumbnailId
-        )
     }
 
     // MARK: - Private Helpers
 
     private static func detectURLRanges(in text: String) -> [NSRange] {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+        guard text.contains(":") || text.range(of: "www.", options: .caseInsensitive) != nil,
+              let regex = urlRegex else {
             return []
         }
         let range = NSRange(location: 0, length: (text as NSString).length)
-        return detector.matches(in: text, options: [], range: range).map(\.range)
+        return regex.matches(in: text, options: [], range: range).map(\.range)
     }
 
     private static func isHexColorToken(_ token: String) -> Bool {
-        let count = token.count
+        let utf8 = token.utf8
+        let count = utf8.count
         guard count == 3 || count == 4 || count == 6 || count == 8 else { return false }
-        let hexChars = CharacterSet(charactersIn: "0123456789ABCDEFabcdef")
-        guard token.unicodeScalars.allSatisfy({ hexChars.contains($0) }) else { return false }
-        let hasDigit = token.contains(where: { $0.isNumber })
-        let allUpper = token == token.uppercased() && token != token.lowercased()
-        let isUniform = Set(token.lowercased()).count == 1
+
+        var hasDigit = false
+        var hasUpper = false
+        var hasLower = false
+        var firstLower: UInt8 = 0
+        var isUniform = true
+
+        for byte in utf8 {
+            let lowerByte: UInt8
+            if byte >= 0x30 && byte <= 0x39 { // '0'...'9'
+                hasDigit = true
+                lowerByte = byte
+            } else if byte >= 0x41 && byte <= 0x46 { // 'A'...'F'
+                hasUpper = true
+                lowerByte = byte + 32
+            } else if byte >= 0x61 && byte <= 0x66 { // 'a'...'f'
+                hasLower = true
+                lowerByte = byte
+            } else {
+                return false
+            }
+
+            if firstLower == 0 {
+                firstLower = lowerByte
+            } else if lowerByte != firstLower {
+                isUniform = false
+            }
+        }
+
+        let allUpper = hasUpper && !hasLower
         return hasDigit || allUpper || isUniform
     }
 
     private static func isPureDigits(_ token: String) -> Bool {
-        !token.isEmpty && token.allSatisfy(\.isNumber)
+        guard !token.isEmpty else { return false }
+        for scalar in token.unicodeScalars {
+            if scalar.value < 0x30 || scalar.value > 0x39 {
+                if !CharacterSet.decimalDigits.contains(scalar) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 }

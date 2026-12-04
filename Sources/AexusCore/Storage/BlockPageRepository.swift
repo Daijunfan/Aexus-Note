@@ -47,7 +47,6 @@ public final class BlockPageRepository: @unchecked Sendable {
 
     public init(database: DatabaseManager) {
         self.database = database
-        try? Self.ensureSchemaExists(on: database)
     }
 
     private static func ensureSchemaExists(on database: DatabaseManager) throws {
@@ -85,13 +84,16 @@ public final class BlockPageRepository: @unchecked Sendable {
         includeTemplates: Bool = false,
         includeSyncedSources: Bool = false
     ) throws -> [BlockPage] {
-        try database.perform { conn in
-            let rows = try Self.queryAllRawPages(includeDeleted: includeDeleted, on: conn)
-            return rows.filter { page in
-                if !includeTemplates && page.isTemplate { return false }
-                if !includeSyncedSources && page.isSyncedSource { return false }
-                return true
+        try database.read { conn in
+            let rows = try Self.queryAllRawPages(
+                includeDeleted: includeDeleted,
+                includeTemplates: includeTemplates,
+                on: conn
+            )
+            if includeSyncedSources {
+                return rows
             }
+            return rows.filter { !$0.isSyncedSource }
         }
     }
 
@@ -110,7 +112,8 @@ public final class BlockPageRepository: @unchecked Sendable {
 
     /// Fetches direct non-deleted child subpages of `parentPageId`.
     public func fetchChildPages(parentPageId: UUID) throws -> [BlockPage] {
-        try database.perform { conn in
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
             let rows = try conn.query(
                 """
                 SELECT \(Self.selectColumns)
@@ -118,9 +121,8 @@ public final class BlockPageRepository: @unchecked Sendable {
                 WHERE parent_page_id = ? AND is_deleted = 0 AND is_template = 0
                 ORDER BY sort_order ASC, created_at ASC;
                 """,
-                params: [.uuid(parentPageId)],
-                map: Self.mapPage
-            )
+                params: [.uuid(parentPageId)]
+            ) { try Self.mapPage($0, decoder: decoder) }
             return rows.filter { !$0.isSyncedSource }
         }
     }
@@ -155,90 +157,103 @@ public final class BlockPageRepository: @unchecked Sendable {
     }
 
     public func fetchPage(id: UUID) throws -> BlockPage? {
-        try database.perform { conn in
+        try database.read { conn in
             try Self.fetchPage(id: id, on: conn)
         }
     }
 
     public func fetchFavoritePages() throws -> [BlockPage] {
-        try database.perform { conn in
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
             let rows = try conn.query(
                 """
                 SELECT \(Self.selectColumns)
                 FROM block_pages
                 WHERE is_favorite = 1 AND is_deleted = 0 AND is_template = 0
                 ORDER BY sort_order ASC, updated_at DESC;
-                """,
-                map: Self.mapPage
-            )
+                """
+            ) { try Self.mapPage($0, decoder: decoder) }
             return rows.filter { !$0.isSyncedSource }
         }
     }
 
     public func fetchTemplatePages() throws -> [BlockPage] {
-        try database.perform { conn in
-            try conn.query(
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            return try conn.query(
                 """
                 SELECT \(Self.selectColumns)
                 FROM block_pages
                 WHERE is_template = 1 AND is_deleted = 0
                 ORDER BY sort_order ASC, created_at ASC;
-                """,
-                map: Self.mapPage
-            )
+                """
+            ) { try Self.mapPage($0, decoder: decoder) }
         }
     }
 
     public func fetchDeletedPages() throws -> [BlockPage] {
-        try database.perform { conn in
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
             let rows = try conn.query(
                 """
                 SELECT \(Self.selectColumns)
                 FROM block_pages
                 WHERE is_deleted = 1
                 ORDER BY updated_at DESC;
-                """,
-                map: Self.mapPage
-            )
+                """
+            ) { try Self.mapPage($0, decoder: decoder) }
             return rows.filter { !$0.isSyncedSource }
         }
     }
 
     /// Returns the ordered ancestor chain `[root, ..., immediateParent]` for breadcrumb navigation (excluding `pageId` itself).
     public func fetchAncestors(pageId: UUID) throws -> [BlockPage] {
-        try database.perform { conn in
-            var ancestorsReversed: [BlockPage] = []
-            var visited: Set<UUID> = [pageId]
-            guard let start = try Self.fetchPage(id: pageId, on: conn) else {
-                return []
-            }
-            var cursorParentId = start.parentPageId
-            while let pid = cursorParentId, visited.insert(pid).inserted {
-                guard let parent = try Self.fetchPage(id: pid, on: conn), !parent.isDeleted else {
-                    break
-                }
-                ancestorsReversed.append(parent)
-                cursorParentId = parent.parentPageId
-            }
-            return ancestorsReversed.reversed()
-        }
+        let trail = try fetchBreadcrumbs(pageId: pageId)
+        guard trail.count > 1 else { return [] }
+        return Array(trail.dropLast())
     }
 
-    /// Returns the full breadcrumb trail `[root, ..., immediateParent, currentPage]`.
+    /// Returns the full breadcrumb trail `[root, ..., immediateParent, currentPage]` via a single recursive CTE query.
     public func fetchBreadcrumbs(pageId: UUID) throws -> [BlockPage] {
-        try database.perform { conn in
-            guard let current = try Self.fetchPage(id: pageId, on: conn) else {
-                return []
-            }
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            let rows = try conn.query(
+                """
+                WITH RECURSIVE lineage(
+                    depth, id, parent_page_id, folder_id, title, icon, cover_style,
+                    is_favorite, is_template, is_full_width, is_deleted,
+                    blocks_json, properties_json, linked_note_id, sort_order,
+                    created_at, updated_at
+                ) AS (
+                    SELECT 0, \(Self.selectColumns)
+                    FROM block_pages
+                    WHERE id = ?
+                    UNION ALL
+                    SELECT l.depth + 1,
+                           p.id, p.parent_page_id, p.folder_id, p.title, p.icon, p.cover_style,
+                           p.is_favorite, p.is_template, p.is_full_width, p.is_deleted,
+                           p.blocks_json, p.properties_json, p.linked_note_id, p.sort_order,
+                           p.created_at, p.updated_at
+                    FROM block_pages p
+                    INNER JOIN lineage l ON p.id = l.parent_page_id
+                    WHERE l.depth < 64 AND p.is_deleted = 0 AND p.id != l.id
+                )
+                SELECT id, parent_page_id, folder_id, title, icon, cover_style,
+                       is_favorite, is_template, is_full_width, is_deleted,
+                       blocks_json, properties_json, linked_note_id, sort_order,
+                       created_at, updated_at
+                FROM lineage
+                ORDER BY depth ASC;
+                """,
+                params: [.uuid(pageId)]
+            ) { try Self.mapPage($0, decoder: decoder) }
+
+            guard let current = rows.first else { return [] }
             var chain: [BlockPage] = [current]
-            var visited: Set<UUID> = [pageId]
-            var cursorParentId = current.parentPageId
-            while let pid = cursorParentId, visited.insert(pid).inserted {
-                guard let parent = try Self.fetchPage(id: pid, on: conn), !parent.isDeleted else {
-                    break
-                }
-                chain.append(parent)
-                cursorParentId = parent.parentPageId
+            var visited: Set<UUID> = [current.id]
+            for ancestor in rows.dropFirst() {
+                guard visited.insert(ancestor.id).inserted else { break }
+                chain.append(ancestor)
             }
             return chain.reversed()
         }
@@ -246,7 +261,7 @@ public final class BlockPageRepository: @unchecked Sendable {
 
     /// Returns all descendant page IDs strictly underneath `rootPageId` (cycle-safe).
     public func fetchDescendantIds(rootPageId: UUID) throws -> Set<UUID> {
-        try database.perform { conn in
+        try database.read { conn in
             try Self.descendantIds(of: rootPageId, on: conn)
         }
     }
@@ -271,7 +286,7 @@ public final class BlockPageRepository: @unchecked Sendable {
     @discardableResult
     public func createPage(
         title: String = "Untitled",
-        icon: String = "doc.richtext",
+        icon: String = "",
         coverStyle: String? = nil,
         parentPageId: UUID? = nil,
         folderId: UUID? = nil,
@@ -280,14 +295,26 @@ public final class BlockPageRepository: @unchecked Sendable {
         isFullWidth: Bool = false,
         blocks: [PageBlock] = [.paragraph("")],
         properties: [String: String] = [:],
-        linkedNoteId: UUID? = nil
+        linkedNoteId: UUID? = nil,
+        placement: PageTreeDestination? = nil
     ) throws -> BlockPage {
         try database.inTransaction { conn in
-            let nextSort = try Self.nextSortOrder(forParent: parentPageId, on: conn)
+            let resolvedFolderId: UUID?
+            if let folderId {
+                resolvedFolderId = folderId
+            } else if placement == nil, let parentPageId {
+                resolvedFolderId = try conn.queryOne(
+                    "SELECT folder_id FROM block_pages WHERE id = ?;",
+                    params: [.uuid(parentPageId)]
+                ) { $0.optionalUUID(0) } ?? nil
+            } else {
+                resolvedFolderId = nil
+            }
+            let nextSort = placement == nil ? try Self.nextSortOrder(forParent: parentPageId, on: conn) : 0
             let now = Date()
-            let page = BlockPage(
+            var page = BlockPage(
                 parentPageId: parentPageId,
-                folderId: folderId,
+                folderId: resolvedFolderId,
                 title: title,
                 icon: icon,
                 coverStyle: coverStyle,
@@ -303,16 +330,36 @@ public final class BlockPageRepository: @unchecked Sendable {
                 updatedAt: now
             )
             try Self.upsertPage(page, on: conn)
+            if let placement {
+                let placed = try PageTreeRepository.placeNewLeaf(
+                    .init(kind: .notion, id: page.id),
+                    in: placement,
+                    fallbackFolderId: folderId,
+                    on: conn
+                )
+                page.parentPageId = placed.parent?.kind == .notion ? placed.parent?.id : nil
+                if let placedFolder = placed.folderId {
+                    page.folderId = placedFolder
+                }
+                page.sortOrder = placed.sortOrder
+            }
             return page
         }
     }
 
     @discardableResult
-    public func savePage(_ page: BlockPage) throws -> BlockPage {
+    public func savePage(_ page: BlockPage, duringEditing: Bool = false) throws -> BlockPage {
         var updated = page
         updated.updatedAt = Date()
         try database.inTransaction { conn in
-            if let parentId = updated.parentPageId {
+            if duringEditing {
+                guard let location = try conn.queryOne("""
+                    SELECT parent_page_id, folder_id, sort_order, is_deleted FROM block_pages WHERE id = ?;
+                    """, params: [.uuid(updated.id)], map: { row in
+                        (row.optionalUUID(0), row.optionalUUID(1), row.int(2), row.int(3) != 0)
+                    }) else { throw BlockPageRepositoryError.pageNotFound(updated.id) }
+                (updated.parentPageId, updated.folderId, updated.sortOrder, updated.isDeleted) = location
+            } else if let parentId = updated.parentPageId {
                 if parentId == updated.id {
                     throw BlockPageRepositoryError.cyclicParentHierarchy(pageId: updated.id, targetParentId: parentId)
                 }
@@ -345,32 +392,33 @@ public final class BlockPageRepository: @unchecked Sendable {
         }
     }
 
-    /// Moves a page under `parentPageId` (or to workspace root if `nil`), strictly rejecting self/descendant cycles.
     @discardableResult
-    public func movePage(id: UUID, toParent parentPageId: UUID?, sortOrder: Int? = nil) throws -> BlockPage {
+    internal func updateWorkspacePage(id: UUID, _ update: (inout BlockPage) -> Void) throws -> BlockPage {
         try database.inTransaction { conn in
-            guard var page = try Self.fetchPage(id: id, on: conn) else {
+            guard var page = try Self.fetchPage(id: id, on: conn), !page.isDeleted else {
                 throw BlockPageRepositoryError.pageNotFound(id)
             }
-            if let targetParentId = parentPageId {
-                if targetParentId == id {
-                    throw BlockPageRepositoryError.cyclicParentHierarchy(pageId: id, targetParentId: targetParentId)
-                }
-                guard let targetParent = try Self.fetchPage(id: targetParentId, on: conn), !targetParent.isDeleted else {
-                    throw BlockPageRepositoryError.pageNotFound(targetParentId)
-                }
-                let descendants = try Self.descendantIds(of: id, on: conn)
-                if descendants.contains(targetParentId) {
-                    throw BlockPageRepositoryError.cyclicParentHierarchy(pageId: id, targetParentId: targetParentId)
-                }
-            }
-
-            page.parentPageId = parentPageId
-            page.sortOrder = try sortOrder ?? Self.nextSortOrder(forParent: parentPageId, on: conn)
+            update(&page)
             page.updatedAt = Date()
             try Self.upsertPage(page, on: conn)
             return page
         }
+    }
+
+    /// Moves a page under `parentPageId` (or to workspace root if `nil`), strictly rejecting self/descendant cycles.
+    @discardableResult
+    public func movePage(id: UUID, toParent parentPageId: UUID?, sortOrder: Int? = nil) throws -> BlockPage {
+        let notes = NoteRepository(database: database)
+        let destination: PageTreeDestination
+        if let parentPageId {
+            destination = .page(.init(kind: .notion, id: parentPageId))
+        } else {
+            guard let page = try fetchPage(id: id) else { throw BlockPageRepositoryError.pageNotFound(id) }
+            destination = try .folder(page.folderId ?? notes.defaultNotesFolder().id)
+        }
+        try PageTreeRepository(notes: notes).move(.init(kind: .notion, id: id), to: destination, sortOrder: sortOrder)
+        guard let updated = try fetchPage(id: id) else { throw BlockPageRepositoryError.pageNotFound(id) }
+        return updated
     }
 
     /// Reorders sibling pages sharing `parentPageId` in a single atomic transaction.
@@ -402,45 +450,53 @@ public final class BlockPageRepository: @unchecked Sendable {
     /// Duplicates a page (with fresh block UUIDs while keeping any `syncedSourceId` pointers intact).
     @discardableResult
     public func duplicatePage(id: UUID, includeSubpages: Bool = false) throws -> BlockPage {
-        try database.inTransaction { conn in
+        if includeSubpages {
+            let copy = try PageTreeRepository(notes: NoteRepository(database: database))
+                .duplicateSubtree(.init(kind: .notion, id: id))
+            guard let page = try fetchPage(id: copy.id) else { throw BlockPageRepositoryError.pageNotFound(copy.id) }
+            return page
+        }
+        return try database.inTransaction { conn in
             guard let original = try Self.fetchPage(id: id, on: conn) else {
                 throw BlockPageRepositoryError.pageNotFound(id)
             }
-            let now = Date()
-            let nextSort = try Self.nextSortOrder(forParent: original.parentPageId, on: conn)
-            var copyProps = original.properties
-            copyProps.removeValue(forKey: BlockPage.syncedSourcePropertyKey)
-
-            let duplicated = BlockPage(
-                parentPageId: original.parentPageId,
-                folderId: original.folderId,
-                title: "\(original.displayTitle) Copy",
-                icon: original.icon,
-                coverStyle: original.coverStyle,
-                isFavorite: false,
-                isTemplate: false,
-                isFullWidth: original.isFullWidth,
-                isDeleted: false,
-                blocks: original.blocks.map(BlockTreeEngine.cloneWithFreshIDs),
-                properties: copyProps,
-                linkedNoteId: nil,
-                sortOrder: nextSort,
-                createdAt: now,
-                updatedAt: now
-            )
+            var duplicated = Self.pageCopy(of: original, id: UUID(), title: "\(original.displayTitle) Copy", now: Date())
+            duplicated.sortOrder = try Self.nextSortOrder(forParent: original.parentPageId, on: conn)
+            duplicated.blocks = original.blocks.map(BlockTreeEngine.cloneWithFreshIDs)
             try Self.upsertPage(duplicated, on: conn)
-
-            if includeSubpages {
-                try Self.duplicateChildrenRecursively(
-                    fromParent: original.id,
-                    toNewParent: duplicated.id,
-                    now: now,
-                    visited: [original.id],
-                    on: conn
-                )
+            let parent = try PageTreeRepository.parent(of: .init(kind: .notion, id: original.id), on: conn)
+            if let placement = parent.map(PageTreeDestination.page) ?? original.folderId.map(PageTreeDestination.folder) {
+                _ = try PageTreeRepository.place(.init(kind: .notion, id: duplicated.id), in: placement, on: conn)
+                return try Self.fetchPage(id: duplicated.id, on: conn) ?? duplicated
             }
             return duplicated
         }
+    }
+
+    private static func pageCopy(of original: BlockPage, id: UUID, title: String, now: Date) -> BlockPage {
+        var copy = original
+        copy.id = id
+        copy.title = title
+        copy.isFavorite = false
+        copy.isTemplate = false
+        copy.isDeleted = false
+        copy.linkedNoteId = nil
+        copy.properties.removeValue(forKey: BlockPage.syncedSourcePropertyKey)
+        copy.createdAt = now
+        copy.updatedAt = now
+        return copy
+    }
+
+    internal static func insertTreePageCopy(
+        _ source: BlockPage, id: UUID, rootTitle: String?, folderId: UUID, sortOrder: Int, now: Date,
+        references: PageTreeCopyReferences, on conn: DatabaseConnection
+    ) throws {
+        var copy = pageCopy(of: source, id: id, title: rootTitle ?? source.title, now: now)
+        copy.parentPageId = nil
+        copy.folderId = folderId
+        copy.sortOrder = sortOrder
+        copy.blocks = source.blocks.map(references.cloneBlock)
+        try upsertPage(copy, on: conn)
     }
 
     /// Instantiates a new user page from a template page.
@@ -483,46 +539,15 @@ public final class BlockPageRepository: @unchecked Sendable {
 
     /// Soft-deletes `id` and all of its nested subpages (`isDeleted = true`).
     public func trashPage(id: UUID) throws {
-        try database.inTransaction { conn in
-            var idsToTrash = try Self.descendantIds(of: id, on: conn)
-            idsToTrash.insert(id)
-            let now = Date()
-            for targetId in idsToTrash {
-                try conn.run(
-                    "UPDATE block_pages SET is_deleted = 1, updated_at = ? WHERE id = ?;",
-                    params: [.date(now), .uuid(targetId)]
-                )
-            }
-        }
+        try PageTreeRepository(notes: NoteRepository(database: database)).trash(.init(kind: .notion, id: id))
     }
 
     /// Restores a soft-deleted page (and its deleted descendants); promotes to root if its former parent is missing or still deleted.
     @discardableResult
     public func restorePage(id: UUID) throws -> BlockPage {
-        try database.inTransaction { conn in
-            guard var page = try Self.fetchPage(id: id, on: conn) else {
-                throw BlockPageRepositoryError.pageNotFound(id)
-            }
-            let now = Date()
-            if let parentId = page.parentPageId {
-                let parent = try Self.fetchPage(id: parentId, on: conn)
-                if parent == nil || parent?.isDeleted == true {
-                    page.parentPageId = nil
-                }
-            }
-            page.isDeleted = false
-            page.updatedAt = now
-            try Self.upsertPage(page, on: conn)
-
-            let descendants = try Self.descendantIds(of: id, includeDeleted: true, on: conn)
-            for childId in descendants {
-                try conn.run(
-                    "UPDATE block_pages SET is_deleted = 0, updated_at = ? WHERE id = ?;",
-                    params: [.date(now), .uuid(childId)]
-                )
-            }
-            return page
-        }
+        try PageTreeRepository(notes: NoteRepository(database: database)).restore(.init(kind: .notion, id: id))
+        guard let page = try fetchPage(id: id) else { throw BlockPageRepositoryError.pageNotFound(id) }
+        return page
     }
 
     /// Permanently deletes `id` from SQLite (`ON DELETE SET NULL` detaches any remaining subpages).
@@ -592,7 +617,7 @@ public final class BlockPageRepository: @unchecked Sendable {
 
     /// Lists all active canonical Synced Block source containers.
     public func fetchSyncedSources() throws -> [BlockPage] {
-        try database.perform { conn in
+        try database.read { conn in
             let all = try Self.queryAllRawPages(includeDeleted: false, on: conn)
             return all.filter(\.isSyncedSource)
         }
@@ -600,8 +625,19 @@ public final class BlockPageRepository: @unchecked Sendable {
 
     /// Lists every user page & block instance currently embedding `sourceId`.
     public func fetchSyncedBlockReferences(sourceId: UUID) throws -> [SyncedBlockReference] {
-        try database.perform { conn in
-            let pages = try Self.queryAllRawPages(includeDeleted: false, on: conn)
+        try database.read { conn in
+            let decoder = Self.makeDecoder()
+            let needleLower = sourceId.uuidString.lowercased()
+            let pages = try conn.query(
+                """
+                SELECT \(Self.selectColumns)
+                FROM block_pages
+                WHERE is_deleted = 0 AND instr(LOWER(blocks_json), ?) > 0
+                ORDER BY sort_order ASC, created_at ASC;
+                """,
+                params: [.text(needleLower)]
+            ) { try Self.mapPage($0, decoder: decoder) }
+
             var refs: [SyncedBlockReference] = []
             for page in pages where !page.isSyncedSource {
                 for entry in BlockTreeEngine.flattenBlocks(page.blocks)
@@ -713,20 +749,68 @@ public final class BlockPageRepository: @unchecked Sendable {
 
     // MARK: - Internal SQLite Helpers
 
-    private static func queryAllRawPages(includeDeleted: Bool, on conn: DatabaseConnection) throws -> [BlockPage] {
-        let whereClause = includeDeleted ? "" : "WHERE is_deleted = 0"
+    private static func queryAllRawPages(
+        includeDeleted: Bool,
+        includeTemplates: Bool = true,
+        on conn: DatabaseConnection
+    ) throws -> [BlockPage] {
+        let decoder = makeDecoder()
+        var conditions: [String] = []
+        if !includeDeleted {
+            conditions.append("is_deleted = 0")
+        }
+        if !includeTemplates {
+            conditions.append("is_template = 0")
+        }
+        let whereClause = conditions.isEmpty ? "" : "WHERE \(conditions.joined(separator: " AND "))"
         return try conn.query(
             """
             SELECT \(selectColumns)
             FROM block_pages
             \(whereClause)
             ORDER BY sort_order ASC, created_at ASC;
-            """,
-            map: mapPage
-        )
+            """
+        ) { try mapPage($0, decoder: decoder) }
     }
 
-    private static func fetchPage(id: UUID, on conn: DatabaseConnection) throws -> BlockPage? {
+    private static func propagateSyncedMirrors(
+        sourceId: UUID,
+        blocks: [PageBlock],
+        excludingPageId: UUID?,
+        on conn: DatabaseConnection
+    ) throws -> [UUID] {
+        let decoder = makeDecoder()
+        let needleLower = sourceId.uuidString.lowercased()
+        let candidatePages = try conn.query(
+            """
+            SELECT \(selectColumns)
+            FROM block_pages
+            WHERE instr(LOWER(blocks_json), ?) > 0
+            ORDER BY sort_order ASC, created_at ASC;
+            """,
+            params: [.text(needleLower)]
+        ) { try mapPage($0, decoder: decoder) }
+
+        var affectedIds: [UUID] = []
+        let now = Date()
+
+        for var candidate in candidatePages where candidate.id != excludingPageId && !candidate.isSyncedSource {
+            let replaced = BlockTreeEngine.replacingSyncedMirrors(
+                sourceId: sourceId,
+                updatedBlocks: blocks,
+                in: candidate.blocks
+            )
+            if replaced.didChange {
+                candidate.blocks = replaced.blocks
+                candidate.updatedAt = now
+                try upsertPage(candidate, on: conn)
+                affectedIds.append(candidate.id)
+            }
+        }
+        return affectedIds
+    }
+
+    internal static func fetchPage(id: UUID, on conn: DatabaseConnection) throws -> BlockPage? {
         try conn.queryOne(
             """
             SELECT \(selectColumns)
@@ -751,14 +835,11 @@ public final class BlockPageRepository: @unchecked Sendable {
     }
 
     private static func descendantIds(
-        of rootId: UUID,
-        includeDeleted: Bool = true,
-        on conn: DatabaseConnection
+        of rootId: UUID, on conn: DatabaseConnection
     ) throws -> Set<UUID> {
-        let sql = includeDeleted
-            ? "SELECT id, parent_page_id FROM block_pages WHERE parent_page_id IS NOT NULL;"
-            : "SELECT id, parent_page_id FROM block_pages WHERE parent_page_id IS NOT NULL AND is_deleted = 0;"
-        let pairs: [(id: UUID, parentId: UUID)] = try conn.query(sql) { row in
+        let pairs: [(id: UUID, parentId: UUID)] = try conn.query(
+            "SELECT id, parent_page_id FROM block_pages WHERE parent_page_id IS NOT NULL;"
+        ) { row in
             guard let pid = row.optionalUUID(1) else {
                 throw DatabaseError.invalidData("Unexpected NULL parent_page_id")
             }
@@ -781,81 +862,6 @@ public final class BlockPageRepository: @unchecked Sendable {
         return descendants
     }
 
-    private static func duplicateChildrenRecursively(
-        fromParent oldParentId: UUID,
-        toNewParent newParentId: UUID,
-        now: Date,
-        visited: Set<UUID>,
-        on conn: DatabaseConnection
-    ) throws {
-        let children = try conn.query(
-            """
-            SELECT \(selectColumns)
-            FROM block_pages
-            WHERE parent_page_id = ? AND is_deleted = 0 AND is_template = 0
-            ORDER BY sort_order ASC, created_at ASC;
-            """,
-            params: [.uuid(oldParentId)],
-            map: mapPage
-        ).filter { !$0.isSyncedSource }
-
-        for child in children where !visited.contains(child.id) {
-            var nextVisited = visited
-            nextVisited.insert(child.id)
-            let clonedChild = BlockPage(
-                parentPageId: newParentId,
-                folderId: child.folderId,
-                title: child.title,
-                icon: child.icon,
-                coverStyle: child.coverStyle,
-                isFavorite: false,
-                isTemplate: false,
-                isFullWidth: child.isFullWidth,
-                isDeleted: false,
-                blocks: child.blocks.map(BlockTreeEngine.cloneWithFreshIDs),
-                properties: child.properties,
-                linkedNoteId: nil,
-                sortOrder: child.sortOrder,
-                createdAt: now,
-                updatedAt: now
-            )
-            try upsertPage(clonedChild, on: conn)
-            try duplicateChildrenRecursively(
-                fromParent: child.id,
-                toNewParent: clonedChild.id,
-                now: now,
-                visited: nextVisited,
-                on: conn
-            )
-        }
-    }
-
-    private static func propagateSyncedMirrors(
-        sourceId: UUID,
-        blocks: [PageBlock],
-        excludingPageId: UUID?,
-        on conn: DatabaseConnection
-    ) throws -> [UUID] {
-        let allPages = try queryAllRawPages(includeDeleted: true, on: conn)
-        var affectedIds: [UUID] = []
-        let now = Date()
-
-        for var candidate in allPages where candidate.id != excludingPageId && !candidate.isSyncedSource {
-            let replaced = BlockTreeEngine.replacingSyncedMirrors(
-                sourceId: sourceId,
-                updatedBlocks: blocks,
-                in: candidate.blocks
-            )
-            if replaced.didChange {
-                candidate.blocks = replaced.blocks
-                candidate.updatedAt = now
-                try upsertPage(candidate, on: conn)
-                affectedIds.append(candidate.id)
-            }
-        }
-        return affectedIds
-    }
-
     private static func upsertPage(_ page: BlockPage, on conn: DatabaseConnection) throws {
         let encoder = makeEncoder()
         let blocksData = try encoder.encode(page.blocks)
@@ -873,6 +879,7 @@ public final class BlockPageRepository: @unchecked Sendable {
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 parent_page_id = excluded.parent_page_id,
+                parent_note_id = CASE WHEN excluded.parent_page_id IS NULL THEN block_pages.parent_note_id ELSE NULL END,
                 folder_id = excluded.folder_id,
                 title = excluded.title,
                 icon = excluded.icon,
@@ -909,7 +916,10 @@ public final class BlockPageRepository: @unchecked Sendable {
     }
 
     private static func mapPage(_ row: SQLiteRow) throws -> BlockPage {
-        let decoder = makeDecoder()
+        try mapPage(row, decoder: makeDecoder())
+    }
+
+    private static func mapPage(_ row: SQLiteRow, decoder: JSONDecoder) throws -> BlockPage {
         let blocksRaw = row.string(10)
         let blocks: [PageBlock]
         if let data = blocksRaw.data(using: .utf8),
@@ -922,7 +932,8 @@ public final class BlockPageRepository: @unchecked Sendable {
 
         let propsRaw = row.string(11)
         let properties: [String: String]
-        if let data = propsRaw.data(using: .utf8),
+        if !propsRaw.isEmpty, propsRaw != "{}",
+           let data = propsRaw.data(using: .utf8),
            let decoded = try? decoder.decode([String: String].self, from: data) {
             properties = decoded
         } else {
