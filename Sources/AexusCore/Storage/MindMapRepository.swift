@@ -339,22 +339,25 @@ public final class MindMapRepository: @unchecked Sendable {
                     }
                 }
             }
-            let previousNodes: [MindMapNodeModel]? = try conn.queryOne(
+            let previousBindings: [UUID: UUID?] = try conn.queryOne(
                 "SELECT nodes_json FROM mindmap_documents WHERE id = ?;",
                 params: [.uuid(normalized.id)]
             ) { row in
                 let raw = row.string(0)
-                guard !raw.isEmpty, let data = raw.data(using: .utf8) else { return [] }
-                return (try? Self.makeDecoder().decode([MindMapNodeModel].self, from: data)) ?? []
-            }
+                guard !raw.isEmpty, let nodes = try? Self.makeDecoder().decode(
+                    [MindMapNodeModel].self, from: Data(raw.utf8)
+                ) else { return [:] }
+                // Legacy JSON may repeat IDs. Match tree normalization, including an unbound first node.
+                return Dictionary(nodes.lazy.map { ($0.id, $0.linkedNoteId) }, uniquingKeysWith: { first, _ in first })
+            } ?? [:]
             try Self.upsertDocument(normalized, on: conn)
-            if let previousNodes {
-                let removedTopics = Set(previousNodes.map(\.id)).subtracting(normalized.nodes.map(\.id))
+            if !previousBindings.isEmpty {
+                let removedTopics = Set(previousBindings.keys).subtracting(normalized.nodes.lazy.map(\.id))
                 if !removedTopics.isEmpty {
                     try Self.removeTopicLinks(removedTopics, documentId: normalized.id, on: conn)
                 }
             }
-            try Self.syncTopicBacklinks(for: normalized, replacingNodes: previousNodes, on: conn)
+            try Self.syncTopicBacklinks(for: normalized, previousBindings: previousBindings, on: conn)
         }
         return normalized
     }
@@ -512,14 +515,11 @@ public final class MindMapRepository: @unchecked Sendable {
         }
     }
 
-    private static func syncTopicBacklinks(for doc: MindMapDocument, replacingNodes previousNodes: [MindMapNodeModel]?, on conn: DatabaseConnection) throws {
+    private static func syncTopicBacklinks(for doc: MindMapDocument, previousBindings: [UUID: UUID?], on conn: DatabaseConnection) throws {
         var pending = Dictionary(uniqueKeysWithValues: doc.nodes.compactMap { node in
             node.linkedNoteId.map { (node.id, $0) }
         })
         let currentBindings = pending
-        let previousBindings = Dictionary(uniqueKeysWithValues: (previousNodes ?? []).compactMap { node in
-            node.linkedNoteId.map { (node.id, $0) }
-        })
         let existing = try conn.query(
             """
             SELECT id, source_sub_id, target_id
@@ -535,7 +535,7 @@ public final class MindMapRepository: @unchecked Sendable {
             guard let topicId = UUID(uuidString: subId) else { continue }
             if currentBindings[topicId] == noteId {
                 pending.removeValue(forKey: topicId)
-            } else if previousBindings[topicId] == noteId {
+            } else if let previousTarget = previousBindings[topicId], previousTarget == noteId {
                 try conn.run("DELETE FROM entity_cross_links WHERE id = ?;", params: [.uuid(linkId)])
             }
         }

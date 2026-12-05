@@ -756,7 +756,7 @@ public final class PageTreeRepository: Sendable {
 
 /// In-document references that point into the copied branch follow the new entity IDs.
 internal struct PageTreeCopyReferences {
-    private static let markdownLinkDestinations = try! NSRegularExpression(pattern: #"\]\(<?(aexus://[^\s)>]+)"#, options: .caseInsensitive)
+    private static let markdownLinkDestinations = try? NSRegularExpression(pattern: #"\]\(<?(aexus://[^\s)>]+)"#, options: .caseInsensitive)
 
     let pages: [PageTreeReference: PageTreeReference]
     let blockIds: [UUID: UUID]
@@ -785,10 +785,10 @@ internal struct PageTreeCopyReferences {
     }
 
     private func remapMarkdownLinks(_ text: String) -> String {
-        guard text.contains("://") else { return text }
+        guard text.contains("://"), let pattern = Self.markdownLinkDestinations else { return text }
         let result = NSMutableString(string: text)
         let range = NSRange(location: 0, length: result.length)
-        for match in Self.markdownLinkDestinations.matches(in: text, range: range).reversed() {
+        for match in pattern.matches(in: text, range: range).reversed() {
             let destination = match.range(at: 1)
             let original = result.substring(with: destination)
             let mapped = remapURL(original)

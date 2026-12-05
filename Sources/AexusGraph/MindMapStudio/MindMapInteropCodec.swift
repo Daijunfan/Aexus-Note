@@ -1056,8 +1056,13 @@ public enum MindMapInteropCodec {
         diagram: DrawioDiagram,
         bindings: [DrawioNodeBinding] = []
     ) -> MindMapDocument {
+        struct CellKey: Hashable {
+            let page: String
+            let cell: String
+        }
+
         struct RawVertex {
-            let cellId: String
+            let cellId: CellKey
             let rawLabel: String
             let plainTitle: String
             let subtitleNote: String
@@ -1071,14 +1076,16 @@ public enum MindMapInteropCodec {
         }
 
         struct RawEdge {
-            let sourceId: String
-            let targetId: String
+            let sourceId: CellKey
+            let targetId: CellKey
             let label: String
         }
 
         final class MxDiagramExtractor: NSObject, XMLParserDelegate {
             var vertices: [RawVertex] = []
             var edges: [RawEdge] = []
+            var pageId = "page-1"
+            var pageIds = Set<String>()
             var pendingObjectId: String?
             var pendingLabel: String?
             var pendingNoteId: UUID?
@@ -1103,6 +1110,11 @@ public enum MindMapInteropCodec {
                 attributes attr: [String: String] = [:]
             ) {
                 switch elementName {
+                case "diagram":
+                    let number = pageIds.count + 1
+                    var id = attr["id"].flatMap { $0.isEmpty ? nil : $0 } ?? "page-\(number)"
+                    while !pageIds.insert(id).inserted { id += "_\(number)" }
+                    pageId = id
                 case "UserObject", "object":
                     pendingObjectId = attr["id"]
                     pendingLabel = attr["label"]
@@ -1120,8 +1132,8 @@ public enum MindMapInteropCodec {
                               let dst = attr["target"],
                               !src.isEmpty, !dst.isEmpty, src != dst {
                         edges.append(RawEdge(
-                            sourceId: src,
-                            targetId: dst,
+                            sourceId: CellKey(page: pageId, cell: src),
+                            targetId: CellKey(page: pageId, cell: dst),
                             label: DrawioLabelSanitizer.plainTitle(from: rawLbl)
                         ))
                     }
@@ -1157,7 +1169,7 @@ public enum MindMapInteropCodec {
                     }()
 
                     vertices.append(RawVertex(
-                        cellId: cell.id,
+                        cellId: CellKey(page: pageId, cell: cell.id),
                         rawLabel: cell.label,
                         plainTitle: primary.isEmpty ? (fullPlain.isEmpty ? L10n.t("模块节点", "Module Node") : fullPlain) : primary,
                         subtitleNote: subtitle,
@@ -1190,7 +1202,10 @@ public enum MindMapInteropCodec {
             }
         }
 
-        let bindingByCellId = Dictionary(uniqueKeysWithValues: bindings.map { ($0.cellId, $0.noteId) })
+        let bindingByCellId = Dictionary(
+            bindings.map { (CellKey(page: $0.pageId, cell: $0.cellId), $0.noteId) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let baseTitle = diagram.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? L10n.t("节点流图提取导图", "Extracted Mind Map")
             : diagram.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1203,7 +1218,9 @@ public enum MindMapInteropCodec {
             _ = parser.parse()
         }
 
-        let topicVertices = delegate.vertices.filter { !$0.isContainerGroup }
+        // Ignore repeated geometry/IDs within a malformed page. A different page can reuse any cell ID.
+        var seen = Set<CellKey>()
+        let topicVertices = delegate.vertices.filter { !$0.isContainerGroup && seen.insert($0.cellId).inserted }
         guard !topicVertices.isEmpty else {
             let rootId = UUID()
             return MindMapDocument(
@@ -1230,23 +1247,23 @@ public enum MindMapInteropCodec {
             validCellIds.contains($0.sourceId) && validCellIds.contains($0.targetId) && $0.sourceId != $0.targetId
         }
 
-        var inDegree: [String: Int] = Dictionary(uniqueKeysWithValues: sortedVertices.map { ($0.cellId, 0) })
-        var outgoing: [String: [RawEdge]] = [:]
+        var inDegree: [CellKey: Int] = Dictionary(uniqueKeysWithValues: sortedVertices.map { ($0.cellId, 0) })
+        var outgoing: [CellKey: [RawEdge]] = [:]
         for edge in validEdges {
             outgoing[edge.sourceId, default: []].append(edge)
             inDegree[edge.targetId, default: 0] += 1
         }
 
         let zeroInCandidates = sortedVertices.filter { (inDegree[$0.cellId] ?? 0) == 0 }
-        let uuidByCellId: [String: UUID] = Dictionary(uniqueKeysWithValues: sortedVertices.map { ($0.cellId, UUID()) })
+        let uuidByCellId: [CellKey: UUID] = Dictionary(uniqueKeysWithValues: sortedVertices.map { ($0.cellId, UUID()) })
 
         var nodes: [MindMapNodeModel] = []
         var relationships: [MindMapRelationship] = []
-        var visitedCells = Set<String>()
+        var visitedCells = Set<CellKey>()
         var sortCounters: [UUID: Int] = [:]
 
         let rootUUID: UUID
-        var bfsQueue: [String] = []
+        var bfsQueue: [CellKey] = []
 
         if zeroInCandidates.count == 1, let singleRoot = zeroInCandidates.first, let singleUUID = uuidByCellId[singleRoot.cellId] {
             rootUUID = singleUUID

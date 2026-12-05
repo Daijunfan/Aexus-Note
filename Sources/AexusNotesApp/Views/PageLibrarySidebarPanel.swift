@@ -325,6 +325,28 @@ struct PageLibrarySidebarPanel: View {
         .help(kind == .notes ? L10n.t("新建笔记  ⌘N", "New Note  ⌘N") : L10n.t("新建页面  ⌥⌘N", "New Page  ⌥⌘N"))
     }
 
+    private var rootDropIndicator: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.up.to.line")
+                .font(.system(size: 11.5, weight: .semibold))
+            Text(L10n.t("拖放到此处移至顶层", "Drop here to move to top level"))
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .foregroundStyle(sidebar.accessibleAccentColor)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(sidebar.accentColor.opacity(0.12))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(sidebar.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+        )
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+    }
+
     private func tree(_ rows: [Row]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -344,25 +366,7 @@ struct PageLibrarySidebarPanel: View {
                             .frame(maxWidth: .infinity, minHeight: 110)
 
                         if isRootBottomDropTargeted {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.up.to.line")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Text(L10n.t("拖放到此处移至顶层", "Drop here to move to top level"))
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                            .foregroundStyle(sidebar.accessibleAccentColor)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(sidebar.accentColor.opacity(0.12))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(sidebar.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.top, 8)
+                            rootDropIndicator
                         }
                     }
                     .contentShape(Rectangle())

@@ -72,14 +72,11 @@ public struct SQLiteRow {
     }
 
     public func string(_ column: Int32) -> String {
-        guard let cString = sqlite3_column_text(statement, column) else { return "" }
-        let length = Int(sqlite3_column_bytes(statement, column))
-        guard length > 0 else { return "" }
-        return String(decoding: UnsafeBufferPointer(start: cString, count: length), as: UTF8.self)
+        optionalString(column) ?? ""
     }
 
     public func optionalString(_ column: Int32) -> String? {
-        guard !isNull(column), let cString = sqlite3_column_text(statement, column) else { return nil }
+        guard let cString = sqlite3_column_text(statement, column) else { return nil }
         let length = Int(sqlite3_column_bytes(statement, column))
         guard length > 0 else { return "" }
         return String(decoding: UnsafeBufferPointer(start: cString, count: length), as: UTF8.self)
@@ -192,18 +189,10 @@ public struct DatabaseConnection {
     }
 
     public func query<T>(_ sql: String, params: [SQLiteValue] = [], map: (SQLiteRow) throws -> T) throws -> [T] {
-        let statement = try prepare(sql, params: params)
-        defer { statementCache.checkin(statement) }
         var results: [T] = []
-        while true {
-            let rc = sqlite3_step(statement.pointer)
-            if rc == SQLITE_ROW {
-                results.append(try map(SQLiteRow(statement: statement.pointer)))
-            } else if rc == SQLITE_DONE {
-                break
-            } else {
-                throw DatabaseError.stepFailed(currentErrorMessage())
-            }
+        try visitRows(sql, params: params) { row in
+            results.append(try map(row))
+            return true
         }
         return results
     }
@@ -265,7 +254,7 @@ public struct DatabaseConnection {
         case .null:
             return sqlite3_bind_null(statement, index)
         case .text(let string):
-            return sqlite3_bind_text(statement, index, string, -1, SQLITE_TRANSIENT)
+            return sqlite3_bind_text64(statement, index, string, UInt64(string.utf8.count), SQLITE_TRANSIENT, UInt8(SQLITE_UTF8))
         case .int(let number):
             return sqlite3_bind_int64(statement, index, number)
         case .double(let number):
@@ -276,7 +265,7 @@ public struct DatabaseConnection {
                 return sqlite3_bind_blob(statement, index, &emptyByte, 0, SQLITE_TRANSIENT)
             }
             return data.withUnsafeBytes { rawBuffer in
-                sqlite3_bind_blob(statement, index, rawBuffer.baseAddress, Int32(data.count), SQLITE_TRANSIENT)
+                sqlite3_bind_blob64(statement, index, rawBuffer.baseAddress, UInt64(rawBuffer.count), SQLITE_TRANSIENT)
             }
         }
     }
@@ -323,6 +312,18 @@ public final class DatabaseManager: @unchecked Sendable {
 
     public convenience init(databaseURL: URL = DatabaseManager.defaultDatabaseURL()) throws {
         try self.init(databaseURL: databaseURL, maximumReaderCount: 4)
+    }
+
+    /// Gives workspace services one last in-memory open after all startup stores fail.
+    /// A closed handle uses the same throwing read and write paths as any unavailable connection.
+    public static func inMemoryOrUnavailable() -> DatabaseManager {
+        let url = URL(fileURLWithPath: ":memory:")
+        return (try? DatabaseManager(databaseURL: url)) ?? DatabaseManager(unavailableAt: url)
+    }
+
+    init(unavailableAt url: URL) {
+        databaseURL = url
+        queue.setSpecific(key: writerQueueKey, value: 1)
     }
 
     /// A zero reader limit retains serialized access; file-backed WAL stores default to four.

@@ -142,8 +142,6 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         textView.siblingLinesBefore = siblingLinesBefore
         textView.siblingLinesAfter = siblingLinesAfter
 
-        wireCallbacks(on: textView, coordinator: context.coordinator)
-
         let settingsChanged = context.coordinator.lastSyncedSettings != settings
         let contentChanged = context.coordinator.lastSyncedParagraphs != paragraphs
 

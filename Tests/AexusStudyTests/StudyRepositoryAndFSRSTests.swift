@@ -85,6 +85,45 @@ final class StudyRepositoryAndFSRSTests: XCTestCase {
 
     // MARK: - 2. StudyRepository Full CRUD, Tree Integrity & Cascade Tests
 
+    func testReparentAndMergeRejectPersistedAncestorCycleWithoutChangingExcerpts() throws {
+        let (database, repo) = try makeInMemoryRepository()
+        let doc = try repo.createDocument(title: "Legacy outline", filePath: "/tmp/legacy.pdf")
+        let ancestor = try repo.createExcerpt(StudyExcerpt(documentId: doc.id))
+        let child = try repo.createExcerpt(StudyExcerpt(documentId: doc.id, parentId: ancestor.id))
+        let primary = try repo.createExcerpt(StudyExcerpt(documentId: doc.id, parentId: child.id))
+        let secondary = try repo.createExcerpt(StudyExcerpt(documentId: doc.id, quoteText: "Keep this card"))
+
+        // Reproduce a persisted cycle above the primary without passing through outline validation.
+        _ = try database.inTransaction { conn in
+            try conn.run(
+                "UPDATE study_excerpts SET parent_id = ? WHERE id = ?",
+                params: [.uuid(child.id), .uuid(ancestor.id)]
+            )
+        }
+        let before = Set(try repo.fetchExcerpts(documentId: doc.id))
+
+        XCTAssertThrowsError(try repo.reparentExcerpt(id: secondary.id, newParentId: child.id))
+        XCTAssertEqual(Set(try repo.fetchExcerpts(documentId: doc.id)), before)
+
+        let finished = expectation(description: "Merge returns when an ancestor repeats")
+        DispatchQueue.global().async {
+            do {
+                _ = try repo.mergeExcerpts(primaryId: primary.id, secondaryIds: [secondary.id])
+                XCTFail("Expected the cyclic merge to roll back")
+            } catch DatabaseError.invalidData {
+                // A cycle must fail through the repository's invalid-data path.
+            } catch {
+                XCTFail("Unexpected merge failure: \(error)")
+            }
+            finished.fulfill()
+        }
+        guard XCTWaiter.wait(for: [finished], timeout: 5) == .completed else {
+            XCTFail("Merge did not finish while traversing a persisted ancestor cycle")
+            return
+        }
+        XCTAssertEqual(Set(try repo.fetchExcerpts(documentId: doc.id)), before)
+    }
+
     func testDocumentAndExcerptHierarchyMergeSearchAndCascade() throws {
         let (_, repo) = try makeInMemoryRepository()
 

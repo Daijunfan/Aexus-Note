@@ -83,15 +83,12 @@ public enum ClozeSegment: Identifiable, Equatable, Hashable, Sendable {
 /// - Multi-cloze automatic card splitting (`c1`, `c2`, `c3` -> independent flashcards where non-target groups stay visible as context)
 public enum ClozeParser {
     // Matches `{{c1::answer::optional hint}}` or `{{answer::optional hint}}` without nested braces.
-    private static let clozeRegex: NSRegularExpression = {
-        // Group 1: optional digits in `c<digits>::`
-        // Group 2: inner `answer` or `answer::hint`
-        try! NSRegularExpression(pattern: #"\{\{(?:[cC]([1-9]\d{0,2})::)?([^{}]+)\}\}"#, options: [])
-    }()
+    // Capture the optional group number and the answer with its optional hint.
+    private static let clozeRegex = try? NSRegularExpression(pattern: #"\{\{(?:[cC]([1-9]\d{0,2})::)?([^{}]+)\}\}"#)
 
     /// Parses any string into `ParsedCloze` with Unicode-safe UTF-16 `Range(match.range, in: text)` slicing.
     public static func parse(_ rawText: String) -> ParsedCloze {
-        guard !rawText.isEmpty, rawText.contains("{{") else {
+        guard rawText.contains("{{"), let clozeRegex else {
             return ParsedCloze(rawText: rawText, hasCloze: false, groups: [], tokens: [], plainText: rawText)
         }
 

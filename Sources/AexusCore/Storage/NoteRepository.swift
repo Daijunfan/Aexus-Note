@@ -1499,20 +1499,35 @@ public final class NoteRepository: @unchecked Sendable {
                 return (try? decoder.decode([String].self, from: Data(raw.utf8))) ?? []
             }
         }
+        return Self.countTags(tagLists).rows
+    }
+
+    /// Reuse decoded catalog tags on reload. If spelling depends on SQL row order,
+    /// keep the display spelling chosen by the existing standalone tag query.
+    public func tagCounts(forActiveSummaries summaries: [NoteSummary]) throws -> [(tag: String, count: Int)] {
+        let result = Self.countTags(summaries.lazy.filter { !$0.isDeleted && !$0.isLocked }.map(\.tags))
+        return result.hasVariants ? try fetchAllTags() : result.rows
+    }
+
+    private static func countTags<Lists: Sequence>(_ tagLists: Lists)
+        -> (rows: [(tag: String, count: Int)], hasVariants: Bool) where Lists.Element == [String] {
+        var hasVariants = false
         var counts: [String: (display: String, count: Int)] = [:]
         for tags in tagLists {
             for tag in tags {
                 let key = tag.lowercased()
                 if let existing = counts[key] {
+                    if !hasVariants && !tag.utf8.elementsEqual(existing.display.utf8) { hasVariants = true }
                     counts[key] = (existing.display, existing.count + 1)
                 } else {
                     counts[key] = (tag, 1)
                 }
             }
         }
-        return counts.values
+        let rows = counts.values
             .map { (tag: $0.display, count: $0.count) }
             .sorted { $0.tag.localizedCaseInsensitiveCompare($1.tag) == .orderedAscending }
+        return (rows, hasVariants)
     }
 
     @discardableResult
@@ -1757,8 +1772,13 @@ public final class NoteRepository: @unchecked Sendable {
     }
 
     public func fetchAllLinks() throws -> [NoteLink] {
-        try database.read { conn in
-            try conn.query(Self.noteTopology, map: Self.mapNoteLink)
+        try database.readTransaction { conn in
+            // An empty edge set needs no scan of the active-note index.
+            let hasEdges = try conn.scalarInt("""
+                SELECT EXISTS(SELECT 1 FROM note_links)
+                    OR EXISTS(SELECT 1 FROM entity_cross_links WHERE source_kind = 'note' AND target_kind = 'note');
+                """) != 0
+            return hasEdges ? try conn.query(Self.noteTopology, map: Self.mapNoteLink) : []
         }
     }
 

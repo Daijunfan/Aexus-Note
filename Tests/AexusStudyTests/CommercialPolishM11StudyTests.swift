@@ -112,4 +112,64 @@ final class CommercialPolishM11StudyTests: XCTestCase {
         XCTAssertEqual(filtered[0].depth, 0)
         XCTAssertEqual(filtered[1].depth, 1)
     }
+
+    @MainActor
+    func testReparentRejectsCyclicTargetAndAllowsValidMove() {
+        let store = StudyStore(storageRootURL: FileManager.default.temporaryDirectory)
+        let doc = UUID()
+        let firstId = UUID()
+        let second = StudyExcerpt(documentId: doc, parentId: firstId)
+        let first = StudyExcerpt(id: firstId, documentId: doc, parentId: second.id)
+        let root = StudyExcerpt(documentId: doc)
+        let dragged = StudyExcerpt(documentId: doc)
+        let original = [root, second, dragged, first]
+        store.excerpts = original
+
+        store.reparentExcerpt(draggedId: dragged.id, newParentId: first.id)
+        XCTAssertEqual(store.excerpts, original)
+
+        store.reparentExcerpt(draggedId: dragged.id, newParentId: root.id)
+        var moved = dragged
+        moved.parentId = root.id
+        XCTAssertEqual(store.excerpts, [root, second, moved, first])
+
+        store.reparentExcerpt(draggedId: root.id, newParentId: dragged.id)
+        XCTAssertEqual(store.excerpts, [root, second, moved, first])
+    }
+
+    @MainActor
+    func testFocusExpandsProperAncestorsAndPreservesExcerptOrder() {
+        let store = StudyStore(storageRootURL: FileManager.default.temporaryDirectory)
+        let doc = UUID()
+        let root = StudyExcerpt(documentId: doc, isCollapsed: true)
+        let branch = StudyExcerpt(documentId: doc, parentId: root.id, isCollapsed: true)
+        let leaf = StudyExcerpt(documentId: doc, parentId: branch.id, isCollapsed: true)
+        let other = StudyExcerpt(documentId: doc, isCollapsed: true)
+        store.excerpts = [leaf, other, root, branch]
+
+        store.focusExcerpt(leaf)
+        XCTAssertEqual(store.selectedExcerptId, leaf.id)
+        XCTAssertEqual(store.excerpts.map(\.id), [leaf.id, other.id, root.id, branch.id])
+        XCTAssertEqual(store.excerpts.map(\.isCollapsed), [true, true, false, false])
+    }
+
+    @MainActor
+    func testFocusInsideCycleKeepsFocusedExcerptCollapsed() {
+        let store = StudyStore(storageRootURL: FileManager.default.temporaryDirectory)
+        let doc = UUID()
+        let leafId = UUID()
+        let parent = StudyExcerpt(documentId: doc, parentId: leafId, isCollapsed: true)
+        let leaf = StudyExcerpt(id: leafId, documentId: doc, parentId: parent.id, isCollapsed: true)
+        store.excerpts = [parent, leaf]
+
+        store.focusExcerpt(leaf)
+        XCTAssertEqual(store.selectedExcerptId, leaf.id)
+        XCTAssertEqual(store.excerpts.map(\.isCollapsed), [false, true])
+
+        let external = StudyExcerpt(documentId: doc, parentId: parent.id, isCollapsed: true)
+        store.excerpts = [parent, leaf, external]
+        store.focusExcerpt(external)
+        XCTAssertEqual(store.selectedExcerptId, external.id)
+        XCTAssertEqual(store.excerpts.map(\.isCollapsed), [false, false, true])
+    }
 }

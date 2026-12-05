@@ -101,7 +101,6 @@ final class StudyBoardSnapshotCache {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty || colorFilterHex != nil else { return nodes }
 
-        let existingIds = Set(nodes.map(\.id))
         let matched = nodes.filter { item in
             let colorPass: Bool = {
                 guard let colorFilterHex else { return true }
@@ -117,7 +116,7 @@ final class StudyBoardSnapshotCache {
         }
         let allowedIds = Set(matched.map(\.id))
         return matched.map { node in
-            if let pid = node.parentId, !allowedIds.contains(pid) || !existingIds.contains(pid) {
+            if let pid = node.parentId, !allowedIds.contains(pid) {
                 return StudyTreeNodeInput(
                     id: node.id,
                     parentId: nil,

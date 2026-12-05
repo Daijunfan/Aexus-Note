@@ -114,6 +114,30 @@ final class DatabaseAndRepositoryTests: XCTestCase {
         XCTAssertNil(try repo.fetchNote(id: dup.id))
     }
 
+    func testCatalogTagCountsPreserveDatabaseSpellingAndVisibility() throws {
+        let first = try repo.createNote(document: .fromPlainText("First"))
+        let second = try repo.createNote(document: .fromPlainText("Second"))
+        let locked = try repo.createNote(document: .fromPlainText("Locked"))
+        let deleted = try repo.createNote(document: .fromPlainText("Deleted"))
+        try db.perform { connection in
+            for (id, tags) in [(first.id, ["Swift", "Swift"]), (second.id, ["swift", "日本語"]),
+                               (locked.id, ["private"]), (deleted.id, ["trash"])] {
+                let json = try JSONEncoder().encode(tags)
+                try connection.run("UPDATE notes SET tags_json = ? WHERE id = ?;",
+                                   params: [.text(String(decoding: json, as: UTF8.self)), .uuid(id)])
+            }
+            try connection.run("UPDATE notes SET is_locked = 1 WHERE id = ?;", params: [.uuid(locked.id)])
+            try connection.run("UPDATE notes SET is_deleted = 1 WHERE id = ?;", params: [.uuid(deleted.id)])
+        }
+        let summaries = try repo.fetchNoteSummaries(includeDeleted: true)
+        let expected = try repo.fetchAllTags()
+        let actual = try repo.tagCounts(forActiveSummaries: Array(summaries.reversed()))
+        XCTAssertEqual(actual.map(\.tag), expected.map(\.tag))
+        XCTAssertEqual(actual.map(\.count), expected.map(\.count))
+        XCTAssertEqual(actual.first { $0.tag.lowercased() == "swift" }?.count, 3)
+        XCTAssertEqual(actual.count, 2)
+    }
+
     func testTagRenameAndDeleteAcrossNotes() throws {
         let f = try repo.defaultNotesFolder()
         let n1 = try repo.createNote(inFolder: f.id, document: .fromPlainText("Alpha\nWorking on #oldtag today"))

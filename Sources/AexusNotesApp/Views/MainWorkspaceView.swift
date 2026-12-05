@@ -503,66 +503,19 @@ public struct MainWorkspaceView: View {
 
             case .graph:
                 PreparedReadableNotesFeatureView(appState: appState) { readableNotes in
-                    KnowledgeGraphView(
+                    KnowledgeGraphView.workspaceGraph(
+                        appState: appState,
                         notes: readableNotes,
-                        folders: sidebarStore.snapshot.folders,
-                        links: appState.allLinks,
-                        selectedNoteId: sidebarStore.selectedNoteId,
-                        isMiniMode: false,
-                        crossLinks: appState.cachedCrossLinks,
-                        externalFolderFilter: $sidebarStore.highlightedGraphFolderId,
+                        sidebarStore: sidebarStore,
+                        folderFilter: $sidebarStore.highlightedGraphFolderId,
                         session: graphSession,
-                        crossLinkRepository: appState.crossLinkRepository,
-                        onSelectNote: { noteId in
-                            appState.navigateToNote(id: noteId)
-                        },
-                        onConnectNotes: { sourceId, targetId in
-                            appState.connectNotes(sourceId: sourceId, targetId: targetId)
-                        },
-                        onDisconnectNotes: { sourceId, targetId in
-                            appState.disconnectNotes(sourceId: sourceId, targetId: targetId)
-                        },
-                        onCreateNote: { title in
-                            appState.createNoteForDiagram(title: title)
-                        },
-                        onRenameNote: { noteId, newTitle in
-                            appState.renameNoteForDiagram(noteId: noteId, newTitle: newTitle)
-                        },
-                        onDeleteNote: { noteId in
-                            appState.deleteNote(noteId: noteId)
-                        },
-                        onMoveNoteToFolder: { noteId, folderId in
-                            appState.moveNote(noteId: noteId, toFolder: folderId)
-                        },
-                        onOpenCrossLink: { endpoint in
-                            appState.openEntityURI(AexusEntityURI(kind: endpoint.kind, entityId: endpoint.entityId, subId: endpoint.subId))
-                        },
-                        notePreviewBuilder: { noteId, onSwitchPreviewNote, onClosePreview in
-                            AnyView(
-                                CanvasNotePreviewHostView(
-                                    appState: appState,
-                                    noteId: noteId,
-                                    externalCommandController: graphPreviewCommandController,
-                                    onSwitchPreviewNote: { nextId in
-                                        activeGraphPreviewNoteId = nextId
-                                        onSwitchPreviewNote(nextId)
-                                    },
-                                    onClosePreview: {
-                                        activeGraphPreviewNoteId = nil
-                                        onClosePreview()
-                                    }
-                                )
-                                .onAppear { activeGraphPreviewNoteId = noteId }
-                                .onDisappear {
-                                    if activeGraphPreviewNoteId == noteId {
-                                        activeGraphPreviewNoteId = nil
-                                    }
-                                }
-                            )
-                        },
-                        onDismissNotePreview: {
-                            activeGraphPreviewNoteId = nil
-                            appState.flushPendingSaves()
+                        showsTopControlsBar: true,
+                        previewController: graphPreviewCommandController,
+                        onPreviewChanged: { activeGraphPreviewNoteId = $0 },
+                        onPreviewDisappeared: { noteId in
+                            if activeGraphPreviewNoteId == noteId {
+                                activeGraphPreviewNoteId = nil
+                            }
                         }
                     )
                 }
@@ -1562,5 +1515,66 @@ private struct ToastHUDView: View {
                 .stroke(AexusTokens.glassBorder, lineWidth: 0.75)
         )
         .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)
+    }
+}
+
+extension KnowledgeGraphView {
+    @MainActor
+    static func workspaceGraph(
+        appState: AppState,
+        notes: [Note],
+        sidebarStore: SidebarStore,
+        folderFilter: Binding<UUID?>,
+        session: KnowledgeGraphSession,
+        showsTopControlsBar: Bool,
+        previewController: EditorCommandController?,
+        onPreviewChanged: ((UUID?) -> Void)?,
+        onPreviewDisappeared: @escaping (UUID) -> Void
+    ) -> KnowledgeGraphView {
+        KnowledgeGraphView(
+            notes: notes,
+            folders: sidebarStore.snapshot.folders,
+            links: appState.allLinks,
+            selectedNoteId: sidebarStore.selectedNoteId,
+            isMiniMode: false,
+            showsTopControlsBar: showsTopControlsBar,
+            crossLinks: appState.cachedCrossLinks,
+            externalFolderFilter: folderFilter,
+            session: session,
+            crossLinkRepository: appState.crossLinkRepository,
+            onSelectNote: { appState.navigateToNote(id: $0) },
+            onConnectNotes: { appState.connectNotes(sourceId: $0, targetId: $1) },
+            onDisconnectNotes: { appState.disconnectNotes(sourceId: $0, targetId: $1) },
+            onCreateNote: { appState.createNoteForDiagram(title: $0) },
+            onRenameNote: { appState.renameNoteForDiagram(noteId: $0, newTitle: $1) },
+            onDeleteNote: { appState.deleteNote(noteId: $0) },
+            onMoveNoteToFolder: { appState.moveNote(noteId: $0, toFolder: $1) },
+            onOpenCrossLink: { endpoint in
+                appState.openEntityURI(AexusEntityURI(kind: endpoint.kind, entityId: endpoint.entityId, subId: endpoint.subId))
+            },
+            notePreviewBuilder: { noteId, switchPreview, closePreview in
+                AnyView(
+                    CanvasNotePreviewHostView(
+                        appState: appState,
+                        noteId: noteId,
+                        externalCommandController: previewController,
+                        onSwitchPreviewNote: { nextId in
+                            onPreviewChanged?(nextId)
+                            switchPreview(nextId)
+                        },
+                        onClosePreview: {
+                            onPreviewChanged?(nil)
+                            closePreview()
+                        }
+                    )
+                    .onAppear { onPreviewChanged?(noteId) }
+                    .onDisappear { onPreviewDisappeared(noteId) }
+                )
+            },
+            onDismissNotePreview: {
+                onPreviewChanged?(nil)
+                appState.flushPendingSaves()
+            }
+        )
     }
 }

@@ -271,52 +271,49 @@ public struct DrawioSpotlightTarget: Equatable, Sendable {
 // MARK: - Bidirectional HTML Label <-> Note Plain Title Sanitizer
 
 public enum DrawioLabelSanitizer {
-    /// Converts a Draw.io cell HTML/XML label (e.g. `"Main<br><font color=\"#ff5c76\">manager</font>"`)
-    /// into a clean single-line Note title (`"Main manager"`) without HTML tags or entity artifacts.
-    /// Extracts the primary Note title from a Draw.io cell HTML label while stripping any projected
-    /// `data-aexus-spec="1"` subtitle or `$$LaTeX$$` card footer so Spec Cards never pollute Note titles.
+    private static let specFooter = try? NSRegularExpression(pattern: #"(?is)<div[^>]*\bdata-aexus-spec\s*=\s*["']1["'][^>]*>.*?</div>"#)
+    private static let latexFooter = try? NSRegularExpression(pattern: #"(?is)<hr\b[^>]*>\s*\$\$.*$"#)
+    private static let blockBreak = try? NSRegularExpression(pattern: #"(?i)<\s*(br\s*/?|hr\b[^>]*/?|/div|/p|/li|/tr|/h[1-6])\s*>"#)
+    private static let anyTag = try? NSRegularExpression(pattern: #"<[^>]+>"#)
+    private static let formattingTag = try? NSRegularExpression(pattern: #"(?is)</?(?:br|hr|div|span|b|strong|i|em|u|s|strike|sub|sup|p|font|ul|ol|li|table|thead|tbody|tr|td|th|h[1-6]|pre|code|blockquote|a|img|small|big|center)\b[^>]*>"#)
+    private static let numericEntity = try? NSRegularExpression(pattern: #"&#(x?[0-9A-Fa-f]+);"#)
+
+    /// A note title excludes the projected spec card or LaTeX footer.
     public static func primaryNoteTitle(from rawLabel: String) -> String {
-        guard !rawLabel.isEmpty else { return "" }
-        var working = rawLabel
-        if let specRegex = try? NSRegularExpression(
-            pattern: #"(?is)<div[^>]*\bdata-aexus-spec\s*=\s*["']1["'][^>]*>.*?</div>"#
-        ) {
-            let range = NSRange(working.startIndex..<working.endIndex, in: working)
-            working = specRegex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-        }
-        if let legacyHrRegex = try? NSRegularExpression(pattern: #"(?is)<hr\b[^>]*>\s*\$\$.*$"#) {
-            let range = NSRange(working.startIndex..<working.endIndex, in: working)
-            working = legacyHrRegex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-        }
-        return plainTitle(from: working)
+        normalize(rawLabel, primaryOnly: true, tags: anyTag)
     }
 
     public static func plainTitle(from rawLabel: String) -> String {
+        normalize(rawLabel, primaryOnly: false, tags: anyTag)
+    }
+
+    /// Canvas labels may contain literal angle-bracket text. Remove only known formatting tags.
+    static func canvasLabel(from rawLabel: String, primaryOnly: Bool) -> String {
+        normalize(rawLabel, primaryOnly: primaryOnly, tags: formattingTag)
+    }
+
+    private static func normalize(_ rawLabel: String, primaryOnly: Bool, tags: NSRegularExpression?) -> String {
         guard !rawLabel.isEmpty else { return "" }
-        var working = rawLabel
-
-        // Replace block/line-break HTML tags (including <hr>) with spaces before stripping remaining tags
-        let blockBreakPattern = #"(?i)<\s*(br\s*/?|hr\b[^>]*/?|/div|/p|/li|/tr|/h[1-6])\s*>"#
-        if let regex = try? NSRegularExpression(pattern: blockBreakPattern) {
-            let range = NSRange(working.startIndex..<working.endIndex, in: working)
-            working = regex.stringByReplacingMatches(in: working, range: range, withTemplate: " ")
+        var text = rawLabel
+        if text.utf8.contains(0x3C) {
+            func replace(_ regex: NSRegularExpression?, with replacement: String) {
+                guard let regex else { return }
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
+            }
+            if primaryOnly {
+                replace(specFooter, with: "")
+                replace(latexFooter, with: "")
+            }
+            replace(blockBreak, with: " ")
+            replace(tags, with: "")
         }
 
-        // Strip all remaining HTML tags
-        if let tagRegex = try? NSRegularExpression(pattern: #"<[^>]+>"#) {
-            let range = NSRange(working.startIndex..<working.endIndex, in: working)
-            working = tagRegex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-        }
-
-        // Decode standard XML/HTML entities
-        working = decodeHTMLEntities(working)
-
-        // Collapse whitespace & newlines into single spaces
-        let collapsed = working
+        return decodeHTMLEntities(text)
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func decodeHTMLEntities(_ input: String) -> String {
@@ -330,7 +327,7 @@ public enum DrawioLabelSanitizer {
             .replacingOccurrences(of: "&apos;", with: "'")
             .replacingOccurrences(of: "&#39;", with: "'")
         // Decode numeric entities &#NNN; and &#xHHH;
-        if let numRegex = try? NSRegularExpression(pattern: #"&#(x?[0-9A-Fa-f]+);"#) {
+        if let numRegex = numericEntity {
             let matches = numRegex.matches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s)).reversed()
             for match in matches {
                 guard let codeRange = Range(match.range(at: 1), in: s),

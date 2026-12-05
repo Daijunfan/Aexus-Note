@@ -258,10 +258,6 @@ final class CLIContext {
     let attachmentsBaseURL: URL
     let attachmentsRootURL: URL?
 
-    lazy var database: DatabaseManager = {
-        fatalError("Use openDatabase()")
-    }()
-
     private var openedDB: DatabaseManager?
     private var openedAttachmentStore: AttachmentStore?
 

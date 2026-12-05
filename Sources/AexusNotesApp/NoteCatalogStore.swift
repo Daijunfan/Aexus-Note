@@ -139,7 +139,8 @@ final class NoteCatalogStore: ObservableObject {
 
     /// Sidebar's current active-note overlay policy; locked snippets/tags remain redacted.
     var activeListSummaries: [AexusCore.NoteSummary] {
-        snapshot.catalog.active.map { stored in
+        guard !snapshot.drafts.isEmpty else { return snapshot.catalog.active }
+        return snapshot.catalog.active.map { stored in
             snapshot.drafts[stored.id]?.applying(to: stored) ?? stored
         }
     }

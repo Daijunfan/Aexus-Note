@@ -759,8 +759,7 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
         }
         var result = Set<UUID>()
         var queue = childrenMap[nodeId] ?? []
-        while let current = queue.first {
-            queue.removeFirst()
+        while let current = queue.popLast() {
             guard current != nodeId, result.insert(current).inserted else { continue }
             if let grandKids = childrenMap[current] {
                 queue.append(contentsOf: grandKids)
@@ -772,7 +771,8 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
     /// Returns `true` if `candidateAncestorId` is `nodeId` or an ancestor of `nodeId` (cycle-safe).
     public func isAncestor(_ candidateAncestorId: UUID, of nodeId: UUID) -> Bool {
         if candidateAncestorId == nodeId { return true }
-        let parentById = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.parentId) })
+        let parentById = Dictionary(nodes.lazy.map { ($0.id, $0.parentId) },
+                                    uniquingKeysWith: { first, _ in first })
         var visited = Set<UUID>([nodeId])
         var cursor = parentById[nodeId] ?? nil
         while let current = cursor {
@@ -785,30 +785,26 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
 
     /// Returns all currently visible node IDs (hiding descendants of collapsed nodes).
     public func visibleNodeIds() -> Set<UUID> {
-        var childrenMap: [UUID: [MindMapNodeModel]] = [:]
-        for n in nodes {
-            if let pid = n.parentId {
-                childrenMap[pid, default: []].append(n)
-            }
-        }
+        let children = Dictionary(grouping: nodes, by: \.parentId)
+        var pending = Array(floatingTopics.reversed())
+        if let root = rootNode { pending.append(root) }
         var visible = Set<UUID>()
-        func visit(_ node: MindMapNodeModel) {
-            guard visible.insert(node.id).inserted else { return }
-            guard !node.isCollapsed else { return }
-            for child in childrenMap[node.id] ?? [] {
-                visit(child)
-            }
-        }
-        if let root = rootNode {
-            visit(root)
-        }
-        for floating in floatingTopics {
-            visit(floating)
+        while let node = pending.popLast() {
+            guard visible.insert(node.id).inserted, !node.isCollapsed else { continue }
+            if let kids = children[node.id] { pending.append(contentsOf: kids.reversed()) }
         }
         return visible
     }
 
     // MARK: - Pure Tree Mutations
+
+    private mutating func applySiblingOrder(_ siblings: [MindMapNodeModel]) {
+        let orderById = Dictionary(siblings.enumerated().map { ($0.element.id, $0.offset) },
+                                   uniquingKeysWith: { first, _ in first })
+        for i in nodes.indices {
+            if let order = orderById[nodes[i].id] { nodes[i].sortOrder = order }
+        }
+    }
 
     @discardableResult
     public mutating func addChildTopic(
@@ -882,13 +878,8 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
             updatedAt: now
         )
         currentSiblings.insert(newNode, at: insertIdx)
-        let orderLookup = Dictionary(uniqueKeysWithValues: currentSiblings.enumerated().map { ($0.element.id, $0.offset) })
         nodes.append(newNode)
-        for i in nodes.indices {
-            if let ord = orderLookup[nodes[i].id] {
-                nodes[i].sortOrder = ord
-            }
-        }
+        applySiblingOrder(currentSiblings)
         nodeCount = nodes.count
         updatedAt = now
         return newNode
@@ -950,13 +941,9 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
     ) -> Bool {
         guard nodeId != rootNodeId, let idx = indexOfNode(id: nodeId) else { return false }
         if let targetParent = newParentId {
-            guard nodes.contains(where: { $0.id == targetParent }) else { return false }
-            if isAncestor(nodeId, of: targetParent) {
-                return false
-            }
-            if let pIdx = indexOfNode(id: targetParent) {
-                nodes[pIdx].isCollapsed = false
-            }
+            guard let parentIndex = indexOfNode(id: targetParent),
+                  !isAncestor(nodeId, of: targetParent) else { return false }
+            nodes[parentIndex].isCollapsed = false
             var siblings = children(of: targetParent).filter { $0.id != nodeId }
             nodes[idx].parentId = targetParent
             nodes[idx].floatingPosition = nil
@@ -965,12 +952,7 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
             }
             let clamped = max(0, min(insertIndex ?? siblings.count, siblings.count))
             siblings.insert(nodes[idx], at: clamped)
-            let orderById = Dictionary(uniqueKeysWithValues: siblings.enumerated().map { ($0.element.id, $0.offset) })
-            for i in nodes.indices {
-                if let ord = orderById[nodes[i].id] {
-                    nodes[i].sortOrder = ord
-                }
-            }
+            applySiblingOrder(siblings)
         } else {
             nodes[idx].parentId = nil
             nodes[idx].floatingPosition = floatingPosition ?? MindMapPoint(x: 320, y: -180)
@@ -1056,69 +1038,61 @@ public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Senda
     /// Repairs missing root, self-parents, cycles, dangling parent pointers, and keeps `nodeCount` exact.
     public mutating func normalizeTreeInvariants() {
         if nodes.isEmpty {
-            let rid = rootNodeId
-            nodes = [MindMapNodeModel(id: rid, parentId: nil, title: title.isEmpty ? "Central Topic" : title)]
+            nodes = [MindMapNodeModel(id: rootNodeId, title: title.isEmpty ? "Central Topic" : title)]
         }
-        // Deduplicate node IDs if malformed input had duplicates
         var seen = Set<UUID>()
-        nodes = nodes.filter { seen.insert($0.id).inserted }
-
-        let indicesById = Dictionary(uniqueKeysWithValues: nodes.indices.map { (nodes[$0].id, $0) })
-        if indicesById[rootNodeId] == nil {
-            if let firstRoot = nodes.first(where: { $0.parentId == nil }) {
-                rootNodeId = firstRoot.id
-            } else {
-                rootNodeId = nodes[0].id
-            }
+        nodes.removeAll { !seen.insert($0.id).inserted }
+        if !seen.contains(rootNodeId) {
+            rootNodeId = (nodes.first { $0.parentId == nil } ?? nodes[0]).id
         }
-        if let rIdx = indicesById[rootNodeId] {
-            nodes[rIdx].parentId = nil
-            nodes[rIdx].floatingPosition = nil
-            nodes[rIdx].isCollapsed = false
-        }
+        guard let root = indexOfNode(id: rootNodeId) else { return }
+        if nodes[root].parentId != nil { nodes[root].parentId = nil }
+        if nodes[root].floatingPosition != nil { nodes[root].floatingPosition = nil }
+        if nodes[root].isCollapsed { nodes[root].isCollapsed = false }
 
-        for i in nodes.indices where nodes[i].id != rootNodeId {
-            if let pid = nodes[i].parentId {
-                if pid == nodes[i].id || indicesById[pid] == nil {
-                    nodes[i].parentId = rootNodeId
-                }
+        let children = nodes.indices.filter { $0 != root }
+        for i in children {
+            if let parent = nodes[i].parentId {
+                if parent == nodes[i].id || !seen.contains(parent) { nodes[i].parentId = rootNodeId }
             } else if nodes[i].floatingPosition == nil {
-                // Non-root without floatingPosition attaches cleanly to root
                 nodes[i].parentId = rootNodeId
             }
         }
 
-        // Break any parent cycles deterministically by attaching cycle head to rootNodeId
-        for i in nodes.indices where nodes[i].id != rootNodeId {
-            var visited = Set<UUID>([nodes[i].id])
-            var cursor = nodes[i].parentId
-            while let cur = cursor {
-                if cur == rootNodeId { break }
-                if !visited.insert(cur).inserted {
-                    nodes[i].parentId = rootNodeId
-                    break
-                }
-                cursor = indicesById[cur].flatMap { nodes[$0].parentId }
+        var siblings = Dictionary(grouping: children) { nodes[$0].parentId }
+        var anchored = Array(repeating: false, count: nodes.count)
+        var pending = [root] + (siblings[nil] ?? [])
+        func markDescendantsAnchored() {
+            while let i = pending.popLast() {
+                guard !anchored[i] else { continue }
+                anchored[i] = true
+                if let kids = siblings[nodes[i].id] { pending.append(contentsOf: kids) }
             }
         }
+        markDescendantsAnchored()
 
-        // Normalize contiguous sibling sortOrders per parent bucket
-        var groupedIndices: [UUID?: [Int]] = [:]
-        for idx in nodes.indices where nodes[idx].id != rootNodeId {
-            groupedIndices[nodes[idx].parentId, default: []].append(idx)
+        // An unanchored node reaches a cycle. Preserve the original input-order repair:
+        // attach this node, then certify everything that can now reach it.
+        var repairedCycle = false
+        for i in children where !anchored[i] {
+            nodes[i].parentId = rootNodeId
+            pending.append(i)
+            markDescendantsAnchored()
+            repairedCycle = true
         }
-        for (_, bucket) in groupedIndices {
+        if repairedCycle { siblings = Dictionary(grouping: children) { nodes[$0].parentId } }
+
+        for bucket in siblings.values {
             let sorted = bucket.sorted { lhs, rhs in
                 if nodes[lhs].sortOrder != nodes[rhs].sortOrder {
                     return nodes[lhs].sortOrder < nodes[rhs].sortOrder
                 }
                 return nodes[lhs].createdAt < nodes[rhs].createdAt
             }
-            for (ord, nodeIdx) in sorted.enumerated() {
-                nodes[nodeIdx].sortOrder = ord
+            for (order, i) in sorted.enumerated() where nodes[i].sortOrder != order {
+                nodes[i].sortOrder = order
             }
         }
-
         nodeCount = nodes.count
     }
 }

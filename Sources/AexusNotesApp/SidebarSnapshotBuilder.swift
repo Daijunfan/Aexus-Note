@@ -82,15 +82,9 @@ enum SidebarSnapshotBuilder {
                 stableRuleMatches[folder.id]
                     ?? SmartFolderEvaluator.evaluate(folder, notes: activeNotes, attachments: allAttachments)
             },
-            graphMetrics: { unlockedNotes, folderColors, folderCounts in
+            graphMetrics: {
                 guard includeGraphMetrics else { return reusedGraphSnapshot ?? .empty }
-                return makeGraphSnapshot(
-                    unlockedActiveNotes: unlockedNotes,
-                    folders: folders,
-                    allLinks: allLinks,
-                    resolvedFolderColorById: folderColors,
-                    unlockedCountByFolder: folderCounts
-                )
+                return buildGraphSnapshot(notes: notes, folders: folders, allLinks: allLinks)
             },
             fullNotes: { $0 }
         )
@@ -149,7 +143,7 @@ enum SidebarSnapshotBuilder {
             accentHex: accentHex,
             defaultFolderId: defaultFolderId,
             smartFolderMatches: { index, _, _ in matches[index] },
-            graphMetrics: { _, _, _ in graphSnapshot },
+            graphMetrics: { graphSnapshot },
             fullNotes: { displayedSummaries in
                 guard let fullDisplayedNotes else { return nil }
                 guard fullDisplayedNotes.count == displayedSummaries.count,
@@ -166,7 +160,13 @@ enum SidebarSnapshotBuilder {
         folders: [Folder],
         allLinks: [NoteLink]
     ) -> GraphSidebarSnapshot {
-        let unlockedNotes = noteSummaries.filter { !$0.isDeleted && !$0.isLocked }
+        buildGraphSnapshot(notes: noteSummaries, folders: folders, allLinks: allLinks)
+    }
+
+    private static func buildGraphSnapshot<Item: SidebarSnapshotMetadata>(
+        notes: [Item], folders: [Folder], allLinks: [NoteLink]
+    ) -> GraphSidebarSnapshot {
+        let unlockedNotes = notes.filter { !$0.isDeleted && !$0.isLocked }
         var folderColors: [UUID: String] = [:]
         var folderCounts: [UUID: Int] = [:]
         for folder in folders {
@@ -205,12 +205,12 @@ enum SidebarSnapshotBuilder {
         accentHex: String,
         defaultFolderId: UUID?,
         smartFolderMatches: (Int, SmartFolder, [Item]) -> [Item],
-        graphMetrics: ([Item], [UUID: String], [UUID: Int]) -> GraphSidebarSnapshot,
+        graphMetrics: () -> GraphSidebarSnapshot,
         fullNotes: ([Item]) throws -> [Note]?
     ) rethrows -> SidebarSnapshot {
         let now = Date()
         let calendar = Calendar.current
-        let currentYear = calendar.component(.year, from: now)
+        let compactDate = SidebarStore.makeSnapshotDateFormatter(calendar: calendar, now: now)
         let ascending = sortDirection == .ascending
 
         // 1. Folder lookups & parent-child groupings (single pass)
@@ -232,16 +232,13 @@ enum SidebarSnapshotBuilder {
         // 2. Single pass over active + deleted notes for ownership & folder counts
         var activeNotes: [Item] = []
         activeNotes.reserveCapacity(notes.count)
-        var unlockedActiveNotes: [Item] = []
-        unlockedActiveNotes.reserveCapacity(notes.count)
         var noteCountByFolder: [UUID: Int] = [:]
-        var unlockedCountByFolder: [UUID: Int] = [:]
         var rawNotesByFolder: [UUID: [Item]] = [:]
         var pinnedFullNotes: [Item] = []
         var quickNotesCount = 0
         var lockedNotesCount = 0
         var visibleOwnerIds: Set<UUID> = []
-        visibleOwnerIds.reserveCapacity(notes.count)
+        if !allAttachments.isEmpty { visibleOwnerIds.reserveCapacity(notes.count) }
 
         for note in notes where !note.isDeleted {
             activeNotes.append(note)
@@ -250,9 +247,7 @@ enum SidebarSnapshotBuilder {
             if note.isQuickNote { quickNotesCount += 1 }
             if note.isLocked {
                 lockedNotesCount += 1
-            } else {
-                unlockedActiveNotes.append(note)
-                unlockedCountByFolder[note.folderId, default: 0] += 1
+            } else if !allAttachments.isEmpty {
                 visibleOwnerIds.insert(note.id)
             }
             if note.isPinned {
@@ -330,11 +325,7 @@ enum SidebarSnapshotBuilder {
                 snippet: note.isLocked ? "" : note.snippet,
                 updatedAt: note.updatedAt,
                 createdAt: note.createdAt,
-                formattedCompactDate: SidebarStore.compactDateString(
-                    for: dateToFormat,
-                    calendar: calendar,
-                    currentYear: currentYear
-                ),
+                formattedCompactDate: compactDate(dateToFormat),
                 isPinned: note.isPinned,
                 isLocked: note.isLocked,
                 isRedactedLocked: isRedacted,
@@ -359,6 +350,7 @@ enum SidebarSnapshotBuilder {
         // 5. Build sorted direct notes per folder
         var directNotesByFolder: [UUID: [NoteRowModel]] = [:]
         directNotesByFolder.reserveCapacity(rawNotesByFolder.count)
+        var displayedFolder: (items: [Item], rows: [NoteRowModel])?
         for (folderId, folderNotes) in rawNotesByFolder {
             let sortOpt = foldersById[folderId]?.sortPreference ?? defaultSort
             let sorted = Self.sortNotes(
@@ -367,9 +359,15 @@ enum SidebarSnapshotBuilder {
                 ascending: ascending,
                 pinnedFirst: sortOpt != .manual
             )
-            directNotesByFolder[folderId] = sorted.map { note in
+            let rows = sorted.map { note in
                 let refDate = sortOpt == .dateCreated ? note.createdAt : note.updatedAt
                 return makeNoteRow(note, referenceDate: refDate)
+            }
+            directNotesByFolder[folderId] = rows
+            // A sole folder contains every active note in the original traversal order.
+            let sameAllNotesOrder = selectedDestination == .allNotes && rawNotesByFolder.count == 1 && sortOpt == defaultSort
+            if !isSearchActive, selectedTags.isEmpty, selectedDestination == .folder(folderId) || sameAllNotesOrder {
+                displayedFolder = (sorted, rows)
             }
         }
 
@@ -482,7 +480,9 @@ enum SidebarSnapshotBuilder {
         }()
 
         let displayedItems: [Item]
-        if isSearchActive {
+        if let displayedFolder {
+            displayedItems = displayedFolder.items
+        } else if isSearchActive {
             displayedItems = baseDisplayed
         } else {
             let isDeletedView = selectedDestination == .recentlyDeleted
@@ -494,7 +494,7 @@ enum SidebarSnapshotBuilder {
             )
         }
 
-        let displayedRowModels = displayedItems.map { note in
+        let displayedRowModels = displayedFolder?.rows ?? displayedItems.map { note in
             let refDate = activeSortOpt == .dateCreated ? note.createdAt : note.updatedAt
             return makeNoteRow(note, referenceDate: refDate)
         }
@@ -502,9 +502,6 @@ enum SidebarSnapshotBuilder {
         // 10. Tag count value models
         let tagItems = tagCounts.map { TagCountItem(tag: $0.tag, count: $0.count) }
 
-        let graphSnapshot = graphMetrics(
-            unlockedActiveNotes, resolvedFolderColorById, unlockedCountByFolder
-        )
         let displayedFullNotes = try fullNotes(displayedItems)
 
         return SidebarSnapshot(
@@ -526,7 +523,7 @@ enum SidebarSnapshotBuilder {
             lockedNotesCount: lockedNotesCount,
             totalActiveNotesCount: activeNotes.count,
             attachments: attachmentsSnapshot,
-            graph: graphSnapshot,
+            graph: graphMetrics(),
             accentHex: accentHex,
             defaultFolderId: defaultFolderId,
             displayedFullNotesAreComplete: displayedFullNotes != nil

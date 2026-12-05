@@ -422,9 +422,7 @@ public enum AexusCanvasDSL {
                         }
                     }
 
-                    let nodeId = attrs["id"]?.trimmingCharacters(in: .whitespaces).isEmpty == false
-                        ? attrs["id"]!
-                        : nextNodeId()
+                    let nodeId = attrs["id"].flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? nextNodeId()
                     _ = registerNodeOrGroupId(nodeId, line: lineNo, col: firstCol)
 
                     let node = buildNode(
@@ -479,9 +477,7 @@ public enum AexusCanvasDSL {
                             continue
                         }
                     }
-                    let nodeId = attrs["id"]?.trimmingCharacters(in: .whitespaces).isEmpty == false
-                        ? attrs["id"]!
-                        : nextNodeId()
+                    let nodeId = attrs["id"].flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? nextNodeId()
                     _ = registerNodeOrGroupId(nodeId, line: lineNo, col: firstCol)
 
                     var node = buildNode(
@@ -505,16 +501,16 @@ public enum AexusCanvasDSL {
                 if trimmed.hasPrefix("boundary ") {
                     switch parseBoundaryLine(trimmed, line: lineNo, col: firstCol) {
                     case .success(let parsed):
-                        if !seenBoundaryIds.insert(parsed.boundary.id).inserted {
+                        if !seenBoundaryIds.insert(parsed.id).inserted {
                             diagnostics.append(CanvasDSLDiagnostic(
                                 line: lineNo,
                                 column: firstCol,
                                 severity: .error,
-                                message: "Duplicate boundary identifier '\(parsed.boundary.id)'."
+                                message: "Duplicate boundary identifier '\(parsed.id)'."
                             ))
                         } else {
-                            boundaries.append(parsed.boundary)
-                            boundaryRefs.append((line: lineNo, col: firstCol, rootId: parsed.boundary.rootNodeId, nodeIds: parsed.boundary.nodeIds))
+                            boundaries.append(parsed)
+                            boundaryRefs.append((line: lineNo, col: firstCol, rootId: parsed.rootNodeId, nodeIds: parsed.nodeIds))
                         }
                     case .failure(let diag):
                         diagnostics.append(diag)
@@ -526,16 +522,16 @@ public enum AexusCanvasDSL {
                 if trimmed.hasPrefix("summary ") {
                     switch parseSummaryLine(trimmed, line: lineNo, col: firstCol) {
                     case .success(let parsed):
-                        if !seenSummaryIds.insert(parsed.summary.id).inserted {
+                        if !seenSummaryIds.insert(parsed.id).inserted {
                             diagnostics.append(CanvasDSLDiagnostic(
                                 line: lineNo,
                                 column: firstCol,
                                 severity: .error,
-                                message: "Duplicate summary identifier '\(parsed.summary.id)'."
+                                message: "Duplicate summary identifier '\(parsed.id)'."
                             ))
                         } else {
-                            summaries.append(parsed.summary)
-                            summaryRefs.append((line: lineNo, col: firstCol, parentId: parsed.summary.parentNodeId, nodeIds: parsed.summary.targetNodeIds))
+                            summaries.append(parsed)
+                            summaryRefs.append((line: lineNo, col: firstCol, parentId: parsed.parentNodeId, nodeIds: parsed.targetNodeIds))
                         }
                     case .failure(let diag):
                         diagnostics.append(diag)
@@ -991,7 +987,7 @@ public enum AexusCanvasDSL {
         line: Int,
         col: Int
     ) -> Result<(single: [String: String], tags: [String]), CanvasDSLDiagnostic> {
-        let parts = splitTopLevelAttributeParts(raw)
+        let parts = splitAttributeParts(raw, separator: ",")
         var single: [String: String] = [:]
         var tags: [String] = []
 
@@ -1001,7 +997,7 @@ public enum AexusCanvasDSL {
 
             // Handle pipe-linked note shorthand: `note:[[Title]] | noteId:UUID`
             if item.contains("|") && !item.hasPrefix("style:") && !item.hasPrefix("style=") {
-                let subParts = splitRespectingQuotes(item, separator: "|")
+                let subParts = splitAttributeParts(item, separator: "|")
                 if subParts.count > 1 {
                     for sub in subParts {
                         switch parseSingleAttributePair(sub, line: line, col: col) {
@@ -1082,135 +1078,49 @@ public enum AexusCanvasDSL {
         return .success((key, rawVal))
     }
 
-    private static func splitTopLevelAttributeParts(_ raw: String) -> [String] {
-        guard raw.utf8.contains(0x2C) else { return raw.isEmpty ? [] : [raw] }
-        var result: [String] = []
-        var current = ""
-        var inQuotes = false
-        var escaping = false
-        var inWikiSpan = false
-        var bracketDepth = 0
-
-        var idx = raw.startIndex
-        while idx < raw.endIndex {
-            let ch = raw[idx]
-            let nextIdx = raw.index(after: idx)
-            if inWikiSpan {
-                if ch == "]", nextIdx < raw.endIndex, raw[nextIdx] == "]" {
-                    inWikiSpan = false
-                    current.append("]]")
-                    idx = raw.index(after: nextIdx)
-                    continue
-                }
-                current.append(ch)
-                idx = nextIdx
-                continue
-            }
-            if escaping {
-                current.append(ch)
-                escaping = false
-                idx = nextIdx
-                continue
-            }
-            if ch == "\\" && inQuotes {
-                current.append(ch)
-                escaping = true
-                idx = nextIdx
-                continue
-            }
-            if ch == "\"" {
-                inQuotes.toggle()
-                current.append(ch)
-                idx = nextIdx
-                continue
-            }
-            if !inQuotes {
-                if ch == "[", nextIdx < raw.endIndex, raw[nextIdx] == "[" {
-                    inWikiSpan = true
-                    current.append("[[")
-                    idx = raw.index(after: nextIdx)
-                    continue
-                } else if ch == "[" { bracketDepth += 1 }
-                else if ch == "]" { bracketDepth = max(0, bracketDepth - 1) }
-                else if ch == "," && bracketDepth == 0 {
-                    result.append(current)
-                    current = ""
-                    idx = nextIdx
-                    continue
-                }
-            }
-            current.append(ch)
-            idx = nextIdx
-        }
-        if !current.isEmpty {
-            result.append(current)
-        }
-        return result
-    }
-
-    private static func splitRespectingQuotes(_ raw: String, separator: Character) -> [String] {
+    // Separators inside quoted attributes, wiki links, or nested brackets belong to the value.
+    private static func splitAttributeParts(_ raw: String, separator: Character) -> [String] {
         guard raw.contains(separator) else { return raw.isEmpty ? [] : [raw] }
         var result: [String] = []
-        var current = ""
+        var start = raw.startIndex
+        var index = start
         var inQuotes = false
-        var escaping = false
         var inWikiSpan = false
         var bracketDepth = 0
 
-        var idx = raw.startIndex
-        while idx < raw.endIndex {
-            let ch = raw[idx]
-            let nextIdx = raw.index(after: idx)
+        while index < raw.endIndex {
+            let ch = raw[index]
+            let next = raw.index(after: index)
             if inWikiSpan {
-                if ch == "]", nextIdx < raw.endIndex, raw[nextIdx] == "]" {
+                if ch == "]", next < raw.endIndex, raw[next] == "]" {
                     inWikiSpan = false
-                    current.append("]]")
-                    idx = raw.index(after: nextIdx)
+                    index = raw.index(after: next)
                     continue
                 }
-                current.append(ch)
-                idx = nextIdx
-                continue
-            }
-            if escaping {
-                current.append(ch)
-                escaping = false
-                idx = nextIdx
-                continue
-            }
-            if ch == "\\" && inQuotes {
-                current.append(ch)
-                escaping = true
-                idx = nextIdx
-                continue
-            }
-            if ch == "\"" {
-                inQuotes.toggle()
-                current.append(ch)
-                idx = nextIdx
-                continue
-            }
-            if !inQuotes {
-                if ch == "[", nextIdx < raw.endIndex, raw[nextIdx] == "[" {
+            } else if inQuotes {
+                if ch == "\\" && next < raw.endIndex {
+                    index = raw.index(after: next)
+                    continue
+                }
+                if ch == "\"" { inQuotes = false }
+            } else if ch == "\"" {
+                inQuotes = true
+            } else if ch == "[" {
+                if next < raw.endIndex, raw[next] == "[" {
                     inWikiSpan = true
-                    current.append("[[")
-                    idx = raw.index(after: nextIdx)
-                    continue
-                } else if ch == "[" {
-                    bracketDepth += 1
-                } else if ch == "]" {
-                    bracketDepth = max(0, bracketDepth - 1)
-                } else if ch == separator && bracketDepth == 0 {
-                    result.append(current)
-                    current = ""
-                    idx = nextIdx
+                    index = raw.index(after: next)
                     continue
                 }
+                bracketDepth += 1
+            } else if ch == "]" {
+                bracketDepth = max(0, bracketDepth - 1)
+            } else if ch == separator && bracketDepth == 0 {
+                result.append(String(raw[start..<index]))
+                start = next
             }
-            current.append(ch)
-            idx = nextIdx
+            index = next
         }
-        if !current.isEmpty { result.append(current) }
+        if start < raw.endIndex { result.append(String(raw[start...])) }
         return result
     }
 
@@ -1361,7 +1271,7 @@ public enum AexusCanvasDSL {
             }
         }
 
-        let eid = attrs["id"]?.isEmpty == false ? attrs["id"]! : defaultId
+        let eid = attrs["id"].flatMap { $0.isEmpty ? nil : $0 } ?? defaultId
         let isDashed = attrs["dashed"].map { $0.lowercased() == "true" || $0 == "1" } ?? isMindMapLink
 
         return .success(CanvasDSLEdge(
@@ -1380,136 +1290,83 @@ public enum AexusCanvasDSL {
         ))
     }
 
-    private static func parseBoundaryLine(
-        _ trimmed: String,
-        line: Int,
-        col: Int
-    ) -> Result<(boundary: CanvasDSLBoundary, dummy: Bool), CanvasDSLDiagnostic> {
-        let rest = String(trimmed.dropFirst("boundary ".count)).trimmingCharacters(in: .whitespaces)
-        guard let spaceIdx = rest.firstIndex(where: { $0.isWhitespace }) else {
-            return .failure(CanvasDSLDiagnostic(line: line, column: col, severity: .error, message: "Expected 'boundary <id> \"Label\" nodes:[...]'."))
-        }
-        let id = String(rest[..<spaceIdx]).trimmingCharacters(in: .whitespaces)
-        var afterId = String(rest[spaceIdx...]).trimmingCharacters(in: .whitespaces)
+    private struct AnnotationFields {
+        let id: String
+        let title: String
+        let parameters: String
+        let nodeIds: [String]
+        let attributes: [String: String]
+    }
 
-        let label: String
-        if afterId.hasPrefix("\"") {
-            switch unquotePrefix(afterId, line: line, col: col) {
-            case .success(let res):
-                label = res.value
-                afterId = res.remainder.trimmingCharacters(in: .whitespaces)
-            case .failure(let diag):
-                return .failure(diag)
+    private static func parseAnnotationFields(
+        _ trimmed: String, keyword: String, expectedSyntax: String, line: Int, col: Int
+    ) -> Result<AnnotationFields, CanvasDSLDiagnostic> {
+        let rest = trimmed.dropFirst(keyword.count + 1).trimmingCharacters(in: .whitespaces)
+        guard let space = rest.firstIndex(where: { $0.isWhitespace }) else {
+            return .failure(CanvasDSLDiagnostic(line: line, column: col, severity: .error, message: "Expected '\(expectedSyntax)'."))
+        }
+        let id = rest[..<space].trimmingCharacters(in: .whitespaces)
+        var parameters = rest[space...].trimmingCharacters(in: .whitespaces)
+        var title = keyword.capitalized
+        if parameters.hasPrefix("\"") {
+            switch unquotePrefix(parameters, line: line, col: col) {
+            case .success(let result):
+                title = result.value
+                parameters = result.remainder.trimmingCharacters(in: .whitespaces)
+            case .failure(let error): return .failure(error)
             }
-        } else {
-            label = "Boundary"
         }
 
         var nodeIds: [String] = []
-        var attrStr: String?
-        if let nodesRange = afterId.range(of: "nodes:[") {
-            let afterOpen = afterId[nodesRange.upperBound...]
-            guard let closeIdx = afterOpen.firstIndex(of: "]") else {
-                return .failure(CanvasDSLDiagnostic(line: line, column: col, severity: .error, message: "Unclosed 'nodes:[...]' list in boundary."))
+        var trailing = parameters
+        if let nodes = parameters.range(of: "nodes:[") {
+            let tail = parameters[nodes.upperBound...]
+            guard let end = tail.firstIndex(of: "]") else {
+                return .failure(CanvasDSLDiagnostic(line: line, column: col, severity: .error, message: "Unclosed 'nodes:[...]' list in \(keyword)."))
             }
-            let inner = String(afterOpen[..<closeIdx])
-            nodeIds = inner.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            let trailing = String(afterOpen[afterOpen.index(after: closeIdx)...]).trimmingCharacters(in: .whitespaces)
-            if !trailing.isEmpty {
-                let (_, parsedAttrs, attrErr) = splitTrailingAttributes(trailing, line: line, col: col)
-                if let attrErr { return .failure(attrErr) }
-                attrStr = parsedAttrs
-            }
-        } else if !afterId.isEmpty {
-            let (_, parsedAttrs, attrErr) = splitTrailingAttributes(afterId, line: line, col: col)
-            if let attrErr { return .failure(attrErr) }
-            attrStr = parsedAttrs
+            nodeIds = tail[..<end].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            trailing = tail[tail.index(after: end)...].trimmingCharacters(in: .whitespaces)
         }
-
-        var attrs: [String: String] = [:]
-        if let attrStr {
-            switch parseAttributes(attrStr, line: line, col: col) {
-            case .success(let parsed): attrs = parsed
-            case .failure(let diag): return .failure(diag)
+        var attributes: [String: String] = [:]
+        if !trailing.isEmpty {
+            let (_, raw, error) = splitTrailingAttributes(trailing, line: line, col: col)
+            if let error { return .failure(error) }
+            if let raw {
+                switch parseAttributes(raw, line: line, col: col) {
+                case .success(let parsed): attributes = parsed
+                case .failure(let error): return .failure(error)
+                }
             }
         }
+        return .success(AnnotationFields(id: id, title: title, parameters: parameters, nodeIds: nodeIds, attributes: attributes))
+    }
 
-        let rootId = attrs["root"] ?? nodeIds.first ?? ""
-        let colorHex = attrs["color"] ?? "#3B82F6"
-        let isDashed = attrs["dashed"].map { $0.lowercased() == "true" || $0 == "1" } ?? true
-
-        return .success((
-            CanvasDSLBoundary(id: id, rootNodeId: rootId, nodeIds: nodeIds, title: label, colorHex: colorHex, isDashed: isDashed),
-            true
-        ))
+    private static func parseBoundaryLine(
+        _ trimmed: String, line: Int, col: Int
+    ) -> Result<CanvasDSLBoundary, CanvasDSLDiagnostic> {
+        parseAnnotationFields(trimmed, keyword: "boundary", expectedSyntax: "boundary <id> \"Label\" nodes:[...]", line: line, col: col).map { fields in
+            CanvasDSLBoundary(
+                id: fields.id, rootNodeId: fields.attributes["root"] ?? fields.nodeIds.first ?? "",
+                nodeIds: fields.nodeIds, title: fields.title, colorHex: fields.attributes["color"] ?? "#3B82F6",
+                isDashed: fields.attributes["dashed"].map { $0.lowercased() == "true" || $0 == "1" } ?? true
+            )
+        }
     }
 
     private static func parseSummaryLine(
-        _ trimmed: String,
-        line: Int,
-        col: Int
-    ) -> Result<(summary: CanvasDSLSummary, dummy: Bool), CanvasDSLDiagnostic> {
-        let rest = String(trimmed.dropFirst("summary ".count)).trimmingCharacters(in: .whitespaces)
-        guard let spaceIdx = rest.firstIndex(where: { $0.isWhitespace }) else {
-            return .failure(CanvasDSLDiagnostic(line: line, column: col, severity: .error, message: "Expected 'summary <id> \"Label\" parent:<id> nodes:[...]'."))
-        }
-        let id = String(rest[..<spaceIdx]).trimmingCharacters(in: .whitespaces)
-        var afterId = String(rest[spaceIdx...]).trimmingCharacters(in: .whitespaces)
-
-        let label: String
-        if afterId.hasPrefix("\"") {
-            switch unquotePrefix(afterId, line: line, col: col) {
-            case .success(let res):
-                label = res.value
-                afterId = res.remainder.trimmingCharacters(in: .whitespaces)
-            case .failure(let diag):
-                return .failure(diag)
+        _ trimmed: String, line: Int, col: Int
+    ) -> Result<CanvasDSLSummary, CanvasDSLDiagnostic> {
+        parseAnnotationFields(trimmed, keyword: "summary", expectedSyntax: "summary <id> \"Label\" parent:<id> nodes:[...]", line: line, col: col).map { fields in
+            var parentId = ""
+            if let range = fields.parameters.range(of: "parent:") {
+                let tail = fields.parameters[range.upperBound...]
+                parentId = tail.prefix(while: { !$0.isWhitespace }).trimmingCharacters(in: .whitespaces)
             }
-        } else {
-            label = "Summary"
+            return CanvasDSLSummary(
+                id: fields.id, parentNodeId: parentId, targetNodeIds: fields.nodeIds, title: fields.title,
+                colorHex: fields.attributes["color"] ?? "#8B5CF6"
+            )
         }
-
-        var parentId = ""
-        if let pRange = afterId.range(of: "parent:") {
-            let sub = afterId[pRange.upperBound...]
-            let endIdx = sub.firstIndex(where: { $0.isWhitespace }) ?? sub.endIndex
-            parentId = String(sub[..<endIdx]).trimmingCharacters(in: .whitespaces)
-        }
-
-        var nodeIds: [String] = []
-        var attrStr: String?
-        if let nodesRange = afterId.range(of: "nodes:[") {
-            let afterOpen = afterId[nodesRange.upperBound...]
-            guard let closeIdx = afterOpen.firstIndex(of: "]") else {
-                return .failure(CanvasDSLDiagnostic(line: line, column: col, severity: .error, message: "Unclosed 'nodes:[...]' list in summary."))
-            }
-            let inner = String(afterOpen[..<closeIdx])
-            nodeIds = inner.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            let trailing = String(afterOpen[afterOpen.index(after: closeIdx)...]).trimmingCharacters(in: .whitespaces)
-            if !trailing.isEmpty {
-                let (_, parsedAttrs, attrErr) = splitTrailingAttributes(trailing, line: line, col: col)
-                if let attrErr { return .failure(attrErr) }
-                attrStr = parsedAttrs
-            }
-        } else if !afterId.isEmpty {
-            let (_, parsedAttrs, attrErr) = splitTrailingAttributes(afterId, line: line, col: col)
-            if let attrErr { return .failure(attrErr) }
-            attrStr = parsedAttrs
-        }
-
-        var attrs: [String: String] = [:]
-        if let attrStr {
-            switch parseAttributes(attrStr, line: line, col: col) {
-            case .success(let parsed): attrs = parsed
-            case .failure(let diag): return .failure(diag)
-            }
-        }
-
-        let colorHex = attrs["color"] ?? "#8B5CF6"
-        return .success((
-            CanvasDSLSummary(id: id, parentNodeId: parentId, targetNodeIds: nodeIds, title: label, colorHex: colorHex),
-            true
-        ))
     }
 
     private static func buildNode(

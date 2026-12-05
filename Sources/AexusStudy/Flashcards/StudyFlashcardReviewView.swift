@@ -174,10 +174,6 @@ public struct StudyFlashcardReviewView: View {
         return rawCards.filter { $0.deckName == selectedDeckName }
     }
 
-    private var excerptsById: [UUID: StudyExcerpt] {
-        Dictionary(uniqueKeysWithValues: excerpts.map { ($0.id, $0) })
-    }
-
     private var activeQueue: [StudyFlashcard] {
         reviewQueue(from: allCards, asOf: Date())
     }
@@ -759,7 +755,7 @@ public struct StudyFlashcardReviewView: View {
     // MARK: - 4. Active Flashcard Stage & Rating Dock
 
     private func activeReviewCabin(for card: StudyFlashcard, index: Int, count: Int) -> some View {
-        let linkedExcerpt = card.excerptId.flatMap { excerptsById[$0] }
+        let linkedExcerpt = card.excerptId.flatMap { id in excerpts.first { $0.id == id } }
         let previews = scheduler.orderedPreviews(for: card, now: Date())
         let parsedCloze: ParsedCloze? = {
             if let src = card.clozeSource, !src.isEmpty {

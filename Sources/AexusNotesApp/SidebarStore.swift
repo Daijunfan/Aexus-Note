@@ -735,6 +735,29 @@ public final class SidebarStore: ObservableObject {
         return df
     }()
 
+    /// Adjacent sorted notes often share a display date. Scope reuse to one snapshot
+    /// so language, day boundaries and calendar changes are picked up on its next build.
+    static func makeSnapshotDateFormatter(calendar: Calendar, now: Date) -> (Date) -> String {
+        let year = calendar.component(.year, from: now)
+        let today = calendar.dateInterval(of: .day, for: now)
+        let monthDay = L10n.isEnglish ? monthDayFormatterEN : monthDayFormatterZH
+        let shortYear = L10n.isEnglish ? shortYearFormatterEN : shortYearFormatterZH
+        var lastInterval: DateInterval?
+        var lastLabel = ""
+        return { date in
+            if let interval = lastInterval, date >= interval.start && date < interval.end {
+                return lastLabel
+            }
+            let isToday = today.map { date >= $0.start && date < $0.end } ?? calendar.isDateInToday(date)
+            let formatter = isToday ? timeFormatter
+                : (calendar.component(.year, from: date) == year ? monthDay : shortYear)
+            lastLabel = formatter.string(from: date)
+            lastInterval = formatter.timeZone == calendar.timeZone
+                ? calendar.dateInterval(of: isToday ? .minute : .day, for: date) : nil
+            return lastLabel
+        }
+    }
+
     public static func compactDateString(
         for date: Date,
         calendar: Calendar = .current,

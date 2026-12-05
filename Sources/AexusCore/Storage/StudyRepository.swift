@@ -603,8 +603,12 @@ public final class StudyRepository: @unchecked Sendable {
             ) { (try $0.uuid(0), try $0.uuid(1)) }
             let parentById = Dictionary(uniqueKeysWithValues: parents)
             let removedIds = Set(uniqueSecondaries)
+            var visitedAncestors: Set<UUID> = [primaryId]
             var ancestor = primary.parentId
             while let id = ancestor {
+                guard visitedAncestors.insert(id).inserted else {
+                    throw DatabaseError.invalidData("Cycle detected in study_excerpts hierarchy involving \(id)")
+                }
                 ancestor = parentById[id]
                 if removedIds.contains(id) { primary.parentId = ancestor }
             }

@@ -979,6 +979,7 @@ public enum DrawioCompilerEngine {
         final class SVGPreviewXMLDelegate: NSObject, XMLParserDelegate {
             var boxes: [ParsedBox] = []
             var edges: [(src: String, dst: String)] = []
+            var omittedInvalidGeometry = false
             var finishedFirstPage = false
             var pendingId: String?
             var pendingLabel: String?
@@ -993,6 +994,14 @@ public enum DrawioCompilerEngine {
                     }
                 }
                 return fallback
+            }
+
+            // The emitted rectangles, labels and connectors use integer coordinates.
+            // Validate the full padded interval as well as the separately emitted extent.
+            private func isRepresentable(origin: Double, extent: Double) -> Bool {
+                Int(exactly: extent.rounded(.towardZero)) != nil
+                    && Int(exactly: floor(origin - 24)) != nil
+                    && Int(exactly: ceil(origin + extent + 24)) != nil
             }
 
             func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attr: [String: String] = [:]) {
@@ -1017,6 +1026,10 @@ public enum DrawioCompilerEngine {
                     let y = Double(attr["y"] ?? "0") ?? 0
                     let w = Double(attr["width"] ?? "0") ?? 0
                     let h = Double(attr["height"] ?? "0") ?? 0
+                    guard isRepresentable(origin: x, extent: w), isRepresentable(origin: y, extent: h) else {
+                        omittedInvalidGeometry = true
+                        return
+                    }
                     guard w > 8 && h > 8 else { return }
                     let isBorderlessText = v.style.hasPrefix("text;") || v.style.contains(";text;")
                     let fill = styleValue("fillColor", in: v.style, fallback: isBorderlessText ? "none" : "#EFF6FF", allowNone: true)
@@ -1051,9 +1064,22 @@ public enum DrawioCompilerEngine {
         let minY = (delegate.boxes.map(\.y).min() ?? 0) - 24
         let maxX = (delegate.boxes.map { $0.x + $0.w }.max() ?? 400) + 24
         let maxY = (delegate.boxes.map { $0.y + $0.h }.max() ?? 240) + 24
-        let vw = max(200, Int(ceil(maxX - minX)))
-        let vh = max(120, Int(ceil(maxY - minY)))
-        let boxById = Dictionary(uniqueKeysWithValues: delegate.boxes.map { ($0.id, $0) })
+        // Two individually representable coordinates can be more than Int.max pixels apart.
+        // SVG accepts numeric exponents, so both shapes can still be represented in that case.
+        func dimension(_ distance: Double, minimum: Double) -> String {
+            let pixels = max(minimum, ceil(distance))
+            if let count = Int(exactly: pixels) { return String(count) }
+            return String(pixels)
+        }
+        let vw = dimension(maxX - minX, minimum: 200)
+        let vh = dimension(maxY - minY, minimum: 120)
+        var boxById: [String: ParsedBox] = [:]
+        var ambiguousIds = Set<String>()
+        for box in delegate.boxes where !box.id.isEmpty {
+            if boxById.updateValue(box, forKey: box.id) != nil { ambiguousIds.insert(box.id) }
+        }
+        // Keep every visible box, but avoid drawing a connector to an arbitrary duplicate.
+        for id in ambiguousIds { boxById.removeValue(forKey: id) }
 
         let surfaceFill = isDark ? "#1E1E22" : "#FFFFFF"
         let connectorStroke = isDark ? "#94A3B8" : "#475569"
@@ -1063,6 +1089,13 @@ public enum DrawioCompilerEngine {
             "<defs><marker id=\"aexusArr\" viewBox=\"0 0 10 10\" refX=\"8\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"\(connectorStroke)\"/></marker></defs>",
             "<rect x=\"\(Int(floor(minX)))\" y=\"\(Int(floor(minY)))\" width=\"\(vw)\" height=\"\(vh)\" fill=\"\(surfaceFill)\"/>"
         ]
+
+        if delegate.omittedInvalidGeometry {
+            svgParts.append("<!-- Unrepresentable shape geometry omitted. -->")
+        }
+        if boxById.count != delegate.boxes.count {
+            svgParts.append("<!-- Missing or duplicate cell IDs: ambiguous connectors omitted. -->")
+        }
 
         for edge in delegate.edges {
             guard let s = boxById[edge.src], let t = boxById[edge.dst] else { continue }

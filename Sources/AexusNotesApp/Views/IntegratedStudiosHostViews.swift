@@ -2,9 +2,8 @@ import SwiftUI
 import AexusCore
 import AexusStudy
 import AexusWorkspace
-import AexusGraph
 
-// MARK: - Live Host Bridges for Study Studio (MarginNote), Block Workspace (Notion) & MindMap Studio (XMind)
+// MARK: - Study Studio and Block Workspace
 
 public struct StudySidebarHostView: View {
     public var appState: AppState
@@ -54,31 +53,6 @@ public struct StudyStudioHostView: View {
     }
 }
 
-public struct BlockWorkspaceSidebarHostView: View {
-    public var appState: AppState
-    @ObservedObject private var sidebarStore: SidebarStore
-
-    public init(appState: AppState) {
-        self.appState = appState
-        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
-    }
-
-    public var body: some View {
-        BlockWorkspaceSidebarPanel(
-            store: appState.blockWorkspaceStore,
-            uiZoomScale: sidebarStore.uiZoomScale,
-            accentColor: sidebarStore.accentColor
-        ) {
-            if sidebarStore.centerMode != .blockWorkspace {
-                sidebarStore.centerMode = .blockWorkspace
-            }
-        }
-        .onAppear {
-            appState.blockWorkspaceStore.bootstrapIfNeeded()
-        }
-    }
-}
-
 public struct BlockWorkspaceStudioHostView: View {
     @ObservedObject public var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
@@ -114,59 +88,6 @@ public struct BlockWorkspaceStudioHostView: View {
         )
         .onAppear {
             appState.blockWorkspaceStore.bootstrapIfNeeded()
-        }
-    }
-}
-
-public struct MindMapSidebarHostView: View {
-    @ObservedObject public var appState: AppState
-    @ObservedObject private var sidebarStore: SidebarStore
-
-    public init(appState: AppState) {
-        self.appState = appState
-        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
-    }
-
-    public var body: some View {
-        PreparedReadableNotesFeatureView(appState: appState) { featureNotes in
-            MindMapSidebarPanel(
-                store: appState.mindMapStore,
-                availableNotes: featureNotes,
-                accentColor: sidebarStore.accentColor,
-                accentHex: sidebarStore.snapshot.accentHex,
-                uiZoomScale: sidebarStore.uiZoomScale
-            ) {
-                if sidebarStore.centerMode != .mindmapStudio {
-                    sidebarStore.centerMode = .mindmapStudio
-                }
-            }
-            .onAppear {
-                appState.mindMapStore.bootstrapIfNeeded()
-            }
-        }
-    }
-}
-
-public struct MindMapStudioHostView: View {
-    @ObservedObject public var appState: AppState
-    @ObservedObject private var sidebarStore: SidebarStore
-
-    public init(appState: AppState) {
-        self.appState = appState
-        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
-    }
-
-    public var body: some View {
-        PreparedReadableNotesFeatureView(appState: appState) { featureNotes in
-            MindMapStudioWorkspaceView(
-                store: appState.mindMapStore,
-                availableNotes: featureNotes,
-                accentColor: appState.accentColor,
-                accentHex: sidebarStore.snapshot.accentHex
-            )
-            .onAppear {
-                appState.mindMapStore.bootstrapIfNeeded()
-            }
         }
     }
 }

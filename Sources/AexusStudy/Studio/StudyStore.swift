@@ -1044,14 +1044,27 @@ public final class StudyStore: ObservableObject {
         scheduleDebouncedExcerptSave(target, preserveUpdatedAt: true)
     }
 
-    public func reparentExcerpt(draggedId: UUID, newParentId: UUID?, insertIndex: Int? = nil) {
-        guard draggedId != newParentId else { return }
-        // Guard against cycles in-memory first for instant visual response
-        var cursor = newParentId
-        while let current = cursor {
-            if current == draggedId { return }
-            cursor = excerpts.first(where: { $0.id == current })?.parentId
+    private func ancestorIndices(startingAt parentId: UUID?, excluding excerptId: UUID) -> (indices: [Int], hasCycle: Bool) {
+        guard let parentId else { return ([], false) }
+        let indexByID = Dictionary(
+            excerpts.enumerated().lazy.map { ($0.element.id, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var visited: Set<UUID> = [excerptId]
+        var indices: [Int] = []
+        var cursor: UUID? = parentId
+        while let id = cursor {
+            guard visited.insert(id).inserted else { return (indices, true) }
+            guard let index = indexByID[id] else { break }
+            indices.append(index)
+            cursor = excerpts[index].parentId
         }
+        return (indices, false)
+    }
+
+    public func reparentExcerpt(draggedId: UUID, newParentId: UUID?, insertIndex: Int? = nil) {
+        guard draggedId != newParentId,
+              !ancestorIndices(startingAt: newParentId, excluding: draggedId).hasCycle else { return }
         if let idx = excerpts.firstIndex(where: { $0.id == draggedId }) {
             excerpts[idx].parentId = newParentId
         }
@@ -1181,10 +1194,15 @@ public final class StudyStore: ObservableObject {
         if let filter = activeTagFilter, !excerpt.tags.contains(filter) {
             activeTagFilter = nil
         }
-        var parentId = excerpt.parentId
-        while let id = parentId, let parent = excerpts.first(where: { $0.id == id }) {
-            if parent.isCollapsed { toggleExcerptCollapse(id: id) }
-            parentId = parent.parentId
+        let ancestors = ancestorIndices(startingAt: excerpt.parentId, excluding: excerpt.id)
+        let collapsed = ancestors.indices.filter { excerpts[$0].isCollapsed }
+        if !collapsed.isEmpty {
+            var expanded = excerpts
+            for index in collapsed { expanded[index].isCollapsed = false }
+            excerpts = expanded
+            for index in collapsed {
+                scheduleDebouncedExcerptSave(expanded[index], preserveUpdatedAt: true)
+            }
         }
         selectedExcerptId = excerpt.id
     }

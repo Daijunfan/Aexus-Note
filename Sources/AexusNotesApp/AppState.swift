@@ -273,7 +273,7 @@ public final class AppState: ObservableObject {
             self.searchEngine = nil
         }
 
-        let workspaceDatabase = openedDB ?? (try! DatabaseManager(databaseURL: URL(fileURLWithPath: ":memory:")))
+        let workspaceDatabase = openedDB ?? DatabaseManager.inMemoryOrUnavailable()
         let wsRepository = WorkspaceRepository(database: workspaceDatabase)
         self.workspaceRepository = wsRepository
         let wsStore = WorkspaceStore(repository: wsRepository)
@@ -948,7 +948,6 @@ public final class AppState: ObservableObject {
             let fetchedSmartFolders = try repository.fetchAllSmartFolders()
             let fetchedAttachments = try repository.fetchAllAttachments()
             let fetchedLinks = try repository.fetchAllLinks()
-            let fetchedTags = try repository.fetchAllTags()
             let fetchedTaskCategories = (try? repository.fetchTaskCategories()) ?? []
             let fetchedIndexedTasks = (try? repository.fetchIndexedTasks(categoryId: nil, folderId: nil, includeCompleted: true)) ?? []
             let fetchedTemplates = try repository.fetchAllTemplates()
@@ -957,8 +956,14 @@ public final class AppState: ObservableObject {
 
             guard prepareNoteCatalogReload(attachments: fetchedAttachments) else { return }
             guard try reloadNoteCatalog(smartFolders: fetchedSmartFolders, attachments: fetchedAttachments) else { return }
-            let validLockedIds = Set((activeNoteSummaries + recentlyDeletedNoteSummaries).filter(\.isLocked).map(\.id))
-            let filteredUnlocked = unlockedNoteCache.filter { validLockedIds.contains($0.key) }
+            let fetchedTags = try repository.tagCounts(forActiveSummaries: activeNoteSummaries)
+            let filteredUnlocked: [UUID: Note]
+            if unlockedNoteCache.isEmpty {
+                filteredUnlocked = [:]
+            } else {
+                let validLockedIds = Set((activeNoteSummaries + recentlyDeletedNoteSummaries).filter(\.isLocked).map(\.id))
+                filteredUnlocked = unlockedNoteCache.filter { validLockedIds.contains($0.key) }
+            }
 
             if folders != fetchedFolders { folders = fetchedFolders }
             if defaultFolderId != fetchedDefaultFolderId { defaultFolderId = fetchedDefaultFolderId }

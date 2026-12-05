@@ -152,13 +152,15 @@ public final class SearchEngine: Sendable {
                 let sqlPredicates = Self.buildSQLFilterPredicates(
                     hasTextQuery: hasTextQuery, filters: filters, folderId: folderId
                 )
+                let ftsQuery = Self.prefixFTSQuery(terms)
                 let ftsMatches: [UUID: FTSMatch]
                 if !terms.isEmpty {
                     let candidateLimit = limit > Int.max / 2 ? Int.max : max(limit * 2, 100)
                     ftsMatches = try queryFTS(
-                        ftsQuery: Self.prefixFTSQuery(terms),
+                        ftsQuery: ftsQuery,
                         noteWhereClause: sqlPredicates.whereSQL,
                         noteParams: sqlPredicates.params,
+                        isGlobalSearch: filters.isEmpty && folderId == nil,
                         limit: candidateLimit
                     )
                     if ftsMatches.isEmpty && !needsSubstringCheck { return [] }
@@ -219,7 +221,6 @@ public final class SearchEngine: Sendable {
                 try Task.checkCancellation()
                 let winners = ranked.prefix(limit)
                 guard !winners.isEmpty else { return [] }
-                let winnerIds = winners.map { $0.summary.id }
                 let notesByRawID = try repository.fetchNotesByRawIDs(
                     winners.map { $0.rawID }, includeDeleted: false
                 )
@@ -229,8 +230,8 @@ public final class SearchEngine: Sendable {
                     snippets = [:]
                 } else {
                     snippets = try queryFTSSnippets(
-                        ftsQuery: Self.prefixFTSQuery(terms),
-                        rowIDs: winnerIds.compactMap { ftsMatches[$0]?.rowID }
+                        ftsQuery: ftsQuery,
+                        rowIDs: winners.compactMap { ftsMatches[$0.summary.id]?.rowID }
                     )
                 }
 
@@ -262,6 +263,7 @@ public final class SearchEngine: Sendable {
         ftsQuery: String,
         noteWhereClause: String,
         noteParams: [SQLiteValue],
+        isGlobalSearch: Bool,
         limit: Int
     ) throws -> [UUID: FTSMatch] {
         try database.read { conn in
@@ -270,25 +272,29 @@ public final class SearchEngine: Sendable {
             allParams.append(contentsOf: noteParams)
             allParams.append(.int(Int64(limit)))
 
-            let rows = try conn.query(
+            // Global search probes the note primary key for each FTS hit. Explicit
+            // filters can produce a small eligible set through their own indexes.
+            let eligibleNotes = isGlobalSearch
+                ? "EXISTS (SELECT 1 FROM notes n WHERE n.id = notes_fts.note_id AND \(noteWhereClause))"
+                : "note_id IN (SELECT id FROM notes n WHERE \(noteWhereClause))"
+            var lookup: [UUID: FTSMatch] = [:]
+            try conn.visitRows(
                 """
                 SELECT rowid, note_id, bm25(notes_fts)
                 FROM notes_fts
                 WHERE notes_fts MATCH ?
-                  AND note_id IN (SELECT id FROM notes n WHERE \(noteWhereClause))
+                  AND \(eligibleNotes)
                 ORDER BY bm25(notes_fts)
                 LIMIT ?;
                 """,
                 params: allParams
-            ) { row -> (UUID?, FTSMatch) in
+            ) { row in
                 try Task.checkCancellation()
-                return (UUID(uuidString: row.string(1)), FTSMatch(rowID: row.int64(0), rank: row.double(2)))
-            }
-            var lookup: [UUID: FTSMatch] = [:]
-            lookup.reserveCapacity(rows.count)
-            for (id, match) in rows {
-                // Preserve the original last-row-wins pairing if an index contains duplicate note IDs.
-                if let id { lookup[id] = match }
+                // Duplicate index entries retain the last row's rank and snippet.
+                if let id = row.optionalUUID(1) {
+                    lookup[id] = FTSMatch(rowID: row.int64(0), rank: row.double(2))
+                }
+                return true
             }
             return lookup
         }
@@ -299,7 +305,9 @@ public final class SearchEngine: Sendable {
         let encodedIds = try JSONEncoder().encode(rowIDs)
         return try database.read { conn in
             try Task.checkCancellation()
-            let rows = try conn.query(
+            var snippets: [Int64: String] = [:]
+            snippets.reserveCapacity(rowIDs.count)
+            try conn.visitRows(
                 """
                 SELECT rowid, snippet(notes_fts, 2, '<mark>', '</mark>', '…', 18)
                 FROM notes_fts
@@ -307,14 +315,10 @@ public final class SearchEngine: Sendable {
                   AND rowid IN (SELECT value FROM json_each(?));
                 """,
                 params: [.text(ftsQuery), .text(String(decoding: encodedIds, as: UTF8.self))]
-            ) { row -> (Int64, String) in
+            ) { row in
                 try Task.checkCancellation()
-                return (row.int64(0), row.string(1))
-            }
-            var snippets: [Int64: String] = [:]
-            snippets.reserveCapacity(rows.count)
-            for (rowID, snippet) in rows {
-                snippets[rowID] = snippet
+                snippets[row.int64(0)] = row.string(1)
+                return true
             }
             return snippets
         }
@@ -378,13 +382,10 @@ public final class SearchEngine: Sendable {
             """
 
             var matchedIds: [UUID] = []
-            _ = try conn.query(sql, params: candidateParams) { row -> Void in
+            try conn.visitRows(sql, params: candidateParams) { row in
                 try Task.checkCancellation()
                 let noteId = try row.uuid(0)
-                let title = row.string(1)
-                let plainText = row.string(2)
                 let tagsJSON = row.string(3)
-                let ocrText = row.string(4)
 
                 let tags: [String]
                 if tagsJSON.isEmpty || tagsJSON == "[]" {
@@ -393,23 +394,18 @@ public final class SearchEngine: Sendable {
                     tags = (try? decoder.decode([String].self, from: Data(tagsJSON.utf8))) ?? []
                 }
 
-                if !normalizedTagFilters.isEmpty {
-                    for tagFilter in normalizedTagFilters {
-                        let ok = tags.contains { raw in
-                            let lower = raw.lowercased()
-                            return lower == tagFilter.exact || lower.hasPrefix(tagFilter.prefixWithSlash)
-                        }
-                        if !ok { return }
-                    }
-                }
+                guard Self.matchesTags(tags, filters: normalizedTagFilters) else { return true }
 
                 let matchedByFTS = ftsMatches[noteId] != nil
                 if matchedByFTS && termsCount == queryChunks.count && !queryChunks.isEmpty {
                     matchedIds.append(noteId)
-                    return
+                    return true
                 }
 
-                guard !queryChunks.isEmpty else { return }
+                guard !queryChunks.isEmpty else { return true }
+                let title = row.string(1)
+                let plainText = row.string(2)
+                let ocrText = row.string(4)
                 let tagsJoined = tags.isEmpty ? "" : tags.joined(separator: " ")
                 let matchedAllChunks = queryChunks.allSatisfy { chunk in
                     title.localizedCaseInsensitiveContains(chunk)
@@ -417,9 +413,8 @@ public final class SearchEngine: Sendable {
                         || (!tagsJoined.isEmpty && tagsJoined.localizedCaseInsensitiveContains(chunk))
                         || (!ocrText.isEmpty && ocrText.localizedCaseInsensitiveContains(chunk))
                 }
-                if matchedAllChunks {
-                    matchedIds.append(noteId)
-                }
+                if matchedAllChunks { matchedIds.append(noteId) }
+                return true
             }
             return matchedIds
         }

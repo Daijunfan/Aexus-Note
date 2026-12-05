@@ -103,6 +103,30 @@ final class M1CoreSyncAndCanvasDSLTests: XCTestCase {
         }
     }
 
+    func testCanvasAnnotationsKeepDefaultsAndEscapedSeparators() throws {
+        let input = #"""
+        aexus-canvas v1
+        kind: mindmap
+        - "Root" [id:root, note:[[甲,乙 | 丁]]]
+          - "Child" [id:child, tag:"a,\"b|c\""]
+        boundary b nodes:[child] [root:root, dashed:0]
+        summary s parent:root nodes:[child]
+        """#
+        let doc = try AexusCanvasDSL.parse(input).get()
+        XCTAssertEqual(doc.nodes.first?.linkedNoteTitle, "甲,乙 | 丁")
+        let child = try XCTUnwrap(doc.nodes.first?.children.first)
+        XCTAssertEqual(child.id, "child")
+        XCTAssertEqual(child.labels, [#"a,"b|c""#])
+        let boundary = try XCTUnwrap(doc.boundaries.first)
+        XCTAssertEqual(boundary.title, "Boundary")
+        XCTAssertEqual(boundary.rootNodeId, "root")
+        XCTAssertFalse(boundary.isDashed)
+        let summary = try XCTUnwrap(doc.summaries.first)
+        XCTAssertEqual(summary.title, "Summary")
+        XCTAssertEqual(summary.parentNodeId, "root")
+        XCTAssertEqual(summary.targetNodeIds, ["child"])
+    }
+
     func testCanvasDSLMindMapAndDrawioRoundTripAndDiff() throws {
         let noteUUID = UUID()
         let studyDocUUID = UUID()

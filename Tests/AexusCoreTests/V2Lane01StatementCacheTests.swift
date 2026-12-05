@@ -115,6 +115,43 @@ final class V2Lane01StatementCacheTests: XCTestCase {
         }
     }
 
+    func testTextAndBlobBindingsPreserveEmbeddedZeros() throws {
+        try withConnection { connection in
+            let title = "前\0后🙂"
+            let bytes = Data([0, 255, 0, 1])
+            let lengths = try connection.query("SELECT ?1, ?2, ?3, ?4, ?5;", params: [
+                .text(title), .blob(bytes), .text(""), .blob(Data()), .null
+            ]) { row in
+                XCTAssertEqual(row.string(0), title)
+                XCTAssertEqual(row.blob(1), bytes)
+                XCTAssertEqual(row.optionalString(2), "")
+                XCTAssertEqual(row.blob(3), Data())
+                XCTAssertNil(row.optionalString(4))
+                return row.string(0).utf8.count
+            }
+            XCTAssertEqual(lengths, [title.utf8.count])
+        }
+    }
+
+    func testUnavailableStorageRejectsWorkWithoutEnteringItsClosures() throws {
+        let temporary = DatabaseManager.inMemoryOrUnavailable()
+        XCTAssertEqual(try temporary.read { try $0.scalarInt("SELECT 1") }, 1)
+
+        let closed = DatabaseManager(unavailableAt: URL(fileURLWithPath: ":memory:"))
+        var entered = false
+        let work: (DatabaseConnection) -> Void = { _ in entered = true }
+        func verifyOpenFailure(_ error: Error) {
+            guard case DatabaseError.openFailed = error else {
+                XCTFail("Expected an unavailable database, got \(error)")
+                return
+            }
+        }
+        XCTAssertThrowsError(try closed.read(work), "", verifyOpenFailure)
+        XCTAssertThrowsError(try closed.perform(work), "", verifyOpenFailure)
+        XCTAssertThrowsError(try closed.inTransaction(work), "", verifyOpenFailure)
+        XCTAssertFalse(entered)
+    }
+
     private func withConnection(
         file: StaticString = #filePath,
         line: UInt = #line,

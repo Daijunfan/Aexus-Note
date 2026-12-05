@@ -310,6 +310,7 @@ extension AexusCanvasDSL {
 
             var rootElementName: String?
             var pages: [DrawioPageSummary] = []
+            var pageIds = Set<String>()
             var rawVertices: [RawDrawioVertex] = []
             var rawEdges: [RawDrawioEdge] = []
 
@@ -336,10 +337,11 @@ extension AexusCanvasDSL {
                 }
                 switch elementName {
                 case "diagram":
-                    var pid = (attr["id"]?.isEmpty == false ? attr["id"]! : "page-\(pages.count + 1)")
-                    let pname = (attr["name"]?.isEmpty == false ? attr["name"]! : "Page-\(pages.count + 1)")
-                    while pages.contains(where: { $0.id == pid }) {
-                        pid += "_\(pages.count + 1)"
+                    let number = pages.count + 1
+                    var pid = attr["id"].flatMap { $0.isEmpty ? nil : $0 } ?? "page-\(number)"
+                    let pname = attr["name"].flatMap { $0.isEmpty ? nil : $0 } ?? "Page-\(number)"
+                    while !pageIds.insert(pid).inserted {
+                        pid += "_\(number)"
                     }
                     currentPageId = pid
                     currentDiagramHasModel = false
@@ -492,7 +494,7 @@ extension AexusCanvasDSL {
                 pageId: vertex.pageId,
                 pageName: pageNames[vertex.pageId] ?? vertex.pageId,
                 cellId: vertex.id,
-                label: decodeDrawioLabel(vertex.rawLabel, style: vertex.style, primaryOnly: true),
+                label: DrawioLabelSanitizer.canvasLabel(from: vertex.rawLabel, primaryOnly: true),
                 noteId: vertex.noteId
             )
         }
@@ -551,7 +553,7 @@ extension AexusCanvasDSL {
             let parentGroupId: String? = (v.parentId != "0" && v.parentId != "1")
                 ? (pageVertexIdMap[v.pageId]?[v.parentId] ?? sanitizeIdentifier(v.parentId))
                 : nil
-            let cleanLabel = decodeDrawioLabel(v.rawLabel, style: v.style, primaryOnly: true)
+            let cleanLabel = DrawioLabelSanitizer.canvasLabel(from: v.rawLabel, primaryOnly: true)
             let noteId = v.noteId ?? notesByPage[v.pageId]?[v.id]
             shapes.append((v.pageId, v.id, cleanLabel, noteId))
             let extractedLatex = v.explicitLatex ?? extractDrawioLatex(from: v.rawLabel)
@@ -615,7 +617,7 @@ extension AexusCanvasDSL {
                 id: eid,
                 sourceId: src,
                 targetId: dst,
-                label: decodeDrawioLabel(e.label, style: e.style, primaryOnly: false),
+                label: DrawioLabelSanitizer.canvasLabel(from: e.label, primaryOnly: false),
                 colorHex: color,
                 isDashed: dashed,
                 arrow: arrow,
@@ -665,6 +667,13 @@ extension AexusCanvasDSL {
             model = nil
         }
 
+        func attribute(_ name: String, _ value: String) throws -> XMLNode {
+            guard let node = XMLNode.attribute(withName: name, stringValue: value) as? XMLNode else {
+                throw DatabaseError.invalidData("Could not create Draw.io XML attribute '\(name)'.")
+            }
+            return node
+        }
+
         let objects = model?.elements(forName: "root").first?.children ?? []
         for case let element as XMLElement in objects {
             let cell = element.name == "mxCell" ? element : element.elements(forName: "mxCell").first
@@ -679,8 +688,8 @@ extension AexusCanvasDSL {
                 let wrapper: XMLElement
                 if element === cell {
                     wrapper = XMLElement(name: "UserObject")
-                    wrapper.addAttribute(XMLNode.attribute(withName: "id", stringValue: cellId) as! XMLNode)
-                    wrapper.addAttribute(XMLNode.attribute(withName: "label", stringValue: cell.attribute(forName: "value")?.stringValue ?? "") as! XMLNode)
+                    wrapper.addAttribute(try attribute("id", cellId))
+                    wrapper.addAttribute(try attribute("label", cell.attribute(forName: "value")?.stringValue ?? ""))
                     cell.removeAttribute(forName: "id")
                     cell.removeAttribute(forName: "value")
                     if let parent = cell.parent as? XMLElement {
@@ -692,7 +701,7 @@ extension AexusCanvasDSL {
                 } else {
                     wrapper = element
                 }
-                wrapper.addAttribute(XMLNode.attribute(withName: "aexusNoteId", stringValue: noteId.uuidString) as! XMLNode)
+                wrapper.addAttribute(try attribute("aexusNoteId", noteId.uuidString))
             }
             return file.xmlString
         }
@@ -761,44 +770,6 @@ extension AexusCanvasDSL {
         let arrow = edge.arrow ?? "block"
         let endFill = (arrow == "open" || arrow == "none") ? "0" : "1"
         return "edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;\(dashed)strokeColor=\(stroke);strokeWidth=2;endArrow=\(arrow);endFill=\(endFill);fontFamily=PingFang SC;"
-    }
-
-    private static func decodeDrawioLabel(_ rawLabel: String, style: String, primaryOnly: Bool) -> String {
-        guard !rawLabel.isEmpty else { return "" }
-        var working = rawLabel
-
-        if primaryOnly {
-            if let specRegex = try? NSRegularExpression(
-                pattern: #"(?is)<div[^>]*\bdata-aexus-spec\s*=\s*["']1["'][^>]*>.*?</div>"#
-            ) {
-                let range = NSRange(working.startIndex..<working.endIndex, in: working)
-                working = specRegex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-            }
-            if let legacyHrRegex = try? NSRegularExpression(pattern: #"(?is)<hr\b[^>]*>\s*\$\$.*$"#) {
-                let range = NSRange(working.startIndex..<working.endIndex, in: working)
-                working = legacyHrRegex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-            }
-        }
-
-        let blockBreakPattern = #"(?i)<\s*(br\s*/?|hr\b[^>]*/?|/div|/p|/li|/tr|/h[1-6])\s*>"#
-        if let regex = try? NSRegularExpression(pattern: blockBreakPattern) {
-            let range = NSRange(working.startIndex..<working.endIndex, in: working)
-            working = regex.stringByReplacingMatches(in: working, range: range, withTemplate: " ")
-        }
-
-        // Only strip known Draw.io HTML formatting tags so literal <Tag> or `< y && y >` text is preserved
-        let htmlTagPattern = #"(?is)</?(?:br|hr|div|span|b|strong|i|em|u|s|strike|sub|sup|p|font|ul|ol|li|table|thead|tbody|tr|td|th|h[1-6]|pre|code|blockquote|a|img|small|big|center)\b[^>]*>"#
-        if let tagRegex = try? NSRegularExpression(pattern: htmlTagPattern) {
-            let range = NSRange(working.startIndex..<working.endIndex, in: working)
-            working = tagRegex.stringByReplacingMatches(in: working, range: range, withTemplate: "")
-        }
-
-        working = DrawioLabelSanitizer.decodeHTMLEntities(working)
-        let collapsed = working
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func inflateDrawioDiagramPayload(_ base64Payload: String) -> String? {
@@ -881,17 +852,17 @@ extension AexusCanvasDSL {
         return tryDecodeXML(zlibInflated)
     }
 
+    private static let latexExpressions: [NSRegularExpression] = [
+        #"(?is)<hr\b[^>]*>\s*\$\$(.+?)\$\$\s*$"#,
+        #"(?is)<div[^>]*\bdata-aexus-spec\s*=\s*["']1["'][^>]*>\s*\$\$(.+?)\$\$\s*</div>"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
     private static func extractDrawioLatex(from rawLabel: String) -> String? {
-        guard !rawLabel.isEmpty else { return nil }
-        let patterns = [
-            #"(?is)<hr\b[^>]*>\s*\$\$(.+?)\$\$\s*$"#,
-            #"(?is)<div[^>]*\bdata-aexus-spec\s*=\s*["']1["'][^>]*>\s*\$\$(.+?)\$\$\s*</div>"#
-        ]
+        guard rawLabel.utf8.contains(0x24) else { return nil }
         let ns = rawLabel as NSString
         let range = NSRange(location: 0, length: ns.length)
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: rawLabel, range: range),
+        for regex in latexExpressions {
+            guard let match = regex.firstMatch(in: rawLabel, range: range),
                   match.numberOfRanges >= 2,
                   let latexRange = Range(match.range(at: 1), in: rawLabel) else {
                 continue
