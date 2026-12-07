@@ -136,6 +136,7 @@ public struct DrawioStudioWorkspaceView: View {
             }
         }
         .onDisappear {
+            drawioStore.flushPendingDetachedNoteSaves()
             canvasController.flushSnapshotNow()
         }
         .sheet(isPresented: $drawioStore.isTemplateGalleryPresented) {
@@ -240,7 +241,26 @@ public struct DrawioStudioWorkspaceView: View {
                     .offset(y: -26)
                     .transition(.scale(scale: 0.95).combined(with: .opacity))
             }
+
+            // Commercial-Grade Floating In-Canvas Note Mini-Window (Double-Click Any Bound Node)
+            if isWorkspaceActive, let floatingTarget = drawioStore.floatingNoteWindow {
+                GeometryReader { overlayGeo in
+                    ZStack {
+                        DrawioFloatingNoteWindowView(
+                            appState: appState,
+                            drawioStore: drawioStore,
+                            target: floatingTarget,
+                            accentColor: diagramAccentColor,
+                            canvasSize: overlayGeo.size
+                        )
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .transition(.scale(scale: 0.95).combined(with: .opacity))
+                .zIndex(25)
+            }
         }
+        .animation(AexusMotion.snappySpring, value: drawioStore.floatingNoteWindow)
         // Contextual Shape-to-Note Action Pill & Connect Mode Banner (Top-Center, Floating)
         .overlay(alignment: .top) {
             if shouldShowSelectionBindingPill {
@@ -586,14 +606,27 @@ public struct DrawioStudioWorkspaceView: View {
     }
 
     private var splitNoteStudioPane: some View {
-        VStack(spacing: 0) {
+        let isDetached = effectiveSplitNoteId.map { drawioStore.isDetachedPadNote($0) } ?? false
+        return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "doc.text.fill")
+                Image(systemName: isDetached ? "doc.plaintext" : "doc.text.fill")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(diagramAccentColor)
+                    .foregroundStyle(isDetached ? Color.purple : diagramAccentColor)
 
                 if let noteId = effectiveSplitNoteId,
-                   let note = appState.referenceNoteSummary(for: noteId), !note.isDeleted {
+                   let detached = drawioStore.detachedNote(for: noteId) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(detached.title.isEmpty ? L10n.t("Pad 独立笔记", "Pad Note") : detached.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(AexusTokens.primaryInk)
+                            .lineLimit(1)
+                        Text(L10n.t("Pad 独立笔记 · 与 Notes 解耦", "Pad Note · Decoupled"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Color.purple)
+                            .lineLimit(1)
+                    }
+                } else if let noteId = effectiveSplitNoteId,
+                          let note = appState.referenceNoteSummary(for: noteId), !note.isDeleted {
                     let formattedNoteTitle = LaTeXDisplayFormatter.formatForDisplay(note.title)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(formattedNoteTitle.isEmpty ? L10n.t("无标题节点笔记", "Untitled Node Note") : formattedNoteTitle)
@@ -636,9 +669,11 @@ public struct DrawioStudioWorkspaceView: View {
                     TopBarIconButton(systemImage: "scope", tooltip: L10n.t("在画布聚焦定位此节点", "Locate bound shape on canvas")) {
                         canvasController.spotlight(noteId: noteId)
                     }
-                    TopBarIconButton(systemImage: "arrow.up.left.and.arrow.down.right", tooltip: L10n.t("在笔记编辑器全屏打开", "Open in Note Editor")) {
-                        appState.flushPendingSaves(flushDrawioCanvas: false)
-                        drawioStore.jumpToBoundNoteFromActiveCanvas(noteId: noteId)
+                    if !isDetached {
+                        TopBarIconButton(systemImage: "arrow.up.left.and.arrow.down.right", tooltip: L10n.t("在笔记编辑器全屏打开", "Open in Note Editor")) {
+                            appState.flushPendingSaves(flushDrawioCanvas: false)
+                            drawioStore.jumpToBoundNoteFromActiveCanvas(noteId: noteId)
+                        }
                     }
                 }
 
@@ -654,7 +689,39 @@ public struct DrawioStudioWorkspaceView: View {
 
             HairlineDivider(axis: .horizontal)
 
-            if let noteId = effectiveSplitNoteId {
+            if let noteId = effectiveSplitNoteId, isDetached {
+                NoteEditorView(
+                    document: drawioStore.detachedDocumentBinding(for: noteId),
+                    noteId: noteId,
+                    settings: appState.settings,
+                    commandController: drawioStore.splitEditorCommandController,
+                    attachmentStore: appState.attachmentStore,
+                    availableNotes: appState.availableNoteSummaries,
+                    availableTags: appState.availableTagNames,
+                    onOpenNoteLink: { nextId in
+                        appState.navigateToNote(id: nextId)
+                    },
+                    onCreateNoteLink: { title in
+                        appState.openOrCreateNoteLink(title: title)
+                    },
+                    onSelectTag: { tag in
+                        appState.selectSingleTag(tag)
+                    },
+                    onAttachmentAdded: { attachment in
+                        appState.handleAttachmentAdded(attachment)
+                    },
+                    isReadOnly: false,
+                    onQuickLook: { url in
+                        WindowManager.shared.previewFile(at: url)
+                    },
+                    onAttachmentDeleted: { attachmentId in
+                        appState.deleteAttachment(id: attachmentId)
+                    }
+                )
+                .id(noteId)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(AppleNotesTheme.editorBackground)
+            } else if let noteId = effectiveSplitNoteId {
                 CanvasNotePreviewHostView(
                     appState: appState,
                     noteId: noteId,

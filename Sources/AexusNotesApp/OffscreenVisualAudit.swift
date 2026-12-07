@@ -37,6 +37,10 @@ enum OffscreenVisualAudit {
             runMapQA(outputDirectory: outputDirectory)
             return
         }
+        if ProcessInfo.processInfo.environment["AEXUS_AUDIT_SUITE"] == "pad_qa" {
+            runPadQA(outputDirectory: outputDirectory)
+            return
+        }
 
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
@@ -2179,6 +2183,101 @@ enum OffscreenVisualAudit {
         )
 
         print("MAP_QA_PASSED")
+        Foundation.exit(0)
+    }
+
+    private static func runPadQA(outputDirectory: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let outURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aexus-pad-qa-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let dbURL = tempRoot.appendingPathComponent("pad_qa.sqlite")
+        let appState = AppState(databaseURL: dbURL, attachmentsBaseURL: tempRoot)
+        appState.settings.zoomScale = 1.0
+        appState.sidebarStore.zoomScale = 1.0
+        appState.sidebarStore.isOnboardingPresented = false
+
+        let existingNote = appState.createNewNote(inFolder: nil, isQuickNote: false)
+        if let existingNote {
+            appState.updateNoteDocument(
+                noteId: existingNote.id,
+                document: .fromPlainText("系统设计总览\n来自 Notes 页面的已有笔记。")
+            )
+        }
+        appState.flushPendingSaves()
+
+        let size = CGSize(width: 1440, height: 900)
+        appState.selectSidebarTab(.drawio)
+        let drawioStore = appState.drawioStore
+        drawioStore.bootstrapIfNeeded()
+
+        // Create a diagram from template WITHOUT spamming Notes
+        if let tpl = DrawioBuiltInTemplate.allCases.first(where: { $0 != .blankCanvas }) {
+            _ = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: false)
+        }
+        appState.toastItem = nil
+        pumpRunLoop(seconds: 0.45)
+
+        // Create a decoupled Pad-owned Note and open it in the Floating Note Mini-Window (simulating double-click on a bound node)
+        let decoupledId = drawioStore.createAndBindDecoupledPadNote(
+            cellId: nil,
+            customTitle: "网关流量控制方案",
+            openFloatingWindow: true
+        )
+        if let decoupledId {
+            drawioStore.updateDetachedNoteDocument(
+                id: decoupledId,
+                document: .fromPlainText("网关流量控制方案\n这是 Pad 节点的独立笔记小窗：\n- 完全与 Notes 页面解耦，不污染笔记列表\n- 双击画布节点即可原地弹出小窗编辑\n- 支持自由拖拽、放大/缩小，或一键停靠右侧分屏")
+            )
+            drawioStore.flushPendingDetachedNoteSaves()
+        }
+        appState.toastItem = nil
+        pumpRunLoop(seconds: 0.35)
+
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("01_pad_floating_note_light.png")
+        )
+
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: true,
+            to: outURL.appendingPathComponent("02_pad_floating_note_dark.png")
+        )
+
+        // Dock floating window into Right Split Pane
+        drawioStore.dockFloatingNoteToSplitPane()
+        pumpRunLoop(seconds: 0.30)
+
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("03_pad_docked_split_decoupled.png")
+        )
+
+        // Verify ZERO leak into Notes page
+        appState.flushPendingSaves()
+        let notesTitles = appState.activeNoteSummaries.map(\.title)
+        let hasDecoupledLeak = notesTitles.contains(where: { $0.contains("网关流量控制方案") })
+        print("PAD_NOTES_TITLES: \(notesTitles)")
+        print("PAD_DECOUPLED_CHECK: hasDecoupledLeak=\(hasDecoupledLeak), noteCount=\(notesTitles.count)")
+        if hasDecoupledLeak || notesTitles.count != 1 {
+            fputs("PAD_DECOUPLED_ASSERTION_FAILED\n", stderr)
+            Foundation.exit(1)
+        }
+
+        print("PAD_QA_PASSED")
         Foundation.exit(0)
     }
 }

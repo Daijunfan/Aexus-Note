@@ -28,6 +28,15 @@ public final class DrawioStudioStore: ObservableObject {
     @Published public var splitStudioNoteId: UUID? = nil
     public weak var splitStudioHostView: NSView? = nil
 
+    // Floating In-Canvas Note Mini-Window (Double-Click Any Bound Node)
+    @Published public var floatingNoteWindow: DrawioFloatingNoteWindowTarget? = nil
+    public let floatingEditorCommandController = EditorCommandController()
+
+    // Decoupled Pad-Owned Notes Cache (never written to `notes` table)
+    @Published public var detachedNotesCache: [UUID: DrawioDetachedNote] = [:]
+    var pendingDetachedSaveTasks: [UUID: Task<Void, Never>] = [:]
+    var dirtyDetachedNoteIds: Set<UUID> = []
+
     /// Returns the non-deleted `Note` for `id`, filtering out soft-deleted Recently Deleted notes.
     public func activeNote(for id: UUID) -> Note? {
         guard let appState,
@@ -38,6 +47,7 @@ public final class DrawioStudioStore: ObservableObject {
     }
 
     public func containsActiveNote(id: UUID) -> Bool {
+        if isDetachedPadNote(id) { return true }
         guard let summary = appState?.referenceNoteSummary(for: id) else { return false }
         return !summary.isDeleted
     }
@@ -490,8 +500,8 @@ public final class DrawioStudioStore: ObservableObject {
                 title: L10n.t("节点流图画布", "Node Flow Blueprint"),
                 icon: "flowchart",
                 accentHex: "#F08705",
-                autoBindNewNodes: true,
-                syncEdgesToNoteLinks: true
+                autoBindNewNodes: false,
+                syncEdgesToNoteLinks: false
             ) {
                 diagrams = [seeded]
                 activeDiagramId = seeded.id
@@ -661,8 +671,8 @@ public final class DrawioStudioStore: ObservableObject {
                 folderId: folderId,
                 icon: "square.on.circle",
                 accentHex: "#F08705",
-                autoBindNewNodes: true,
-                syncEdgesToNoteLinks: true
+                autoBindNewNodes: false,
+                syncEdgesToNoteLinks: false
             )
             reloadDiagramsAndBindings()
             selectDiagram(id: created.id, isDark: isDark)
@@ -718,8 +728,8 @@ public final class DrawioStudioStore: ObservableObject {
                 svgPreview: previewSVG,
                 icon: template.icon,
                 accentHex: template.accentHex,
-                autoBindNewNodes: true,
-                syncEdgesToNoteLinks: true
+                autoBindNewNodes: false,
+                syncEdgesToNoteLinks: false
             )
             let bindings = compiled.bindings.map {
                 DrawioNodeBinding(
@@ -1459,7 +1469,8 @@ public final class DrawioStudioStore: ObservableObject {
     }
 
     private func publishNoteOverlays(_ metadata: [DrawioNoteOverlayMetadata]) {
-        canvasController.syncNoteMetadataOverlays(metadata)
+        let combined = metadata + detachedNoteOverlayMetadata()
+        canvasController.syncNoteMetadataOverlays(combined)
         let load = pendingCanvasLoad
         pendingCanvasLoad = nil
         load?.action()
@@ -1647,7 +1658,9 @@ public final class DrawioStudioStore: ObservableObject {
             for ev in renamedEvents {
                 let targetTitle = ev.plainTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !targetTitle.isEmpty else { continue }
-                if let stored = appState.cachedNoteBody(for: ev.noteId) ?? knownNotes[ev.noteId] {
+                if self.isDetachedPadNote(ev.noteId) {
+                    self.renameDetachedPadNote(id: ev.noteId, newTitle: targetTitle)
+                } else if let stored = appState.cachedNoteBody(for: ev.noteId) ?? knownNotes[ev.noteId] {
                     let existing = appState.effectiveNoteBodyForFeature(stored)
                     if !existing.isDeleted,
                        appState.isNoteUnlocked(ev.noteId),
@@ -1702,9 +1715,8 @@ public final class DrawioStudioStore: ObservableObject {
         }
 
         canvasController.onOpenBoundNote = { [weak self] event in
-            self?.jumpToBoundNoteFromActiveCanvas(
+            self?.openFloatingNoteWindow(
                 noteId: event.noteId,
-                diagramId: event.diagramId,
                 cellId: event.cellId,
                 shapeLabel: event.shapeLabel
             )

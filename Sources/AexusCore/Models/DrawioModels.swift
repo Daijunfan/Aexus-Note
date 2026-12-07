@@ -116,6 +116,33 @@ public struct DrawioNodeBinding: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+/// A standalone, rich `NoteDocument` owned exclusively by a Pad (Draw.io) diagram shape,
+/// stored in `drawio_detached_notes` and completely decoupled from the Notes page (`notes` table).
+public struct DrawioDetachedNote: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public var diagramId: UUID
+    public var title: String
+    public var document: NoteDocument
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        diagramId: UUID,
+        title: String,
+        document: NoteDocument = NoteDocument.fromPlainText(""),
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.diagramId = diagramId
+        self.title = title
+        self.document = document
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
 /// Enriched reverse-backlink record showing where a given `Note` appears across all Draw.io diagrams.
 public struct DrawioNoteBacklink: Identifiable, Equatable, Hashable, Sendable {
     public var id: String { "\(diagramId.uuidString):\(pageId):\(cellId)" }

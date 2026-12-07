@@ -201,7 +201,7 @@ public struct VisualCanvasSidebarPanel: View {
                 Menu(L10n.t("从精选模板新建", "From Templates")) {
                     ForEach(DrawioBuiltInTemplate.allCases.filter { $0 != .blankCanvas }) { tpl in
                         Button {
-                            _ = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: true, isDark: isDarkAppearance)
+                            _ = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: isDarkAppearance)
                             appState.openDrawioStudio()
                         } label: {
                             Label(tpl.title, systemImage: tpl.icon)

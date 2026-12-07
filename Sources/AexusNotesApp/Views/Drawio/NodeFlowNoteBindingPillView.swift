@@ -31,8 +31,14 @@ public struct NodeFlowSelectionBindingPill: View {
         self.isCompact = isCompact
     }
 
+    private var boundDetachedNote: DrawioDetachedNote? {
+        guard let noteId = canvasController.selectedNoteId else { return nil }
+        return drawioStore.detachedNote(for: noteId)
+    }
+
     private var boundNote: AexusCore.NoteSummary? {
         guard let noteId = canvasController.selectedNoteId,
+              boundDetachedNote == nil,
               let note = appState.referenceNoteSummary(for: noteId),
               !note.isDeleted else { return nil }
         return note
@@ -58,7 +64,9 @@ public struct NodeFlowSelectionBindingPill: View {
             horizontalPadding: 8,
             verticalPadding: 5
         ) {
-            if let note = boundNote {
+            if let detached = boundDetachedNote {
+                boundDetachedContent(note: detached)
+            } else if let note = boundNote {
                 boundContent(note: note)
             } else {
                 unboundContent
@@ -89,6 +97,36 @@ public struct NodeFlowSelectionBindingPill: View {
 
                 pillDivider
             }
+
+            Button {
+                _ = drawioStore.createAndBindDecoupledPadNote(
+                    cellId: canvasController.selectedCellId,
+                    customTitle: trimmedShapeTitle.isEmpty ? nil : trimmedShapeTitle,
+                    openFloatingWindow: true
+                )
+            } label: {
+                HStack(spacing: 4.5) {
+                    Image(systemName: "doc.plaintext")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(L10n.t("独立笔记", "Pad Note"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.purple)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(Color.purple.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .strokeBorder(Color.purple.opacity(0.32), lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7.5, showHoverBackground: false))
+            .aexusPointingHand()
+            .help(L10n.t("创建与 Notes 完全解耦的 Pad 独立笔记并在小窗编辑", "Create a decoupled Pad note and edit in floating window"))
 
             Button {
                 isPickerPresented.toggle()
@@ -140,6 +178,98 @@ public struct NodeFlowSelectionBindingPill: View {
         }
     }
 
+    private func boundDetachedContent(note: DrawioDetachedNote) -> some View {
+        let noteTitle = note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? L10n.t("Pad 独立笔记", "Pad Note")
+            : note.title
+
+        return HStack(spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: "doc.plaintext")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.purple)
+                Text(noteTitle)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AexusTokens.primaryInk)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: isCompact ? 104 : 156, alignment: .leading)
+            }
+            .padding(.leading, 3)
+            .help(L10n.t("Pad 独立笔记（与 Notes 解耦）：\(noteTitle)", "Decoupled Pad note: \(noteTitle)"))
+
+            pillDivider
+
+            Button {
+                drawioStore.openFloatingNoteWindow(
+                    noteId: note.id,
+                    cellId: canvasController.selectedCellId,
+                    shapeLabel: trimmedShapeTitle
+                )
+            } label: {
+                HStack(spacing: 4.5) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(L10n.t("编辑笔记", "Edit Note"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.purple)
+                .padding(.horizontal, 8.5)
+                .padding(.vertical, 4.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .fill(Color.purple.opacity(0.12))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                        .strokeBorder(Color.purple.opacity(0.32), lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7.5, showHoverBackground: false))
+            .aexusPointingHand()
+            .help(L10n.t("打开笔记小窗编辑（双击此形状也可直接打开）", "Open floating note window (or double-click this shape)"))
+
+            PillActionChip(
+                systemImage: "arrow.triangle.2.circlepath",
+                title: isCompact ? nil : L10n.t("更换笔记", "Change Note"),
+                tooltip: L10n.t("更换此形状绑定的笔记", "Change bound note")
+            ) {
+                isPickerPresented.toggle()
+            }
+            .popover(isPresented: $isPickerPresented, arrowEdge: .bottom) {
+                NodeFlowNotePickerView(
+                    appState: appState,
+                    drawioStore: drawioStore,
+                    targetCellId: canvasController.selectedCellId,
+                    shapeLabel: trimmedShapeTitle,
+                    currentBoundNoteId: note.id,
+                    accentColor: accentColor,
+                    isSheetStyle: false,
+                    onDismiss: { isPickerPresented = false }
+                )
+            }
+
+            PillActionChip(
+                systemImage: "link.badge.minus",
+                title: isCompact ? nil : L10n.t("解除绑定", "Unbind"),
+                tooltip: L10n.t("解除笔记绑定", "Unbind note")
+            ) {
+                drawioStore.unbindCell(cellId: canvasController.selectedCellId)
+            }
+
+            pillDivider
+
+            PillActionChip(
+                systemImage: "pencil",
+                title: isCompact ? "F2" : L10n.t("编辑文字 (F2)", "Edit Text (F2)"),
+                tooltip: L10n.t("编辑此形状上的文字 (F2 / Enter)", "Edit shape text (F2 / Enter)")
+            ) {
+                canvasController.editSelectedCellLabel(cellId: canvasController.selectedCellId)
+            }
+        }
+    }
+
     private func boundContent(note: AexusCore.NoteSummary) -> some View {
         let rawTitle = appState.liveNoteTitle(for: note.id) ?? note.title
         let formattedTitle = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
@@ -165,18 +295,18 @@ public struct NodeFlowSelectionBindingPill: View {
 
             pillDivider
 
-            // Primary CTA: Open Note (or Double-Click!)
+            // Primary CTA: Open Floating Note Mini-Window (or Double-Click!)
             Button {
-                drawioStore.jumpToBoundNoteFromActiveCanvas(
+                drawioStore.openFloatingNoteWindow(
                     noteId: note.id,
                     cellId: canvasController.selectedCellId,
                     shapeLabel: trimmedShapeTitle
                 )
             } label: {
                 HStack(spacing: 4.5) {
-                    Image(systemName: "arrow.up.right.square")
+                    Image(systemName: "macwindow")
                         .font(.system(size: 11, weight: .semibold))
-                    Text(L10n.t("打开笔记", "Open Note"))
+                    Text(L10n.t("编辑笔记", "Edit Note"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
                 }
@@ -194,7 +324,7 @@ public struct NodeFlowSelectionBindingPill: View {
             }
             .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7.5, showHoverBackground: false))
             .aexusPointingHand()
-            .help(L10n.t("跳转到关联笔记（双击此形状也可直接跳转）", "Jump to bound note (or double-click this shape)"))
+            .help(L10n.t("打开笔记小窗编辑（双击此形状也可直接打开）", "Open floating note window (or double-click this shape)"))
 
             // Change Note
             PillActionChip(
@@ -427,7 +557,44 @@ public struct NodeFlowNotePickerView: View {
                     .fill(AexusTokens.subtleControlFill)
             )
 
-            // Primary Quick Option: Create & Bind New Note
+            // Top Quick Option: Create & Bind Decoupled Pad-Owned Note (Completely Separate from Notes)
+            Button {
+                _ = drawioStore.createAndBindDecoupledPadNote(
+                    cellId: targetCellId,
+                    customTitle: createNoteDefaultTitle,
+                    openFloatingWindow: true
+                )
+                onDismiss()
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                            .fill(Color.purple.opacity(0.14))
+                            .frame(width: 26, height: 26)
+                        Image(systemName: "doc.plaintext")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Color.purple)
+                    }
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(L10n.t("新建独立 Pad 笔记（与 Notes 解耦）", "New Decoupled Pad Note"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color.purple)
+                            .lineLimit(1)
+                        Text(L10n.t("由画板独立管理，不会出现在 Notes 页面", "Owned by Pad only, separate from Notes"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(AexusTokens.secondaryInk)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.purple.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+
+            // Secondary Quick Option: Create & Bind New Notes-Page Note
             Button {
                 _ = drawioStore.createAndBindNewNoteForCell(
                     cellId: targetCellId,

@@ -941,4 +941,124 @@ public final class DrawioRepository: @unchecked Sendable {
             updatedAt: row.date(6)
         )
     }
+
+    // MARK: - Decoupled Pad-Owned Notes (`drawio_detached_notes`)
+
+    private static let detachedEncoder: JSONEncoder = {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .secondsSince1970
+        return enc
+    }()
+
+    private static let detachedDecoder: JSONDecoder = {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .secondsSince1970
+        return dec
+    }()
+
+    public func fetchDetachedNote(id: UUID) throws -> DrawioDetachedNote? {
+        try database.read { conn in
+            try conn.queryOne(
+                """
+                SELECT id, diagram_id, title, document_json, created_at, updated_at
+                FROM drawio_detached_notes
+                WHERE id = ?;
+                """,
+                params: [.uuid(id)]
+            ) { row in
+                try Self.mapDetachedNote(row)
+            }
+        }
+    }
+
+    public func fetchDetachedNotes(forDiagram diagramId: UUID) throws -> [DrawioDetachedNote] {
+        try database.read { conn in
+            try conn.query(
+                """
+                SELECT id, diagram_id, title, document_json, created_at, updated_at
+                FROM drawio_detached_notes
+                WHERE diagram_id = ?
+                ORDER BY created_at ASC;
+                """,
+                params: [.uuid(diagramId)]
+            ) { row in
+                try Self.mapDetachedNote(row)
+            }
+        }
+    }
+
+    @discardableResult
+    public func createDetachedNote(
+        id: UUID = UUID(),
+        diagramId: UUID,
+        title: String,
+        initialBody: String = ""
+    ) throws -> DrawioDetachedNote {
+        let now = Date()
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = trimmed.isEmpty ? L10n.t("节点笔记", "Node Note") : trimmed
+        let initialText = initialBody.isEmpty ? resolvedTitle + "\n" : "\(resolvedTitle)\n\(initialBody)"
+        let note = DrawioDetachedNote(
+            id: id,
+            diagramId: diagramId,
+            title: resolvedTitle,
+            document: NoteDocument.fromPlainText(initialText),
+            createdAt: now,
+            updatedAt: now
+        )
+        return try saveDetachedNote(note)
+    }
+
+    @discardableResult
+    public func saveDetachedNote(_ note: DrawioDetachedNote) throws -> DrawioDetachedNote {
+        var updated = note
+        updated.updatedAt = Date()
+        let extracted = updated.document.extractedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extracted.isEmpty {
+            updated.title = extracted
+        }
+        let docData = try Self.detachedEncoder.encode(updated.document)
+        let docJSON = String(decoding: docData, as: UTF8.self)
+        try database.perform { conn in
+            try conn.run(
+                """
+                INSERT INTO drawio_detached_notes (id, diagram_id, title, document_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    document_json = excluded.document_json,
+                    updated_at = excluded.updated_at;
+                """,
+                params: [
+                    .uuid(updated.id),
+                    .uuid(updated.diagramId),
+                    .text(updated.title),
+                    .text(docJSON),
+                    .date(updated.createdAt),
+                    .date(updated.updatedAt)
+                ]
+            )
+        }
+        return updated
+    }
+
+    public func deleteDetachedNote(id: UUID) throws {
+        try database.perform { conn in
+            try conn.run("DELETE FROM drawio_detached_notes WHERE id = ?;", params: [.uuid(id)])
+        }
+    }
+
+    private static func mapDetachedNote(_ row: SQLiteRow) throws -> DrawioDetachedNote {
+        let docJSON = row.string(3)
+        let doc = (try? detachedDecoder.decode(NoteDocument.self, from: Data(docJSON.utf8)))
+            ?? NoteDocument.fromPlainText("")
+        return DrawioDetachedNote(
+            id: try row.uuid(0),
+            diagramId: try row.uuid(1),
+            title: row.string(2),
+            document: doc,
+            createdAt: row.date(4),
+            updatedAt: row.date(5)
+        )
+    }
 }

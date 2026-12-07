@@ -594,6 +594,18 @@ public final class DatabaseManager: @unchecked Sendable {
 
         CREATE INDEX IF NOT EXISTS idx_topology_detached_notes_map
             ON topology_detached_notes(map_id);
+
+        CREATE TABLE IF NOT EXISTS drawio_detached_notes (
+            id TEXT PRIMARY KEY,
+            diagram_id TEXT NOT NULL REFERENCES drawio_diagrams(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            document_json TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_drawio_detached_notes_diagram
+            ON drawio_detached_notes(diagram_id);
         """)
     }
 
