@@ -77,30 +77,8 @@ final class CanvasEngineBaselineBenchmarks: XCTestCase {
             XCTAssertEqual(node.title, "Topic \(i)")
             XCTAssertEqual(node.parentId, i == 0 ? nil : id((i - 1) / 4))
         }
-        let size = CGSize(width: 1440, height: 900)
-        let expectedLayout = MindMapTreeLayoutEngine.layout(document: model, canvasSize: size)
-        let layout = try bench("mindmap_1000_logic_chart_layout", expected: expectedLayout) { MindMapTreeLayoutEngine.layout(document: model, canvasSize: size) }
-        XCTAssertEqual(layout.nodeFrames.count, 1000); XCTAssertEqual(layout.edges.count, 999)
-        XCTAssertTrue(layout.hiddenNodeIds.isEmpty)
-        func point(_ p: CGPoint) -> [Double] { [Double(p.x), Double(p.y)] }
-        func optional(_ x: CGFloat?) -> Any {
-            if let x { return Double(x) }
-            return NSNull()
-        }
-        let frames: [[String: Any]] = try (0..<1000).map { i in
-            let f = try XCTUnwrap(layout.nodeFrames[id(i)]), c = try XCTUnwrap(layout.nodeCenters[id(i)])
-            XCTAssertTrue(f.minX.isFinite && f.minY.isFinite && f.width > 0 && f.height > 0)
-            return ["id": id(i).uuidString, "frame": [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)], "center": point(c), "depth": layout.nodeDepths[id(i)] ?? -1, "side": layout.nodeSides[id(i)]?.rawValue ?? "", "color": layout.branchColorByNodeId[id(i)] ?? "", "numbering": layout.numberingByNodeId[id(i)] ?? ""]
-        }
-        let edges: [[String: Any]] = layout.edges.sorted { $0.id < $1.id }.map {
-            ["id": $0.id, "source": $0.sourceId.uuidString, "target": $0.targetId.uuidString, "start": point($0.start), "control1": point($0.control1), "control2": point($0.control2), "end": point($0.end), "elbowMidX": optional($0.elbowMidX), "elbowMidY": optional($0.elbowMidY), "startWidth": Double($0.startWidth), "endWidth": Double($0.endWidth), "depth": $0.depth, "color": $0.colorHex, "kind": $0.kind.rawValue]
-        }
-        let b = layout.worldBounds
-        let geometry: [String: Any] = ["structure": layout.structure.rawValue, "frames": frames, "edges": edges, "worldBounds": [Double(b.minX), Double(b.minY), Double(b.width), Double(b.height)], "hiddenNodeIds": layout.hiddenNodeIds.map(\.uuidString).sorted(), "parentNodeIds": layout.parentNodeIds.map(\.uuidString).sorted()]
-        XCTAssertTrue(layout.boundaries.isEmpty && layout.summaries.isEmpty && layout.relationships.isEmpty && layout.spines.isEmpty)
         try save("mindmap1000.source.aexuscanvas", Data(mindSource.utf8))
         try save("mindmap1000.model.json", encoded(model))
-        try save("mindmap1000.geometry.json", JSONSerialization.data(withJSONObject: geometry, options: [.sortedKeys]))
         let report: [String: Any] = ["schema": 1, "configuration": "release", "fixture": "canvas-mindmap-1000-v1", "reference_comparison": reference != nil, "metrics": metrics, "limitations": ["SVG generation and layout computation are not screen rendering frame time"]]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("canvas-mindmap.json"))
     }

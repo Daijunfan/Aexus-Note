@@ -100,14 +100,14 @@ public final class SearchEngine: Sendable {
         if !terms.isEmpty {
             let ftsQuery = "{title plain_text tags}: (" + Self.prefixFTSQuery(terms) + ")"
             let ids = overlapping.map { $0.id.uuidString }
-            let json = try JSONEncoder().encode(ids)
+            let encodedIds = try AexusJSON.encodeString(ids)
             bodyMatches = try database.read { conn in
                 Set(try conn.query(
                     """
                     SELECT note_id FROM notes_fts
                     WHERE notes_fts MATCH ? AND note_id IN (SELECT value FROM json_each(?));
                     """,
-                    params: [.text(ftsQuery), .text(String(decoding: json, as: UTF8.self))]
+                    params: [.text(ftsQuery), .text(encodedIds)]
                 ) { try $0.uuid(0) })
             }
         }
@@ -302,7 +302,7 @@ public final class SearchEngine: Sendable {
 
     private func queryFTSSnippets(ftsQuery: String, rowIDs: [Int64]) throws -> [Int64: String] {
         guard !rowIDs.isEmpty else { return [:] }
-        let encodedIds = try JSONEncoder().encode(rowIDs)
+        let encodedIds = try AexusJSON.encodeString(rowIDs)
         return try database.read { conn in
             try Task.checkCancellation()
             var snippets: [Int64: String] = [:]
@@ -314,7 +314,7 @@ public final class SearchEngine: Sendable {
                 WHERE notes_fts MATCH ?
                   AND rowid IN (SELECT value FROM json_each(?));
                 """,
-                params: [.text(ftsQuery), .text(String(decoding: encodedIds, as: UTF8.self))]
+                params: [.text(ftsQuery), .text(encodedIds)]
             ) { row in
                 try Task.checkCancellation()
                 snippets[row.int64(0)] = row.string(1)
@@ -358,15 +358,15 @@ public final class SearchEngine: Sendable {
             candidateParams.append(.text("*\\u*"))
             if termsCount == queryChunks.count, !ftsMatches.isEmpty {
                 alternatives.append("n.id IN (SELECT value FROM json_each(?))")
-                let ids = try JSONEncoder().encode(ftsMatches.keys.map(\.uuidString))
-                candidateParams.append(.text(String(decoding: ids, as: UTF8.self)))
+                let encodedIds = try AexusJSON.encodeString(ftsMatches.keys.map(\.uuidString))
+                candidateParams.append(.text(encodedIds))
             }
             candidateClause = "AND (\(alternatives.joined(separator: " OR ")))"
         }
 
         return try database.read { conn in
             try Task.checkCancellation()
-            let decoder = JSONDecoder()
+            let decoder = AexusJSON.decoder
             let sql = """
             SELECT n.id,
                    n.title,

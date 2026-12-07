@@ -17,7 +17,6 @@ public struct BlockPageOutlineRail: View {
     @State private var isHovered: Bool = false
     @State private var hoveredHeadingId: UUID? = nil
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = AexusLocalization.shared
 
     public init(
         headings: [BlockHeadingOutlineItem],
@@ -40,7 +39,6 @@ public struct BlockPageOutlineRail: View {
     }
 
     public var body: some View {
-        let _ = l10n.language
         if !headings.isEmpty {
             ZStack(alignment: .topTrailing) {
                 if isExpanded {

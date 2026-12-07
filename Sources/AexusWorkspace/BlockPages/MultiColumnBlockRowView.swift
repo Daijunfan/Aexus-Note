@@ -61,7 +61,6 @@ public struct MultiColumnBlockView: View {
     internal let activeSlashAnchorId: UUID?
 
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovered: Bool = false
     @State private var hoveredDividerIndex: Int? = nil
     @State private var draggingDividerIndex: Int? = nil
@@ -70,7 +69,6 @@ public struct MultiColumnBlockView: View {
     @State private var didPushResizeCursor: Bool = false
 
     public var body: some View {
-        let _ = l10n.language
         let normalizedColumns = BlockTreeEngine.normalizeColumnRatios(
             block.columns.isEmpty ? [PageColumn(widthRatio: 0.5), PageColumn(widthRatio: 0.5)] : block.columns
         )

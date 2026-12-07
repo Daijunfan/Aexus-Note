@@ -144,7 +144,6 @@ public struct WorkspaceUndoToastOverlay: View {
     public let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isUndoHovered = false
     @State private var isCloseHovered = false
 
@@ -161,7 +160,6 @@ public struct WorkspaceUndoToastOverlay: View {
     }
 
     public var body: some View {
-        let _ = l10n.language
         let resolvedBlue = WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme)
         HStack(spacing: 10) {
             Image(systemName: banner.canUndo ? "arrow.uturn.backward.circle.fill" : "checkmark.circle.fill")

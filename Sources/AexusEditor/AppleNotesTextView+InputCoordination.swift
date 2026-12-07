@@ -232,8 +232,9 @@ extension AppleNotesTextView {
 
     public func evaluateAndApplyMathNotes() {
         guard let storage = textStorage else { return }
-        // A result needs an equals sign. Still visit existing overlays after its deletion.
-        guard storage.string.range(of: "=", options: .literal) != nil
+        // Fast-path: a result needs an `=` sign or an existing overlay (e.g. after deleting `=`).
+        let nsStr = storage.string as NSString
+        guard nsStr.range(of: "=", options: .literal).location != NSNotFound
             || findMathOverlayRange(in: NSRange(location: 0, length: storage.length), storage: storage) != nil else {
             return
         }

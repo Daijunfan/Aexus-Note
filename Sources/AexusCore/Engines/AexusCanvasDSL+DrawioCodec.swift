@@ -6,118 +6,67 @@ extension AexusCanvasDSL {
     // MARK: - 6. Draw.io XML Bidirectional Codec (Multi-Page, Nested Groups, `aexusNoteId`)
 
     public static func toDrawioXML(_ doc: CanvasDSLDocument) -> String {
-        let diagramDoc = doc.kind == .diagram ? doc : convert(doc, to: .diagram)
-        let laidOut = resolveDiagramLayout(diagramDoc)
-        let pages = laidOut.pages.isEmpty
-            ? [DrawioPageSummary(id: "page-1", name: laidOut.title, index: 0)]
-            : laidOut.pages
-
+        let laidOut = resolveDiagramLayout(doc.kind == .diagram ? doc : convert(doc, to: .diagram))
+        let pages = laidOut.pages.isEmpty ? [DrawioPageSummary(id: "page-1", name: laidOut.title, index: 0)] : laidOut.pages
+        let defaultPageId = pages.first?.id ?? "page-1"
         let flatNodes = resolvedDiagramNodes(laidOut)
-        var diagramBlocks: [String] = []
 
-        for page in pages {
-            let pageGroups = laidOut.groups.filter { ($0.pageId ?? pages.first?.id ?? "page-1") == page.id }
-            let pageNodes = flatNodes.filter { ($0.pageId ?? pages.first?.id ?? "page-1") == page.id }
-            let pageEdges = laidOut.edges.filter { ($0.pageId ?? pages.first?.id ?? "page-1") == page.id }
+        func esc(_ s: String) -> String { escapeXMLAttribute(s) }
+        func geom(_ r: CanvasDSLRect) -> String {
+            "<mxGeometry x=\"\(Int(r.x.rounded()))\" y=\"\(Int(r.y.rounded()))\" width=\"\(Int(r.width.rounded()))\" height=\"\(Int(r.height.rounded()))\" as=\"geometry\" />"
+        }
 
-            var cellLines: [String] = [
-                "        <mxCell id=\"0\" />",
-                "        <mxCell id=\"1\" parent=\"0\" />"
-            ]
+        let diagramBlocks: [String] = pages.map { page in
+            let pageGroups = laidOut.groups.filter { ($0.pageId ?? defaultPageId) == page.id }
+            let pageNodes = flatNodes.filter { ($0.pageId ?? defaultPageId) == page.id }
+            let pageEdges = laidOut.edges.filter { ($0.pageId ?? defaultPageId) == page.id }
 
-            // All frames in laidOut follow the unified parent-relative convention matching Draw.io XML.
-            let orderedGroups = topologicalOrderGroups(pageGroups)
+            var cellLines = ["        <mxCell id=\"0\" />", "        <mxCell id=\"1\" parent=\"0\" />"]
             let validGroupIds = Set(pageGroups.map(\.id))
             let vertexCellIDs = Dictionary(
                 pageGroups.map { ($0.id, $0.cellId ?? $0.id) } + pageNodes.map { ($0.id, $0.cellId ?? $0.id) },
                 uniquingKeysWith: { first, _ in first }
             )
 
-            for group in orderedGroups {
+            for group in topologicalOrderGroups(pageGroups) {
                 let rect = group.frame ?? CanvasDSLRect(x: 40, y: 40, width: 360, height: 220)
                 let parentAttr = group.parentGroupId.flatMap { vertexCellIDs[$0] } ?? "1"
-
-                let fill = group.fillHex ?? "#F8FAFC"
-                let stroke = group.strokeHex ?? "#64748B"
-                let style = group.styleRaw ?? "swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=10;fillColor=\(fill);strokeColor=\(stroke);fontStyle=1;startSize=28;"
-                let groupHTMLLabel = escapeHTMLText(group.label)
-
-                cellLines.append(
-                    """
-                            <mxCell id="\(escapeXMLAttribute(group.cellId ?? group.id))" value="\(escapeXMLAttribute(groupHTMLLabel))" style="\(escapeXMLAttribute(style))" vertex="1" parent="\(escapeXMLAttribute(parentAttr))">
-                              <mxGeometry x="\(Int(rect.x.rounded()))" y="\(Int(rect.y.rounded()))" width="\(Int(rect.width.rounded()))" height="\(Int(rect.height.rounded()))" as="geometry" />
-                            </mxCell>
-                    """
-                )
+                let style = group.styleRaw ?? "swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=10;fillColor=\(group.fillHex ?? "#F8FAFC");strokeColor=\(group.strokeHex ?? "#64748B");fontStyle=1;startSize=28;"
+                cellLines.append("        <mxCell id=\"\(esc(group.cellId ?? group.id))\" value=\"\(esc(escapeHTMLText(group.label)))\" style=\"\(esc(style))\" vertex=\"1\" parent=\"\(esc(parentAttr))\">\n          \(geom(rect))\n        </mxCell>")
             }
 
             for node in pageNodes {
                 let rect = node.frame ?? CanvasDSLRect(x: 80, y: 80, width: 180, height: 64)
-                let parentGroup = node.parentId.flatMap { validGroupIds.contains($0) ? $0 : nil }
-                let parentAttr = parentGroup.flatMap { vertexCellIDs[$0] } ?? "1"
-                let cellID = node.cellId ?? node.id
-                let style = resolveDrawioNodeStyle(node)
-                let htmlLabel = buildDrawioNodeHTMLLabel(node)
-
+                let parentAttr = node.parentId.flatMap { validGroupIds.contains($0) ? vertexCellIDs[$0] : nil } ?? "1"
+                let cellID = esc(node.cellId ?? node.id)
+                let style = esc(resolveDrawioNodeStyle(node))
+                let label = esc(buildDrawioNodeHTMLLabel(node))
                 if let noteId = node.linkedNoteId {
-                    let noteTitleAttr: String = {
-                        if let noteTitle = node.linkedNoteTitle, !noteTitle.isEmpty, noteTitle != node.title {
-                            return " aexusNoteTitle=\"\(escapeXMLAttribute(noteTitle))\""
-                        }
-                        return ""
-                    }()
-                    cellLines.append(
-                        """
-                                <UserObject label="\(escapeXMLAttribute(htmlLabel))" aexusNoteId="\(noteId.uuidString)"\(noteTitleAttr) id="\(escapeXMLAttribute(cellID))">
-                                  <mxCell style="\(escapeXMLAttribute(style))" vertex="1" parent="\(escapeXMLAttribute(parentAttr))">
-                                    <mxGeometry x="\(Int(rect.x.rounded()))" y="\(Int(rect.y.rounded()))" width="\(Int(rect.width.rounded()))" height="\(Int(rect.height.rounded()))" as="geometry" />
-                                  </mxCell>
-                                </UserObject>
-                        """
-                    )
+                    let noteTitleAttr = node.linkedNoteTitle.flatMap { !$0.isEmpty && $0 != node.title ? " aexusNoteTitle=\"\(esc($0))\"" : nil } ?? ""
+                    cellLines.append("        <UserObject label=\"\(label)\" aexusNoteId=\"\(noteId.uuidString)\"\(noteTitleAttr) id=\"\(cellID)\">\n          <mxCell style=\"\(style)\" vertex=\"1\" parent=\"\(esc(parentAttr))\">\n            \(geom(rect))\n          </mxCell>\n        </UserObject>")
                 } else {
-                    cellLines.append(
-                        """
-                                <mxCell id="\(escapeXMLAttribute(cellID))" value="\(escapeXMLAttribute(htmlLabel))" style="\(escapeXMLAttribute(style))" vertex="1" parent="\(escapeXMLAttribute(parentAttr))">
-                                  <mxGeometry x="\(Int(rect.x.rounded()))" y="\(Int(rect.y.rounded()))" width="\(Int(rect.width.rounded()))" height="\(Int(rect.height.rounded()))" as="geometry" />
-                                </mxCell>
-                        """
-                    )
+                    cellLines.append("        <mxCell id=\"\(cellID)\" value=\"\(label)\" style=\"\(style)\" vertex=\"1\" parent=\"\(esc(parentAttr))\">\n          \(geom(rect))\n        </mxCell>")
                 }
             }
 
             for edge in pageEdges {
-                let style = resolveDrawioEdgeStyle(edge)
-                let edgeHTMLLabel = escapeHTMLText(edge.label)
-                cellLines.append(
-                    """
-                            <mxCell id="\(escapeXMLAttribute(edge.cellId ?? edge.id))" value="\(escapeXMLAttribute(edgeHTMLLabel))" style="\(escapeXMLAttribute(style))" edge="1" parent="1" source="\(escapeXMLAttribute(vertexCellIDs[edge.sourceId] ?? edge.sourceId))" target="\(escapeXMLAttribute(vertexCellIDs[edge.targetId] ?? edge.targetId))">
-                              <mxGeometry relative="1" as="geometry" />
-                            </mxCell>
-                    """
-                )
+                let src = esc(vertexCellIDs[edge.sourceId] ?? edge.sourceId)
+                let dst = esc(vertexCellIDs[edge.targetId] ?? edge.targetId)
+                cellLines.append("        <mxCell id=\"\(esc(edge.cellId ?? edge.id))\" value=\"\(esc(escapeHTMLText(edge.label)))\" style=\"\(esc(resolveDrawioEdgeStyle(edge)))\" edge=\"1\" parent=\"1\" source=\"\(src)\" target=\"\(dst)\">\n          <mxGeometry relative=\"1\" as=\"geometry\" />\n        </mxCell>")
             }
 
-            let safePageId = escapeXMLAttribute(page.id)
-            let safePageName = escapeXMLAttribute(page.name)
-            diagramBlocks.append(
-                """
-                  <diagram id="\(safePageId)" name="\(safePageName)">
-                    <mxGraphModel dx="1420" dy="860" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1800" pageHeight="1100" math="1" shadow="0">
-                      <root>
-                \(cellLines.joined(separator: "\n"))
-                      </root>
-                    </mxGraphModel>
-                  </diagram>
-                """
-            )
+            return """
+              <diagram id="\(esc(page.id))" name="\(esc(page.name))">
+                <mxGraphModel dx="1420" dy="860" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1800" pageHeight="1100" math="1" shadow="0">
+                  <root>
+            \(cellLines.joined(separator: "\n"))
+                  </root>
+                </mxGraphModel>
+              </diagram>
+            """
         }
 
-        return """
-        <mxfile host="AexusNotes" version="32.7.4" type="device">
-        \(diagramBlocks.joined(separator: "\n"))
-        </mxfile>
-        """
+        return "<mxfile host=\"AexusNotes\" version=\"32.7.4\" type=\"device\">\n\(diagramBlocks.joined(separator: "\n"))\n</mxfile>"
     }
 
     /// Applies editable DSL properties without rewriting unaffected Draw.io pages or cells.
@@ -127,22 +76,19 @@ extension AexusCanvasDSL {
         if let page = existing.pages.first, existing.pages.count == 1, updated.pages.count == 1,
            updated.pages.first?.id == "page-1", updated.pages.first?.name == "Page-1",
            page.id != "page-1" || page.name != "Page-1" {
-            // Older DSL exports omitted the header for single-page diagrams.
             updated.pages = [page]
-            for index in updated.nodes.indices { updated.nodes[index].pageId = page.id }
-            for index in updated.groups.indices { updated.groups[index].pageId = page.id }
-            for index in updated.edges.indices { updated.edges[index].pageId = page.id }
+            for i in updated.nodes.indices { updated.nodes[i].pageId = page.id }
+            for i in updated.groups.indices { updated.groups[i].pageId = page.id }
+            for i in updated.edges.indices { updated.edges[i].pageId = page.id }
         }
 
         let defaultPage = existing.pages.first?.id ?? "page-1"
-        func recoverIDs<T>(_ values: inout [T], previous: [T], id: KeyPath<T, String>,
-                           pageId: KeyPath<T, String?>, cellId: WritableKeyPath<T, String?>) {
-            let prior = Dictionary(grouping: previous, by: { $0[keyPath: pageId] ?? defaultPage })
-                .mapValues { Dictionary($0.compactMap { cell in cell[keyPath: cellId].map { (cell[keyPath: id], $0) } },
-                                       uniquingKeysWith: { first, _ in first }) }
-            for index in values.indices where values[index][keyPath: cellId] == nil {
-                let value = values[index]
-                values[index][keyPath: cellId] = prior[value[keyPath: pageId] ?? defaultPage]?[value[keyPath: id]]
+        func recoverIDs<T>(_ values: inout [T], previous: [T], id: KeyPath<T, String>, pageId: KeyPath<T, String?>, cellId: WritableKeyPath<T, String?>) {
+            let prior = Dictionary(grouping: previous, by: { $0[keyPath: pageId] ?? defaultPage }).mapValues {
+                Dictionary($0.compactMap { c in c[keyPath: cellId].map { (c[keyPath: id], $0) } }, uniquingKeysWith: { first, _ in first })
+            }
+            for i in values.indices where values[i][keyPath: cellId] == nil {
+                values[i][keyPath: cellId] = prior[values[i][keyPath: pageId] ?? defaultPage]?[values[i][keyPath: id]]
             }
         }
         recoverIDs(&updated.nodes, previous: existing.nodes, id: \.id, pageId: \.pageId, cellId: \.cellId)
@@ -156,6 +102,7 @@ extension AexusCanvasDSL {
         let baselineFile = try XMLDocument(xmlString: baselineXML, options: [])
         let desiredFile = try XMLDocument(xmlString: desiredXML, options: [])
         guard let original = originalFile.rootElement(), let desired = desiredFile.rootElement() else { return desiredXML }
+
         let baseline = baselineFile.rootElement()?.elements(forName: "diagram") ?? []
         let originals = original.name == "mxGraphModel" ? [original] : original.elements(forName: "diagram")
         let pageIDs = existing.pages.map(\.id)
@@ -163,27 +110,10 @@ extension AexusCanvasDSL {
         let originalsById = Dictionary(uniqueKeysWithValues: zip(pageIDs, originals))
         let desiredPages = desired.elements(forName: "diagram")
 
-        func model(in page: XMLElement) throws -> XMLElement? {
-            if page.name == "mxGraphModel" { return page }
-            if let embedded = page.elements(forName: "mxGraphModel").first { return embedded }
-            guard let payload = page.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let uncompressed = inflateDrawioDiagramPayload(payload) else { return nil }
-            let graph = try XMLDocument(xmlString: uncompressed, options: [.nodePreserveWhitespace]).rootElement()
-            graph?.detach()
-            return graph
-        }
-
-        func cellID(_ node: XMLNode) -> String? {
-            guard let element = node as? XMLElement else { return nil }
-            let cell = element.name == "mxCell" ? element : element.elements(forName: "mxCell").first
-            guard let cell else { return nil }
-            return (cell.attribute(forName: "id") ?? element.attribute(forName: "id"))?.stringValue
-        }
-
         func byID(_ cells: [XMLNode]) throws -> [String: XMLNode] {
             var indexed: [String: XMLNode] = [:]
             for cell in cells {
-                guard let id = cellID(cell) else { continue }
+                guard let id = resolveCell(in: cell)?.id else { continue }
                 guard indexed.updateValue(cell, forKey: id) == nil else {
                     throw DatabaseError.invalidData("Duplicate Draw.io cell ID '\(id)' on the same page.")
                 }
@@ -194,34 +124,28 @@ extension AexusCanvasDSL {
         var merged: [XMLNode] = []
         for page in desiredPages {
             guard let id = page.attribute(forName: "id")?.stringValue,
-                  let newRoot = try model(in: page)?.elements(forName: "root").first else { continue }
+                  let newRoot = try extractGraphModel(from: page, options: [.nodePreserveWhitespace])?.elements(forName: "root").first else { continue }
             let cells = newRoot.children ?? []
             let newCells = try byID(cells)
-            guard let oldPage = originalsById[id], let previous = beforeById[id] else {
-                merged.append(page)
-                continue
-            }
-            if oldPage.name == "diagram", previous.xmlString == page.xmlString {
-                merged.append(oldPage)
-                continue
-            }
-            guard let oldModel = try model(in: oldPage),
+            guard let oldPage = originalsById[id], let previous = beforeById[id] else { merged.append(page); continue }
+            if oldPage.name == "diagram", previous.xmlString == page.xmlString { merged.append(oldPage); continue }
+            guard let oldModel = try extractGraphModel(from: oldPage, options: [.nodePreserveWhitespace]),
                   let oldRoot = oldModel.elements(forName: "root").first,
-                  let previousRoot = try model(in: previous)?.elements(forName: "root").first else {
-                merged.append(page)
-                continue
+                  let previousRoot = try extractGraphModel(from: previous, options: [.nodePreserveWhitespace])?.elements(forName: "root").first else {
+                merged.append(page); continue
             }
+
             let oldProjected = try byID(previousRoot.children ?? [])
             let oldChildren = oldRoot.children ?? []
-            let originalIds = Set(oldChildren.compactMap(cellID))
+            let originalIds = Set(oldChildren.compactMap { resolveCell(in: $0)?.id })
             if let duplicate = newCells.keys.first(where: { originalIds.contains($0) && oldProjected[$0] == nil }) {
                 throw DatabaseError.invalidData("Draw.io cell ID '\(duplicate)' already exists on page '\(id)'.")
             }
             let children = oldChildren.compactMap { cell -> XMLNode? in
-                guard let id = cellID(cell), let prior = oldProjected[id] else { return cell }
-                guard let edited = newCells[id] else { return nil }
+                guard let cid = resolveCell(in: cell)?.id, let prior = oldProjected[cid] else { return cell }
+                guard let edited = newCells[cid] else { return nil }
                 return prior.xmlString == edited.xmlString ? cell : edited
-            } + cells.filter { cellID($0).map { !originalIds.contains($0) } ?? false }
+            } + cells.filter { resolveCell(in: $0).map { !originalIds.contains($0.id) } ?? false }
             children.forEach { $0.detach() }
             oldRoot.setChildren(children)
 
@@ -243,8 +167,7 @@ extension AexusCanvasDSL {
             }
         }
         let container = original.name == "mxfile" ? original : desired
-        let metadata = (container.children ?? []).filter { $0.name != "diagram" }
-        let children = metadata + merged
+        let children = (container.children ?? []).filter { $0.name != "diagram" } + merged
         children.forEach { $0.detach() }
         container.setChildren(children)
         return original.name == "mxfile" ? originalFile.xmlString : desiredFile.xmlString
@@ -254,10 +177,7 @@ extension AexusCanvasDSL {
         (try? parseDrawioXML(xml)) ?? CanvasDSLDocument(kind: .diagram, title: "Untitled Diagram")
     }
 
-    public static func parseDrawioXML(
-        _ xml: String,
-        noteBindings: [DrawioNodeBinding] = []
-    ) throws -> CanvasDSLDocument {
+    public static func parseDrawioXML(_ xml: String, noteBindings: [DrawioNodeBinding] = []) throws -> CanvasDSLDocument {
         try readDrawioContent(xml, noteBindings: noteBindings).document
     }
 
@@ -267,45 +187,67 @@ extension AexusCanvasDSL {
     }
 
     private struct RawDrawioVertex {
-        let id: String
-        let parentId: String
-        let rawLabel: String
-        let style: String
+        let id, parentId, rawLabel, style, pageId: String
         let noteId: UUID?
-        let noteTitle: String?
-        let explicitLatex: String?
-        let pageId: String
-        var x: Double
-        var y: Double
-        var w: Double
-        var h: Double
-        var hasGeometry: Bool
+        let noteTitle, explicitLatex: String?
+        var x = 0.0, y = 0.0, w = 180.0, h = 64.0
+        var hasGeometry = false
     }
 
     private struct RawDrawioEdge {
-        let id: String
-        let source: String
-        let target: String
-        let label: String
-        let style: String
-        let pageId: String
+        let id, source, target, label, style, pageId: String
+    }
+
+    private static func xmlError(_ message: String) -> NSError {
+        NSError(domain: "AexusCanvasDSL", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private static func nonEmptyAttr(_ value: String?) -> String? {
+        guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return value
+    }
+
+    private static func parseAexusAttrs(_ attr: [String: String]) -> (noteId: UUID?, noteTitle: String?, latex: String?) {
+        let noteId = attr["aexusNoteId"].flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let noteTitle = nonEmptyAttr(attr["aexusNoteTitle"] ?? attr["aexusLinkedNoteTitle"] ?? attr["data-aexus-note-title"])
+        return (noteId, noteTitle, nonEmptyAttr(attr["aexusLatex"]))
+    }
+
+    private static func resolveCell(in node: XMLNode) -> (element: XMLElement, cell: XMLElement, id: String)? {
+        guard let element = node as? XMLElement else { return nil }
+        let cell = element.name == "mxCell" ? element : element.elements(forName: "mxCell").first
+        guard let cell, let id = (cell.attribute(forName: "id") ?? element.attribute(forName: "id"))?.stringValue else { return nil }
+        return (element, cell, id)
+    }
+
+    private static func extractGraphModel(
+        from page: XMLElement,
+        options: XMLNode.Options = [],
+        attach: Bool = false,
+        requiring substring: String? = nil
+    ) throws -> XMLElement? {
+        if page.name == "mxGraphModel" { return page }
+        if let embedded = page.elements(forName: "mxGraphModel").first { return embedded }
+        guard let payload = page.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let inflated = inflateDrawioDiagramPayload(payload) else { return nil }
+        if let substring, inflated.range(of: substring, options: .caseInsensitive) == nil { return nil }
+        guard let graph = try XMLDocument(xmlString: inflated, options: options).rootElement() else { return nil }
+        graph.detach()
+        if attach { page.setChildren([graph]) }
+        return graph
     }
 
     private static func readRawDrawioXML(
         _ xml: String,
         includesGraphLayout: Bool
     ) throws -> (pages: [DrawioPageSummary], vertices: [RawDrawioVertex], edges: [RawDrawioEdge]) {
-        guard let data = xml.data(using: .utf8), !data.isEmpty else {
-            throw NSError(domain: "AexusCanvasDSL", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Empty Draw.io XML input."
-            ])
-        }
+        guard let data = xml.data(using: .utf8), !data.isEmpty else { throw xmlError("Empty Draw.io XML input.") }
 
         final class DrawioXMLParserDelegate: NSObject, XMLParserDelegate {
             let includesGraphLayout: Bool
-
-            init(includesGraphLayout: Bool) {
+            init(includesGraphLayout: Bool, pageId: String = "page-1") {
                 self.includesGraphLayout = includesGraphLayout
+                self.currentPageId = pageId
             }
 
             var rootElementName: String?
@@ -313,90 +255,43 @@ extension AexusCanvasDSL {
             var pageIds = Set<String>()
             var rawVertices: [RawDrawioVertex] = []
             var rawEdges: [RawDrawioEdge] = []
-
-            var currentPageId = "page-1"
+            var currentPageId: String
             var currentDiagramHasModel = false
             var currentDiagramCharacters = ""
             var compressedDiagrams: [(pageId: String, payload: String)] = []
-            var pendingObjectId: String?
-            var pendingObjectLabel: String?
-            var pendingObjectNoteId: UUID?
-            var pendingObjectNoteTitle: String?
-            var pendingObjectLatex: String?
+            var pending: (id: String?, label: String?, noteId: UUID?, noteTitle: String?, latex: String?) = (nil, nil, nil, nil, nil)
             var activeVertexIndex: Int?
 
-            func parser(
-                _ parser: XMLParser,
-                didStartElement elementName: String,
-                namespaceURI: String?,
-                qualifiedName qName: String?,
-                attributes attr: [String: String] = [:]
-            ) {
-                if rootElementName == nil {
-                    rootElementName = elementName
-                }
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attr: [String: String] = [:]) {
+                if rootElementName == nil { rootElementName = elementName }
                 switch elementName {
                 case "diagram":
-                    let number = pages.count + 1
-                    var pid = attr["id"].flatMap { $0.isEmpty ? nil : $0 } ?? "page-\(number)"
-                    let pname = attr["name"].flatMap { $0.isEmpty ? nil : $0 } ?? "Page-\(number)"
-                    while !pageIds.insert(pid).inserted {
-                        pid += "_\(number)"
-                    }
-                    currentPageId = pid
-                    currentDiagramHasModel = false
-                    currentDiagramCharacters = ""
+                    let n = pages.count + 1
+                    var pid = attr["id"].flatMap { $0.isEmpty ? nil : $0 } ?? "page-\(n)"
+                    let pname = attr["name"].flatMap { $0.isEmpty ? nil : $0 } ?? "Page-\(n)"
+                    while !pageIds.insert(pid).inserted { pid += "_\(n)" }
+                    currentPageId = pid; currentDiagramHasModel = false; currentDiagramCharacters = ""
                     pages.append(DrawioPageSummary(id: pid, name: pname, index: pages.count))
                 case "mxGraphModel":
                     currentDiagramHasModel = true
                 case "UserObject", "object":
-                    pendingObjectId = attr["id"]
-                    pendingObjectLabel = attr["label"]
-                    pendingObjectNoteId = attr["aexusNoteId"].flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                    let rawTitle = attr["aexusNoteTitle"] ?? attr["aexusLinkedNoteTitle"] ?? attr["data-aexus-note-title"]
-                    pendingObjectNoteTitle = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawTitle : nil
-                    let rawLatex = attr["aexusLatex"]
-                    pendingObjectLatex = rawLatex?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? rawLatex : nil
+                    let a = AexusCanvasDSL.parseAexusAttrs(attr)
+                    pending = (attr["id"], attr["label"], a.noteId, a.noteTitle, a.latex)
                 case "mxCell":
-                    let cid = attr["id"] ?? pendingObjectId ?? ""
+                    let cid = attr["id"] ?? pending.id ?? ""
                     guard !cid.isEmpty, cid != "0", cid != "1" else { return }
                     let style = attr["style"] ?? ""
-                    let parent = attr["parent"] ?? "1"
                     if attr["vertex"] == "1" {
-                        let rawLabel = pendingObjectLabel ?? attr["value"] ?? ""
-                        let noteId = pendingObjectNoteId ?? attr["aexusNoteId"].flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                        let cellTitle = attr["aexusNoteTitle"] ?? attr["aexusLinkedNoteTitle"] ?? attr["data-aexus-note-title"]
-                        let noteTitle = pendingObjectNoteTitle ?? (cellTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? cellTitle : nil)
-                        let cellLatex = attr["aexusLatex"]
-                        let explicitLatex = pendingObjectLatex ?? (cellLatex?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? cellLatex : nil)
+                        let a = AexusCanvasDSL.parseAexusAttrs(attr)
                         rawVertices.append(RawDrawioVertex(
-                            id: cid,
-                            parentId: parent,
-                            rawLabel: rawLabel,
-                            style: style,
-                            noteId: noteId,
-                            noteTitle: noteTitle,
-                            explicitLatex: explicitLatex,
-                            pageId: currentPageId,
-                            x: 0,
-                            y: 0,
-                            w: 180,
-                            h: 64,
-                            hasGeometry: false
+                            id: cid, parentId: attr["parent"] ?? "1", rawLabel: pending.label ?? attr["value"] ?? "",
+                            style: style, pageId: currentPageId,
+                            noteId: pending.noteId ?? a.noteId, noteTitle: pending.noteTitle ?? a.noteTitle, explicitLatex: pending.latex ?? a.latex
                         ))
                         activeVertexIndex = rawVertices.count - 1
-                    } else if includesGraphLayout && attr["edge"] == "1" {
-                        if let src = attr["source"], let dst = attr["target"], !src.isEmpty, !dst.isEmpty {
-                            let lbl = pendingObjectLabel ?? attr["value"] ?? ""
-                            rawEdges.append(RawDrawioEdge(
-                                id: cid,
-                                source: src,
-                                target: dst,
-                                label: lbl,
-                                style: style,
-                                pageId: currentPageId
-                            ))
-                        }
+                    } else if includesGraphLayout, attr["edge"] == "1",
+                              let src = attr["source"], let dst = attr["target"], !src.isEmpty, !dst.isEmpty {
+                        rawEdges.append(RawDrawioEdge(id: cid, source: src, target: dst, label: pending.label ?? attr["value"] ?? "", style: style, pageId: currentPageId))
                     }
                 case "mxGeometry":
                     if includesGraphLayout, let idx = activeVertexIndex, attr["relative"] != "1" {
@@ -406,81 +301,52 @@ extension AexusCanvasDSL {
                         rawVertices[idx].h = max(24, Double(attr["height"] ?? "64") ?? 64)
                         rawVertices[idx].hasGeometry = true
                     }
-                default:
-                    break
+                default: break
                 }
             }
 
             func parser(_ parser: XMLParser, foundCharacters string: String) {
-                if !currentDiagramHasModel {
-                    currentDiagramCharacters.append(string)
-                }
+                if !currentDiagramHasModel { currentDiagramCharacters.append(string) }
             }
 
-            func parser(
-                _ parser: XMLParser,
-                didEndElement elementName: String,
-                namespaceURI: String?,
-                qualifiedName qName: String?
-            ) {
+            func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
                 if elementName == "mxCell" {
                     activeVertexIndex = nil
                 } else if elementName == "UserObject" || elementName == "object" {
-                    pendingObjectId = nil
-                    pendingObjectLabel = nil
-                    pendingObjectNoteId = nil
-                    pendingObjectNoteTitle = nil
-                    pendingObjectLatex = nil
+                    pending = (nil, nil, nil, nil, nil)
                 } else if elementName == "diagram" {
                     let payload = currentDiagramCharacters.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !currentDiagramHasModel && !payload.isEmpty {
-                        compressedDiagrams.append((pageId: currentPageId, payload: payload))
-                    }
+                    if !currentDiagramHasModel && !payload.isEmpty { compressedDiagrams.append((currentPageId, payload)) }
                     currentDiagramCharacters = ""
                 }
             }
         }
 
-        let delegate = DrawioXMLParserDelegate(includesGraphLayout: includesGraphLayout)
-        let parser = XMLParser(data: data)
-        parser.delegate = delegate
-        guard parser.parse() else {
-            throw parser.parserError ?? NSError(domain: "AexusCanvasDSL", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Invalid Draw.io XML syntax."
-            ])
-        }
-        let rootName = delegate.rootElementName?.lowercased() ?? ""
-        guard rootName == "mxfile" || rootName == "mxgraphmodel" else {
-            throw NSError(domain: "AexusCanvasDSL", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Invalid Draw.io XML root element '<\(delegate.rootElementName ?? "")>': expected <mxfile> or <mxGraphModel>."
-            ])
+        func runParser(_ xmlData: Data, pageId: String = "page-1", errorMessage: String) throws -> DrawioXMLParserDelegate {
+            let delegate = DrawioXMLParserDelegate(includesGraphLayout: includesGraphLayout, pageId: pageId)
+            let parser = XMLParser(data: xmlData)
+            parser.delegate = delegate
+            guard parser.parse() else { throw parser.parserError ?? xmlError(errorMessage) }
+            return delegate
         }
 
-        // Decompress any base64/deflate-compressed <diagram> payloads if present
+        let delegate = try runParser(data, errorMessage: "Invalid Draw.io XML syntax.")
+        let rootName = delegate.rootElementName?.lowercased() ?? ""
+        guard rootName == "mxfile" || rootName == "mxgraphmodel" else {
+            throw xmlError("Invalid Draw.io XML root element '<\(delegate.rootElementName ?? "")>': expected <mxfile> or <mxGraphModel>.")
+        }
+
         for item in delegate.compressedDiagrams {
             guard let decompressedXML = inflateDrawioDiagramPayload(item.payload),
                   let innerData = decompressedXML.data(using: .utf8) else {
-                throw NSError(domain: "AexusCanvasDSL", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Invalid or corrupt compressed <diagram> payload in Draw.io XML."
-                ])
+                throw xmlError("Invalid or corrupt compressed <diagram> payload in Draw.io XML.")
             }
-            let innerDelegate = DrawioXMLParserDelegate(includesGraphLayout: includesGraphLayout)
-            innerDelegate.currentPageId = item.pageId
-            let innerParser = XMLParser(data: innerData)
-            innerParser.delegate = innerDelegate
-            guard innerParser.parse() else {
-                throw innerParser.parserError ?? NSError(domain: "AexusCanvasDSL", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Invalid inner <mxGraphModel> XML inside compressed <diagram>."
-                ])
-            }
-            delegate.rawVertices.append(contentsOf: innerDelegate.rawVertices)
-            delegate.rawEdges.append(contentsOf: innerDelegate.rawEdges)
+            let inner = try runParser(innerData, pageId: item.pageId, errorMessage: "Invalid inner <mxGraphModel> XML inside compressed <diagram>.")
+            delegate.rawVertices.append(contentsOf: inner.rawVertices)
+            delegate.rawEdges.append(contentsOf: inner.rawEdges)
         }
 
-        let finalPages = delegate.pages.isEmpty
-            ? [DrawioPageSummary(id: "page-1", name: "Page-1", index: 0)]
-            : delegate.pages
-
+        let finalPages = delegate.pages.isEmpty ? [DrawioPageSummary(id: "page-1", name: "Page-1", index: 0)] : delegate.pages
         return (finalPages, delegate.rawVertices, delegate.rawEdges)
     }
 
@@ -488,56 +354,39 @@ extension AexusCanvasDSL {
         let parsed = try readRawDrawioXML(xml, includesGraphLayout: false)
         let pageNames = Dictionary(uniqueKeysWithValues: parsed.pages.map { ($0.id, $0.name) })
         var cellsByPage: [String: Set<String>] = [:]
-        return parsed.vertices.compactMap { vertex in
-            guard cellsByPage[vertex.pageId, default: []].insert(vertex.id).inserted else { return nil }
+        return parsed.vertices.compactMap { v in
+            guard cellsByPage[v.pageId, default: []].insert(v.id).inserted else { return nil }
             return CanvasSearch.DrawioShape(
-                pageId: vertex.pageId,
-                pageName: pageNames[vertex.pageId] ?? vertex.pageId,
-                cellId: vertex.id,
-                label: DrawioLabelSanitizer.canvasLabel(from: vertex.rawLabel, primaryOnly: true),
-                noteId: vertex.noteId
+                pageId: v.pageId, pageName: pageNames[v.pageId] ?? v.pageId, cellId: v.id,
+                label: DrawioLabelSanitizer.canvasLabel(from: v.rawLabel, primaryOnly: true), noteId: v.noteId
             )
         }
     }
 
-    static func readDrawioContent(
-        _ xml: String,
-        noteBindings: [DrawioNodeBinding] = []
-    ) throws -> ParsedDrawioContent {
+    static func readDrawioContent(_ xml: String, noteBindings: [DrawioNodeBinding] = []) throws -> ParsedDrawioContent {
         let parsed = try readRawDrawioXML(xml, includesGraphLayout: true)
-
-        // Identify container groups per page: any vertex that is referenced as parentId by another vertex,
-        // or explicitly styled as swimlane / group.
         var referencedAsParentByPage: [String: Set<String>] = [:]
         for v in parsed.vertices where v.parentId != "0" && v.parentId != "1" {
             referencedAsParentByPage[v.pageId, default: []].insert(v.parentId)
         }
 
-        // Pass 1: Disambiguate colliding vertex & group IDs across <diagram> pages and sanitizeIdentifier collisions
-        var usedVertexOrGroupIds = Set<String>()
+        var usedIds = Set<String>()
         var pageVertexIdMap: [String: [String: String]] = [:]
         var resolvedVertexIds: [String] = []
         resolvedVertexIds.reserveCapacity(parsed.vertices.count)
-
         for v in parsed.vertices {
             let base = sanitizeIdentifier(v.id)
             var candidate = base
-            if !usedVertexOrGroupIds.insert(candidate).inserted {
+            if !usedIds.insert(candidate).inserted {
                 let pageSuffix = sanitizeIdentifier(v.pageId)
                 candidate = pageSuffix.isEmpty ? "\(base)_2" : "\(base)_\(pageSuffix)"
                 var counter = 2
-                while !usedVertexOrGroupIds.insert(candidate).inserted {
-                    candidate = "\(base)_\(counter)"
-                    counter += 1
-                }
+                while !usedIds.insert(candidate).inserted { candidate = "\(base)_\(counter)"; counter += 1 }
             }
             resolvedVertexIds.append(candidate)
-            if pageVertexIdMap[v.pageId]?[v.id] == nil {
-                pageVertexIdMap[v.pageId, default: [:]][v.id] = candidate
-            }
+            if pageVertexIdMap[v.pageId]?[v.id] == nil { pageVertexIdMap[v.pageId, default: [:]][v.id] = candidate }
         }
 
-        // Pass 2: Construct groups & nodes with consistent per-page resolved parent IDs
         var groups: [CanvasDSLGroup] = []
         var nodes: [CanvasDSLNode] = []
         let notesByPage = Dictionary(grouping: noteBindings, by: \.pageId).mapValues {
@@ -547,125 +396,69 @@ extension AexusCanvasDSL {
 
         for (idx, v) in parsed.vertices.enumerated() {
             let resolvedId = resolvedVertexIds[idx]
-            let isContainer = referencedAsParentByPage[v.pageId]?.contains(v.id) == true
-                || v.style.contains("swimlane")
-                || v.style.contains("group")
+            let isContainer = referencedAsParentByPage[v.pageId]?.contains(v.id) == true || v.style.contains("swimlane") || v.style.contains("group")
             let parentGroupId: String? = (v.parentId != "0" && v.parentId != "1")
-                ? (pageVertexIdMap[v.pageId]?[v.parentId] ?? sanitizeIdentifier(v.parentId))
-                : nil
+                ? (pageVertexIdMap[v.pageId]?[v.parentId] ?? sanitizeIdentifier(v.parentId)) : nil
             let cleanLabel = DrawioLabelSanitizer.canvasLabel(from: v.rawLabel, primaryOnly: true)
             let noteId = v.noteId ?? notesByPage[v.pageId]?[v.id]
             shapes.append((v.pageId, v.id, cleanLabel, noteId))
-            let extractedLatex = v.explicitLatex ?? extractDrawioLatex(from: v.rawLabel)
-            let fill = styleValue("fillColor", in: v.style)
-            let stroke = styleValue("strokeColor", in: v.style)
-            let fontColor = styleValue("fontColor", in: v.style)
-            let frame: CanvasDSLRect? = v.hasGeometry ? CanvasDSLRect(x: v.x, y: v.y, width: v.w, height: v.h) : nil
+            let fill = styleValue("fillColor", in: v.style), stroke = styleValue("strokeColor", in: v.style)
+            let frame = v.hasGeometry ? CanvasDSLRect(x: v.x, y: v.y, width: v.w, height: v.h) : nil
+            let styleRaw = v.style.isEmpty ? nil : v.style
+            let cellId = resolvedId == v.id ? nil : v.id
 
             if isContainer {
                 groups.append(CanvasDSLGroup(
-                    id: resolvedId,
-                    parentGroupId: parentGroupId,
-                    label: cleanLabel.isEmpty ? v.id : cleanLabel,
-                    frame: frame,
-                    fillHex: fill,
-                    strokeHex: stroke,
-                    styleRaw: v.style.isEmpty ? nil : v.style,
-                    pageId: v.pageId,
-                    cellId: resolvedId == v.id ? nil : v.id
+                    id: resolvedId, parentGroupId: parentGroupId, label: cleanLabel.isEmpty ? v.id : cleanLabel,
+                    frame: frame, fillHex: fill, strokeHex: stroke, styleRaw: styleRaw, pageId: v.pageId, cellId: cellId
                 ))
             } else {
-                let shape = inferDSLShape(fromStyle: v.style)
                 nodes.append(CanvasDSLNode(
-                    id: resolvedId,
-                    parentId: parentGroupId,
-                    title: cleanLabel.isEmpty ? v.id : cleanLabel,
-                    shape: shape,
-                    fillHex: fill,
-                    strokeHex: stroke,
-                    fontColorHex: fontColor,
-                    equationLatex: extractedLatex,
-                    frame: frame,
-                    styleRaw: v.style.isEmpty ? nil : v.style,
-                    linkedNoteId: noteId,
-                    linkedNoteTitle: v.noteTitle ?? (noteId != nil ? cleanLabel : nil),
-                    pageId: v.pageId,
-                    cellId: resolvedId == v.id ? nil : v.id
+                    id: resolvedId, parentId: parentGroupId, title: cleanLabel.isEmpty ? v.id : cleanLabel,
+                    shape: inferDSLShape(fromStyle: v.style), fillHex: fill, strokeHex: stroke,
+                    fontColorHex: styleValue("fontColor", in: v.style),
+                    equationLatex: v.explicitLatex ?? extractDrawioLatex(from: v.rawLabel),
+                    frame: frame, styleRaw: styleRaw, linkedNoteId: noteId,
+                    linkedNoteTitle: v.noteTitle ?? (noteId != nil ? cleanLabel : nil), pageId: v.pageId, cellId: cellId
                 ))
             }
         }
 
-        let validNodeOrGroupIds = Set(groups.map(\.id) + nodes.map(\.id))
+        let validIds = Set(groups.map(\.id) + nodes.map(\.id))
         var seenEdgeIds = Set<String>()
         var edges: [CanvasDSLEdge] = []
         for (idx, e) in parsed.edges.enumerated() {
-            guard let src = pageVertexIdMap[e.pageId]?[e.source],
-                  let dst = pageVertexIdMap[e.pageId]?[e.target],
-                  validNodeOrGroupIds.contains(src),
-                  validNodeOrGroupIds.contains(dst) else { continue }
+            guard let src = pageVertexIdMap[e.pageId]?[e.source], let dst = pageVertexIdMap[e.pageId]?[e.target],
+                  validIds.contains(src), validIds.contains(dst) else { continue }
             var eid = sanitizeIdentifier(e.id)
             if eid.isEmpty || !seenEdgeIds.insert(eid).inserted {
                 eid = "e\(idx + 1)"
-                while !seenEdgeIds.insert(eid).inserted {
-                    eid += "_1"
-                }
+                while !seenEdgeIds.insert(eid).inserted { eid += "_1" }
             }
-            let dashed = styleValue("dashed", in: e.style) == "1"
-            let arrow = styleValue("endArrow", in: e.style)
-            let color = styleValue("strokeColor", in: e.style)
             edges.append(CanvasDSLEdge(
-                id: eid,
-                sourceId: src,
-                targetId: dst,
+                id: eid, sourceId: src, targetId: dst,
                 label: DrawioLabelSanitizer.canvasLabel(from: e.label, primaryOnly: false),
-                colorHex: color,
-                isDashed: dashed,
-                arrow: arrow,
-                styleRaw: e.style.isEmpty ? nil : e.style,
-                pageId: e.pageId,
-                cellId: eid == e.id ? nil : e.id
+                colorHex: styleValue("strokeColor", in: e.style), isDashed: styleValue("dashed", in: e.style) == "1",
+                arrow: styleValue("endArrow", in: e.style), styleRaw: e.style.isEmpty ? nil : e.style,
+                pageId: e.pageId, cellId: eid == e.id ? nil : e.id
             ))
         }
 
-        let inferredTitle = parsed.pages.first?.name ?? "Untitled Diagram"
         let document = CanvasDSLDocument(
-            version: 1,
-            kind: .diagram,
-            title: inferredTitle,
-            direction: .LR,
-            nodes: nodes,
-            groups: groups,
-            edges: edges,
-            pages: parsed.pages
+            version: 1, kind: .diagram, title: parsed.pages.first?.name ?? "Untitled Diagram",
+            direction: .LR, nodes: nodes, groups: groups, edges: edges, pages: parsed.pages
         )
         return ParsedDrawioContent(document: document, shapes: shapes)
     }
 
-    static func settingDrawioNote(
-        _ noteId: UUID?,
-        pageId: String,
-        cellId: String,
-        in xml: String
-    ) throws -> String {
+    static func settingDrawioNote(_ noteId: UUID?, pageId: String, cellId: String, in xml: String) throws -> String {
         let file = try XMLDocument(xmlString: xml, options: [])
         let root = file.rootElement()
         let page = root?.elements(forName: "diagram").enumerated().first {
             ($0.element.attribute(forName: "id")?.stringValue ?? "page-\($0.offset + 1)") == pageId
         }?.element
-        let model: XMLElement?
-        if root?.name == "mxGraphModel" && pageId == "page-1" {
-            model = root
-        } else if let page, let graph = page.elements(forName: "mxGraphModel").first {
-            model = graph
-        } else if let page, let payload = page.stringValue,
-                  let inflated = inflateDrawioDiagramPayload(payload.trimmingCharacters(in: .whitespacesAndNewlines)),
-                  let graph = try XMLDocument(xmlString: inflated, options: []).rootElement() {
-            graph.detach()
-            page.setChildren([graph])
-            model = graph
-        } else {
-            model = nil
-        }
+        let model: XMLElement? = (root?.name == "mxGraphModel" && pageId == "page-1")
+            ? root : try page.flatMap { try extractGraphModel(from: $0, attach: true) }
 
         func attribute(_ name: String, _ value: String) throws -> XMLNode {
             guard let node = XMLNode.attribute(withName: name, stringValue: value) as? XMLNode else {
@@ -674,16 +467,15 @@ extension AexusCanvasDSL {
             return node
         }
 
-        let objects = model?.elements(forName: "root").first?.children ?? []
-        for case let element as XMLElement in objects {
-            let cell = element.name == "mxCell" ? element : element.elements(forName: "mxCell").first
-            guard let cell,
-                  cell.attribute(forName: "vertex")?.stringValue == "1",
-                  (cell.attribute(forName: "id") ?? element.attribute(forName: "id"))?.stringValue == cellId else { continue }
-            cell.removeAttribute(forName: "aexusNoteId")
-            cell.removeAttribute(forName: "aexusNoteTitle")
-            element.removeAttribute(forName: "aexusNoteId")
-            element.removeAttribute(forName: "aexusNoteTitle")
+        for node in model?.elements(forName: "root").first?.children ?? [] {
+            guard let resolved = resolveCell(in: node),
+                  resolved.cell.attribute(forName: "vertex")?.stringValue == "1",
+                  resolved.id == cellId else { continue }
+            let (element, cell) = (resolved.element, resolved.cell)
+            for attr in ["aexusNoteId", "aexusNoteTitle"] {
+                cell.removeAttribute(forName: attr)
+                element.removeAttribute(forName: attr)
+            }
             if let noteId {
                 let wrapper: XMLElement
                 if element === cell {
@@ -709,146 +501,81 @@ extension AexusCanvasDSL {
     }
 
     static func unpackDrawioPagesWithBindings(_ xml: String) -> String {
-        guard let file = try? XMLDocument(xmlString: xml, options: []),
-              let root = file.rootElement() else { return xml }
+        guard let file = try? XMLDocument(xmlString: xml, options: []), let root = file.rootElement() else { return xml }
         var changed = false
         for page in root.elements(forName: "diagram") where page.elements(forName: "mxGraphModel").isEmpty {
-            guard let payload = page.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let inflated = inflateDrawioDiagramPayload(payload),
-                  inflated.range(of: "aexusNoteId", options: .caseInsensitive) != nil,
-                  let model = (try? XMLDocument(xmlString: inflated, options: []))?.rootElement() else { continue }
-            model.detach()
-            page.setChildren([model])
-            changed = true
+            if (try? extractGraphModel(from: page, attach: true, requiring: "aexusNoteId")) != nil { changed = true }
         }
         return changed ? file.xmlString : xml
     }
 
     static func resolveDrawioNodeStyle(_ node: CanvasDSLNode, fontSize: Int = 13) -> String {
-        if let explicit = node.styleRaw, !explicit.isEmpty {
-            return explicit
-        }
-        let fill = node.fillHex ?? "#EFF6FF"
-        let stroke = node.strokeHex ?? "#2563EB"
-        let font = node.fontColorHex ?? "#0F172A"
+        if let explicit = node.styleRaw, !explicit.isEmpty { return explicit }
         let shapePrefix: String
         switch node.shape?.lowercased() {
-        case "rect", "rectangle":
-            shapePrefix = "rounded=0;"
-        case "capsule":
-            shapePrefix = "rounded=1;arcSize=50;"
-        case "ellipse":
-            shapePrefix = "ellipse;"
-        case "diamond":
-            shapePrefix = "rhombus;"
-        case "hexagon":
-            shapePrefix = "shape=hexagon;perimeter=hexagonPerimeter2;"
-        case "cylinder":
-            shapePrefix = "shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=14;"
-        case "parallelogram":
-            shapePrefix = "shape=parallelogram;perimeter=parallelogramPerimeter;"
-        case "cloud":
-            shapePrefix = "ellipse;shape=cloud;"
-        case "actor":
-            shapePrefix = "shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;"
-        case "text":
-            shapePrefix = "text;strokeColor=none;fillColor=none;"
-        case "note":
-            shapePrefix = "shape=note;size=15;"
-        default:
-            shapePrefix = "rounded=1;arcSize=14;"
+        case "rect", "rectangle": shapePrefix = "rounded=0;"
+        case "capsule": shapePrefix = "rounded=1;arcSize=50;"
+        case "ellipse": shapePrefix = "ellipse;"
+        case "diamond": shapePrefix = "rhombus;"
+        case "hexagon": shapePrefix = "shape=hexagon;perimeter=hexagonPerimeter2;"
+        case "cylinder": shapePrefix = "shape=cylinder3;boundedLbl=1;backgroundOutline=1;size=14;"
+        case "parallelogram": shapePrefix = "shape=parallelogram;perimeter=parallelogramPerimeter;"
+        case "cloud": shapePrefix = "ellipse;shape=cloud;"
+        case "actor": shapePrefix = "shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;"
+        case "text": shapePrefix = "text;strokeColor=none;fillColor=none;"
+        case "note": shapePrefix = "shape=note;size=15;"
+        default: shapePrefix = "rounded=1;arcSize=14;"
         }
-        return "\(shapePrefix)whiteSpace=wrap;html=1;fillColor=\(fill);strokeColor=\(stroke);fontColor=\(font);strokeWidth=2;fontSize=\(fontSize);fontFamily=PingFang SC;spacing=8;"
+        return "\(shapePrefix)whiteSpace=wrap;html=1;fillColor=\(node.fillHex ?? "#EFF6FF");strokeColor=\(node.strokeHex ?? "#2563EB");fontColor=\(node.fontColorHex ?? "#0F172A");strokeWidth=2;fontSize=\(fontSize);fontFamily=PingFang SC;spacing=8;"
     }
 
     static func resolveDrawioEdgeStyle(_ edge: CanvasDSLEdge) -> String {
-        if let explicit = edge.styleRaw, !explicit.isEmpty {
-            return explicit
-        }
-        let stroke = edge.colorHex ?? "#475569"
-        let dashed = edge.isDashed ? "dashed=1;" : ""
+        if let explicit = edge.styleRaw, !explicit.isEmpty { return explicit }
         let arrow = edge.arrow ?? "block"
         let endFill = (arrow == "open" || arrow == "none") ? "0" : "1"
-        return "edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;\(dashed)strokeColor=\(stroke);strokeWidth=2;endArrow=\(arrow);endFill=\(endFill);fontFamily=PingFang SC;"
+        return "edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;\(edge.isDashed ? "dashed=1;" : "")strokeColor=\(edge.colorHex ?? "#475569");strokeWidth=2;endArrow=\(arrow);endFill=\(endFill);fontFamily=PingFang SC;"
     }
 
     private static func inflateDrawioDiagramPayload(_ base64Payload: String) -> String? {
-        let compact = base64Payload
-            .components(separatedBy: .whitespacesAndNewlines)
-            .joined()
-        guard !compact.isEmpty, let compressed = Data(base64Encoded: compact) else {
-            return nil
-        }
+        let compact = base64Payload.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !compact.isEmpty, let compressed = Data(base64Encoded: compact) else { return nil }
 
         func decompress(_ rawData: Data) -> Data? {
             guard !rawData.isEmpty else { return nil }
             var capacity = max(65_536, rawData.count * 16)
-            let maxCapacity = 8 * 1024 * 1024
-            while capacity <= maxCapacity {
+            while capacity <= 8 * 1024 * 1024 {
                 var output = Data(count: capacity)
-                let decodedCount: Int = rawData.withUnsafeBytes { srcPtr in
-                    guard let srcBase = srcPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
-                    return output.withUnsafeMutableBytes { dstPtr in
-                        guard let dstBase = dstPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
-                        return compression_decode_buffer(dstBase, capacity, srcBase, rawData.count, nil, COMPRESSION_ZLIB)
+                let decodedCount: Int = rawData.withUnsafeBytes { src in
+                    guard let s = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                    return output.withUnsafeMutableBytes { dst in
+                        guard let d = dst.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                        return compression_decode_buffer(d, capacity, s, rawData.count, nil, COMPRESSION_ZLIB)
                     }
                 }
-                if decodedCount > 0 && decodedCount < capacity {
-                    return output.prefix(decodedCount)
-                }
-                if decodedCount == 0 {
-                    return nil
-                }
+                if decodedCount > 0 && decodedCount < capacity { return output.prefix(decodedCount) }
+                if decodedCount == 0 { return nil }
                 capacity *= 2
             }
             return nil
         }
 
         func tryDecodeXML(_ inflatedData: Data) -> String? {
-            guard let rawString = String(data: inflatedData, encoding: .utf8) else {
-                return nil
-            }
-            let decoded = rawString.removingPercentEncoding ?? rawString
-            let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("<mxGraphModel") || trimmed.hasPrefix("<root") else {
-                return nil
-            }
-            return trimmed
+            guard let raw = String(data: inflatedData, encoding: .utf8) else { return nil }
+            let trimmed = (raw.removingPercentEncoding ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed.hasPrefix("<mxGraphModel") || trimmed.hasPrefix("<root")) ? trimmed : nil
         }
 
-        func adler32(_ data: Data) -> UInt32 {
-            let mod: UInt32 = 65521
-            var s1: UInt32 = 1
-            var s2: UInt32 = 0
-            for byte in data {
-                s1 = (s1 + UInt32(byte)) % mod
-                s2 = (s2 + s1) % mod
-            }
-            return (s2 << 16) | s1
-        }
+        if let rawInflated = decompress(compressed), let xml = tryDecodeXML(rawInflated) { return xml }
 
-        // 1. Try raw deflate first (Draw.io standard)
-        if let rawInflated = decompress(compressed), let xml = tryDecodeXML(rawInflated) {
-            return xml
-        }
-
-        // 2. Fallback: RFC 1950 zlib wrapper (2-byte CMF/FLG header + raw deflate + 4-byte Adler-32 trailer)
+        // Fallback: RFC 1950 zlib wrapper (2-byte CMF/FLG header + raw deflate + 4-byte Adler-32 trailer)
         guard compressed.count > 6 else { return nil }
-        let cmf = compressed[compressed.startIndex]
-        let flg = compressed[compressed.startIndex + 1]
-        guard (cmf & 0x0F) == 8,
-              (UInt16(cmf) * 256 + UInt16(flg)) % 31 == 0,
-              (flg & 0x20) == 0 else {
-            return nil
-        }
-        let deflateBody = Data(compressed.dropFirst(2).dropLast(4))
-        guard let zlibInflated = decompress(deflateBody) else {
-            return nil
-        }
+        let cmf = compressed[compressed.startIndex], flg = compressed[compressed.startIndex + 1]
+        guard (cmf & 0x0F) == 8, (UInt16(cmf) * 256 + UInt16(flg)) % 31 == 0, (flg & 0x20) == 0,
+              let zlibInflated = decompress(Data(compressed.dropFirst(2).dropLast(4))) else { return nil }
+        var s1: UInt32 = 1, s2: UInt32 = 0
+        for byte in zlibInflated { s1 = (s1 + UInt32(byte)) % 65521; s2 = (s2 + s1) % 65521 }
         let expectedAdler = compressed.suffix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-        guard adler32(zlibInflated) == expectedAdler else {
-            return nil
-        }
+        guard ((s2 << 16) | s1) == expectedAdler else { return nil }
         return tryDecodeXML(zlibInflated)
     }
 
@@ -859,39 +586,29 @@ extension AexusCanvasDSL {
 
     private static func extractDrawioLatex(from rawLabel: String) -> String? {
         guard rawLabel.utf8.contains(0x24) else { return nil }
-        let ns = rawLabel as NSString
-        let range = NSRange(location: 0, length: ns.length)
+        let range = NSRange(location: 0, length: (rawLabel as NSString).length)
         for regex in latexExpressions {
-            guard let match = regex.firstMatch(in: rawLabel, range: range),
-                  match.numberOfRanges >= 2,
-                  let latexRange = Range(match.range(at: 1), in: rawLabel) else {
-                continue
-            }
-            let decoded = DrawioLabelSanitizer.decodeHTMLEntities(String(rawLabel[latexRange]))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !decoded.isEmpty {
-                return decoded
-            }
+            guard let match = regex.firstMatch(in: rawLabel, range: range), match.numberOfRanges >= 2,
+                  let latexRange = Range(match.range(at: 1), in: rawLabel) else { continue }
+            let decoded = DrawioLabelSanitizer.decodeHTMLEntities(String(rawLabel[latexRange])).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !decoded.isEmpty { return decoded }
         }
         return nil
     }
 
     private static func buildDrawioNodeHTMLLabel(_ node: CanvasDSLNode) -> String {
         let escapedTitle = escapeHTMLText(node.title)
-        if let latex = node.equationLatex, !latex.isEmpty {
-            return "<b>\(escapedTitle)</b><hr>$$\(escapeHTMLText(latex))$$"
-        }
+        if let latex = node.equationLatex, !latex.isEmpty { return "<b>\(escapedTitle)</b><hr>$$\(escapeHTMLText(latex))$$" }
         return escapedTitle
     }
 
+    private static let dslShapeRules: [(needle: String, shape: String)] = [
+        ("cylinder", "cylinder"), ("rhombus", "diamond"), ("hexagon", "hexagon"), ("cloud", "cloud"),
+        ("umlActor", "actor"), ("parallelogram", "parallelogram"), ("ellipse", "ellipse")
+    ]
+
     private static func inferDSLShape(fromStyle style: String) -> String? {
-        if style.contains("cylinder") { return "cylinder" }
-        if style.contains("rhombus") { return "diamond" }
-        if style.contains("hexagon") { return "hexagon" }
-        if style.contains("cloud") { return "cloud" }
-        if style.contains("umlActor") { return "actor" }
-        if style.contains("parallelogram") { return "parallelogram" }
-        if style.contains("ellipse") { return "ellipse" }
+        if let match = dslShapeRules.first(where: { style.contains($0.needle) }) { return match.shape }
         if style.hasPrefix("text;") || style.contains(";text;") { return "text" }
         if style.contains("arcSize=50") { return "capsule" }
         if style.contains("rounded=0") { return "rect" }

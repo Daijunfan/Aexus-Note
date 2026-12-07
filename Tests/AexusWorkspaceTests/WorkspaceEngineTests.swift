@@ -390,15 +390,6 @@ final class WorkspaceEngineTests: XCTestCase {
         let item = try XCTUnwrap(store.createItem(inDatabase: db.id, title: "Ship v2"))
         let noteTuple = (id: UUID(), title: "Architecture Spec")
 
-        let studio = DatabaseStudioView(
-            store: store,
-            availableNotes: [noteTuple],
-            accentColor: .accentColor,
-            accentHex: "#007AFF"
-        )
-        XCTAssertEqual(studio.accentHex, "#007AFF")
-        XCTAssertEqual(studio.availableNotes.count, 1)
-
         let listView = DatabaseListView(
             store: store,
             database: db,

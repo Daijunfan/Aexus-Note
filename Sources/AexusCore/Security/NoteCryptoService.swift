@@ -106,8 +106,7 @@ public final class NoteCryptoService: @unchecked Sendable {
         guard !password.isEmpty else {
             throw CryptoError.invalidPassword
         }
-        let encoder = JSONEncoder()
-        let plaintext = try encoder.encode(document)
+        let plaintext = try AexusJSON.encode(document)
         let salt = try Self.generateRandomBytes(count: Self.saltByteCount)
         let key = try Self.deriveKey(password: password, salt: salt)
         let sealed = try AES.GCM.seal(plaintext, using: key)
@@ -131,7 +130,7 @@ public final class NoteCryptoService: @unchecked Sendable {
         do {
             let box = try AES.GCM.SealedBox(combined: Data(combined))
             let plaintext = try AES.GCM.open(box, using: key)
-            return try JSONDecoder().decode(NoteDocument.self, from: plaintext)
+            return try AexusJSON.decode(NoteDocument.self, from: plaintext)
         } catch {
             throw CryptoError.decryptionFailed
         }

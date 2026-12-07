@@ -10,7 +10,6 @@ public struct CanvasNotePreviewHostView: View {
     @ObservedObject public var appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
     @ObservedObject private var noteCatalogStore: NoteCatalogStore
-    @ObservedObject private var l10n = AexusLocalization.shared
     @StateObject private var fallbackCommandController = EditorCommandController()
     @State private var presentation = PresentationState()
     @State private var pinnedNoteId: UUID?
@@ -42,7 +41,6 @@ public struct CanvasNotePreviewHostView: View {
     }
 
     public var body: some View {
-        let _ = l10n.language
         let taskKey = PresentationTaskKey(
             noteId: noteId,
             identity: appState.noteBodyPresentationIdentity(for: noteId)

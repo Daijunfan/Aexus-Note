@@ -205,7 +205,6 @@ public struct TopToolbarSearchPillView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
     @ObservedObject private var controller: GlobalOmniSearchController
-    @ObservedObject private var l10n = AexusLocalization.shared
     private let externalBinding: Binding<Bool>?
     private let onActivateOverride: (() -> Void)?
 
@@ -264,7 +263,6 @@ public struct TopToolbarSearchPillView: View {
     }
 
     public var body: some View {
-        let _ = l10n.language
         let accentColor = sidebarStore.accentColor
         let accessibleAccent = sidebarStore.accessibleAccentColor
         let activeCount = sidebarStore.searchResults.count

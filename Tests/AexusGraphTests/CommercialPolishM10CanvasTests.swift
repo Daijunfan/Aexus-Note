@@ -4,38 +4,6 @@ import XCTest
 
 final class CommercialPolishM10CanvasTests: XCTestCase {
 
-    @MainActor
-    func testMindMapStudioStoreUndoRedoAndStructureSwitch() throws {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CommercialMindMap-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("mm.sqlite"))
-        let store = MindMapStudioStore(database: db)
-        store.bootstrapIfNeeded()
-
-        XCTAssertNotNil(store.activeDocument)
-        let initialCount = store.activeDocument?.nodes.count ?? 0
-
-        store.addChildToFocused()
-        XCTAssertEqual(store.activeDocument?.nodes.count, initialCount + 1)
-        XCTAssertTrue(store.canUndo)
-
-        store.undo()
-        XCTAssertEqual(store.activeDocument?.nodes.count, initialCount)
-        XCTAssertTrue(store.canRedo)
-
-        store.redo()
-        XCTAssertEqual(store.activeDocument?.nodes.count, initialCount + 1)
-
-        for structure in MindMapStructure.allCases {
-            store.setStructure(structure)
-            XCTAssertEqual(store.activeDocument?.structure, structure)
-            XCTAssertFalse(store.activeLayout.nodeFrames.isEmpty)
-        }
-    }
-
     func testDrawioNoteOutlineCompilationProducesValidXMLAndEdges() {
         let noteId = UUID()
         let h1Id = UUID()

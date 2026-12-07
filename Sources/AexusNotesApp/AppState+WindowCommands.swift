@@ -117,10 +117,6 @@ extension AppState {
            sidebarStore.pageLibraryCommandDeleteHandler?() == true {
             return
         }
-        if shouldRouteZoomToDiagramCanvas {
-            NotificationCenter.default.post(name: .aexusDiagramDeleteCommand, object: nil)
-            return
-        }
         if sidebarStore.centerMode != .noteEditor {
             return
         }
@@ -174,13 +170,6 @@ extension AppState {
             drawio.performCommand("zoomIn")
             return
         }
-        if shouldRouteZoomToDiagramCanvas {
-            NotificationCenter.default.post(
-                name: .aexusDiagramZoomCommand,
-                object: DiagramZoomCommand.zoomIn.rawValue
-            )
-            return
-        }
         let current = settings.clampedZoomScale
         var proposed = AppSettings.clampedZoomScale(current + AppSettings.zoomStep)
         if current < 1.0 && proposed > 1.0 {
@@ -215,13 +204,6 @@ extension AppState {
             drawio.performCommand("zoomOut")
             return
         }
-        if shouldRouteZoomToDiagramCanvas {
-            NotificationCenter.default.post(
-                name: .aexusDiagramZoomCommand,
-                object: DiagramZoomCommand.zoomOut.rawValue
-            )
-            return
-        }
         let current = settings.clampedZoomScale
         var proposed = AppSettings.clampedZoomScale(current - AppSettings.zoomStep)
         if current > 1.0 && proposed < 1.0 {
@@ -251,13 +233,6 @@ extension AppState {
         }
         if let drawio = AexusDrawioWKWebView.focusedController {
             drawio.performCommand("resetZoom")
-            return
-        }
-        if shouldRouteZoomToDiagramCanvas {
-            NotificationCenter.default.post(
-                name: .aexusDiagramZoomCommand,
-                object: DiagramZoomCommand.reset.rawValue
-            )
             return
         }
         settings.zoomScale = 1.0

@@ -92,9 +92,8 @@ extension AppState {
         }
         isFocusMode = false
         topologyMapStore.bootstrapIfNeeded()
-        if let focusNoteId {
+        if focusNoteId != nil {
             sidebarStore.highlightedGraphFolderId = nil
-            knowledgeGraphSession.focus(on: focusNoteId, centerCamera: true)
         }
         performBatchedSidebarUpdate {
             activeSidebarTab = .graph

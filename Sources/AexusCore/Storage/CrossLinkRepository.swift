@@ -1,32 +1,23 @@
 import Foundation
 
-/// Errors thrown by `CrossLinkRepository`.
 public enum CrossLinkRepositoryError: Error, LocalizedError, Sendable {
     case selfReferenceNotAllowed
     case invalidEntityKind(String)
-
     public var errorDescription: String? {
         switch self {
-        case .selfReferenceNotAllowed:
-            return "Cannot link an identical entity endpoint to itself."
-        case .invalidEntityKind(let raw):
-            return "Invalid cross-link entity kind: \(raw)"
+        case .selfReferenceNotAllowed: return "Cannot link an identical entity endpoint to itself."
+        case .invalidEntityKind(let raw): return "Invalid cross-link entity kind: \(raw)"
         }
     }
 }
 
-/// Thread-safe SQLite repository powering bidirectional provenance & cross-links across
-/// Notes, Block Workspace (Pages / Databases / Items), MindMap, and Draw.io Diagrams (`entity_cross_links` in Schema v6).
+/// Thread-safe SQLite repository powering bidirectional provenance & cross-links (`entity_cross_links` in Schema v6+).
 public final class CrossLinkRepository: @unchecked Sendable {
     public let database: DatabaseManager
-
     public init(database: DatabaseManager, ensureSchema: Bool = true) {
         self.database = database
-        // `DatabaseManager.init` guarantees v6+ `entity_cross_links` and indexes exist.
         _ = ensureSchema
     }
-
-    /// Idempotently ensures `entity_cross_links` and its indexes exist without altering `PRAGMA user_version`.
     public static func ensureSchemaOnConnection(_ conn: DatabaseConnection) throws {
         try conn.execute("""
         CREATE TABLE IF NOT EXISTS entity_cross_links (
@@ -40,347 +31,151 @@ public final class CrossLinkRepository: @unchecked Sendable {
             relation_type TEXT NOT NULL DEFAULT 'reference',
             created_at REAL NOT NULL
         );
-
-        CREATE INDEX IF NOT EXISTS idx_cross_links_source
-            ON entity_cross_links(source_kind, source_id);
-        CREATE INDEX IF NOT EXISTS idx_cross_links_target
-            ON entity_cross_links(target_kind, target_id);
+        CREATE INDEX IF NOT EXISTS idx_cross_links_source ON entity_cross_links(source_kind, source_id);
+        CREATE INDEX IF NOT EXISTS idx_cross_links_target ON entity_cross_links(target_kind, target_id);
         """)
     }
 
     // MARK: - 1. Idempotent Link Creation
-
-    /// Idempotently creates or returns an existing directed cross-link between two endpoints.
-    /// Rejects exact self-loops `(sourceKind == targetKind && sourceId == targetId && sourceSubId == targetSubId)`.
-    @discardableResult
-    public func link(
-        sourceKind: CrossLinkEntityKind,
-        sourceId: UUID,
-        sourceSubId: String? = nil,
-        targetKind: CrossLinkEntityKind,
-        targetId: UUID,
-        targetSubId: String? = nil,
+    @discardableResult public func link(
+        sourceKind: CrossLinkEntityKind, sourceId: UUID, sourceSubId: String? = nil,
+        targetKind: CrossLinkEntityKind, targetId: UUID, targetSubId: String? = nil,
         relationType: String = CrossLinkRelationType.reference.rawValue
     ) throws -> EntityCrossLink {
         let cleanSourceSub = CrossLinkIDCodec.cleanSubId(sourceSubId)
         let cleanTargetSub = CrossLinkIDCodec.cleanSubId(targetSubId)
-        let cleanRelation = {
-            let trimmed = relationType.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? CrossLinkRelationType.reference.rawValue : trimmed
-        }()
-
+        let trimmed = relationType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRelation = trimmed.isEmpty ? CrossLinkRelationType.reference.rawValue : trimmed
         if sourceKind == targetKind && sourceId == targetId && cleanSourceSub == cleanTargetSub {
             throw CrossLinkRepositoryError.selfReferenceNotAllowed
         }
-
         let now = Date()
         return try database.inTransaction { conn in
             if let existing = try Self.findMatchingLink(
-                on: conn,
-                sourceKind: sourceKind,
-                sourceId: sourceId,
-                sourceSubId: cleanSourceSub,
-                targetKind: targetKind,
-                targetId: targetId,
-                targetSubId: cleanTargetSub,
-                relationType: cleanRelation
-            ) {
-                return existing
-            }
-
+                on: conn, sourceKind: sourceKind, sourceId: sourceId, sourceSubId: cleanSourceSub,
+                targetKind: targetKind, targetId: targetId, targetSubId: cleanTargetSub, relationType: cleanRelation
+            ) { return existing }
             let created = EntityCrossLink(
-                id: UUID(),
-                sourceKind: sourceKind,
-                sourceId: sourceId,
-                sourceSubId: cleanSourceSub,
-                targetKind: targetKind,
-                targetId: targetId,
-                targetSubId: cleanTargetSub,
-                relationType: cleanRelation,
-                createdAt: now
+                id: UUID(), sourceKind: sourceKind, sourceId: sourceId, sourceSubId: cleanSourceSub,
+                targetKind: targetKind, targetId: targetId, targetSubId: cleanTargetSub,
+                relationType: cleanRelation, createdAt: now
             )
             try Self.insert(created, on: conn)
             return created
         }
     }
-
-    /// Typed `CrossLinkRelationType` convenience overload for `link(...)`.
-    @discardableResult
-    public func link(
-        sourceKind: CrossLinkEntityKind,
-        sourceId: UUID,
-        sourceSubId: String? = nil,
-        targetKind: CrossLinkEntityKind,
-        targetId: UUID,
-        targetSubId: String? = nil,
+    @discardableResult public func link(
+        sourceKind: CrossLinkEntityKind, sourceId: UUID, sourceSubId: String? = nil,
+        targetKind: CrossLinkEntityKind, targetId: UUID, targetSubId: String? = nil,
         relation: CrossLinkRelationType
     ) throws -> EntityCrossLink {
         try link(
-            sourceKind: sourceKind,
-            sourceId: sourceId,
-            sourceSubId: sourceSubId,
-            targetKind: targetKind,
-            targetId: targetId,
-            targetSubId: targetSubId,
+            sourceKind: sourceKind, sourceId: sourceId, sourceSubId: sourceSubId,
+            targetKind: targetKind, targetId: targetId, targetSubId: targetSubId,
             relationType: relation.rawValue
         )
     }
-
-    /// Endpoint-based convenience overload for `link(...)`.
-    @discardableResult
-    public func link(
-        from source: CrossLinkEndpoint,
-        to target: CrossLinkEndpoint,
-        relation: CrossLinkRelationType = .reference
-    ) throws -> EntityCrossLink {
+    @discardableResult public func link(from source: CrossLinkEndpoint, to target: CrossLinkEndpoint, relation: CrossLinkRelationType = .reference) throws -> EntityCrossLink {
         try link(
-            sourceKind: source.kind,
-            sourceId: source.entityId,
-            sourceSubId: source.subId,
-            targetKind: target.kind,
-            targetId: target.entityId,
-            targetSubId: target.subId,
+            sourceKind: source.kind, sourceId: source.entityId, sourceSubId: source.subId,
+            targetKind: target.kind, targetId: target.entityId, targetSubId: target.subId,
             relationType: relation.rawValue
         )
     }
-
-    /// Alias for `link(...)` supporting pre-constructed `EntityCrossLink` values idempotently.
-    @discardableResult
-    public func createLink(_ candidate: EntityCrossLink) throws -> EntityCrossLink {
+    @discardableResult public func createLink(_ candidate: EntityCrossLink) throws -> EntityCrossLink {
         let cleanSourceSub = CrossLinkIDCodec.cleanSubId(candidate.sourceSubId)
         let cleanTargetSub = CrossLinkIDCodec.cleanSubId(candidate.targetSubId)
-        if candidate.sourceKind == candidate.targetKind
-            && candidate.sourceId == candidate.targetId
-            && cleanSourceSub == cleanTargetSub {
+        if candidate.sourceKind == candidate.targetKind && candidate.sourceId == candidate.targetId && cleanSourceSub == cleanTargetSub {
             throw CrossLinkRepositoryError.selfReferenceNotAllowed
         }
-
         return try database.inTransaction { conn in
             if let existing = try Self.findMatchingLink(
-                on: conn,
-                sourceKind: candidate.sourceKind,
-                sourceId: candidate.sourceId,
-                sourceSubId: cleanSourceSub,
-                targetKind: candidate.targetKind,
-                targetId: candidate.targetId,
-                targetSubId: cleanTargetSub,
-                relationType: candidate.relationType
-            ) {
-                return existing
-            }
+                on: conn, sourceKind: candidate.sourceKind, sourceId: candidate.sourceId, sourceSubId: cleanSourceSub,
+                targetKind: candidate.targetKind, targetId: candidate.targetId, targetSubId: cleanTargetSub, relationType: candidate.relationType
+            ) { return existing }
             if let byPrimaryKey = (try conn.queryOne(
                 "SELECT \(Self.selectColumns) FROM entity_cross_links WHERE UPPER(id) = UPPER(?);",
-                params: [.uuid(candidate.id)],
-                map: Self.mapRowOrNil
-            )) ?? nil {
-                return byPrimaryKey
-            }
+                params: [.uuid(candidate.id)], map: Self.mapRowOrNil
+            )) ?? nil { return byPrimaryKey }
             try Self.insert(candidate, on: conn)
             return candidate
         }
     }
-
-    /// Alias matching `upsertLink(_:)` naming across repositories.
-    @discardableResult
-    public func upsertLink(_ candidate: EntityCrossLink) throws -> EntityCrossLink {
-        try createLink(candidate)
-    }
-
-    /// Endpoint-based raw-relation convenience overload for `createLink(source:target:relationType:)`.
-    @discardableResult
-    public func createLink(
-        source: CrossLinkEndpoint,
-        target: CrossLinkEndpoint,
-        relationType: String
-    ) throws -> EntityCrossLink {
+    @discardableResult public func upsertLink(_ candidate: EntityCrossLink) throws -> EntityCrossLink { try createLink(candidate) }
+    @discardableResult public func createLink(source: CrossLinkEndpoint, target: CrossLinkEndpoint, relationType: String) throws -> EntityCrossLink {
         try link(
-            sourceKind: source.kind,
-            sourceId: source.entityId,
-            sourceSubId: source.subId,
-            targetKind: target.kind,
-            targetId: target.entityId,
-            targetSubId: target.subId,
+            sourceKind: source.kind, sourceId: source.entityId, sourceSubId: source.subId,
+            targetKind: target.kind, targetId: target.entityId, targetSubId: target.subId,
             relationType: relationType
         )
     }
-
-    /// Parameterized convenience overload for `createLink(sourceKind:sourceId:...)`.
-    @discardableResult
-    public func createLink(
-        sourceKind: CrossLinkEntityKind,
-        sourceId: UUID,
-        sourceSubId: String? = nil,
-        targetKind: CrossLinkEntityKind,
-        targetId: UUID,
-        targetSubId: String? = nil,
+    @discardableResult public func createLink(
+        sourceKind: CrossLinkEntityKind, sourceId: UUID, sourceSubId: String? = nil,
+        targetKind: CrossLinkEntityKind, targetId: UUID, targetSubId: String? = nil,
         relationType: String = CrossLinkRelationType.reference.rawValue
     ) throws -> EntityCrossLink {
         try link(
-            sourceKind: sourceKind,
-            sourceId: sourceId,
-            sourceSubId: sourceSubId,
-            targetKind: targetKind,
-            targetId: targetId,
-            targetSubId: targetSubId,
+            sourceKind: sourceKind, sourceId: sourceId, sourceSubId: sourceSubId,
+            targetKind: targetKind, targetId: targetId, targetSubId: targetSubId,
             relationType: relationType
         )
     }
 
     // MARK: - 2. Bidirectional & Scoped Queries
-
-    /// Fetches all cross-links (both incoming and outgoing) involving `(kind, id)` (and optional `subId`),
-    /// ordered from newest to oldest with deterministic tie-breaking.
-    public func links(
-        for kind: CrossLinkEntityKind,
-        id: UUID,
-        subId: String? = nil
-    ) throws -> [EntityCrossLink] {
+    public func links(for kind: CrossLinkEntityKind, id: UUID, subId: String? = nil) throws -> [EntityCrossLink] {
         let cleanSub = CrossLinkIDCodec.cleanSubId(subId)
-        return try database.read { conn in
-            try Self.links(for: kind, id: id, cleanSub: cleanSub, on: conn)
-        }
+        return try database.read { try Self.links(for: kind, id: id, cleanSub: cleanSub, on: $0) }
     }
-
-    private static func links(
-        for kind: CrossLinkEntityKind,
-        id: UUID,
-        cleanSub: String?,
-        on conn: DatabaseConnection
-    ) throws -> [EntityCrossLink] {
-        if let cleanSub {
-            return try conn.query(
-                """
-                SELECT \(Self.selectColumns)
-                FROM entity_cross_links
-                WHERE source_kind = ? AND UPPER(source_id) = UPPER(?) AND source_sub_id = ?
-                UNION
-                SELECT \(Self.selectColumns)
-                FROM entity_cross_links
-                WHERE target_kind = ? AND UPPER(target_id) = UPPER(?) AND target_sub_id = ?
-                ORDER BY created_at DESC, id ASC;
-                """,
-                params: [
-                    .text(kind.rawValue), .uuid(id), .text(cleanSub),
-                    .text(kind.rawValue), .uuid(id), .text(cleanSub)
-                ],
-                map: Self.mapRowOrNil
-            ).compactMap { $0 }
-        }
+    private static func links(for kind: CrossLinkEntityKind, id: UUID, cleanSub: String?, on conn: DatabaseConnection) throws -> [EntityCrossLink] {
+        let srcFilter = cleanSub != nil ? "source_kind = ? AND UPPER(source_id) = UPPER(?) AND source_sub_id = ?" : "source_kind = ? AND UPPER(source_id) = UPPER(?)"
+        let dstFilter = cleanSub != nil ? "target_kind = ? AND UPPER(target_id) = UPPER(?) AND target_sub_id = ?" : "target_kind = ? AND UPPER(target_id) = UPPER(?)"
+        let side: [SQLiteValue] = cleanSub.map { [.text(kind.rawValue), .uuid(id), .text($0)] } ?? [.text(kind.rawValue), .uuid(id)]
         return try conn.query(
-            """
-            SELECT \(Self.selectColumns)
-            FROM entity_cross_links
-            WHERE source_kind = ? AND UPPER(source_id) = UPPER(?)
-            UNION
-            SELECT \(Self.selectColumns)
-            FROM entity_cross_links
-            WHERE target_kind = ? AND UPPER(target_id) = UPPER(?)
-            ORDER BY created_at DESC, id ASC;
-            """,
-            params: [
-                .text(kind.rawValue), .uuid(id),
-                .text(kind.rawValue), .uuid(id)
-            ],
-            map: Self.mapRowOrNil
+            "SELECT \(selectColumns) FROM entity_cross_links WHERE \(srcFilter) UNION SELECT \(selectColumns) FROM entity_cross_links WHERE \(dstFilter) ORDER BY created_at DESC, id ASC;",
+            params: side + side, map: mapRowOrNil
         ).compactMap { $0 }
     }
-
-    /// String-ID convenience overload for `links(for:id:subId:)`.
-    public func links(
-        for kind: CrossLinkEntityKind,
-        rawId: String,
-        subId: String? = nil
-    ) throws -> [EntityCrossLink] {
+    public func links(for kind: CrossLinkEntityKind, rawId: String, subId: String? = nil) throws -> [EntityCrossLink] {
         try links(for: kind, id: CrossLinkIDCodec.resolveUUID(rawId), subId: subId)
     }
-
-    /// Fetches outgoing links originating from `(kind, id)` with optional target kind or relation filter.
-    public func outgoingLinks(
-        from kind: CrossLinkEntityKind,
-        id: UUID,
-        targetKind: CrossLinkEntityKind? = nil,
-        relationType: String? = nil
+    public func outgoingLinks(from kind: CrossLinkEntityKind, id: UUID, targetKind: CrossLinkEntityKind? = nil, relationType: String? = nil) throws -> [EntityCrossLink] {
+        try directionalLinks(columnPrefix: "source", oppositePrefix: "target", kind: kind, id: id, otherKind: targetKind, relationType: relationType)
+    }
+    public func incomingLinks(to kind: CrossLinkEntityKind, id: UUID, sourceKind: CrossLinkEntityKind? = nil, relationType: String? = nil) throws -> [EntityCrossLink] {
+        try directionalLinks(columnPrefix: "target", oppositePrefix: "source", kind: kind, id: id, otherKind: sourceKind, relationType: relationType)
+    }
+    private func directionalLinks(
+        columnPrefix: String, oppositePrefix: String, kind: CrossLinkEntityKind, id: UUID,
+        otherKind: CrossLinkEntityKind?, relationType: String?
     ) throws -> [EntityCrossLink] {
         try database.read { conn in
-            var sql = """
-            SELECT \(Self.selectColumns)
-            FROM entity_cross_links
-            WHERE source_kind = ? AND UPPER(source_id) = UPPER(?)
-            """
+            var sql = "SELECT \(Self.selectColumns) FROM entity_cross_links WHERE \(columnPrefix)_kind = ? AND UPPER(\(columnPrefix)_id) = UPPER(?)"
             var params: [SQLiteValue] = [.text(kind.rawValue), .uuid(id)]
-            if let targetKind {
-                sql += " AND target_kind = ?"
-                params.append(.text(targetKind.rawValue))
-            }
-            if let relationType, !relationType.isEmpty {
-                sql += " AND relation_type = ?"
-                params.append(.text(relationType))
-            }
+            if let otherKind { sql += " AND \(oppositePrefix)_kind = ?"; params.append(.text(otherKind.rawValue)) }
+            if let relationType, !relationType.isEmpty { sql += " AND relation_type = ?"; params.append(.text(relationType)) }
             sql += " ORDER BY created_at DESC, id ASC;"
             return try conn.query(sql, params: params, map: Self.mapRowOrNil).compactMap { $0 }
         }
     }
-
-    /// Fetches incoming backlinks pointing to `(kind, id)` with optional source kind or relation filter.
-    public func incomingLinks(
-        to kind: CrossLinkEntityKind,
-        id: UUID,
-        sourceKind: CrossLinkEntityKind? = nil,
-        relationType: String? = nil
-    ) throws -> [EntityCrossLink] {
-        try database.read { conn in
-            var sql = """
-            SELECT \(Self.selectColumns)
-            FROM entity_cross_links
-            WHERE target_kind = ? AND UPPER(target_id) = UPPER(?)
-            """
-            var params: [SQLiteValue] = [.text(kind.rawValue), .uuid(id)]
-            if let sourceKind {
-                sql += " AND source_kind = ?"
-                params.append(.text(sourceKind.rawValue))
-            }
-            if let relationType, !relationType.isEmpty {
-                sql += " AND relation_type = ?"
-                params.append(.text(relationType))
-            }
-            sql += " ORDER BY created_at DESC, id ASC;"
-            return try conn.query(sql, params: params, map: Self.mapRowOrNil).compactMap { $0 }
-        }
-    }
-
-    /// Fetches all cross-links stored in the database.
     public func fetchAllLinks() throws -> [EntityCrossLink] {
         try database.read { conn in
-            try conn.query(
-                "SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;",
-                map: Self.mapRowOrNil
-            ).compactMap { $0 }
+            try conn.query("SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;", map: Self.mapRowOrNil).compactMap { $0 }
         }
     }
-
-    /// Graph links address live entities. Mind-map topics are expressed as a map UUID plus an exact topic anchor.
     public func graphLinks(scopedTo scope: CrossLinkEndpoint? = nil) throws -> [EntityCrossLink] {
         let isMindMapScope = scope.map { $0.kind == .mindMap || $0.kind == .mindMapNode } ?? false
         return try database.readTransaction { conn in
-            let candidates: [EntityCrossLink]
-            if let scope, !isMindMapScope {
-                candidates = try Self.links(
-                    for: scope.kind, id: scope.entityId,
-                    cleanSub: CrossLinkIDCodec.cleanSubId(scope.subId), on: conn
-                )
+            let candidates: [EntityCrossLink] = if let scope, !isMindMapScope {
+                try Self.links(for: scope.kind, id: scope.entityId, cleanSub: CrossLinkIDCodec.cleanSubId(scope.subId), on: conn)
             } else {
-                candidates = try conn.query(
-                    "SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;",
-                    map: Self.mapRowOrNil
-                ).compactMap { $0 }
+                try conn.query("SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;", map: Self.mapRowOrNil).compactMap { $0 }
             }
             var cache: [CrossLinkEndpoint: CrossLinkEndpoint?] = [:]
             var maps: [UUID: MindMapDocument?] = [:]
             func resolved(_ endpoint: CrossLinkEndpoint) throws -> CrossLinkEndpoint? {
                 guard endpoint.kind == .mindMap || endpoint.kind == .mindMapNode else { return endpoint }
                 if let cached = cache[endpoint] { return cached }
-                let target = try MindMapRepository.resolveLinkTarget(endpoint, on: conn, documents: &maps)
-                let result = target.map {
+                let result = try MindMapRepository.resolveLinkTarget(endpoint, on: conn, documents: &maps).map {
                     CrossLinkEndpoint(kind: .mindMap, id: $0.document.id, subId: $0.topic?.id.uuidString)
                 }
                 cache.updateValue(result, forKey: endpoint)
@@ -392,20 +187,17 @@ public final class CrossLinkRepository: @unchecked Sendable {
                 if let topic = endpoint.subId.flatMap(UUID.init(uuidString:)) { return [topic] }
                 return Set((maps[endpoint.entityId] ?? nil)?.nodes.map(\.id) ?? [])
             } ?? []
-            func matches(_ endpoint: CrossLinkEndpoint, scope: CrossLinkEndpoint) -> Bool {
-                endpoint.kind == scope.kind && endpoint.entityId == scope.entityId
-                    && (scope.subId == nil || endpoint.subId == scope.subId)
+            func matches(_ ep: CrossLinkEndpoint, _ s: CrossLinkEndpoint) -> Bool {
+                ep.kind == s.kind && ep.entityId == s.entityId && (s.subId == nil || ep.subId == s.subId)
             }
-            func couldMatch(_ endpoint: CrossLinkEndpoint, scope: CrossLinkEndpoint) -> Bool {
-                guard endpoint.kind == .mindMap || endpoint.kind == .mindMapNode else { return false }
-                if endpoint.kind == .mindMapNode, endpoint.subId == nil { return scopedTopicIds.contains(endpoint.entityId) }
-                return endpoint.entityId == scope.entityId
+            func couldMatch(_ ep: CrossLinkEndpoint, _ s: CrossLinkEndpoint) -> Bool {
+                guard ep.kind == .mindMap || ep.kind == .mindMapNode else { return false }
+                return (ep.kind == .mindMapNode && ep.subId == nil) ? scopedTopicIds.contains(ep.entityId) : ep.entityId == s.entityId
             }
             return try candidates.compactMap { edge in
-                if let mindMapScope, !couldMatch(edge.sourceEndpoint, scope: mindMapScope),
-                   !couldMatch(edge.targetEndpoint, scope: mindMapScope) { return nil }
+                if let mindMapScope, !couldMatch(edge.sourceEndpoint, mindMapScope), !couldMatch(edge.targetEndpoint, mindMapScope) { return nil }
                 guard let source = try resolved(edge.sourceEndpoint), let target = try resolved(edge.targetEndpoint) else { return nil }
-                if let mindMapScope, !matches(source, scope: mindMapScope), !matches(target, scope: mindMapScope) { return nil }
+                if let mindMapScope, !matches(source, mindMapScope), !matches(target, mindMapScope) { return nil }
                 var link = edge
                 (link.sourceKind, link.sourceId, link.sourceSubId) = (source.kind, source.entityId, source.subId)
                 (link.targetKind, link.targetId, link.targetSubId) = (target.kind, target.entityId, target.subId)
@@ -413,90 +205,48 @@ public final class CrossLinkRepository: @unchecked Sendable {
             }
         }
     }
-
-    /// Deduplicated counterpart endpoints linked to `(kind, id)` in either direction.
-    public func relatedEntities(
-        for kind: CrossLinkEntityKind,
-        id: UUID,
-        filteringKind: CrossLinkEntityKind? = nil
-    ) throws -> [CrossLinkEndpoint] {
-        let all = try links(for: kind, id: id)
+    public func relatedEntities(for kind: CrossLinkEntityKind, id: UUID, filteringKind: CrossLinkEntityKind? = nil) throws -> [CrossLinkEndpoint] {
         var seen = Set<CrossLinkEndpoint>()
-        var result: [CrossLinkEndpoint] = []
-        for edge in all {
-            guard let counterpart = edge.counterpart(for: kind, id: id) else { continue }
-            if let filteringKind, counterpart.kind != filteringKind { continue }
-            if seen.insert(counterpart).inserted {
-                result.append(counterpart)
-            }
+        return try links(for: kind, id: id).compactMap { edge in
+            guard let counterpart = edge.counterpart(for: kind, id: id),
+                  filteringKind == nil || counterpart.kind == filteringKind,
+                  seen.insert(counterpart).inserted else { return nil }
+            return counterpart
         }
-        return result
     }
-
-    /// Resolves rich, privacy-aware backlink summaries (`title`, `subtitle`, `iconName`, `isRedactedLocked`)
-    /// across all v6 SQLite tables so inspectors and Provenance Pills can render without cross-target coupling.
-    public func resolvedBacklinks(
-        for kind: CrossLinkEntityKind,
-        id: UUID,
-        unlockedNoteIds: Set<UUID> = []
-    ) throws -> [ResolvedCrossLinkSummary] {
+    public func resolvedBacklinks(for kind: CrossLinkEntityKind, id: UUID, unlockedNoteIds: Set<UUID> = []) throws -> [ResolvedCrossLinkSummary] {
         try AexusPerfMetrics.shared.measure(.crossLinkResolve) {
-            try database.readTransaction { conn in
-                try Self.resolvedBacklinks(for: kind, id: id, unlockedNoteIds: unlockedNoteIds, on: conn)
-            }
+            try database.readTransaction { try Self.resolvedBacklinks(for: kind, id: id, unlockedNoteIds: unlockedNoteIds, on: $0) }
         }
     }
-
     internal static func resolvedBacklinks(
-        for kind: CrossLinkEntityKind,
-        id: UUID,
-        unlockedNoteIds: Set<UUID> = [],
-        on conn: DatabaseConnection
+        for kind: CrossLinkEntityKind, id: UUID, unlockedNoteIds: Set<UUID> = [], on conn: DatabaseConnection
     ) throws -> [ResolvedCrossLinkSummary] {
         let edges = try Self.links(for: kind, id: id, cleanSub: nil, on: conn)
         guard !edges.isEmpty else { return [] }
-        let endpoints = Set(edges.map { edge in
-            let isOutgoing = edge.sourceKind == kind && edge.sourceId == id
-            return isOutgoing ? edge.targetEndpoint : edge.sourceEndpoint
-        })
+        let endpoints = Set(edges.map { ($0.sourceKind == kind && $0.sourceId == id) ? $0.targetEndpoint : $0.sourceEndpoint })
         let scalarRows = try Self.prefetchScalarMetadata(for: endpoints, on: conn)
-
         var metadataCache: [CrossLinkEndpoint: (title: String, subtitle: String, iconName: String, isRedactedLocked: Bool)] = [:]
         var maps: [UUID: MindMapDocument?] = [:]
         var pages: [UUID: BlockPage?] = [:]
         metadataCache.reserveCapacity(edges.count)
-
         return try edges.map { edge in
-            let isOutgoing = (edge.sourceKind == kind && edge.sourceId == id)
-            let direction: CrossLinkDirection = isOutgoing ? .outgoing : .incoming
+            let isOutgoing = edge.sourceKind == kind && edge.sourceId == id
             let counterpart = isOutgoing ? edge.targetEndpoint : edge.sourceEndpoint
-            let meta: (title: String, subtitle: String, iconName: String, isRedactedLocked: Bool)
-            if let cached = metadataCache[counterpart] {
-                meta = cached
-            } else {
+            let meta = try metadataCache[counterpart] ?? {
                 let resolved = try Self.lookupCounterpartMetadata(
-                    for: counterpart,
-                    unlockedNoteIds: unlockedNoteIds,
-                    on: conn,
-                    scalarRows: scalarRows,
-                    maps: &maps,
-                    pages: &pages
+                    for: counterpart, unlockedNoteIds: unlockedNoteIds, on: conn,
+                    scalarRows: scalarRows, maps: &maps, pages: &pages
                 )
                 metadataCache[counterpart] = resolved
-                meta = resolved
-            }
+                return resolved
+            }()
             return ResolvedCrossLinkSummary(
-                link: edge,
-                direction: direction,
-                counterpart: counterpart,
-                title: meta.title,
-                subtitle: meta.subtitle,
-                iconName: meta.iconName,
-                isRedactedLocked: meta.isRedactedLocked
+                link: edge, direction: isOutgoing ? .outgoing : .incoming, counterpart: counterpart,
+                title: meta.title, subtitle: meta.subtitle, iconName: meta.iconName, isRedactedLocked: meta.isRedactedLocked
             )
         }
     }
-
     public func displayTitles(for endpoints: Set<CrossLinkEndpoint>) throws -> [CrossLinkEndpoint: String] {
         guard !endpoints.isEmpty else { return [:] }
         return try database.readTransaction { conn in
@@ -505,399 +255,176 @@ public final class CrossLinkRepository: @unchecked Sendable {
             var pages: [UUID: BlockPage?] = [:]
             return try endpoints.reduce(into: [:]) { titles, endpoint in
                 titles[endpoint] = try Self.lookupCounterpartMetadata(
-                    for: endpoint, unlockedNoteIds: [], on: conn,
-                    scalarRows: scalarRows, maps: &maps, pages: &pages
+                    for: endpoint, unlockedNoteIds: [], on: conn, scalarRows: scalarRows, maps: &maps, pages: &pages
                 ).title
             }
         }
     }
 
     // MARK: - 3. Atomic Outgoing Sync & Cascade Cleanup
-
-    /// Atomically synchronizes outgoing links of a given `relationType` from `(sourceKind, sourceId, sourceSubId)`
-    /// to match `targets` (preserving `id` and `createdAt` for unchanged links, inserting new ones, deleting stale ones).
-    @discardableResult
-    public func replaceOutgoingLinks(
-        sourceKind: CrossLinkEntityKind,
-        sourceId: UUID,
-        sourceSubId: String? = nil,
-        relationType: String = CrossLinkRelationType.reference.rawValue,
-        targets: [CrossLinkEndpoint]
+    @discardableResult public func replaceOutgoingLinks(
+        sourceKind: CrossLinkEntityKind, sourceId: UUID, sourceSubId: String? = nil,
+        relationType: String = CrossLinkRelationType.reference.rawValue, targets: [CrossLinkEndpoint]
     ) throws -> [EntityCrossLink] {
         let cleanSourceSub = CrossLinkIDCodec.cleanSubId(sourceSubId)
-        let cleanRel = {
-            let trimmed = relationType.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? CrossLinkRelationType.reference.rawValue : trimmed
-        }()
-        let validTargets = targets.filter { target in
-            !(target.kind == sourceKind && target.entityId == sourceId && target.subId == cleanSourceSub)
-        }
-
+        let trimmed = relationType.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRel = trimmed.isEmpty ? CrossLinkRelationType.reference.rawValue : trimmed
+        let validTargets = targets.filter { !($0.kind == sourceKind && $0.entityId == sourceId && $0.subId == cleanSourceSub) }
         let now = Date()
         return try database.inTransaction { conn in
-            let existing: [EntityCrossLink]
-            if let cleanSourceSub {
-                existing = try conn.query(
-                    """
-                    SELECT \(Self.selectColumns)
-                    FROM entity_cross_links
-                    WHERE source_kind = ? AND UPPER(source_id) = UPPER(?)
-                      AND source_sub_id = ? AND relation_type = ?;
-                    """,
-                    params: [.text(sourceKind.rawValue), .uuid(sourceId), .text(cleanSourceSub), .text(cleanRel)],
-                    map: Self.mapRowOrNil
-                ).compactMap { $0 }
-            } else {
-                existing = try conn.query(
-                    """
-                    SELECT \(Self.selectColumns)
-                    FROM entity_cross_links
-                    WHERE source_kind = ? AND UPPER(source_id) = UPPER(?)
-                      AND source_sub_id IS NULL AND relation_type = ?;
-                    """,
-                    params: [.text(sourceKind.rawValue), .uuid(sourceId), .text(cleanRel)],
-                    map: Self.mapRowOrNil
-                ).compactMap { $0 }
-            }
-
-            let existingByTarget = Dictionary(
-                existing.map { ($0.targetEndpoint, $0) },
-                uniquingKeysWith: { first, _ in first }
-            )
+            let subClause = cleanSourceSub != nil ? "source_sub_id = ?" : "source_sub_id IS NULL"
+            var params: [SQLiteValue] = [.text(sourceKind.rawValue), .uuid(sourceId)]
+            if let cleanSourceSub { params.append(.text(cleanSourceSub)) }
+            params.append(.text(cleanRel))
+            let existing = try conn.query(
+                "SELECT \(Self.selectColumns) FROM entity_cross_links WHERE source_kind = ? AND UPPER(source_id) = UPPER(?) AND \(subClause) AND relation_type = ?;",
+                params: params, map: Self.mapRowOrNil
+            ).compactMap { $0 }
+            let existingByTarget = Dictionary(existing.map { ($0.targetEndpoint, $0) }, uniquingKeysWith: { first, _ in first })
             var desiredSet = Set<CrossLinkEndpoint>()
             var finalLinks: [EntityCrossLink] = []
-
             for target in validTargets where desiredSet.insert(target).inserted {
                 if let kept = existingByTarget[target] {
                     finalLinks.append(kept)
                 } else {
                     let created = EntityCrossLink(
-                        id: UUID(),
-                        sourceKind: sourceKind,
-                        sourceId: sourceId,
-                        sourceSubId: cleanSourceSub,
-                        targetKind: target.kind,
-                        targetId: target.entityId,
-                        targetSubId: target.subId,
-                        relationType: cleanRel,
-                        createdAt: now
+                        id: UUID(), sourceKind: sourceKind, sourceId: sourceId, sourceSubId: cleanSourceSub,
+                        targetKind: target.kind, targetId: target.entityId, targetSubId: target.subId,
+                        relationType: cleanRel, createdAt: now
                     )
                     try Self.insert(created, on: conn)
                     finalLinks.append(created)
                 }
             }
-
             for old in existing where !desiredSet.contains(old.targetEndpoint) {
                 try conn.run("DELETE FROM entity_cross_links WHERE id = ?;", params: [.uuid(old.id)])
             }
-
             return finalLinks
         }
     }
-
-    /// Deletes a single cross-link by its primary key.
-    @discardableResult
-    public func deleteLink(id: UUID) throws -> Int {
-        try database.inTransaction { conn in
-            try conn.run("DELETE FROM entity_cross_links WHERE UPPER(id) = UPPER(?);", params: [.uuid(id)])
-        }
+    @discardableResult public func deleteLink(id: UUID) throws -> Int {
+        try database.inTransaction { try $0.run("DELETE FROM entity_cross_links WHERE UPPER(id) = UPPER(?);", params: [.uuid(id)]) }
     }
-
-    /// Removes a specific directed cross-link matching the supplied endpoints and optional relation type.
-    @discardableResult
-    public func unlink(
-        sourceKind: CrossLinkEntityKind,
-        sourceId: UUID,
-        sourceSubId: String? = nil,
-        targetKind: CrossLinkEntityKind,
-        targetId: UUID,
-        targetSubId: String? = nil,
+    @discardableResult public func unlink(
+        sourceKind: CrossLinkEntityKind, sourceId: UUID, sourceSubId: String? = nil,
+        targetKind: CrossLinkEntityKind, targetId: UUID, targetSubId: String? = nil,
         relationType: String? = nil
     ) throws -> Int {
         let cleanSourceSub = CrossLinkIDCodec.cleanSubId(sourceSubId)
         let cleanTargetSub = CrossLinkIDCodec.cleanSubId(targetSubId)
         return try database.inTransaction { conn in
-            var sql = """
-            DELETE FROM entity_cross_links
-            WHERE source_kind = ? AND UPPER(source_id) = UPPER(?)
-              AND target_kind = ? AND UPPER(target_id) = UPPER(?)
-            """
-            var params: [SQLiteValue] = [
-                .text(sourceKind.rawValue), .uuid(sourceId),
-                .text(targetKind.rawValue), .uuid(targetId)
-            ]
-            if let cleanSourceSub {
-                sql += " AND source_sub_id = ?"
-                params.append(.text(cleanSourceSub))
-            } else {
-                sql += " AND source_sub_id IS NULL"
-            }
-            if let cleanTargetSub {
-                sql += " AND target_sub_id = ?"
-                params.append(.text(cleanTargetSub))
-            } else {
-                sql += " AND target_sub_id IS NULL"
-            }
-            if let relationType, !relationType.isEmpty {
-                sql += " AND relation_type = ?"
-                params.append(.text(relationType))
-            }
-            sql += ";"
-            return try conn.run(sql, params: params)
+            var sql = "DELETE FROM entity_cross_links WHERE source_kind = ? AND UPPER(source_id) = UPPER(?) AND target_kind = ? AND UPPER(target_id) = UPPER(?)"
+            var params: [SQLiteValue] = [.text(sourceKind.rawValue), .uuid(sourceId), .text(targetKind.rawValue), .uuid(targetId)]
+            Self.appendSubFilter(&sql, &params, column: "source_sub_id", value: cleanSourceSub)
+            Self.appendSubFilter(&sql, &params, column: "target_sub_id", value: cleanTargetSub)
+            if let relationType, !relationType.isEmpty { sql += " AND relation_type = ?"; params.append(.text(relationType)) }
+            return try conn.run(sql + ";", params: params)
         }
     }
-
-    /// Cascade-cleans all incoming and outgoing cross-links referencing `(kind, id)` (and optional `subId`).
-    @discardableResult
-    public func deleteLinksForEntity(
-        kind: CrossLinkEntityKind,
-        id: UUID,
-        subId: String? = nil
-    ) throws -> Int {
+    @discardableResult public func deleteLinksForEntity(kind: CrossLinkEntityKind, id: UUID, subId: String? = nil) throws -> Int {
         let cleanSub = CrossLinkIDCodec.cleanSubId(subId)
         return try database.inTransaction { conn in
-            if let cleanSub {
-                return try conn.run(
-                    """
-                    DELETE FROM entity_cross_links
-                    WHERE (source_kind = ? AND UPPER(source_id) = UPPER(?) AND source_sub_id = ?)
-                       OR (target_kind = ? AND UPPER(target_id) = UPPER(?) AND target_sub_id = ?);
-                    """,
-                    params: [
-                        .text(kind.rawValue), .uuid(id), .text(cleanSub),
-                        .text(kind.rawValue), .uuid(id), .text(cleanSub)
-                    ]
-                )
-            }
+            let subSrc = cleanSub != nil ? " AND source_sub_id = ?" : ""
+            let subDst = cleanSub != nil ? " AND target_sub_id = ?" : ""
+            let side: [SQLiteValue] = cleanSub.map { [.text(kind.rawValue), .uuid(id), .text($0)] } ?? [.text(kind.rawValue), .uuid(id)]
             return try conn.run(
-                """
-                DELETE FROM entity_cross_links
-                WHERE (source_kind = ? AND UPPER(source_id) = UPPER(?))
-                   OR (target_kind = ? AND UPPER(target_id) = UPPER(?));
-                """,
-                params: [
-                    .text(kind.rawValue), .uuid(id),
-                    .text(kind.rawValue), .uuid(id)
-                ]
+                "DELETE FROM entity_cross_links WHERE (source_kind = ? AND UPPER(source_id) = UPPER(?)\(subSrc)) OR (target_kind = ? AND UPPER(target_id) = UPPER(?)\(subDst));",
+                params: side + side
             )
         }
     }
-
-    /// Alias for `deleteLinksForEntity(kind:id:subId:)`.
-    @discardableResult
-    public func deleteLinks(
-        for kind: CrossLinkEntityKind,
-        id: UUID,
-        subId: String? = nil
-    ) throws -> Int {
+    @discardableResult public func deleteLinks(for kind: CrossLinkEntityKind, id: UUID, subId: String? = nil) throws -> Int {
         try deleteLinksForEntity(kind: kind, id: id, subId: subId)
     }
-
-    /// Returns raw row IDs of persisted `entity_cross_links` whose `source_kind` or `target_kind`
-    /// is no longer a supported `CrossLinkEntityKind` (for example legacy `study*` rows from pre-v7 schemas).
     public func fetchUnsupportedKindLinkIDs() throws -> [String] {
         try database.read { conn in
-            let rows: [(id: String, sourceKind: String, targetKind: String)] = try conn.query(
+            let rows: [(String, String, String)] = try conn.query(
                 "SELECT id, source_kind, target_kind FROM entity_cross_links ORDER BY created_at DESC, id ASC;"
             ) { ($0.string(0), $0.string(1), $0.string(2)) }
-            return rows.compactMap { row in
-                if CrossLinkEntityKind.parse(row.sourceKind) == nil || CrossLinkEntityKind.parse(row.targetKind) == nil {
-                    return row.id
-                }
-                return nil
-            }
+            return rows.compactMap { CrossLinkEntityKind.parse($0.1) == nil || CrossLinkEntityKind.parse($0.2) == nil ? $0.0 : nil }
         }
     }
-
-    /// Scans all persisted cross-links and deletes any link whose source/target uses a legacy unsupported
-    /// entity kind (such as removed `study*` kinds) or whose primary table-backed source or target entity
-    /// has been permanently deleted (e.g. purged notes, deleted block pages, deleted mind maps,
-    /// deleted workspace databases/items, or deleted Draw.io diagrams).
-    @discardableResult
-    public func pruneOrphanedLinks() throws -> Int {
+    @discardableResult public func pruneOrphanedLinks() throws -> Int {
         try database.inTransaction { conn in
-            let existingTables = Set(
-                try conn.query("SELECT name FROM sqlite_master WHERE type = 'table';") { $0.string(0) }
-            )
+            let existingTables = Set(try conn.query("SELECT name FROM sqlite_master WHERE type = 'table';") { $0.string(0) })
             var totalDeleted = 0
-
-            let rawRows: [(id: String, sourceKind: String, targetKind: String)] = try conn.query(
-                "SELECT id, source_kind, target_kind FROM entity_cross_links;"
-            ) { ($0.string(0), $0.string(1), $0.string(2)) }
-            for row in rawRows {
-                if CrossLinkEntityKind.parse(row.sourceKind) == nil || CrossLinkEntityKind.parse(row.targetKind) == nil {
+            let rawRows: [(String, String, String)] = try conn.query("SELECT id, source_kind, target_kind FROM entity_cross_links;") {
+                ($0.string(0), $0.string(1), $0.string(2))
+            }
+            for row in rawRows where CrossLinkEntityKind.parse(row.1) == nil || CrossLinkEntityKind.parse(row.2) == nil {
+                totalDeleted += try conn.run("DELETE FROM entity_cross_links WHERE id = ?;", params: [.text(row.0)])
+            }
+            let tableChecks: [(CrossLinkEntityKind, String)] = [
+                (.note, "notes"), (.blockPage, "block_pages"), (.workspaceDatabase, "workspace_databases"),
+                (.workspaceItem, "workspace_items"), (.mindMap, "mindmap_documents"), (.drawioDiagram, "drawio_diagrams")
+            ]
+            for (kind, table) in tableChecks where existingTables.contains(table) {
+                for side in ["source", "target"] {
                     totalDeleted += try conn.run(
-                        "DELETE FROM entity_cross_links WHERE id = ?;",
-                        params: [.text(row.id)]
+                        "DELETE FROM entity_cross_links WHERE \(side)_kind = ? AND NOT EXISTS (SELECT 1 FROM \(table) t WHERE UPPER(t.id) = UPPER(entity_cross_links.\(side)_id));",
+                        params: [.text(kind.rawValue)]
                     )
                 }
             }
-
-            let tableChecks: [(kind: CrossLinkEntityKind, table: String, extraFilter: String)] = [
-                (.note, "notes", ""),
-                (.blockPage, "block_pages", ""),
-                (.workspaceDatabase, "workspace_databases", ""),
-                (.workspaceItem, "workspace_items", ""),
-                (.mindMap, "mindmap_documents", ""),
-                (.drawioDiagram, "drawio_diagrams", "")
-            ]
-
-            for check in tableChecks where existingTables.contains(check.table) {
-                let deletedSource = try conn.run(
-                    """
-                    DELETE FROM entity_cross_links
-                    WHERE source_kind = ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM \(check.table) t
-                          WHERE UPPER(t.id) = UPPER(entity_cross_links.source_id)\(check.extraFilter)
-                      );
-                    """,
-                    params: [.text(check.kind.rawValue)]
-                )
-                let deletedTarget = try conn.run(
-                    """
-                    DELETE FROM entity_cross_links
-                    WHERE target_kind = ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM \(check.table) t
-                          WHERE UPPER(t.id) = UPPER(entity_cross_links.target_id)\(check.extraFilter)
-                      );
-                    """,
-                    params: [.text(check.kind.rawValue)]
-                )
-                totalDeleted += deletedSource + deletedTarget
-            }
-
             return totalDeleted
         }
     }
 
     // MARK: - Internal SQL Helpers
-
-    private static let selectColumns = """
-    id, source_kind, source_id, source_sub_id, target_kind, target_id, target_sub_id, relation_type, created_at
-    """
-
-    private static func findMatchingLink(
-        on conn: DatabaseConnection,
-        sourceKind: CrossLinkEntityKind,
-        sourceId: UUID,
-        sourceSubId: String?,
-        targetKind: CrossLinkEntityKind,
-        targetId: UUID,
-        targetSubId: String?,
-        relationType: String
-    ) throws -> EntityCrossLink? {
-        var sql = """
-        SELECT \(selectColumns)
-        FROM entity_cross_links
-        WHERE source_kind = ? AND UPPER(source_id) = UPPER(?)
-          AND target_kind = ? AND UPPER(target_id) = UPPER(?)
-          AND relation_type = ?
-        """
-        var params: [SQLiteValue] = [
-            .text(sourceKind.rawValue), .uuid(sourceId),
-            .text(targetKind.rawValue), .uuid(targetId),
-            .text(relationType)
-        ]
-        if let sourceSubId {
-            sql += " AND source_sub_id = ?"
-            params.append(.text(sourceSubId))
-        } else {
-            sql += " AND source_sub_id IS NULL"
-        }
-        if let targetSubId {
-            sql += " AND target_sub_id = ?"
-            params.append(.text(targetSubId))
-        } else {
-            sql += " AND target_sub_id IS NULL"
-        }
-        sql += " LIMIT 1;"
-        return (try conn.queryOne(sql, params: params, map: mapRowOrNil)) ?? nil
+    private static let selectColumns = "id, source_kind, source_id, source_sub_id, target_kind, target_id, target_sub_id, relation_type, created_at"
+    private static func appendSubFilter(_ sql: inout String, _ params: inout [SQLiteValue], column: String, value: String?) {
+        if let value { sql += " AND \(column) = ?"; params.append(.text(value)) }
+        else { sql += " AND \(column) IS NULL" }
     }
-
+    private static func findMatchingLink(
+        on conn: DatabaseConnection, sourceKind: CrossLinkEntityKind, sourceId: UUID, sourceSubId: String?,
+        targetKind: CrossLinkEntityKind, targetId: UUID, targetSubId: String?, relationType: String
+    ) throws -> EntityCrossLink? {
+        var sql = "SELECT \(selectColumns) FROM entity_cross_links WHERE source_kind = ? AND UPPER(source_id) = UPPER(?) AND target_kind = ? AND UPPER(target_id) = UPPER(?) AND relation_type = ?"
+        var params: [SQLiteValue] = [.text(sourceKind.rawValue), .uuid(sourceId), .text(targetKind.rawValue), .uuid(targetId), .text(relationType)]
+        appendSubFilter(&sql, &params, column: "source_sub_id", value: sourceSubId)
+        appendSubFilter(&sql, &params, column: "target_sub_id", value: targetSubId)
+        return (try conn.queryOne(sql + " LIMIT 1;", params: params, map: mapRowOrNil)) ?? nil
+    }
     private static func insert(_ link: EntityCrossLink, on conn: DatabaseConnection) throws {
         try conn.run(
-            """
-            INSERT INTO entity_cross_links (
-                id, source_kind, source_id, source_sub_id,
-                target_kind, target_id, target_sub_id,
-                relation_type, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """,
+            "INSERT INTO entity_cross_links (id, source_kind, source_id, source_sub_id, target_kind, target_id, target_sub_id, relation_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
             params: [
-                .uuid(link.id),
-                .text(link.sourceKind.rawValue),
-                .uuid(link.sourceId),
-                .optionalText(link.sourceSubId),
-                .text(link.targetKind.rawValue),
-                .uuid(link.targetId),
-                .optionalText(link.targetSubId),
-                .text(link.relationType),
-                .date(link.createdAt)
+                .uuid(link.id), .text(link.sourceKind.rawValue), .uuid(link.sourceId), .optionalText(link.sourceSubId),
+                .text(link.targetKind.rawValue), .uuid(link.targetId), .optionalText(link.targetSubId),
+                .text(link.relationType), .date(link.createdAt)
             ]
         )
     }
-
     private static func mapRowOrNil(_ row: SQLiteRow) -> EntityCrossLink? {
-        let id = CrossLinkIDCodec.resolveUUID(row.string(0))
-        let rawSourceKind = row.string(1)
-        guard let sourceKind = CrossLinkEntityKind.parse(rawSourceKind) else {
-            return nil
-        }
-        let sourceId = CrossLinkIDCodec.resolveUUID(row.string(2))
-        let sourceSubId = row.optionalString(3)
-        let rawTargetKind = row.string(4)
-        guard let targetKind = CrossLinkEntityKind.parse(rawTargetKind) else {
-            return nil
-        }
-        let targetId = CrossLinkIDCodec.resolveUUID(row.string(5))
-        let targetSubId = row.optionalString(6)
-        let relationType = row.string(7)
-        let createdAt = row.date(8)
-
+        guard let sourceKind = CrossLinkEntityKind.parse(row.string(1)),
+              let targetKind = CrossLinkEntityKind.parse(row.string(4)) else { return nil }
         return EntityCrossLink(
-            id: id,
-            sourceKind: sourceKind,
-            sourceId: sourceId,
-            sourceSubId: sourceSubId,
-            targetKind: targetKind,
-            targetId: targetId,
-            targetSubId: targetSubId,
-            relationType: relationType,
-            createdAt: createdAt
+            id: CrossLinkIDCodec.resolveUUID(row.string(0)), sourceKind: sourceKind,
+            sourceId: CrossLinkIDCodec.resolveUUID(row.string(2)), sourceSubId: row.optionalString(3),
+            targetKind: targetKind, targetId: CrossLinkIDCodec.resolveUUID(row.string(5)),
+            targetSubId: row.optionalString(6), relationType: row.string(7), createdAt: row.date(8)
         )
     }
-
     private static func lookupCounterpartMetadata(
-        for endpoint: CrossLinkEndpoint,
-        unlockedNoteIds: Set<UUID>,
-        on conn: DatabaseConnection,
-        scalarRows: ScalarMetadataRows,
-        maps: inout [UUID: MindMapDocument?],
-        pages: inout [UUID: BlockPage?]
+        for endpoint: CrossLinkEndpoint, unlockedNoteIds: Set<UUID>, on conn: DatabaseConnection,
+        scalarRows: ScalarMetadataRows, maps: inout [UUID: MindMapDocument?], pages: inout [UUID: BlockPage?]
     ) throws -> (title: String, subtitle: String, iconName: String, isRedactedLocked: Bool) {
         switch endpoint.kind {
         case .note:
-            if let row = scalarRows.notes[endpoint.entityId] {
-                let redacted = row.isLocked && !unlockedNoteIds.contains(endpoint.entityId)
-                if redacted {
-                    return ("Locked Note", "Protected", "lock.fill", true)
-                }
-                let cleanTitle = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let sub = row.isDeleted ? "Recently Deleted" : row.snippet
-                return (cleanTitle.isEmpty ? "Untitled Note" : cleanTitle, sub, "doc.text", false)
-            }
-            return ("Deleted Note", "", "doc.text", false)
-
+            guard let row = scalarRows.notes[endpoint.entityId] else { return ("Deleted Note", "", "doc.text", false) }
+            if row.isLocked && !unlockedNoteIds.contains(endpoint.entityId) { return ("Locked Note", "Protected", "lock.fill", true) }
+            let cleanTitle = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (cleanTitle.isEmpty ? "Untitled Note" : cleanTitle, row.isDeleted ? "Recently Deleted" : row.snippet, "doc.text", false)
         case .blockPage:
             if let blockId = endpoint.subId.flatMap(UUID.init(uuidString:)) {
                 let page: BlockPage?
                 if let cached = pages[endpoint.entityId] {
                     page = cached
                 } else {
-                    page = try BlockPageRepository.fetchPage(id: endpoint.entityId, on: conn)
-                    pages.updateValue(page, forKey: endpoint.entityId)
+                    let fetched = try BlockPageRepository.fetchPage(id: endpoint.entityId, on: conn)
+                    pages.updateValue(fetched, forKey: endpoint.entityId)
+                    page = fetched
                 }
                 if let page, let block = BlockTreeEngine.findBlock(id: blockId, in: page.blocks) {
                     let text = block.ownPlainText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -905,58 +432,29 @@ public final class CrossLinkRepository: @unchecked Sendable {
                     return ("\(name) · \(page.displayTitle)", page.isDeleted ? "Trash" : block.type.displayName, block.type.systemImage, false)
                 }
             }
-            if let row = scalarRows.blockPages[endpoint.entityId] {
-                let cleanTitle = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let icon = row.icon.isEmpty ? "doc.richtext" : row.icon
-                return (
-                    cleanTitle.isEmpty ? "Untitled Page" : cleanTitle,
-                    row.isDeleted ? "Trash" : "Workspace Page",
-                    icon,
-                    false
-                )
-            }
-            return ("Workspace Page", "", "doc.richtext", false)
-
+            guard let row = scalarRows.blockPages[endpoint.entityId] else { return ("Workspace Page", "", "doc.richtext", false) }
+            let cleanTitle = row.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (cleanTitle.isEmpty ? "Untitled Page" : cleanTitle, row.isDeleted ? "Trash" : "Workspace Page", row.icon.isEmpty ? "doc.richtext" : row.icon, false)
         case .workspaceDatabase:
-            if let row = scalarRows.workspaceDatabases[endpoint.entityId] {
-                return (
-                    row.title.isEmpty ? "Untitled Database" : row.title,
-                    "Structured Database",
-                    row.icon.isEmpty ? "tablecells" : row.icon,
-                    false
-                )
-            }
-            return ("Database", "", "tablecells", false)
-
+            guard let row = scalarRows.workspaceDatabases[endpoint.entityId] else { return ("Database", "", "tablecells", false) }
+            return (row.title.isEmpty ? "Untitled Database" : row.title, "Structured Database", row.icon.isEmpty ? "tablecells" : row.icon, false)
         case .workspaceItem:
-            if let title = scalarRows.workspaceItems[endpoint.entityId] {
-                return (title.isEmpty ? "Untitled Item" : title, "Database Item", "checklist", false)
-            }
-            return ("Database Item", "", "checklist", false)
-
+            guard let title = scalarRows.workspaceItems[endpoint.entityId] else { return ("Database Item", "", "checklist", false) }
+            return (title.isEmpty ? "Untitled Item" : title, "Database Item", "checklist", false)
         case .mindMap, .mindMapNode:
             if let target = try MindMapRepository.resolveLinkTarget(endpoint, on: conn, documents: &maps) {
                 let map = target.document
                 return (
                     target.topic?.displayTitle ?? (map.title.isEmpty ? "Untitled Mind Map" : map.title),
                     target.topic == nil ? "\(map.nodeCount) topics" : map.title,
-                    map.icon.isEmpty ? "arrow.triangle.branch" : map.icon,
-                    false
+                    map.icon.isEmpty ? "arrow.triangle.branch" : map.icon, false
                 )
             }
             let missing = endpoint.kind == .mindMapNode || endpoint.subId != nil ? "Missing Mind Map Topic" : "Missing Mind Map"
             return (missing, "", endpoint.kind.systemImage, false)
-
         case .drawioDiagram:
-            if let row = scalarRows.drawioDiagrams[endpoint.entityId] {
-                return (
-                    row.title.isEmpty ? "Untitled Diagram" : row.title,
-                    endpoint.subId ?? "Draw.io Diagram",
-                    row.icon.isEmpty ? "flowchart" : row.icon,
-                    false
-                )
-            }
-            return ("Draw.io Diagram", "", "flowchart", false)
+            guard let row = scalarRows.drawioDiagrams[endpoint.entityId] else { return ("Draw.io Diagram", "", "flowchart", false) }
+            return (row.title.isEmpty ? "Untitled Diagram" : row.title, endpoint.subId ?? "Draw.io Diagram", row.icon.isEmpty ? "flowchart" : row.icon, false)
         }
     }
 }

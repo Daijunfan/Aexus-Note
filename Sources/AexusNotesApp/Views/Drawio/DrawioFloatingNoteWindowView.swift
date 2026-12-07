@@ -12,7 +12,6 @@ public struct DrawioFloatingNoteWindowView: View {
     public let accentColor: Color
     public let canvasSize: CGSize
 
-    @ObservedObject private var l10n = AexusLocalization.shared
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var dragOffset: CGSize = .zero
@@ -63,7 +62,6 @@ public struct DrawioFloatingNoteWindowView: View {
     }
 
     public var body: some View {
-        let _ = l10n.language
         let badgeColor: Color = isDetachedPadNote ? Color.purple : accentColor
 
         VStack(spacing: 0) {

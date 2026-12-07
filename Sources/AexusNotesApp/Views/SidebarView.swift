@@ -9,7 +9,6 @@ import AexusWorkspace
 public struct SidebarView: View {
     public let appState: AppState
     public let availableWorkspaceWidth: CGFloat?
-    private let graphSession: KnowledgeGraphSession
     @ObservedObject private var sidebarStore: SidebarStore
 
     @AppStorage("aexus.sidebarPanelWidth.v4") private var persistedPanelWidth: Double = 286
@@ -21,9 +20,8 @@ public struct SidebarView: View {
     private let baseMinPanelWidth: CGFloat = 252
     private let baseMaxPanelWidth: CGFloat = 600
 
-    public init(appState: AppState, graphSession: KnowledgeGraphSession, availableWorkspaceWidth: CGFloat? = nil) {
+    public init(appState: AppState, availableWorkspaceWidth: CGFloat? = nil) {
         self.appState = appState
-        self.graphSession = graphSession
         self.availableWorkspaceWidth = availableWorkspaceWidth
         self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
     }
@@ -99,7 +97,7 @@ public struct SidebarView: View {
         case .drawio:
             VisualCanvasSidebarPanel(appState: appState)
         case .graph:
-            NoteTopologySidebarPanel(appState: appState, graphSession: graphSession)
+            NoteTopologySidebarPanel(appState: appState)
         case .tagsAndSmart:
             TagsAndSmartSidebarPanel(appState: appState)
         case .attachments:

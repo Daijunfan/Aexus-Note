@@ -29,90 +29,43 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
     internal private(set) var taskCategoryById: [UUID: TaskCategory] = [:]
     public var isSmartTriggerActive: Bool = false
-
-    /// Lines from sibling segments before & after this text view so Math Notes variables span the entire note.
     public var siblingLinesBefore: [String] = []
     public var siblingLinesAfter: [String] = []
 
-    // MARK: Callbacks (caller always captures weakly)
-    public var onParagraphsChange: (([RichParagraph]) -> Void)?
-    public var onFormattingStateChange: ((ActiveFormattingState) -> Void)?
-    public var onHeightChange: ((CGFloat) -> Void)?
-    public var onFocusChange: ((Bool) -> Void)?
-    public var onSmartTriggerChange: ((SmartTriggerState?) -> Void)?
-    public var onTriggerKeyAction: ((SmartTriggerKeyAction) -> Bool)?
-    public var onOpenNoteLink: ((UUID) -> Void)?
-    public var onCreateNoteLink: ((String) -> UUID?)?
-    public var onSelectTag: ((String) -> Void)?
-    public var onAttachmentAdded: ((Attachment) -> Void)?
-    public var onInsertDividerRequested: (() -> Void)?
-    public var onInsertBlockCommand: ((EditorCommand) -> Void)?
-    public var onOpenFindRequested: (() -> Void)?
-    public var onOpenAddLinkRequested: (() -> Void)?
-    public var onChecklistToggled: ((UUID, Bool) -> Void)?
-    public var onRequestTaskInspector: ((UUID, NSRect) -> Void)?
-    public var onPasteParsedDocument: ((NoteDocument) -> Void)?
-    public var onInsertLaTeXBlockRequested: ((String) -> Void)?
+    // MARK: Callbacks
+    public var onParagraphsChange: (([RichParagraph]) -> Void)?; public var onFormattingStateChange: ((ActiveFormattingState) -> Void)?
+    public var onHeightChange: ((CGFloat) -> Void)?; public var onFocusChange: ((Bool) -> Void)?
+    public var onSmartTriggerChange: ((SmartTriggerState?) -> Void)?; public var onTriggerKeyAction: ((SmartTriggerKeyAction) -> Bool)?
+    public var onOpenNoteLink: ((UUID) -> Void)?; public var onCreateNoteLink: ((String) -> UUID?)?
+    public var onSelectTag: ((String) -> Void)?; public var onAttachmentAdded: ((Attachment) -> Void)?
+    public var onInsertDividerRequested: (() -> Void)?; public var onInsertBlockCommand: ((EditorCommand) -> Void)?
+    public var onOpenFindRequested: (() -> Void)?; public var onOpenAddLinkRequested: (() -> Void)?
+    public var onChecklistToggled: ((UUID, Bool) -> Void)?; public var onRequestTaskInspector: ((UUID, NSRect) -> Void)?
+    public var onPasteParsedDocument: ((NoteDocument) -> Void)?; public var onInsertLaTeXBlockRequested: ((String) -> Void)?
 
     // MARK: Task Chip Hit-Testing Types
-    public enum TaskChipKind: Equatable, Sendable {
-        case category
-        case dueDate
-        case priority
-        case flag
-        case inspectorTrigger
-    }
-
-    public struct TaskChipHitRect: Equatable, Sendable {
-        public let paragraphId: UUID
-        public let kind: TaskChipKind
-        public let rect: NSRect
-    }
+    public enum TaskChipKind: Equatable, Sendable { case category, dueDate, priority, flag, inspectorTrigger }
+    public struct TaskChipHitRect: Equatable, Sendable { public let paragraphId: UUID; public let kind: TaskChipKind; public let rect: NSRect }
 
     // MARK: Internal State
-    public private(set) var hiddenCharacterRanges: [NSRange] = []
-    public private(set) var taskChipHitRects: [TaskChipHitRect] = []
-    internal private(set) var hoveredChecklistParagraphId: UUID?
-    private var highlightedParagraphId: UUID?
-    private var highlightFadeTimer: Timer?
-    internal private(set) var lastReportedHeight: CGFloat = 0
-    private var lastLayoutWidth: CGFloat = 0
-    internal var isUpdatingInternally: Bool = false
-    private var isInitializingColorPanel: Bool = false
-    internal var isCoalescingColorPanelDrag: Bool = false
-    internal var colorPanelDragSelectionRange: NSRange?
-    private var lastColorPanelDragTimestamp: TimeInterval = 0
-    internal private(set) var hoveredChevronParagraphIndex: Int?
-    private var trackingAreaRef: NSTrackingArea?
-    /// Remembers the intended attributes of a trailing empty paragraph (when text ends with `\n`)
-    /// so navigating up and back down with arrow keys never mutates a trailing `.body` line into `.title`.
+    public private(set) var hiddenCharacterRanges: [NSRange] = []; public private(set) var taskChipHitRects: [TaskChipHitRect] = []
+    internal private(set) var hoveredChecklistParagraphId: UUID?; private var highlightedParagraphId: UUID?
+    private var highlightFadeTimer: Timer?; internal private(set) var lastReportedHeight: CGFloat = 0
+    private var lastLayoutWidth: CGFloat = 0; internal var isUpdatingInternally: Bool = false
+    private var isInitializingColorPanel: Bool = false; internal var isCoalescingColorPanelDrag: Bool = false
+    internal var colorPanelDragSelectionRange: NSRange?; private var lastColorPanelDragTimestamp: TimeInterval = 0
+    internal private(set) var hoveredChevronParagraphIndex: Int?; private var trackingAreaRef: NSTrackingArea?
     internal private(set) var trailingEmptyParagraphAttributes: [NSAttributedString.Key: Any]?
-    /// Dedicated per-editor `UndoManager` so Undo/Redo (`⌘Z`, `⇧⌘Z`, `⌘Y`) ALWAYS works inside SwiftUI
-    /// `WindowGroup` windows even when no `NSDocument` or SwiftUI `@Environment(\.undoManager)` is wired.
-    private let dedicatedUndoManager = UndoManager()
+    private let dedicatedUndoManager = UndoManager(); private var pendingDocumentEmitWorkItem: DispatchWorkItem?
 
-    public override var undoManager: UndoManager? {
-        if let custom = delegate?.undoManager?(for: self) {
-            return custom
-        }
-        return dedicatedUndoManager
-    }
+    public override var undoManager: UndoManager? { delegate?.undoManager?(for: self) ?? dedicatedUndoManager }
 
-    @objc public func undo(_ sender: Any?) {
-        guard isEditable, !hasMarkedText(), let um = undoManager, um.canUndo else { return }
-        um.undo()
-        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-        refreshFoldingState(notifyLayout: false)
-        recalculateIntrinsicHeight()
-        publishActiveFormattingState()
-        updateInsertionPointStateAndRestartTimer(true)
-        needsDisplay = true
-        emitDocumentChange()
-    }
+    @objc public func undo(_ sender: Any?) { performUndoRedo(isUndo: true) }
+    @objc public func redo(_ sender: Any?) { performUndoRedo(isUndo: false) }
 
-    @objc public func redo(_ sender: Any?) {
-        guard isEditable, !hasMarkedText(), let um = undoManager, um.canRedo else { return }
-        um.redo()
+    private func performUndoRedo(isUndo: Bool) {
+        guard isEditable, !hasMarkedText(), let um = undoManager, (isUndo ? um.canUndo : um.canRedo) else { return }
+        if isUndo { um.undo() } else { um.redo() }
         syncTrailingEmptyParagraphAttributesAfterDirectEdit()
         refreshFoldingState(notifyLayout: false)
         recalculateIntrinsicHeight()
@@ -124,107 +77,46 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     // MARK: Factory & Init
 
-    /// Creates a TextKit 1 backed `AppleNotesTextView` ready for embedded hybrid scrolling.
     public static func makeTextKit1TextView(frame: NSRect = NSRect(x: 0, y: 0, width: 640, height: 120)) -> AppleNotesTextView {
-        let storage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
-        storage.addLayoutManager(layoutManager)
-        let container = NSTextContainer(containerSize: NSSize(width: max(200, frame.width), height: .greatestFiniteMagnitude))
-        container.widthTracksTextView = true
-        container.heightTracksTextView = false
-        layoutManager.addTextContainer(container)
-
-        let textView = AppleNotesTextView(frame: frame, textContainer: container)
-        return textView
+        AppleNotesTextView(frame: frame)
     }
 
     public override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
-        super.init(frame: frameRect, textContainer: container)
-        configureTextKit1AndDefaults()
+        super.init(frame: frameRect, textContainer: container); configureTextKit1AndDefaults()
     }
-
     public override convenience init(frame frameRect: NSRect) {
-        let storage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
-        storage.addLayoutManager(layoutManager)
+        let storage = NSTextStorage(), lm = NSLayoutManager(); storage.addLayoutManager(lm)
         let container = NSTextContainer(containerSize: NSSize(width: max(200, frameRect.width), height: .greatestFiniteMagnitude))
-        container.widthTracksTextView = true
-        container.heightTracksTextView = false
-        layoutManager.addTextContainer(container)
+        container.widthTracksTextView = true; container.heightTracksTextView = false; lm.addTextContainer(container)
         self.init(frame: frameRect, textContainer: container)
     }
+    required init?(coder: NSCoder) { super.init(coder: coder); configureTextKit1AndDefaults() }
 
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        configureTextKit1AndDefaults()
+    private func configureAccentAppearance() {
+        let accent = RichNoteConverter.accentNSColor(from: settings)
+        insertionPointColor = accent
+        linkTextAttributes = [.foregroundColor: accent, .underlineStyle: NSUnderlineStyle.single.rawValue, .cursor: NSCursor.pointingHand]
     }
 
     private func configureTextKit1AndDefaults() {
-        // CRITICAL: Explicitly touch layoutManager so TextKit 1 NSLayoutManager is guaranteed active!
         let _ = self.layoutManager
         self.layoutManager?.delegate = self
-
-        clipsToBounds = true
-        drawsBackground = false
-        backgroundColor = .clear
-        isRichText = true
-        allowsUndo = true
-        importsGraphics = false
-        usesFontPanel = false
-        usesFindBar = false
-        isAutomaticQuoteSubstitutionEnabled = false
-        isAutomaticDashSubstitutionEnabled = false
-        isAutomaticSpellingCorrectionEnabled = false
-        isContinuousSpellCheckingEnabled = false
-        isAutomaticLinkDetectionEnabled = false
-
-        // SwiftUI owns the view's frame height via `sizeThatFits` + `intrinsicContentSize`;
-        // keeping `isVerticallyResizable = false` prevents AppKit from spontaneously resizing
-        // `frame.height` behind SwiftUI's back and painting over sibling segments below.
-        isVerticallyResizable = false
-        isHorizontallyResizable = false
-        autoresizingMask = [.width]
+        clipsToBounds = true; drawsBackground = false; backgroundColor = .clear
+        isRichText = true; allowsUndo = true; importsGraphics = false; usesFontPanel = false; usesFindBar = false
+        isAutomaticQuoteSubstitutionEnabled = false; isAutomaticDashSubstitutionEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false; isContinuousSpellCheckingEnabled = false; isAutomaticLinkDetectionEnabled = false
+        isVerticallyResizable = false; isHorizontallyResizable = false; autoresizingMask = [.width]
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         minSize = NSSize(width: 0, height: 36)
-
         textContainerInset = NSSize(width: 22, height: 8)
-        textContainer?.lineFragmentPadding = 4
-        textContainer?.widthTracksTextView = true
-        textContainer?.heightTracksTextView = false
-
-        insertionPointColor = RichNoteConverter.accentNSColor(from: settings)
-        linkTextAttributes = [
-            .foregroundColor: RichNoteConverter.accentNSColor(from: settings),
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand
-        ]
-
-        registerForDraggedTypes([
-            .fileURL,
-            .URL,
-            .png,
-            .tiff,
-            NSPasteboard.PasteboardType("public.jpeg"),
-            NSPasteboard.PasteboardType("public.heic"),
-            NSPasteboard.PasteboardType("org.webmproject.webp"),
-            NSPasteboard.PasteboardType("com.compuserve.gif")
-        ])
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleLanguageDidChange(_:)),
-            name: .aexusLanguageDidChange,
-            object: nil
-        )
+        textContainer?.lineFragmentPadding = 4; textContainer?.widthTracksTextView = true; textContainer?.heightTracksTextView = false
+        configureAccentAppearance()
+        registerForDraggedTypes([.fileURL, .URL, .png, .tiff, Self.jpegPasteboardType, Self.heicPasteboardType, Self.webpPasteboardType, Self.gifPasteboardType])
+        NotificationCenter.default.addObserver(self, selector: #selector(handleLanguageDidChange(_:)), name: .aexusLanguageDidChange, object: nil)
     }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self, name: .aexusLanguageDidChange, object: nil)
-    }
-
-    @objc private func handleLanguageDidChange(_ notification: Notification) {
-        needsDisplay = true
-    }
+    deinit { NotificationCenter.default.removeObserver(self, name: .aexusLanguageDidChange, object: nil) }
+    @objc private func handleLanguageDidChange(_ notification: Notification) { needsDisplay = true }
 
     public override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -235,20 +127,16 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard let storage = textStorage, storage.length > 0 else { return }
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         var replacements: [(NSRange, LaTeXInlineAttachment)] = []
-        storage.enumerateAttribute(.aexusLatexExpression, in: NSRange(location: 0, length: storage.length), options: []) { value, range, _ in
-            guard let expr = value as? String, !expr.isEmpty else { return }
-            let styleRaw = storage.attribute(.aexusParagraphStyle, at: range.location, effectiveRange: nil) as? String
-            let style = styleRaw.flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+        storage.enumerateAttribute(.aexusLatexExpression, in: NSRange(location: 0, length: storage.length), options: []) { val, range, _ in
+            guard let expr = val as? String, !expr.isEmpty else { return }
+            let style = (storage.attribute(.aexusParagraphStyle, at: range.location, effectiveRange: nil) as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
             let fontSize = max(9.5, RichNoteConverter.baseFont(for: style, settings: settings).pointSize * 1.08)
-            let updated = LaTeXInlineAttachment(expression: expr, fontSize: fontSize, isDark: isDark)
-            replacements.append((range, updated))
+            replacements.append((range, LaTeXInlineAttachment(expression: expr, fontSize: fontSize, isDark: isDark)))
         }
         guard !replacements.isEmpty else { return }
         isUpdatingInternally = true
         storage.beginEditing()
-        for (range, attachment) in replacements {
-            storage.addAttribute(.attachment, value: attachment, range: range)
-        }
+        for (r, att) in replacements { storage.addAttribute(.attachment, value: att, range: r) }
         storage.endEditing()
         isUpdatingInternally = false
         needsDisplay = true
@@ -256,15 +144,8 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = trackingAreaRef {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
+        if let existing = trackingAreaRef { removeTrackingArea(existing) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area)
         trackingAreaRef = area
     }
@@ -272,16 +153,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = abs(newSize.width - lastLayoutWidth) > 0.5
         super.setFrameSize(newSize)
-        if bounds.origin != .zero {
-            setBoundsOrigin(.zero)
-        }
+        if bounds.origin != .zero { setBoundsOrigin(.zero) }
         if widthChanged {
             lastLayoutWidth = newSize.width
             if let tc = textContainer {
-                let targetWidth = max(120, newSize.width - textContainerInset.width * 2)
-                if abs(tc.containerSize.width - targetWidth) > 0.5 {
-                    tc.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
-                }
+                let targetW = max(120, newSize.width - textContainerInset.width * 2)
+                if abs(tc.containerSize.width - targetW) > 0.5 { tc.containerSize = NSSize(width: targetW, height: .greatestFiniteMagnitude) }
             }
             recalculateIntrinsicHeight()
         }
@@ -289,329 +166,195 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public override func scrollRangeToVisible(_ range: NSRange) {
         super.scrollRangeToVisible(range)
-        if bounds.origin != .zero {
-            setBoundsOrigin(.zero)
-        }
-        // Propagate caret/find scrolling to the hosting SwiftUI ScrollView's NSScrollView
-        guard let enclosing = enclosingScrollView,
-              let docView = enclosing.documentView,
-              let layoutManager,
-              let textContainer,
-              let storage = textStorage else { return }
+        if bounds.origin != .zero { setBoundsOrigin(.zero) }
+        guard let docView = enclosingScrollView?.documentView, let layoutManager, let textContainer, let storage = textStorage else { return }
         layoutManager.ensureLayout(for: textContainer)
         var targetRect: NSRect = .zero
         if storage.length == 0 || (range.location >= storage.length && storage.string.hasSuffix("\n")) {
             let extra = layoutManager.extraLineFragmentRect
-            if extra.height > 0 {
-                targetRect = extra.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
-            }
+            if extra.height > 0 { targetRect = extra.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y) }
         } else {
             let safeLoc = max(0, min(range.location, storage.length - 1))
             let safeLen = max(1, min(max(1, range.length), storage.length - safeLoc))
-            let glyphRange = layoutManager.glyphRange(
-                forCharacterRange: NSRange(location: safeLoc, length: safeLen),
-                actualCharacterRange: nil
-            )
-            if glyphRange.length > 0 {
-                targetRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-                    .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
-            }
+            let gr = layoutManager.glyphRange(forCharacterRange: NSRange(location: safeLoc, length: safeLen), actualCharacterRange: nil)
+            if gr.length > 0 { targetRect = layoutManager.boundingRect(forGlyphRange: gr, in: textContainer).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y) }
         }
-        if targetRect.height > 0 {
-            let padded = targetRect.insetBy(dx: 0, dy: -24)
-            let rectInDoc = convert(padded, to: docView)
-            docView.scrollToVisible(rectInDoc)
-        }
+        if targetRect.height > 0 { docView.scrollToVisible(convert(targetRect.insetBy(dx: 0, dy: -24), to: docView)) }
     }
 
-    public override var intrinsicContentSize: NSSize {
-        let height = computeContentHeight()
-        return NSSize(width: NSView.noIntrinsicMetric, height: height)
-    }
+    public override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: computeContentHeight()) }
 
     public override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok {
-            onFocusChange?(true)
-            publishActiveFormattingState()
-        }
+        if ok { onFocusChange?(true); publishActiveFormattingState() }
         return ok
     }
 
     public override func resignFirstResponder() -> Bool {
         flushPendingDocumentChange()
         let ok = super.resignFirstResponder()
-        if ok {
-            onFocusChange?(false)
-        }
+        if ok { onFocusChange?(false) }
         return ok
     }
 
     // MARK: - Loading & Exporting Structured Content
 
-    /// Clears all note-scoped transient state before reusing this TextKit 1 `NSTextView` for another note.
-    public func resetForReusedNote() {
-        isUpdatingInternally = true
-        unmarkText()
-        isUpdatingInternally = false
-        applyFindHighlights(matches: [], activeMatch: nil)
-        undoManager?.removeAllActions()
-        hoveredChevronParagraphIndex = nil
-        isCoalescingColorPanelDrag = false
-        colorPanelDragSelectionRange = nil
-        trailingEmptyParagraphAttributes = nil
-        lastReportedHeight = 0
-        hiddenCharacterRanges = []
-        if bounds.origin != .zero {
-            setBoundsOrigin(.zero)
-        }
+    private func baseAttrs(for p: RichParagraph, includeTaskMeta: Bool = false) -> [NSAttributedString.Key: Any] {
+        RichNoteConverter.baseAttributes(
+            for: p.style, settings: settings, paragraphId: p.id, isChecked: p.isChecked,
+            indentLevel: p.indentLevel, isCollapsed: p.isCollapsed, codeLanguage: p.codeLanguage,
+            alignment: p.alignment, taskMeta: (includeTaskMeta && p.style == .checklist) ? p.taskMeta : nil
+        )
     }
 
-    internal func resetLastReportedHeight() {
-        lastReportedHeight = 0
+    private func baseAttrs(for info: ParagraphLayoutInfo, includeTaskMeta: Bool = true) -> [NSAttributedString.Key: Any] {
+        RichNoteConverter.baseAttributes(
+            for: info.style, settings: settings, paragraphId: info.id, isChecked: info.isChecked,
+            indentLevel: info.indentLevel, isCollapsed: info.isCollapsed, codeLanguage: info.codeLanguage,
+            alignment: info.alignment, taskMeta: (includeTaskMeta && info.style == .checklist) ? info.taskMeta : nil
+        )
     }
+
+    public func resetForReusedNote() {
+        isUpdatingInternally = true; unmarkText(); isUpdatingInternally = false
+        applyFindHighlights(matches: [], activeMatch: nil)
+        undoManager?.removeAllActions()
+        hoveredChevronParagraphIndex = nil; isCoalescingColorPanelDrag = false; colorPanelDragSelectionRange = nil
+        trailingEmptyParagraphAttributes = nil; lastReportedHeight = 0; hiddenCharacterRanges = []
+        if bounds.origin != .zero { setBoundsOrigin(.zero) }
+    }
+
+    internal func resetLastReportedHeight() { lastReportedHeight = 0 }
 
     public func loadParagraphs(_ paragraphs: [RichParagraph], settings: AppSettings, resetSelection: Bool = false) {
         self.settings = settings
-        insertionPointColor = RichNoteConverter.accentNSColor(from: settings)
-        linkTextAttributes = [
-            .foregroundColor: RichNoteConverter.accentNSColor(from: settings),
-            .underlineStyle: NSUnderlineStyle.single.rawValue,
-            .cursor: NSCursor.pointingHand
-        ]
-
+        configureAccentAppearance()
         if let tc = textContainer, bounds.width > 120 {
-            let targetWidth = max(120, bounds.width - textContainerInset.width * 2)
-            if abs(tc.containerSize.width - targetWidth) > 0.5 {
-                tc.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
-            }
+            let targetW = max(120, bounds.width - textContainerInset.width * 2)
+            if abs(tc.containerSize.width - targetW) > 0.5 { tc.containerSize = NSSize(width: targetW, height: .greatestFiniteMagnitude) }
         }
-
         let attributed = RichNoteConverter.toAttributedString(from: paragraphs, settings: settings)
-        let savedSelection = selectedRange()
+        let savedSel = selectedRange()
 
         isUpdatingInternally = true
-        textStorage?.beginEditing()
-        textStorage?.setAttributedString(attributed)
-        textStorage?.endEditing()
+        textStorage?.beginEditing(); textStorage?.setAttributedString(attributed); textStorage?.endEditing()
         isUpdatingInternally = false
 
         if resetSelection {
             setSelectedRange(NSRange(location: 0, length: 0))
         } else {
             let maxLoc = textStorage?.length ?? 0
-            let clampedLoc = min(savedSelection.location, maxLoc)
-            let clampedLen = min(savedSelection.length, max(0, maxLoc - clampedLoc))
-            setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
+            let loc = min(savedSel.location, maxLoc)
+            setSelectedRange(NSRange(location: loc, length: min(savedSel.length, max(0, maxLoc - loc))))
         }
 
         syncTrailingEmptyParagraphAttributes(from: paragraphs)
-
-        // Sync typingAttributes to the paragraph AT THE CURRENT CARET (never blindly to paragraphs.last!)
         if paragraphs.isEmpty {
             typingAttributes = RichNoteConverter.baseAttributes(for: settings.newNoteStartsWith, settings: settings)
         } else {
-            let activeIdx = min(max(0, currentParagraphIndex()), paragraphs.count - 1)
-            let activePara = paragraphs[activeIdx]
-            typingAttributes = RichNoteConverter.baseAttributes(
-                for: activePara.style,
-                settings: settings,
-                paragraphId: activePara.id,
-                isChecked: activePara.isChecked,
-                indentLevel: activePara.indentLevel,
-                isCollapsed: activePara.isCollapsed,
-                codeLanguage: activePara.codeLanguage,
-                alignment: activePara.alignment
-            )
+            typingAttributes = baseAttrs(for: paragraphs[min(max(0, currentParagraphIndex()), paragraphs.count - 1)])
         }
-
-        if bounds.origin != .zero {
-            setBoundsOrigin(.zero)
-        }
-
+        if bounds.origin != .zero { setBoundsOrigin(.zero) }
         refreshFoldingState(notifyLayout: true)
         publishActiveFormattingState()
         needsDisplay = true
     }
 
-    /// Canonical attributes for an empty trailing paragraph (either empty storage or storage ending in `\n`).
     internal var effectiveTrailingParagraphAttributes: [NSAttributedString.Key: Any]? {
-        if let trailingEmptyParagraphAttributes {
-            return trailingEmptyParagraphAttributes
-        }
-        return typingAttributes.isEmpty ? nil : typingAttributes
+        trailingEmptyParagraphAttributes ?? (typingAttributes.isEmpty ? nil : typingAttributes)
     }
 
-    /// Keeps `trailingEmptyParagraphAttributes` strictly synchronized with the last paragraph whenever
-    /// storage is empty or ends with `\n`, eliminating stale ghost list markers (`| 7.`).
     internal func syncTrailingEmptyParagraphAttributes(from paragraphs: [RichParagraph]) {
-        guard let storage = textStorage else {
-            trailingEmptyParagraphAttributes = nil
-            return
+        guard let storage = textStorage, (storage.length == 0 || storage.string.hasSuffix("\n")),
+              let last = paragraphs.last, last.plainText.isEmpty else {
+            trailingEmptyParagraphAttributes = nil; return
         }
-        if (storage.length == 0 || storage.string.hasSuffix("\n")),
-           let lastParagraph = paragraphs.last,
-           lastParagraph.plainText.isEmpty {
-            trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
-                for: lastParagraph.style,
-                settings: settings,
-                paragraphId: lastParagraph.id,
-                isChecked: lastParagraph.isChecked,
-                indentLevel: lastParagraph.indentLevel,
-                isCollapsed: lastParagraph.isCollapsed,
-                codeLanguage: lastParagraph.codeLanguage,
-                alignment: lastParagraph.alignment,
-                taskMeta: lastParagraph.style == .checklist ? lastParagraph.taskMeta : nil
-            )
-        } else {
-            trailingEmptyParagraphAttributes = nil
-        }
+        trailingEmptyParagraphAttributes = baseAttrs(for: last, includeTaskMeta: true)
     }
 
-    /// Synchronizes `trailingEmptyParagraphAttributes` after native AppKit direct edits (typing, backspace, delete).
     internal func syncTrailingEmptyParagraphAttributesAfterDirectEdit() {
-        guard let storage = textStorage else {
-            trailingEmptyParagraphAttributes = nil
-            return
-        }
+        guard let storage = textStorage else { trailingEmptyParagraphAttributes = nil; return }
         if storage.length == 0 {
-            if !typingAttributes.isEmpty {
-                let rawStyle = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? settings.newNoteStartsWith
-                let isHeadingStyle = (rawStyle == .title || rawStyle == .heading || rawStyle == .subheading)
-                let style: ParagraphStyle = (isHeadingStyle && settings.newNoteStartsWith != rawStyle) ? settings.newNoteStartsWith : rawStyle
-                let resetToDefault = (style != rawStyle)
-                let isChecked = resetToDefault ? false : ((typingAttributes[.aexusIsChecked] as? Bool) ?? false)
-                let indent = resetToDefault ? 0 : ((typingAttributes[.aexusIndentLevel] as? Int) ?? 0)
-                let isCollapsed = resetToDefault ? false : ((typingAttributes[.aexusIsCollapsed] as? Bool) ?? false)
-                let lang = resetToDefault ? nil : (typingAttributes[.aexusCodeLanguage] as? String)
-                let align = (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
-                let pid = (typingAttributes[.aexusParagraphId] as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
-                let taskMeta: TaskMetadata? = (style == .checklist && !resetToDefault)
-                    ? RichNoteConverter.decodeTaskMetadata(typingAttributes[.aexusTaskMetadataJSON] as? String)
-                    : nil
-                let base = RichNoteConverter.baseAttributes(
-                    for: style,
-                    settings: settings,
-                    paragraphId: pid,
-                    isChecked: isChecked,
-                    indentLevel: indent,
-                    isCollapsed: isCollapsed,
-                    codeLanguage: lang,
-                    alignment: align,
-                    taskMeta: taskMeta
-                )
-                trailingEmptyParagraphAttributes = base
-                if resetToDefault {
-                    typingAttributes = base
-                }
-            } else {
-                trailingEmptyParagraphAttributes = nil
-            }
-            return
-        }
-
-        if !storage.string.hasSuffix("\n") {
-            trailingEmptyParagraphAttributes = nil
-            return
-        }
-
-        // Storage ends with `\n` (there is a trailing empty paragraph).
-        // If caret is currently at the trailing empty line, guard against AppKit snapping `typingAttributes`
-        // to the preceding `\n`'s attributes (e.g. `.title` / `.heading` / `.subheading` after ⌘Z undo,
-        // Chinese IME Esc/backspace cancel, ⌥⌫, Fn+Delete, or ^K)!
-        let sel = selectedRange()
-        if sel.length == 0 && sel.location == storage.length && !typingAttributes.isEmpty {
-            let prevAttrs = storage.attributes(at: storage.length - 1, effectiveRange: nil)
-            let prevId = prevAttrs[.aexusParagraphId] as? String
-            let typingId = typingAttributes[.aexusParagraphId] as? String
-            let appKitSnappedFromPrevNewline = (prevId != nil && typingId == prevId)
-
-            if appKitSnappedFromPrevNewline {
-                if let existingTrailing = trailingEmptyParagraphAttributes {
-                    // Preserve the trailing empty line's known intended style (e.g. `.body` after IME cancel)
-                    typingAttributes = existingTrailing
-                    return
-                }
-                let prevStyle = (prevAttrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
-                let safeStyle: ParagraphStyle = (prevStyle == .title || prevStyle == .heading || prevStyle == .subheading) ? .body : prevStyle
-                let safeBase = RichNoteConverter.baseAttributes(
-                    for: safeStyle,
-                    settings: settings,
-                    paragraphId: UUID(),
-                    isChecked: false,
-                    indentLevel: safeStyle == .body ? 0 : ((prevAttrs[.aexusIndentLevel] as? Int) ?? 0),
-                    isCollapsed: false,
-                    codeLanguage: safeStyle == .monostyled ? (prevAttrs[.aexusCodeLanguage] as? String) : nil,
-                    alignment: (prevAttrs[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
-                )
-                trailingEmptyParagraphAttributes = safeBase
-                typingAttributes = safeBase
-                return
-            }
-
-            let pid = typingId.flatMap(UUID.init(uuidString:)) ?? UUID()
-            let style = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
-            let isChecked = (typingAttributes[.aexusIsChecked] as? Bool) ?? false
-            let indent = (typingAttributes[.aexusIndentLevel] as? Int) ?? 0
-            let isCollapsed = (typingAttributes[.aexusIsCollapsed] as? Bool) ?? false
-            let lang = typingAttributes[.aexusCodeLanguage] as? String
-            let align = (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
-            trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
-                for: style,
-                settings: settings,
-                paragraphId: pid,
-                isChecked: isChecked,
-                indentLevel: indent,
-                isCollapsed: isCollapsed,
-                codeLanguage: lang,
-                alignment: align
+            guard !typingAttributes.isEmpty else { trailingEmptyParagraphAttributes = nil; return }
+            let rawStyle = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? settings.newNoteStartsWith
+            let isHeading = rawStyle == .title || rawStyle == .heading || rawStyle == .subheading
+            let style = (isHeading && settings.newNoteStartsWith != rawStyle) ? settings.newNoteStartsWith : rawStyle
+            let reset = style != rawStyle
+            let base = RichNoteConverter.baseAttributes(
+                for: style, settings: settings,
+                paragraphId: (typingAttributes[.aexusParagraphId] as? String).flatMap(UUID.init(uuidString:)) ?? UUID(),
+                isChecked: reset ? false : ((typingAttributes[.aexusIsChecked] as? Bool) ?? false),
+                indentLevel: reset ? 0 : ((typingAttributes[.aexusIndentLevel] as? Int) ?? 0),
+                isCollapsed: reset ? false : ((typingAttributes[.aexusIsCollapsed] as? Bool) ?? false),
+                codeLanguage: reset ? nil : (typingAttributes[.aexusCodeLanguage] as? String),
+                alignment: (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading,
+                taskMeta: (style == .checklist && !reset) ? RichNoteConverter.decodeTaskMetadata(typingAttributes[.aexusTaskMetadataJSON] as? String) : nil
             )
+            trailingEmptyParagraphAttributes = base
+            if reset { typingAttributes = base }
+            return
         }
-    }
+        guard storage.string.hasSuffix("\n") else { trailingEmptyParagraphAttributes = nil; return }
+        let sel = selectedRange()
+        guard sel.length == 0 && sel.location == storage.length && !typingAttributes.isEmpty else { return }
 
-    public func currentParagraphs() -> [RichParagraph] {
-        guard let storage = textStorage else {
-            return [RichParagraph(style: .body, runs: [TextRun(text: "")])]
+        let prevAttrs = storage.attributes(at: storage.length - 1, effectiveRange: nil)
+        let prevId = prevAttrs[.aexusParagraphId] as? String
+        let typingId = typingAttributes[.aexusParagraphId] as? String
+        if prevId != nil && typingId == prevId {
+            if let existing = trailingEmptyParagraphAttributes { typingAttributes = existing; return }
+            let prevStyle = (prevAttrs[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+            let safeStyle: ParagraphStyle = (prevStyle == .title || prevStyle == .heading || prevStyle == .subheading) ? .body : prevStyle
+            let safeBase = RichNoteConverter.baseAttributes(
+                for: safeStyle, settings: settings, paragraphId: UUID(), isChecked: false,
+                indentLevel: safeStyle == .body ? 0 : ((prevAttrs[.aexusIndentLevel] as? Int) ?? 0),
+                isCollapsed: false,
+                codeLanguage: safeStyle == .monostyled ? (prevAttrs[.aexusCodeLanguage] as? String) : nil,
+                alignment: (prevAttrs[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
+            )
+            trailingEmptyParagraphAttributes = safeBase; typingAttributes = safeBase
+            return
         }
-        return RichNoteConverter.toParagraphs(
-            from: storage,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
+        trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
+            for: (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body,
+            settings: settings, paragraphId: typingId.flatMap(UUID.init(uuidString:)) ?? UUID(),
+            isChecked: (typingAttributes[.aexusIsChecked] as? Bool) ?? false,
+            indentLevel: (typingAttributes[.aexusIndentLevel] as? Int) ?? 0,
+            isCollapsed: (typingAttributes[.aexusIsCollapsed] as? Bool) ?? false,
+            codeLanguage: typingAttributes[.aexusCodeLanguage] as? String,
+            alignment: (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
         )
     }
 
-    public func currentParagraphIndex() -> Int {
-        activeParagraphInfo()?.index ?? 0
+    public func currentParagraphs() -> [RichParagraph] {
+        guard let storage = textStorage else { return [RichParagraph(style: .body, runs: [TextRun(text: "")])] }
+        return RichNoteConverter.toParagraphs(from: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
     }
 
-    // MARK: - Intrinsic Height Measurement (Safe Against SwiftUI Loops)
+    public func currentParagraphIndex() -> Int { activeParagraphInfo()?.index ?? 0 }
+
+    // MARK: - Intrinsic Height Measurement
 
     public func computeContentHeight() -> CGFloat {
         guard let layoutManager, let textContainer else { return 48 }
         layoutManager.ensureLayout(for: textContainer)
-        let used = layoutManager.usedRect(for: textContainer)
-        var bottomY = used.maxY
-        if layoutManager.extraLineFragmentRect.height > 0 {
-            bottomY = max(bottomY, layoutManager.extraLineFragmentRect.maxY)
-        }
-        let isEmpty = (textStorage?.length ?? 0) == 0
-        let fallbackStyle: ParagraphStyle = isEmpty ? settings.newNoteStartsWith : .body
-        let minFontH = RichNoteConverter.baseFont(for: fallbackStyle, settings: settings).pointSize * 1.35
-        let minHeight = max(38, ceil(minFontH + textContainerInset.height * 2 + 2))
-        return max(minHeight, ceil(bottomY + textContainerInset.height * 2 + 2))
+        var bottomY = layoutManager.usedRect(for: textContainer).maxY
+        if layoutManager.extraLineFragmentRect.height > 0 { bottomY = max(bottomY, layoutManager.extraLineFragmentRect.maxY) }
+        let fallbackStyle: ParagraphStyle = (textStorage?.length ?? 0) == 0 ? settings.newNoteStartsWith : .body
+        let minH = max(38, ceil(RichNoteConverter.baseFont(for: fallbackStyle, settings: settings).pointSize * 1.35 + textContainerInset.height * 2 + 2))
+        return max(minH, ceil(bottomY + textContainerInset.height * 2 + 2))
     }
 
     public func recalculateIntrinsicHeight() {
-        let newHeight = computeContentHeight()
-        if superview == nil && abs(frame.height - newHeight) > 0.5 {
-            setFrameSize(NSSize(width: frame.width, height: newHeight))
-        }
-        if abs(newHeight - lastReportedHeight) > 0.5 {
-            lastReportedHeight = newHeight
-            let expectedSegmentId = self.segmentId
+        let newH = computeContentHeight()
+        if superview == nil && abs(frame.height - newH) > 0.5 { setFrameSize(NSSize(width: frame.width, height: newH)) }
+        if abs(newH - lastReportedHeight) > 0.5 {
+            lastReportedHeight = newH
+            let expectedSegId = segmentId
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.segmentId == expectedSegmentId else { return }
+                guard let self, self.segmentId == expectedSegId else { return }
                 self.invalidateIntrinsicContentSize()
-                self.onHeightChange?(newHeight)
+                self.onHeightChange?(newH)
             }
         }
     }
@@ -619,79 +362,44 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     // MARK: - NSLayoutManagerDelegate (Collapsible Headings Folding)
 
     public func layoutManager(
-        _ layoutManager: NSLayoutManager,
-        shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
-        properties props: UnsafePointer<NSLayoutManager.GlyphProperty>,
-        characterIndexes charIndexes: UnsafePointer<Int>,
-        font aFont: NSFont,
-        forGlyphRange glyphRange: NSRange
+        _ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
+        properties props: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes charIndexes: UnsafePointer<Int>,
+        font aFont: NSFont, forGlyphRange glyphRange: NSRange
     ) -> Int {
-        guard !hiddenCharacterRanges.isEmpty else { return 0 }
         let count = glyphRange.length
-        guard count > 0 else { return 0 }
-
-        var anyHidden = false
-        for i in 0..<count {
-            if isCharacterIndexHidden(charIndexes[i]) {
-                anyHidden = true
-                break
-            }
-        }
-        guard anyHidden else { return 0 }
-
-        var mutableGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: count))
-        var mutableProps = Array(UnsafeBufferPointer(start: props, count: count))
-        for i in 0..<count {
-            if isCharacterIndexHidden(charIndexes[i]) {
-                mutableGlyphs[i] = CGGlyph(0)
-                mutableProps[i] = .null
-            }
-        }
-        layoutManager.setGlyphs(
-            mutableGlyphs,
-            properties: mutableProps,
-            characterIndexes: charIndexes,
-            font: aFont,
-            forGlyphRange: glyphRange
-        )
+        guard !hiddenCharacterRanges.isEmpty, count > 0 else { return 0 }
+        guard (0..<count).contains(where: { isCharacterIndexHidden(charIndexes[$0]) }) else { return 0 }
+        var mGlyphs = Array(UnsafeBufferPointer(start: glyphs, count: count))
+        var mProps = Array(UnsafeBufferPointer(start: props, count: count))
+        for i in 0..<count where isCharacterIndexHidden(charIndexes[i]) { mGlyphs[i] = CGGlyph(0); mProps[i] = .null }
+        layoutManager.setGlyphs(mGlyphs, properties: mProps, characterIndexes: charIndexes, font: aFont, forGlyphRange: glyphRange)
         return count
     }
 
-    private func isCharacterIndexHidden(_ charIndex: Int) -> Bool {
-        for range in hiddenCharacterRanges {
-            if charIndex >= range.location && charIndex < NSMaxRange(range) {
-                return true
-            }
-        }
-        return false
+    private func isCharacterIndexHidden(_ idx: Int) -> Bool {
+        hiddenCharacterRanges.contains { idx >= $0.location && idx < NSMaxRange($0) }
     }
 
     internal func isParagraphHidden(_ info: ParagraphLayoutInfo) -> Bool {
-        guard info.fullRange.length > 0 else { return false }
-        return isCharacterIndexHidden(info.fullRange.location)
+        info.fullRange.length > 0 && isCharacterIndexHidden(info.fullRange.location)
     }
 
     public func refreshFoldingState(notifyLayout: Bool = true) {
         guard let storage = textStorage else { return }
-        let updatedHidden = RichNoteConverter.hiddenCharacterRanges(in: storage)
-        let changed = updatedHidden != hiddenCharacterRanges
-        hiddenCharacterRanges = updatedHidden
-
-        if changed || notifyLayout {
-            let fullRange = NSRange(location: 0, length: storage.length)
-            if fullRange.length > 0 {
-                layoutManager?.invalidateGlyphs(forCharacterRange: fullRange, changeInLength: 0, actualCharacterRange: nil)
-                layoutManager?.invalidateLayout(forCharacterRange: fullRange, actualCharacterRange: nil)
-            }
-            if let tc = textContainer {
-                layoutManager?.ensureLayout(for: tc)
-            }
-            needsDisplay = true
-            recalculateIntrinsicHeight()
+        let updated = RichNoteConverter.hiddenCharacterRanges(in: storage)
+        let changed = updated != hiddenCharacterRanges
+        hiddenCharacterRanges = updated
+        guard changed || notifyLayout else { return }
+        let fullRange = NSRange(location: 0, length: storage.length)
+        if fullRange.length > 0 {
+            layoutManager?.invalidateGlyphs(forCharacterRange: fullRange, changeInLength: 0, actualCharacterRange: nil)
+            layoutManager?.invalidateLayout(forCharacterRange: fullRange, actualCharacterRange: nil)
         }
+        if let tc = textContainer { layoutManager?.ensureLayout(for: tc) }
+        needsDisplay = true
+        recalculateIntrinsicHeight()
     }
 
-    /// Toggles collapsed state on a `.heading` or `.subheading` paragraph and smoothly hides/shows subordinate lines.
     @discardableResult
     public func toggleHeadingCollapse(atParagraphIndex paragraphIndex: Int) -> Bool {
         guard let storage = textStorage else { return false }
@@ -699,16 +407,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard infos.indices.contains(paragraphIndex) else { return false }
         let info = infos[paragraphIndex]
         guard info.style == .heading || info.style == .subheading else { return false }
-
         let newCollapsed = !info.isCollapsed
         if info.fullRange.length > 0 {
             isUpdatingInternally = true
-            storage.beginEditing()
-            storage.addAttribute(.aexusIsCollapsed, value: newCollapsed, range: info.fullRange)
-            storage.endEditing()
+            storage.beginEditing(); storage.addAttribute(.aexusIsCollapsed, value: newCollapsed, range: info.fullRange); storage.endEditing()
             isUpdatingInternally = false
         }
-
         refreshFoldingState(notifyLayout: true)
         clampSelectionOutOfHiddenRanges()
         emitDocumentChange()
@@ -719,57 +423,40 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard let storage = textStorage else { return }
         let infos = RichNoteConverter.paragraphInfos(in: storage)
         var changed = false
-
         isUpdatingInternally = true
         storage.beginEditing()
-        for info in infos where info.style == .heading || info.style == .subheading {
-            if info.isCollapsed != collapsed && info.fullRange.length > 0 {
-                storage.addAttribute(.aexusIsCollapsed, value: collapsed, range: info.fullRange)
-                changed = true
-            }
+        for info in infos where (info.style == .heading || info.style == .subheading) && info.isCollapsed != collapsed && info.fullRange.length > 0 {
+            storage.addAttribute(.aexusIsCollapsed, value: collapsed, range: info.fullRange)
+            changed = true
         }
         storage.endEditing()
         isUpdatingInternally = false
-
-        if changed {
-            refreshFoldingState(notifyLayout: true)
-            clampSelectionOutOfHiddenRanges()
-            emitDocumentChange()
-        }
+        if changed { refreshFoldingState(notifyLayout: true); clampSelectionOutOfHiddenRanges(); emitDocumentChange() }
     }
 
     internal func clampSelectionOutOfHiddenRanges() {
         let sel = selectedRange()
-        guard sel.length == 0, isCharacterIndexHidden(sel.location) else { return }
-        for range in hiddenCharacterRanges where sel.location >= range.location && sel.location < NSMaxRange(range) {
-            let safeLoc = max(0, range.location - 1)
-            setSelectedRange(NSRange(location: safeLoc, length: 0))
-            return
-        }
+        guard sel.length == 0, isCharacterIndexHidden(sel.location),
+              let range = hiddenCharacterRanges.first(where: { sel.location >= $0.location && sel.location < NSMaxRange($0) }) else { return }
+        setSelectedRange(NSRange(location: max(0, range.location - 1), length: 0))
     }
 
     // MARK: - Interactive Checklists & Auto-Sort
 
-    /// Toggles checked state on a `.checklist` paragraph, applies dimmed strikethrough, and optionally auto-sorts checked items to bottom.
     @discardableResult
     public func toggleChecklistItem(atParagraphIndex paragraphIndex: Int) -> Bool {
         guard textStorage != nil else { return false }
         var paragraphs = currentParagraphs()
-        guard paragraphs.indices.contains(paragraphIndex), paragraphs[paragraphIndex].style == .checklist else {
-            return false
-        }
-
+        guard paragraphs.indices.contains(paragraphIndex), paragraphs[paragraphIndex].style == .checklist else { return false }
         let itemId = paragraphs[paragraphIndex].id
         let newChecked = !paragraphs[paragraphIndex].isChecked
         paragraphs[paragraphIndex].isChecked = newChecked
         var meta = paragraphs[paragraphIndex].taskMeta ?? TaskMetadata()
         meta.completedAt = newChecked ? Date() : nil
         paragraphs[paragraphIndex].taskMeta = meta
-
         if settings.sortCheckedItemsToBottom {
             paragraphs = RichNoteConverter.sortCheckedItemsToBottom(in: paragraphs, around: paragraphIndex)
         }
-
         replaceStorageWithParagraphs(paragraphs, preservingSelection: true, registerUndo: true, actionName: L10n.t("切换清单", "Toggle Checklist"))
         emitDocumentChange()
         onChecklistToggled?(itemId, newChecked)
@@ -778,40 +465,26 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     public func setChecklistCheckedState(allChecked: Bool) {
         var paragraphs = currentParagraphs()
-        let activeIdx = currentParagraphIndex()
-        let targetIndices = checklistGroupIndices(in: paragraphs, around: activeIdx)
+        let targetIndices = checklistGroupIndices(in: paragraphs, around: currentParagraphIndex())
         guard !targetIndices.isEmpty else { return }
-
         let now = Date()
         var changedItems: [(UUID, Bool)] = []
-        for i in targetIndices {
-            if paragraphs[i].isChecked != allChecked {
-                paragraphs[i].isChecked = allChecked
-                var meta = paragraphs[i].taskMeta ?? TaskMetadata()
-                meta.completedAt = allChecked ? now : nil
-                paragraphs[i].taskMeta = meta
-                changedItems.append((paragraphs[i].id, allChecked))
-            }
+        for i in targetIndices where paragraphs[i].isChecked != allChecked {
+            paragraphs[i].isChecked = allChecked
+            var meta = paragraphs[i].taskMeta ?? TaskMetadata()
+            meta.completedAt = allChecked ? now : nil
+            paragraphs[i].taskMeta = meta
+            changedItems.append((paragraphs[i].id, allChecked))
         }
-        replaceStorageWithParagraphs(
-            paragraphs,
-            preservingSelection: true,
-            registerUndo: true,
-            actionName: allChecked ? L10n.t("全部勾选", "Check All") : L10n.t("全部取消勾选", "Uncheck All")
-        )
+        replaceStorageWithParagraphs(paragraphs, preservingSelection: true, registerUndo: true, actionName: allChecked ? L10n.t("全部勾选", "Check All") : L10n.t("全部取消勾选", "Uncheck All"))
         emitDocumentChange()
-        for (itemId, checked) in changedItems {
-            onChecklistToggled?(itemId, checked)
-        }
+        for (itemId, checked) in changedItems { onChecklistToggled?(itemId, checked) }
     }
 
-    /// Updates `TaskMetadata` for a checklist paragraph in a single undoable transaction on the editor's undo stack.
     public func updateTaskMetadata(for paragraphId: UUID, mutate: (inout TaskMetadata) -> Void) {
         guard textStorage != nil else { return }
         var paragraphs = currentParagraphs()
-        guard let idx = paragraphs.firstIndex(where: { $0.id == paragraphId && $0.style == .checklist }) else {
-            return
-        }
+        guard let idx = paragraphs.firstIndex(where: { $0.id == paragraphId && $0.style == .checklist }) else { return }
         var meta = paragraphs[idx].taskMeta ?? TaskMetadata()
         mutate(&meta)
         guard paragraphs[idx].taskMeta != meta else { return }
@@ -820,576 +493,298 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         emitDocumentChange()
     }
 
-    /// Opens the in-page task inspector popover anchored to the targeted (or active) checklist paragraph.
     public func openTaskInspectorForActiveChecklist(preferredParagraphIndex: Int? = nil) {
         guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(
-            in: storage,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
+        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
         let targetInfo: ParagraphLayoutInfo?
-        if let preferred = preferredParagraphIndex,
-           infos.indices.contains(preferred),
-           infos[preferred].style == .checklist {
-            targetInfo = infos[preferred]
+        if let p = preferredParagraphIndex, infos.indices.contains(p), infos[p].style == .checklist {
+            targetInfo = infos[p]
         } else {
-            let selected = selectedParagraphIndices()
-            if let matchIdx = selected.first(where: { infos.indices.contains($0) && infos[$0].style == .checklist }) {
-                targetInfo = infos[matchIdx]
-            } else if let anchor = preferredParagraphIndex ?? selected.first {
-                targetInfo = [anchor - 1, anchor + 1]
-                    .first(where: { infos.indices.contains($0) && infos[$0].style == .checklist })
-                    .map { infos[$0] }
-            } else {
-                targetInfo = nil
-            }
+            let sel = selectedParagraphIndices()
+            if let m = sel.first(where: { infos.indices.contains($0) && infos[$0].style == .checklist }) { targetInfo = infos[m] }
+            else if let anchor = preferredParagraphIndex ?? sel.first {
+                targetInfo = [anchor - 1, anchor + 1].first(where: { infos.indices.contains($0) && infos[$0].style == .checklist }).map { infos[$0] }
+            } else { targetInfo = nil }
         }
-
         guard let info = targetInfo else { return }
-        if let chipHit = taskChipHitRects.first(where: { $0.paragraphId == info.id }) {
-            onRequestTaskInspector?(info.id, chipHit.rect)
-            return
-        }
-        let anchorRect: NSRect
-        if let line = firstLineMetrics(for: info) {
-            let rightX = textContainerOrigin.x + (textContainer?.containerSize.width ?? bounds.width) - 26
-            anchorRect = NSRect(x: max(textContainerOrigin.x, rightX), y: line.capMidY - 9, width: 22, height: 18)
-        } else {
-            anchorRect = NSRect(x: bounds.midX, y: bounds.midY, width: 22, height: 18)
-        }
+        if let hit = taskChipHitRects.first(where: { $0.paragraphId == info.id }) { onRequestTaskInspector?(info.id, hit.rect); return }
+        let anchorRect: NSRect = firstLineMetrics(for: info).map {
+            NSRect(x: max(textContainerOrigin.x, textContainerOrigin.x + (textContainer?.containerSize.width ?? bounds.width) - 26), y: $0.capMidY - 9, width: 22, height: 18)
+        } ?? NSRect(x: bounds.midX, y: bounds.midY, width: 22, height: 18)
         onRequestTaskInspector?(info.id, anchorRect)
     }
 
-    /// Scrolls a paragraph into view and briefly flashes a subtle accent highlight.
     public func scrollToParagraph(_ paragraphId: UUID) {
-        guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(
-            in: storage,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
-        guard let info = infos.first(where: { $0.id == paragraphId }) else { return }
+        guard let storage = textStorage,
+              let info = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes).first(where: { $0.id == paragraphId }) else { return }
         let loc = min(info.contentRange.location, storage.length)
         setSelectedRange(NSRange(location: loc, length: 0))
         scrollRangeToVisible(info.fullRange.length > 0 ? info.fullRange : NSRange(location: loc, length: 0))
         highlightedParagraphId = paragraphId
         needsDisplay = true
-
         highlightFadeTimer?.invalidate()
         highlightFadeTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                if self.highlightedParagraphId == paragraphId {
-                    self.highlightedParagraphId = nil
-                    self.needsDisplay = true
-                }
+                guard let self, self.highlightedParagraphId == paragraphId else { return }
+                self.highlightedParagraphId = nil; self.needsDisplay = true
             }
         }
     }
 
     public func deleteCheckedChecklistItems() {
         let paragraphs = currentParagraphs()
-        let activeIdx = currentParagraphIndex()
-        let targetIndices = Set(checklistGroupIndices(in: paragraphs, around: activeIdx))
+        let targetIndices = Set(checklistGroupIndices(in: paragraphs, around: currentParagraphIndex()))
         guard !targetIndices.isEmpty else { return }
-
-        let filtered = paragraphs.enumerated().compactMap { index, p -> RichParagraph? in
-            if targetIndices.contains(index) && p.style == .checklist && p.isChecked {
-                return nil
-            }
-            return p
-        }
-        let finalParagraphs = filtered.isEmpty ? [RichParagraph(style: .body, runs: [TextRun(text: "")])] : filtered
-        replaceStorageWithParagraphs(finalParagraphs, preservingSelection: false, registerUndo: true, actionName: L10n.t("删除已勾选项", "Delete Checked Items"))
+        let filtered = paragraphs.enumerated().compactMap { (targetIndices.contains($0) && $1.style == .checklist && $1.isChecked) ? nil : $1 }
+        replaceStorageWithParagraphs(filtered.isEmpty ? [RichParagraph(style: .body, runs: [TextRun(text: "")])] : filtered, preservingSelection: false, registerUndo: true, actionName: L10n.t("删除已勾选项", "Delete Checked Items"))
         emitDocumentChange()
     }
 
     private func checklistGroupIndices(in paragraphs: [RichParagraph], around index: Int) -> [Int] {
         if paragraphs.indices.contains(index) && paragraphs[index].style == .checklist {
-            var start = index
-            while start > 0 && paragraphs[start - 1].style == .checklist { start -= 1 }
-            var end = index
-            while end + 1 < paragraphs.count && paragraphs[end + 1].style == .checklist { end += 1 }
-            return Array(start...end)
+            var s = index, e = index
+            while s > 0 && paragraphs[s - 1].style == .checklist { s -= 1 }
+            while e + 1 < paragraphs.count && paragraphs[e + 1].style == .checklist { e += 1 }
+            return Array(s...e)
         }
         return paragraphs.indices.filter { paragraphs[$0].style == .checklist }
     }
 
-    // MARK: - Custom Drawing: Backgrounds (Code Cards, Block Quote Bars, Tag Pills)
+    // MARK: - Custom Drawing: Backgrounds & Foreground
 
     public override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         guard let storage = textStorage, let layoutManager, let textContainer else { return }
-        let infos = RichNoteConverter.paragraphInfos(
-            in: storage,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
+        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
         guard !infos.isEmpty else { return }
 
-        let origin = textContainerOrigin
-        let accent = RichNoteConverter.accentNSColor(from: settings)
+        let origin = textContainerOrigin, accent = RichNoteConverter.accentNSColor(from: settings)
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let metrics = RichNoteConverter.gutterMetrics(for: settings)
 
-        // 1. Contiguous `.monostyled` code block cards
         var idx = 0
         while idx < infos.count {
             let info = infos[idx]
             if info.style == .monostyled && !isParagraphHidden(info) {
-                let startIdx = idx
-                var endIdx = idx
-                while endIdx + 1 < infos.count
-                    && infos[endIdx + 1].style == .monostyled
-                    && !isParagraphHidden(infos[endIdx + 1]) {
-                    endIdx += 1
-                }
-
+                let startIdx = idx; var endIdx = idx
+                while endIdx + 1 < infos.count && infos[endIdx + 1].style == .monostyled && !isParagraphHidden(infos[endIdx + 1]) { endIdx += 1 }
                 if let cardRect = boundingBlockRect(from: infos[startIdx], to: infos[endIdx]) {
                     let vPad = max(4, (6.0 * metrics.scale).rounded())
-                    let padded = NSRect(
-                        x: origin.x + 2,
-                        y: cardRect.minY - vPad,
-                        width: max(40, bounds.width - origin.x * 2 - 4),
-                        height: cardRect.height + vPad * 2
-                    )
+                    let padded = NSRect(x: origin.x + 2, y: cardRect.minY - vPad, width: max(40, bounds.width - origin.x * 2 - 4), height: cardRect.height + vPad * 2)
                     if padded.intersects(rect) {
-                        let radius = max(6, (8.0 * min(1.3, metrics.scale)).rounded())
-                        let path = NSBezierPath(roundedRect: padded, xRadius: radius, yRadius: radius)
-                        let fillColor = isDark
-                            ? NSColor(white: 1.0, alpha: 0.055)
-                            : NSColor(white: 0.0, alpha: 0.038)
-                        fillColor.setFill()
-                        path.fill()
-
-                        let borderColor = isDark
-                            ? NSColor(white: 1.0, alpha: 0.12)
-                            : NSColor(white: 0.0, alpha: 0.09)
-                        borderColor.setStroke()
-                        path.lineWidth = 1
-                        path.stroke()
-
+                        let r = max(6, (8.0 * min(1.3, metrics.scale)).rounded())
+                        let path = NSBezierPath(roundedRect: padded, xRadius: r, yRadius: r)
+                        NSColor(white: isDark ? 1 : 0, alpha: isDark ? 0.055 : 0.038).setFill(); path.fill()
+                        NSColor(white: isDark ? 1 : 0, alpha: isDark ? 0.12 : 0.09).setStroke(); path.lineWidth = 1; path.stroke()
                         if let lang = infos[startIdx].codeLanguage, !lang.isEmpty {
-                            let badgeText = lang.uppercased() as NSString
-                            let badgeFontSize = max(8.5, (9.5 * min(1.4, metrics.scale)).rounded())
-                            let badgeAttrs: [NSAttributedString.Key: Any] = [
-                                .font: NSFont.systemFont(ofSize: badgeFontSize, weight: .semibold),
-                                .foregroundColor: NSColor.tertiaryLabelColor
-                            ]
-                            let badgeSize = badgeText.size(withAttributes: badgeAttrs)
-                            let badgePoint = NSPoint(
-                                x: padded.maxX - badgeSize.width - 10,
-                                y: padded.minY + 5
-                            )
-                            badgeText.draw(at: badgePoint, withAttributes: badgeAttrs)
+                            let badge = lang.uppercased() as NSString
+                            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: max(8.5, (9.5 * min(1.4, metrics.scale)).rounded()), weight: .semibold), .foregroundColor: NSColor.tertiaryLabelColor]
+                            badge.draw(at: NSPoint(x: padded.maxX - badge.size(withAttributes: attrs).width - 10, y: padded.minY + 5), withAttributes: attrs)
                         }
                     }
                 }
                 idx = endIdx + 1
             } else if info.style == .blockQuote && !isParagraphHidden(info) {
-                let startIdx = idx
-                var endIdx = idx
-                while endIdx + 1 < infos.count
-                    && infos[endIdx + 1].style == .blockQuote
-                    && infos[endIdx + 1].indentLevel == info.indentLevel
-                    && !isParagraphHidden(infos[endIdx + 1]) {
-                    endIdx += 1
-                }
-
-                if let quoteRect = boundingBlockRect(from: infos[startIdx], to: infos[endIdx]) {
+                let startIdx = idx; var endIdx = idx
+                while endIdx + 1 < infos.count && infos[endIdx + 1].style == .blockQuote && infos[endIdx + 1].indentLevel == info.indentLevel && !isParagraphHidden(infos[endIdx + 1]) { endIdx += 1 }
+                if let qRect = boundingBlockRect(from: infos[startIdx], to: infos[endIdx]) {
                     let indentX = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
-                    let barWidth = max(2.5, (3.0 * min(1.5, metrics.scale)).rounded())
-                    let bgRect = NSRect(
-                        x: indentX + 4,
-                        y: quoteRect.minY - 2,
-                        width: max(20, bounds.width - indentX - origin.x - 6),
-                        height: quoteRect.height + 4
-                    )
+                    let barW = max(2.5, (3.0 * min(1.5, metrics.scale)).rounded())
+                    let bgRect = NSRect(x: indentX + 4, y: qRect.minY - 2, width: max(20, bounds.width - indentX - origin.x - 6), height: qRect.height + 4)
                     if bgRect.intersects(rect) {
-                        let bgPath = NSBezierPath(roundedRect: bgRect, xRadius: 5, yRadius: 5)
                         accent.withAlphaComponent(isDark ? 0.07 : 0.055).setFill()
-                        bgPath.fill()
-
-                        let barRect = NSRect(
-                            x: indentX + 4,
-                            y: quoteRect.minY + 1,
-                            width: barWidth,
-                            height: max(12, quoteRect.height - 2)
-                        )
-                        let barPath = NSBezierPath(roundedRect: barRect, xRadius: barWidth / 2, yRadius: barWidth / 2)
+                        NSBezierPath(roundedRect: bgRect, xRadius: 5, yRadius: 5).fill()
                         accent.withAlphaComponent(0.85).setFill()
-                        barPath.fill()
+                        NSBezierPath(roundedRect: NSRect(x: indentX + 4, y: qRect.minY + 1, width: barW, height: max(12, qRect.height - 2)), xRadius: barW / 2, yRadius: barW / 2).fill()
                     }
                 }
                 idx = endIdx + 1
-            } else {
-                idx += 1
-            }
+            } else { idx += 1 }
         }
 
-        // 2. `#tag` golden rounded pills
-        let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: textContainer)
-        let visibleCharRange = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)
-        if visibleCharRange.length > 0 && NSMaxRange(visibleCharRange) <= storage.length {
+        let visGlyph = layoutManager.glyphRange(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: textContainer)
+        let visChar = layoutManager.characterRange(forGlyphRange: visGlyph, actualGlyphRange: nil)
+        if visChar.length > 0 && NSMaxRange(visChar) <= storage.length {
             let pillColor = accent.withAlphaComponent(isDark ? 0.20 : 0.14)
-            storage.enumerateAttributes(in: visibleCharRange, options: []) { attrs, spanRange, _ in
-                guard attrs[.aexusTagName] != nil || attrs[.aexusDetectedTagName] != nil else { return }
-                guard !isCharacterIndexHidden(spanRange.location) else { return }
-                let glyphRange = layoutManager.glyphRange(forCharacterRange: spanRange, actualCharacterRange: nil)
-                guard glyphRange.length > 0 else { return }
-                var pillRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-                pillRect = pillRect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -3, dy: -0.5)
-                if pillRect.intersects(rect) {
-                    let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 4.5, yRadius: 4.5)
-                    pillColor.setFill()
-                    pillPath.fill()
-                }
+            storage.enumerateAttributes(in: visChar, options: []) { attrs, spanRange, _ in
+                guard (attrs[.aexusTagName] != nil || attrs[.aexusDetectedTagName] != nil), !isCharacterIndexHidden(spanRange.location) else { return }
+                let gr = layoutManager.glyphRange(forCharacterRange: spanRange, actualCharacterRange: nil)
+                guard gr.length > 0 else { return }
+                let pillRect = layoutManager.boundingRect(forGlyphRange: gr, in: textContainer).offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -3, dy: -0.5)
+                if pillRect.intersects(rect) { pillColor.setFill(); NSBezierPath(roundedRect: pillRect, xRadius: 4.5, yRadius: 4.5).fill() }
             }
         }
     }
 
-    // MARK: - Crisp Glyph-Tight Caret Drawing (Zero Overlap Across Lines)
-
-
     public override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        let tight = tightCaretRect(forProposedRect: rect)
-        super.drawInsertionPoint(in: tight, color: color, turnedOn: flag)
+        super.drawInsertionPoint(in: tightCaretRect(forProposedRect: rect), color: color, turnedOn: flag)
     }
 
     public override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
-        // Expand thin caret blink/move invalidation strips slightly so moving ↑/↓ never leaves
-        // stray caret pixels or fails to erase our 2pt rounded caret cleanly.
-        if rect.width <= 6.0 && rect.height > 0 {
-            super.setNeedsDisplay(rect.insetBy(dx: -4.0, dy: -3.0), avoidAdditionalLayout: flag)
-        } else {
-            super.setNeedsDisplay(rect, avoidAdditionalLayout: flag)
-        }
+        super.setNeedsDisplay(rect.width <= 6.0 && rect.height > 0 ? rect.insetBy(dx: -4.0, dy: -3.0) : rect, avoidAdditionalLayout: flag)
     }
-
-    // MARK: - Custom Drawing: Foreground (Checkboxes, Chevrons, List Markers)
-
 
     public override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let storage = textStorage else { return }
-        let infos = RichNoteConverter.paragraphInfos(
-            in: storage,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
-        guard !infos.isEmpty else {
-            taskChipHitRects = []
-            return
-        }
+        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
+        guard !infos.isEmpty else { taskChipHitRects = []; return }
 
-        let accent = RichNoteConverter.accentNSColor(from: settings)
-        let origin = textContainerOrigin
-        let metrics = RichNoteConverter.gutterMetrics(for: settings)
-        let gutterPad = max(48, 48 * metrics.scale)
+        let accent = RichNoteConverter.accentNSColor(from: settings), origin = textContainerOrigin
+        let metrics = RichNoteConverter.gutterMetrics(for: settings), gutterPad = max(48, 48 * metrics.scale)
         var numberedCounters: [Int: Int] = [:]
-
-        // Prune stale chip hit rects for paragraphs no longer present, and refresh rects for drawn checklist rows
         let validIds = Set(infos.map(\.id))
         var updatedChipHits = taskChipHitRects.filter { validIds.contains($0.paragraphId) }
-        let activeCaretParagraphId = activeParagraphInfo()?.id
+        let activeCaretId = activeParagraphInfo()?.id
 
         for info in infos {
             if info.style != .numberedList {
-                if info.style.isListStyle {
-                    // Preserve outer numbered counters when a deeper sub-list (e.g. indented bullet) sits inside a numbered list
-                    numberedCounters = numberedCounters.filter { $0.key < info.indentLevel }
-                } else {
-                    numberedCounters.removeAll()
-                }
+                if info.style.isListStyle { numberedCounters = numberedCounters.filter { $0.key < info.indentLevel } }
+                else { numberedCounters.removeAll() }
             }
             guard !isParagraphHidden(info), let line = firstLineMetrics(for: info) else { continue }
             guard line.lineRect.insetBy(dx: -gutterPad, dy: -10).intersects(dirtyRect) else {
                 if info.style == .numberedList {
-                    let next = (numberedCounters[info.indentLevel] ?? 0) + 1
-                    numberedCounters[info.indentLevel] = next
+                    numberedCounters[info.indentLevel] = (numberedCounters[info.indentLevel] ?? 0) + 1
                     numberedCounters = numberedCounters.filter { $0.key <= info.indentLevel }
                 }
                 continue
             }
 
-            // Draw transient highlight flash when scrolled to via `scrollToParagraph(_:)`
             if highlightedParagraphId == info.id {
-                let flashRect = NSRect(
-                    x: origin.x - 4,
-                    y: line.lineRect.minY - 2,
-                    width: (textContainer?.containerSize.width ?? bounds.width) + 8,
-                    height: line.lineRect.height + 4
-                )
-                let flashPath = NSBezierPath(roundedRect: flashRect, xRadius: 6, yRadius: 6)
-                accent.withAlphaComponent(0.14).setFill()
-                flashPath.fill()
+                let flashRect = NSRect(x: origin.x - 4, y: line.lineRect.minY - 2, width: (textContainer?.containerSize.width ?? bounds.width) + 8, height: line.lineRect.height + 4)
+                accent.withAlphaComponent(0.14).setFill(); NSBezierPath(roundedRect: flashRect, xRadius: 6, yRadius: 6).fill()
             }
 
             switch info.style {
             case .heading, .subheading:
                 drawHeadingChevron(for: info, line: line, accent: accent, metrics: metrics)
-
             case .checklist:
                 drawCheckbox(for: info, line: line, accent: accent, metrics: metrics)
                 updatedChipHits.removeAll { $0.paragraphId == info.id }
-                let rowHits = drawTaskChips(
-                    for: info,
-                    line: line,
-                    accent: accent,
-                    showInspectorTrigger: isEditable && (hoveredChecklistParagraphId == info.id || activeCaretParagraphId == info.id)
-                )
-                updatedChipHits.append(contentsOf: rowHits)
-
-            case .bulletList:
-                let bulletChar: String
-                switch info.indentLevel % 3 {
-                case 0: bulletChar = "•"
-                case 1: bulletChar = "◦"
-                default: bulletChar = "▪"
-                }
-                let scaledMarkerSize = max(9.0, line.font.pointSize)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: scaledMarkerSize, weight: .semibold),
-                    .foregroundColor: NSColor.secondaryLabelColor
-                ]
-                let size = (bulletChar as NSString).size(withAttributes: attrs)
-                let gutterLeft = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
-                let gutterRight = gutterLeft + metrics.bulletIndent - metrics.markerGap * 0.5
-                let x = max(gutterLeft, gutterLeft + (gutterRight - gutterLeft - size.width) * 0.5)
-                let y = line.capMidY - size.height * 0.5
-                (bulletChar as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
-
-            case .dashedList:
-                let dash = "–" as NSString
-                let scaledMarkerSize = max(9.0, line.font.pointSize)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: scaledMarkerSize, weight: .medium),
-                    .foregroundColor: NSColor.secondaryLabelColor
-                ]
-                let size = dash.size(withAttributes: attrs)
-                let gutterLeft = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
-                let gutterRight = gutterLeft + metrics.bulletIndent - metrics.markerGap * 0.5
-                let x = max(gutterLeft, gutterLeft + (gutterRight - gutterLeft - size.width) * 0.5)
-                let y = line.capMidY - size.height * 0.5
-                dash.draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
-
+                updatedChipHits.append(contentsOf: drawTaskChips(for: info, line: line, accent: accent, showInspectorTrigger: isEditable && (hoveredChecklistParagraphId == info.id || activeCaretId == info.id)))
+            case .bulletList, .dashedList:
+                let marker = (info.style == .dashedList ? "–" : ["•", "◦", "▪"][info.indentLevel % 3]) as NSString
+                let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: max(9.0, line.font.pointSize), weight: info.style == .dashedList ? .medium : .semibold), .foregroundColor: NSColor.secondaryLabelColor]
+                let size = marker.size(withAttributes: attrs)
+                let gL = origin.x + CGFloat(info.indentLevel) * metrics.indentStep, gR = gL + metrics.bulletIndent - metrics.markerGap * 0.5
+                marker.draw(at: NSPoint(x: max(gL, gL + (gR - gL - size.width) * 0.5), y: line.capMidY - size.height * 0.5), withAttributes: attrs)
             case .numberedList:
                 let nextNum = (numberedCounters[info.indentLevel] ?? 0) + 1
                 numberedCounters[info.indentLevel] = nextNum
                 numberedCounters = numberedCounters.filter { $0.key <= info.indentLevel }
-
                 let label = "\(nextNum)." as NSString
-                let scaledNumSize = max(8.5, line.font.pointSize * 0.96)
-                let numFont = NSFont.monospacedDigitSystemFont(ofSize: scaledNumSize, weight: .regular)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: numFont,
-                    .foregroundColor: NSColor.secondaryLabelColor
-                ]
-                let size = label.size(withAttributes: attrs)
-                let indentStart = origin.x + CGFloat(info.indentLevel) * metrics.indentStep
-                let rightX = indentStart + metrics.numberedIndent - metrics.markerGap
-                let drawX = max(origin.x - 16, rightX - size.width)
-                let drawY = line.baselineY - numFont.ascender
-                label.draw(at: NSPoint(x: drawX, y: drawY), withAttributes: attrs)
-
-            default:
-                break
+                let numFont = NSFont.monospacedDigitSystemFont(ofSize: max(8.5, line.font.pointSize * 0.96), weight: .regular)
+                let attrs: [NSAttributedString.Key: Any] = [.font: numFont, .foregroundColor: NSColor.secondaryLabelColor]
+                let rightX = origin.x + CGFloat(info.indentLevel) * metrics.indentStep + metrics.numberedIndent - metrics.markerGap
+                label.draw(at: NSPoint(x: max(origin.x - 16, rightX - label.size(withAttributes: attrs).width), y: line.baselineY - numFont.ascender), withAttributes: attrs)
+            default: break
             }
         }
         taskChipHitRects = updatedChipHits
     }
 
-
-    private var pendingDocumentEmitWorkItem: DispatchWorkItem?
-
-
-    // MARK: - Mouse Interaction (Checkboxes, Chevrons, Tags, Links)
+    // MARK: - Mouse Interaction
 
     public override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         guard let storage = textStorage else { return }
 
-        var newHoveredChevron: Int?
-        var newHoveredChecklistId: UUID?
-        var hitInteractive = false
-
-        // 1. Check trailing task chips hit rects
-        if taskChipHitRects.contains(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }) {
-            hitInteractive = true
-        }
-
-        // 2. Scan visible paragraphs for heading chevrons, checklist checkboxes, and hovered checklist rows
+        var newChevron: Int?, newChecklistId: UUID?
+        var hitInteractive = taskChipHitRects.contains { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }
         let metrics = RichNoteConverter.gutterMetrics(for: settings)
         let maxGutterX = max(220, textContainerOrigin.x + 6 * metrics.indentStep + metrics.checklistIndent + 24)
-        let infos = RichNoteConverter.paragraphInfos(
-            in: storage,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
-        for info in infos where !isParagraphHidden(info) {
+        for info in RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes) where !isParagraphHidden(info) {
             guard let line = firstLineMetrics(for: info) else { continue }
             if line.lineRect.minY > point.y + 16 { break }
             if line.lineRect.maxY < point.y - 16 { continue }
-            if info.style == .checklist && point.y >= line.lineRect.minY - 4 && point.y <= line.lineRect.maxY + 4 {
-                newHoveredChecklistId = info.id
-            }
+            if info.style == .checklist && point.y >= line.lineRect.minY - 4 && point.y <= line.lineRect.maxY + 4 { newChecklistId = info.id }
             if point.x <= maxGutterX {
-                if info.style == .heading || info.style == .subheading {
-                    if chevronRect(for: info, line: line, metrics: metrics).insetBy(dx: -4, dy: -4).contains(point) {
-                        newHoveredChevron = info.index
-                        hitInteractive = true
-                        break
-                    }
-                } else if info.style == .checklist {
-                    if checkboxRect(for: info, line: line, metrics: metrics).insetBy(dx: -5, dy: -5).contains(point) {
-                        hitInteractive = true
-                        break
-                    }
+                if (info.style == .heading || info.style == .subheading), chevronRect(for: info, line: line, metrics: metrics).insetBy(dx: -4, dy: -4).contains(point) {
+                    newChevron = info.index; hitInteractive = true; break
+                } else if info.style == .checklist, checkboxRect(for: info, line: line, metrics: metrics).insetBy(dx: -5, dy: -5).contains(point) {
+                    hitInteractive = true; break
                 }
             }
         }
-
-        if newHoveredChevron != hoveredChevronParagraphIndex || newHoveredChecklistId != hoveredChecklistParagraphId {
-            hoveredChevronParagraphIndex = newHoveredChevron
-            hoveredChecklistParagraphId = newHoveredChecklistId
-            needsDisplay = true
+        if newChevron != hoveredChevronParagraphIndex || newChecklistId != hoveredChecklistParagraphId {
+            hoveredChevronParagraphIndex = newChevron; hoveredChecklistParagraphId = newChecklistId; needsDisplay = true
         }
-
-        if hitInteractive {
+        if hitInteractive || ((event.modifierFlags.contains(.command) || !isEditable) && exactTagAtPoint(point, in: storage) != nil) {
             NSCursor.pointingHand.set()
-            return
-        }
-
-        // Show pointing hand on Command-hover over `#tags` (or regular hover when read-only),
-        // verifying the pointer actually sits over the tag glyph bounds (never empty whitespace to the right).
-        if event.modifierFlags.contains(.command) || !isEditable {
-            if exactTagAtPoint(point, in: storage) != nil {
-                NSCursor.pointingHand.set()
-                return
-            }
         }
     }
 
     private func exactTagAtPoint(_ point: NSPoint, in storage: NSTextStorage) -> String? {
         guard storage.length > 0, let layoutManager, let textContainer else { return nil }
-        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
         var fraction: CGFloat = 0
-        let glyphIndex = layoutManager.glyphIndex(for: containerPoint, in: textContainer, fractionOfDistanceThroughGlyph: &fraction)
-        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
-        let glyphRect = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
-            .offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
-        guard glyphRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
-        let charIdx = layoutManager.characterIndexForGlyph(at: glyphIndex)
-        guard charIdx < storage.length else { return nil }
-        return (storage.attribute(.aexusTagName, at: charIdx, effectiveRange: nil) as? String)
-            ?? (storage.attribute(.aexusDetectedTagName, at: charIdx, effectiveRange: nil) as? String)
+        let gIdx = layoutManager.glyphIndex(for: NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y), in: textContainer, fractionOfDistanceThroughGlyph: &fraction)
+        guard gIdx < layoutManager.numberOfGlyphs else { return nil }
+        let gRect = layoutManager.boundingRect(forGlyphRange: NSRange(location: gIdx, length: 1), in: textContainer).offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        guard gRect.insetBy(dx: -4, dy: -4).contains(point) else { return nil }
+        let cIdx = layoutManager.characterIndexForGlyph(at: gIdx)
+        guard cIdx < storage.length else { return nil }
+        return (storage.attribute(.aexusTagName, at: cIdx, effectiveRange: nil) as? String) ?? (storage.attribute(.aexusDetectedTagName, at: cIdx, effectiveRange: nil) as? String)
     }
 
     public override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         if hoveredChevronParagraphIndex != nil || hoveredChecklistParagraphId != nil {
-            hoveredChevronParagraphIndex = nil
-            hoveredChecklistParagraphId = nil
-            needsDisplay = true
+            hoveredChevronParagraphIndex = nil; hoveredChecklistParagraphId = nil; needsDisplay = true
         }
     }
 
     public override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-
-        // 0. Task trailing chips hit-test (`.flag` toggles inline; others open task inspector)
         if isEditable, let hit = taskChipHitRects.first(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }) {
-            if hit.kind == .flag {
-                updateTaskMetadata(for: hit.paragraphId) { meta in
-                    meta.isFlagged.toggle()
-                }
-            } else {
-                onRequestTaskInspector?(hit.paragraphId, hit.rect)
-            }
+            if hit.kind == .flag { updateTaskMetadata(for: hit.paragraphId) { $0.isFlagged.toggle() } }
+            else { onRequestTaskInspector?(hit.paragraphId, hit.rect) }
             return
         }
 
         if let storage = textStorage {
-            let infos = RichNoteConverter.paragraphInfos(
-                in: storage,
-                trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-            )
+            let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
             let metrics = RichNoteConverter.gutterMetrics(for: settings)
             for info in infos where !isParagraphHidden(info) {
                 guard let line = firstLineMetrics(for: info) else { continue }
-
-                // 1. Heading Collapse Chevron hit-test
-                if info.style == .heading || info.style == .subheading {
-                    let target = chevronRect(for: info, line: line, metrics: metrics).insetBy(dx: -5, dy: -5)
-                    if target.contains(point) {
-                        _ = toggleHeadingCollapse(atParagraphIndex: info.index)
-                        return
-                    }
+                if (info.style == .heading || info.style == .subheading), chevronRect(for: info, line: line, metrics: metrics).insetBy(dx: -5, dy: -5).contains(point) {
+                    _ = toggleHeadingCollapse(atParagraphIndex: info.index); return
                 }
-
-                // 2. Checklist Circular Checkbox hit-test
-                if info.style == .checklist {
-                    let target = checkboxRect(for: info, line: line, metrics: metrics).insetBy(dx: -6, dy: -6)
-                    if target.contains(point) {
-                        if isEditable {
-                            _ = toggleChecklistItem(atParagraphIndex: info.index)
-                        }
-                        return
-                    }
+                if info.style == .checklist, checkboxRect(for: info, line: line, metrics: metrics).insetBy(dx: -6, dy: -6).contains(point) {
+                    if isEditable { _ = toggleChecklistItem(atParagraphIndex: info.index) }; return
                 }
             }
 
-            // 3. Double-click on an inline LaTeX equation expands it back to `$...$` for direct editing
             if event.clickCount == 2 && isEditable && storage.length > 0 {
                 let charIdx = characterIndexForInsertion(at: point)
-                let candidates = [charIdx, max(0, charIdx - 1)]
-                for idx in candidates where idx < storage.length {
-                    if let latexExpr = storage.attribute(.aexusLatexExpression, at: idx, effectiveRange: nil) as? String,
-                       !latexExpr.isEmpty {
-                        let styleRaw = storage.attribute(.aexusParagraphStyle, at: idx, effectiveRange: nil) as? String
-                        let style = styleRaw.flatMap(ParagraphStyle.init(rawValue:)) ?? .body
-                        let pId = (storage.attribute(.aexusParagraphId, at: idx, effectiveRange: nil) as? String).flatMap(UUID.init(uuidString:)) ?? UUID()
-                        let isChecked = (storage.attribute(.aexusIsChecked, at: idx, effectiveRange: nil) as? Bool) ?? false
-                        let indent = (storage.attribute(.aexusIndentLevel, at: idx, effectiveRange: nil) as? Int) ?? 0
-                        let isCollapsed = (storage.attribute(.aexusIsCollapsed, at: idx, effectiveRange: nil) as? Bool) ?? false
-                        let codeLang = storage.attribute(.aexusCodeLanguage, at: idx, effectiveRange: nil) as? String
-                        let alignRaw = storage.attribute(.aexusParagraphAlignment, at: idx, effectiveRange: nil) as? String
-                        let alignment = alignRaw.flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
-
+                for idx in [charIdx, max(0, charIdx - 1)] where idx < storage.length {
+                    if let latexExpr = storage.attribute(.aexusLatexExpression, at: idx, effectiveRange: nil) as? String, !latexExpr.isEmpty {
                         let base = RichNoteConverter.baseAttributes(
-                            for: style,
+                            for: (storage.attribute(.aexusParagraphStyle, at: idx, effectiveRange: nil) as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body,
                             settings: settings,
-                            paragraphId: pId,
-                            isChecked: isChecked,
-                            indentLevel: indent,
-                            isCollapsed: isCollapsed,
-                            codeLanguage: codeLang,
-                            alignment: alignment
+                            paragraphId: (storage.attribute(.aexusParagraphId, at: idx, effectiveRange: nil) as? String).flatMap(UUID.init(uuidString:)) ?? UUID(),
+                            isChecked: (storage.attribute(.aexusIsChecked, at: idx, effectiveRange: nil) as? Bool) ?? false,
+                            indentLevel: (storage.attribute(.aexusIndentLevel, at: idx, effectiveRange: nil) as? Int) ?? 0,
+                            isCollapsed: (storage.attribute(.aexusIsCollapsed, at: idx, effectiveRange: nil) as? Bool) ?? false,
+                            codeLanguage: storage.attribute(.aexusCodeLanguage, at: idx, effectiveRange: nil) as? String,
+                            alignment: (storage.attribute(.aexusParagraphAlignment, at: idx, effectiveRange: nil) as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
                         )
                         let rawLatex = "$\(latexExpr)$"
-                        let attr = NSAttributedString(string: rawLatex, attributes: base)
-                        let replaceRange = NSRange(location: idx, length: 1)
                         isUpdatingInternally = true
-                        storage.beginEditing()
-                        storage.replaceCharacters(in: replaceRange, with: attr)
-                        storage.endEditing()
+                        storage.beginEditing(); storage.replaceCharacters(in: NSRange(location: idx, length: 1), with: NSAttributedString(string: rawLatex, attributes: base)); storage.endEditing()
                         isUpdatingInternally = false
-                        let caretInside = idx + (rawLatex as NSString).length - 1
-                        setSelectedRange(NSRange(location: caretInside, length: 0))
-                        typingAttributes = base
-                        recalculateIntrinsicHeight()
-                        emitDocumentChange()
+                        setSelectedRange(NSRange(location: idx + (rawLatex as NSString).length - 1, length: 0))
+                        typingAttributes = base; recalculateIntrinsicHeight(); emitDocumentChange()
                         return
                     }
                 }
             }
 
-            // 4. Command-click (or single-click when read-only) on `#tag` pill (strictly within tag glyph bounds)
-            if event.modifierFlags.contains(.command) || !isEditable {
-                if let tag = exactTagAtPoint(point, in: storage) {
-                    onSelectTag?(tag)
-                    return
-                }
+            if (event.modifierFlags.contains(.command) || !isEditable), let tag = exactTagAtPoint(point, in: storage) {
+                onSelectTag?(tag); return
             }
         }
-
         super.mouseDown(with: event)
         publishActiveFormattingState()
     }
@@ -1399,73 +794,44 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             if let encoded = storage.attribute(.aexusNoteLink, at: charIndex, effectiveRange: nil) as? String,
                let inlineLink = RichNoteConverter.decodeInlineLink(encoded) {
                 switch inlineLink {
-                case .note(let targetId, _):
-                    onOpenNoteLink?(targetId)
-                    return
-                case .url(let urlString):
-                    if let url = URL(string: urlString) {
-                        NSWorkspace.shared.open(url)
-                    }
-                    return
+                case .note(let id, _): onOpenNoteLink?(id); return
+                case .url(let s): if let url = URL(string: s) { NSWorkspace.shared.open(url) }; return
                 }
             }
             if let wikiTitle = storage.attribute(.aexusWikiLinkTitle, at: charIndex, effectiveRange: nil) as? String {
-                openOrCreateNoteByTitle(wikiTitle)
-                return
+                openOrCreateNoteByTitle(wikiTitle); return
             }
         }
-
         if let url = link as? URL {
-            if url.scheme == "aexus-note", let host = url.host, let uuid = UUID(uuidString: host) {
-                onOpenNoteLink?(uuid)
-                return
-            }
+            if url.scheme == "aexus-note", let host = url.host, let uuid = UUID(uuidString: host) { onOpenNoteLink?(uuid); return }
             if url.scheme == "aexus-wiki" {
-                let rawTitle = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                let decoded = rawTitle.removingPercentEncoding ?? rawTitle
-                if !decoded.isEmpty {
-                    openOrCreateNoteByTitle(decoded)
-                    return
-                }
+                let raw = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let decoded = raw.removingPercentEncoding ?? raw
+                if !decoded.isEmpty { openOrCreateNoteByTitle(decoded); return }
             }
-            NSWorkspace.shared.open(url)
-            return
+            NSWorkspace.shared.open(url); return
         }
-
         super.clicked(onLink: link, at: charIndex)
     }
 
     private func openOrCreateNoteByTitle(_ title: String) {
         let needle = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let match = availableNotes.first(where: { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == needle }) {
-            onOpenNoteLink?(match.id)
-        } else if let createdId = onCreateNoteLink?(title) {
-            onOpenNoteLink?(createdId)
-        }
+        if let m = availableNotes.first(where: { $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == needle }) { onOpenNoteLink?(m.id) }
+        else if let createdId = onCreateNoteLink?(title) { onOpenNoteLink?(createdId) }
     }
 
     // MARK: - Keyboard, Smart Triggers, Markdown & Math Input
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self else {
-            return super.performKeyEquivalent(with: event)
-        }
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
         if !hasMarkedText() {
-            // Undo (`⌘Z`) and Redo (`⇧⌘Z` or `⌘Y`), respecting non-QWERTY layouts while still falling back if chars is empty
-            if flags == [.command] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)) {
-                undo(nil)
-                return true
-            }
+            if flags == [.command] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)) { undo(nil); return true }
             if (flags == [.command, .shift] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)))
-                || (flags == [.command] && (chars == "y" || (chars.isEmpty && event.keyCode == 16))) {
-                redo(nil)
-                return true
-            }
+                || (flags == [.command] && (chars == "y" || (chars.isEmpty && event.keyCode == 16))) { redo(nil); return true }
         }
-
         if flags == [.command] {
             switch chars {
             case "b": applyCommand(.bold); return true
@@ -1474,461 +840,199 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             case "]": applyCommand(.indent); return true
             case "[": applyCommand(.outdent); return true
             case "f": onOpenFindRequested?(); return true
-            case "k":
-                if isEditable {
-                    onOpenAddLinkRequested?()
-                }
-                return true
+            case "k": if isEditable { onOpenAddLinkRequested?() }; return true
             default: break
             }
         }
         if flags == [.control, .command] {
-            if event.keyCode == 126 { // Up Arrow
-                applyCommand(.moveLineUp)
-                return true
-            }
-            if event.keyCode == 125 { // Down Arrow
-                applyCommand(.moveLineDown)
-                return true
-            }
+            if event.keyCode == 126 { applyCommand(.moveLineUp); return true }
+            if event.keyCode == 125 { applyCommand(.moveLineDown); return true }
         }
         return super.performKeyEquivalent(with: event)
     }
 
     public override func keyDown(with event: NSEvent) {
-        // Never intercept Return/Tab/Arrows/Escape while an IME (Chinese/Japanese/Korean) is composing marked text!
-        if hasMarkedText() {
-            super.keyDown(with: event)
-            return
-        }
-
+        if hasMarkedText() { super.keyDown(with: event); return }
         if isSmartTriggerActive {
             switch event.keyCode {
-            case 126: // Up
-                if onTriggerKeyAction?(.moveUp) == true { return }
-            case 125: // Down
-                if onTriggerKeyAction?(.moveDown) == true { return }
-            case 36, 76, 48: // Return / Enter / Tab
-                if onTriggerKeyAction?(.confirm) == true { return }
-            case 53: // Escape
-                if onTriggerKeyAction?(.dismiss) == true { return }
-            default:
-                break
+            case 126: if onTriggerKeyAction?(.moveUp) == true { return }
+            case 125: if onTriggerKeyAction?(.moveDown) == true { return }
+            case 36, 76, 48: if onTriggerKeyAction?(.confirm) == true { return }
+            case 53: if onTriggerKeyAction?(.dismiss) == true { return }
+            default: break
             }
         }
-
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags.isEmpty && event.keyCode == 53 { // Escape exits text editing so ⌘⌫ / tree navigation work immediately
-            if selectedRange().length > 0 {
-                setSelectedRange(NSRange(location: selectedRange().location, length: 0))
-            } else {
-                window?.makeFirstResponder(nil)
-            }
+        if flags.isEmpty && event.keyCode == 53 {
+            if selectedRange().length > 0 { setSelectedRange(NSRange(location: selectedRange().location, length: 0)) }
+            else { window?.makeFirstResponder(nil) }
             return
         }
         if flags.contains([.control, .command]) {
             if event.keyCode == 126 { applyCommand(.moveLineUp); return }
             if event.keyCode == 125 { applyCommand(.moveLineDown); return }
         }
-
         super.keyDown(with: event)
     }
 
-    public override func setSelectedRanges(
-        _ ranges: [NSValue],
-        affinity: NSSelectionAffinity,
-        stillSelecting stillSelectingFlag: Bool
-    ) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
-        guard !isUpdatingInternally, !stillSelectingFlag, let storage = textStorage else { return }
-        let sel = selectedRange()
-        if sel.length == 0,
-           sel.location == storage.length,
-           storage.string.hasSuffix("\n"),
-           let trailingAttrs = trailingEmptyParagraphAttributes {
-            typingAttributes = trailingAttrs
+    private func restoreTrailingEmptyTypingAttributesIfNeeded() {
+        guard let storage = textStorage, !hasMarkedText(), selectedRange().length == 0,
+              selectedRange().location == storage.length, storage.string.hasSuffix("\n"),
+              let trailing = trailingEmptyParagraphAttributes else { return }
+        if (typingAttributes[.aexusParagraphStyle] as? String) != (trailing[.aexusParagraphStyle] as? String) || typingAttributes.isEmpty {
+            typingAttributes = trailing
         }
     }
 
+    public override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting flag: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: flag)
+        guard !isUpdatingInternally, !flag, let storage = textStorage, selectedRange().length == 0,
+              selectedRange().location == storage.length, storage.string.hasSuffix("\n"),
+              let trailing = trailingEmptyParagraphAttributes else { return }
+        typingAttributes = trailing
+    }
+
     public override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        if let storage = textStorage,
-           !hasMarkedText(),
-           self.selectedRange().length == 0,
-           self.selectedRange().location == storage.length,
-           storage.string.hasSuffix("\n"),
-           let trailingAttrs = trailingEmptyParagraphAttributes {
-            let currentStyle = typingAttributes[.aexusParagraphStyle] as? String
-            let expectedStyle = trailingAttrs[.aexusParagraphStyle] as? String
-            if currentStyle != expectedStyle || typingAttributes.isEmpty {
-                typingAttributes = trailingAttrs
-            }
-        }
+        restoreTrailingEmptyTypingAttributesIfNeeded()
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
     }
 
     public override func insertText(_ string: Any, replacementRange: NSRange) {
         guard isEditable else { return }
         let inserted = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+        restoreTrailingEmptyTypingAttributesIfNeeded()
 
-        // When typing the first character on an empty trailing line (e.g. `.body` right below `.title`),
-        // guarantee AppKit never inherits `.title`/`.heading` attributes from the preceding `\n`.
-        if let storage = textStorage,
-           !hasMarkedText(),
-           selectedRange().length == 0,
-           selectedRange().location == storage.length,
-           storage.string.hasSuffix("\n"),
-           let trailingAttrs = trailingEmptyParagraphAttributes {
-            let currentStyle = typingAttributes[.aexusParagraphStyle] as? String
-            let expectedStyle = trailingAttrs[.aexusParagraphStyle] as? String
-            if currentStyle != expectedStyle || typingAttributes.isEmpty {
-                typingAttributes = trailingAttrs
-            }
-        }
-
-        // Strip transient math overlay, tag, and link attributes from typingAttributes so newly typed text
-        // after a #tag, [[link]], or math answer never inherits link/tag/golden styling.
-        let hadTransientTagOrLink = typingAttributes[.aexusTagName] != nil
-            || typingAttributes[.aexusDetectedTagName] != nil
-            || typingAttributes[.aexusNoteLink] != nil
-            || typingAttributes[.aexusWikiLinkTitle] != nil
-            || typingAttributes[.link] != nil
-        if typingAttributes[.aexusMathResultOverlay] != nil || hadTransientTagOrLink {
-            typingAttributes.removeValue(forKey: .aexusMathResultOverlay)
-            typingAttributes.removeValue(forKey: .aexusMathResult)
-            typingAttributes.removeValue(forKey: .aexusTagName)
-            typingAttributes.removeValue(forKey: .aexusDetectedTagName)
-            typingAttributes.removeValue(forKey: .aexusNoteLink)
-            typingAttributes.removeValue(forKey: .aexusWikiLinkTitle)
-            typingAttributes.removeValue(forKey: .link)
-            typingAttributes.removeValue(forKey: .cursor)
+        let transientKeys: [NSAttributedString.Key] = [.aexusMathResultOverlay, .aexusMathResult, .aexusTagName, .aexusDetectedTagName, .aexusNoteLink, .aexusWikiLinkTitle, .link, .cursor]
+        if transientKeys.contains(where: { typingAttributes[$0] != nil }) {
+            for k in transientKeys { typingAttributes.removeValue(forKey: k) }
             if (typingAttributes[.aexusRunIsUnderline] as? Bool) != true {
-                typingAttributes.removeValue(forKey: .underlineStyle)
-                typingAttributes.removeValue(forKey: .underlineColor)
+                typingAttributes.removeValue(forKey: .underlineStyle); typingAttributes.removeValue(forKey: .underlineColor)
             }
             if typingAttributes[.aexusTextColorHex] == nil && typingAttributes[.aexusHighlightColor] == nil {
                 let style = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
-                let isChecked = (typingAttributes[.aexusIsChecked] as? Bool) ?? false
-                typingAttributes[.foregroundColor] = (style == .checklist && isChecked) || style == .blockQuote
-                    ? NSColor.secondaryLabelColor
-                    : NSColor.labelColor
+                let checked = (typingAttributes[.aexusIsChecked] as? Bool) ?? false
+                typingAttributes[.foregroundColor] = (style == .checklist && checked) || style == .blockQuote ? NSColor.secondaryLabelColor : NSColor.labelColor
             }
         }
 
-        // 1. Markdown paragraph-prefix conversion on Space (only for direct non-IME typing)
-        let isDirectSpace = inserted == " "
-            && !hasMarkedText()
-            && (replacementRange.location == NSNotFound || replacementRange.length == 0)
+        let isDirectSpace = inserted == " " && !hasMarkedText() && (replacementRange.location == NSNotFound || replacementRange.length == 0)
         if settings.enableMarkdownShortcuts && isDirectSpace {
-            if tryApplyMarkdownParagraphPrefix(triggerOnSpace: true) {
-                onSmartTriggerChange?(nil)
-                return
-            }
-            if tryApplyInlineTaskShortcutOnSpace() {
-                onSmartTriggerChange?(nil)
-                return
+            if tryApplyMarkdownParagraphPrefix(triggerOnSpace: true) || tryApplyInlineTaskShortcutOnSpace() {
+                onSmartTriggerChange?(nil); return
             }
         }
 
         super.insertText(string, replacementRange: replacementRange)
-
-        // Never run Markdown/LaTeX/Math mutations while IME still has active marked text
         guard !hasMarkedText() else { return }
 
-        // 2. Inline Markdown conversion on closing delimiter (`*`, `` ` ``, `~`, `=`, `_`)
-        if settings.enableMarkdownShortcuts && (inserted == "*" || inserted == "`" || inserted == "~" || inserted == "=" || inserted == "_") {
-            if let storage = textStorage {
-                let caret = selectedRange().location
-                if caret >= 0, caret <= storage.length {
-                    let info = RichNoteConverter.paragraphInfo(
-                        in: storage,
-                        at: caret,
-                        trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-                    )
-                    if let match = MarkdownSmartInput.prepareInlineMarkdown(
-                        in: storage,
-                        paragraphRange: info.contentRange,
-                        caretLocation: caret
-                    ) {
-                        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
-                        isUpdatingInternally = true
-                        let newCaret = MarkdownSmartInput.applyInlineMarkdown(
-                            match, in: storage, settings: settings
-                        )
-                        isUpdatingInternally = false
-                        breakUndoCoalescing()
-                        if let um = undoManager, um.groupsByEvent && um.groupingLevel > 0 {
-                            um.endUndoGrouping()
-                            um.beginUndoGrouping()
-                        }
-                        registerUndoSnapshot(beforeSnapshot, actionName: L10n.t("格式化文本", "Format Text"))
-                        setSelectedRange(NSRange(location: newCaret, length: 0))
-                        resetInlineTypingAttributes(matching: info)
-                        redecorateParagraph(at: newCaret)
-                        emitDocumentChange()
+        if settings.enableMarkdownShortcuts, let storage = textStorage {
+            let caret = selectedRange().location
+            if caret >= 0, caret <= storage.length {
+                let info = RichNoteConverter.paragraphInfo(in: storage, at: caret, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
+                if ["*", "`", "~", "=", "_"].contains(inserted),
+                   let match = MarkdownSmartInput.prepareInlineMarkdown(in: storage, paragraphRange: info.contentRange, caretLocation: caret) {
+                    applySmartInlineTransform(info: info, actionName: L10n.t("格式化文本", "Format Text"), redecorate: true) {
+                        MarkdownSmartInput.applyInlineMarkdown(match, in: storage, settings: settings)
+                    }
+                } else if (inserted == "$" || inserted == ")"),
+                          let match = MarkdownSmartInput.prepareInlineLaTeX(in: storage, paragraphRange: info.contentRange, caretLocation: caret) {
+                    applySmartInlineTransform(info: info, actionName: L10n.t("插入公式", "Insert Equation"), redecorate: false) {
+                        MarkdownSmartInput.applyInlineLaTeX(match, in: storage, settings: settings)
                     }
                 }
             }
         }
 
-        // 2b. Inline LaTeX rendering on closing `$` (`$E = mc^2$`) or `)` (`\(E = mc^2\)`)
-        if settings.enableMarkdownShortcuts && (inserted == "$" || inserted == ")") {
-            if let storage = textStorage {
-                let caret = selectedRange().location
-                if caret >= 0, caret <= storage.length {
-                    let info = RichNoteConverter.paragraphInfo(
-                        in: storage,
-                        at: caret,
-                        trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-                    )
-                    if let match = MarkdownSmartInput.prepareInlineLaTeX(
-                        in: storage,
-                        paragraphRange: info.contentRange,
-                        caretLocation: caret
-                    ) {
-                        let beforeSnapshot = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
-                        isUpdatingInternally = true
-                        let newCaret = MarkdownSmartInput.applyInlineLaTeX(
-                            match, in: storage, settings: settings
-                        )
-                        isUpdatingInternally = false
-                        breakUndoCoalescing()
-                        if let um = undoManager, um.groupsByEvent && um.groupingLevel > 0 {
-                            um.endUndoGrouping()
-                            um.beginUndoGrouping()
-                        }
-                        registerUndoSnapshot(beforeSnapshot, actionName: L10n.t("插入公式", "Insert Equation"))
-                        setSelectedRange(NSRange(location: newCaret, length: 0))
-                        resetInlineTypingAttributes(matching: info)
-                        recalculateIntrinsicHeight()
-                        emitDocumentChange()
-                    }
-                }
-            }
-        }
+        if settings.enableMathNotes && inserted == "=" { evaluateAndApplyMathNotes() }
+    }
 
-        // 3. Live Math Notes evaluation when typing `=` or editing a line
-        if settings.enableMathNotes && inserted == "=" {
-            evaluateAndApplyMathNotes()
-        }
+    private func applySmartInlineTransform(info: ParagraphLayoutInfo, actionName: String, redecorate: Bool, apply: () -> Int) {
+        let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
+        isUpdatingInternally = true
+        let newCaret = apply()
+        isUpdatingInternally = false
+        breakUndoCoalescing()
+        if let um = undoManager, um.groupsByEvent && um.groupingLevel > 0 { um.endUndoGrouping(); um.beginUndoGrouping() }
+        registerUndoSnapshot(before, actionName: actionName)
+        setSelectedRange(NSRange(location: newCaret, length: 0))
+        resetInlineTypingAttributes(matching: info)
+        if redecorate { redecorateParagraph(at: newCaret) } else { recalculateIntrinsicHeight() }
+        emitDocumentChange()
+    }
+
+    private func deleteBlockTrigger(in storage: NSTextStorage, range: NSRange, actionName: String, clearSmartTrigger: Bool = true, notify: () -> Void) {
+        let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
+        isUpdatingInternally = true
+        storage.beginEditing(); storage.deleteCharacters(in: range); storage.endEditing()
+        isUpdatingInternally = false
+        registerUndoSnapshot(before, actionName: actionName)
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
+        if clearSmartTrigger { onSmartTriggerChange?(nil) }
+        emitDocumentChange()
+        notify()
     }
 
     public override func insertNewline(_ sender: Any?) {
-        if hasMarkedText() {
-            super.insertNewline(sender)
-            return
-        }
-        guard isEditable, let storage = textStorage else {
-            super.insertNewline(sender)
-            return
-        }
+        guard !hasMarkedText(), isEditable, let storage = textStorage else { super.insertNewline(sender); return }
 
-        // Check Markdown code fence (```lang + Return), display LaTeX ($$ / $$expr$$ / \[expr\] + Return), or horizontal rule (--- / *** / ___ + Return)
-        // Never trigger block Markdown rules inside an existing `.monostyled` code block.
-        if settings.enableMarkdownShortcuts {
-            if let currentInfo = activeParagraphInfo(), currentInfo.style != .monostyled {
-                let lineText = (storage.string as NSString).substring(with: currentInfo.contentRange)
-                let trimmed = lineText.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("```") {
-                    let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    convertParagraph(
-                        currentInfo,
-                        to: .monostyled,
-                        isChecked: false,
-                        codeLanguage: lang.isEmpty ? nil : lang,
-                        clearContent: true,
-                        caretPlacement: .start,
-                        actionName: L10n.t("代码块", "Code Block")
-                    )
-                    onSmartTriggerChange?(nil)
-                    return
+        if settings.enableMarkdownShortcuts, let cur = activeParagraphInfo(), cur.style != .monostyled {
+            let trimmed = (storage.string as NSString).substring(with: cur.contentRange).trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                convertParagraph(cur, to: .monostyled, isChecked: false, codeLanguage: lang.isEmpty ? nil : lang, clearContent: true, caretPlacement: .start, actionName: L10n.t("代码块", "Code Block"))
+                onSmartTriggerChange?(nil); return
+            }
+            if trimmed == "$$" {
+                deleteBlockTrigger(in: storage, range: cur.contentRange, actionName: L10n.t("插入公式", "Insert Equation")) { onInsertLaTeXBlockRequested?("") }; return
+            }
+            if ((trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$")) || (trimmed.hasPrefix(#"\["#) && trimmed.hasSuffix(#"\]"#))) && trimmed.count > 4 {
+                let expr = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !expr.isEmpty {
+                    deleteBlockTrigger(in: storage, range: cur.contentRange, actionName: L10n.t("插入公式", "Insert Equation")) { onInsertLaTeXBlockRequested?(expr) }; return
                 }
-                if trimmed == "$$" {
-                    let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
-                    isUpdatingInternally = true
-                    storage.beginEditing()
-                    storage.deleteCharacters(in: currentInfo.contentRange)
-                    storage.endEditing()
-                    isUpdatingInternally = false
-                    registerUndoSnapshot(before, actionName: L10n.t("插入公式", "Insert Equation"))
-                    syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-                    onSmartTriggerChange?(nil)
-                    emitDocumentChange()
-                    onInsertLaTeXBlockRequested?("")
-                    return
-                }
-                if trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$") && trimmed.count > 4 {
-                    let expr = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !expr.isEmpty {
-                        let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
-                        isUpdatingInternally = true
-                        storage.beginEditing()
-                        storage.deleteCharacters(in: currentInfo.contentRange)
-                        storage.endEditing()
-                        isUpdatingInternally = false
-                        registerUndoSnapshot(before, actionName: L10n.t("插入公式", "Insert Equation"))
-                        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-                        onSmartTriggerChange?(nil)
-                        emitDocumentChange()
-                        onInsertLaTeXBlockRequested?(expr)
-                        return
-                    }
-                }
-                if trimmed.hasPrefix(#"\["#) && trimmed.hasSuffix(#"\]"#) && trimmed.count > 4 {
-                    let expr = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !expr.isEmpty {
-                        let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
-                        isUpdatingInternally = true
-                        storage.beginEditing()
-                        storage.deleteCharacters(in: currentInfo.contentRange)
-                        storage.endEditing()
-                        isUpdatingInternally = false
-                        registerUndoSnapshot(before, actionName: L10n.t("插入公式", "Insert Equation"))
-                        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-                        onSmartTriggerChange?(nil)
-                        emitDocumentChange()
-                        onInsertLaTeXBlockRequested?(expr)
-                        return
-                    }
-                }
-                if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-                    let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: selectedRange())
-                    isUpdatingInternally = true
-                    storage.beginEditing()
-                    storage.deleteCharacters(in: currentInfo.contentRange)
-                    storage.endEditing()
-                    isUpdatingInternally = false
-                    registerUndoSnapshot(before, actionName: L10n.t("插入分割线", "Insert Divider"))
-                    syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-                    emitDocumentChange()
-                    onInsertDividerRequested?()
-                    return
-                }
+            }
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                deleteBlockTrigger(in: storage, range: cur.contentRange, actionName: L10n.t("插入分割线", "Insert Divider"), clearSmartTrigger: false) { onInsertDividerRequested?() }; return
             }
         }
 
-        guard let info = activeParagraphInfo() else {
-            super.insertNewline(sender)
-            return
-        }
-
-        let lineText = (storage.string as NSString).substring(with: info.contentRange)
-        let isEmptyLine = lineText.trimmingCharacters(in: .whitespaces).isEmpty
-
-        // Empty list / blockquote item -> outdent if nested, otherwise exit list cleanly to `.body`
+        guard let info = activeParagraphInfo() else { super.insertNewline(sender); return }
+        let isEmptyLine = (storage.string as NSString).substring(with: info.contentRange).trimmingCharacters(in: .whitespaces).isEmpty
         if (info.style.isListStyle || info.style == .blockQuote) && isEmptyLine && selectedRange().length == 0 {
-            if info.indentLevel > 0 {
-                adjustIndent(delta: -1)
-            } else {
-                convertParagraph(
-                    info,
-                    to: .body,
-                    isChecked: false,
-                    indentLevel: 0,
-                    codeLanguage: nil,
-                    clearContent: false,
-                    caretPlacement: .start,
-                    actionName: L10n.t("退出列表", "Exit List")
-                )
-            }
+            if info.indentLevel > 0 { adjustIndent(delta: -1) }
+            else { convertParagraph(info, to: .body, isChecked: false, indentLevel: 0, codeLanguage: nil, clearContent: false, caretPlacement: .start, actionName: L10n.t("退出列表", "Exit List")) }
             return
         }
 
         let originalSel = selectedRange()
-
-        // Determine the style of the newly created paragraph
-        let nextStyle: ParagraphStyle
-        let nextIndent: Int
-        let nextCodeLang: String?
-        if info.style == .title || info.style == .heading || info.style == .subheading {
-            let selEnd = NSMaxRange(originalSel)
-            let contentEnd = NSMaxRange(info.contentRange)
-            let tailAfterSel: String
-            if selEnd < contentEnd && contentEnd <= storage.length {
-                tailAfterSel = (storage.string as NSString).substring(with: NSRange(location: selEnd, length: contentEnd - selEnd))
-            } else {
-                tailAfterSel = ""
+        let (nextStyle, nextIndent, nextCodeLang): (ParagraphStyle, Int, String?) = {
+            if info.style == .title || info.style == .heading || info.style == .subheading {
+                let selEnd = NSMaxRange(originalSel), contentEnd = NSMaxRange(info.contentRange)
+                let tail = (selEnd < contentEnd && contentEnd <= storage.length) ? (storage.string as NSString).substring(with: NSRange(location: selEnd, length: contentEnd - selEnd)) : ""
+                return ((selEnd >= contentEnd || tail.trimmingCharacters(in: .whitespaces).isEmpty) ? .body : info.style, 0, nil)
             }
-            // Pressing Return at the end of a Title/Heading/Subheading (including before trailing spaces)
-            // ALWAYS transitions cleanly to `.body`.
-            let atEffectiveEnd = selEnd >= contentEnd || tailAfterSel.trimmingCharacters(in: .whitespaces).isEmpty
-            nextStyle = atEffectiveEnd ? .body : info.style
-            nextIndent = 0
-            nextCodeLang = nil
-        } else if info.style.isListStyle {
-            nextStyle = info.style
-            nextIndent = info.indentLevel
-            nextCodeLang = nil
-        } else if info.style == .monostyled {
-            nextStyle = .monostyled
-            nextIndent = info.indentLevel
-            nextCodeLang = info.codeLanguage
-        } else if info.style == .blockQuote {
-            nextStyle = .blockQuote
-            nextIndent = info.indentLevel
-            nextCodeLang = nil
-        } else {
-            nextStyle = .body
-            nextIndent = info.indentLevel
-            nextCodeLang = nil
-        }
-
-        // For non-empty `.checklist` lines, inherit ONLY `categoryId` (clearing checked, due date, priority, flag, completedAt)
-        let nextTaskMeta: TaskMetadata?
-        if nextStyle == .checklist, let catId = info.taskMeta?.categoryId {
-            nextTaskMeta = TaskMetadata(categoryId: catId)
-        } else {
-            nextTaskMeta = nil
-        }
+            if info.style.isListStyle || info.style == .blockQuote { return (info.style, info.indentLevel, nil) }
+            if info.style == .monostyled { return (.monostyled, info.indentLevel, info.codeLanguage) }
+            return (.body, info.indentLevel, nil)
+        }()
 
         let nextBase = RichNoteConverter.baseAttributes(
-            for: nextStyle,
-            settings: settings,
-            paragraphId: UUID(),
-            isChecked: false,
-            indentLevel: nextIndent,
-            isCollapsed: false,
-            codeLanguage: nextCodeLang,
-            alignment: info.alignment,
-            taskMeta: nextTaskMeta
+            for: nextStyle, settings: settings, paragraphId: UUID(), isChecked: false, indentLevel: nextIndent,
+            isCollapsed: false, codeLanguage: nextCodeLang, alignment: info.alignment,
+            taskMeta: (nextStyle == .checklist ? info.taskMeta?.categoryId.map { TaskMetadata(categoryId: $0) } : nil)
         )
 
-        // Ensure current paragraph's newline keeps current paragraph's attributes, while BOTH any split tail
-        // (including cross-paragraph selections) AND the new paragraph's own trailing `\n` receive `nextBase`
-        // so pressing Return after a Title NEVER turns the new line into `.title`!
         isUpdatingInternally = true
         super.insertNewline(sender)
-
         let postLoc = selectedRange().location
         if postLoc > 0 && postLoc <= storage.length {
-            let newlineIdx = postLoc - 1
-            let currentBase = RichNoteConverter.baseAttributes(
-                for: info.style,
-                settings: settings,
-                paragraphId: info.id,
-                isChecked: info.isChecked,
-                indentLevel: info.indentLevel,
-                isCollapsed: info.isCollapsed,
-                codeLanguage: info.codeLanguage,
-                alignment: info.alignment,
-                taskMeta: info.style == .checklist ? info.taskMeta : nil
-            )
             storage.beginEditing()
-            storage.setAttributes(currentBase, range: NSRange(location: newlineIdx, length: 1))
-            let newInfo = RichNoteConverter.paragraphInfo(
-                in: storage,
-                at: postLoc,
-                trailingParagraphAttributes: nextBase
-            )
+            storage.setAttributes(baseAttrs(for: info), range: NSRange(location: postLoc - 1, length: 1))
+            let newInfo = RichNoteConverter.paragraphInfo(in: storage, at: postLoc, trailingParagraphAttributes: nextBase)
             if postLoc >= newInfo.fullRange.location && postLoc <= NSMaxRange(newInfo.contentRange) {
-                if newInfo.contentRange.length > 0 {
-                    applyParagraphStyleAttributes(nextBase, to: newInfo.contentRange, in: storage, style: nextStyle)
-                }
+                if newInfo.contentRange.length > 0 { applyParagraphStyleAttributes(nextBase, to: newInfo.contentRange, in: storage, style: nextStyle) }
                 if NSMaxRange(newInfo.fullRange) > NSMaxRange(newInfo.contentRange) {
-                    let trailingNLRange = NSRange(
-                        location: NSMaxRange(newInfo.contentRange),
-                        length: NSMaxRange(newInfo.fullRange) - NSMaxRange(newInfo.contentRange)
-                    )
-                    storage.setAttributes(nextBase, range: trailingNLRange)
+                    storage.setAttributes(nextBase, range: NSRange(location: NSMaxRange(newInfo.contentRange), length: NSMaxRange(newInfo.fullRange) - NSMaxRange(newInfo.contentRange)))
                 }
             }
             storage.endEditing()
@@ -1936,55 +1040,30 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         isUpdatingInternally = false
 
         typingAttributes = nextBase
-        if selectedRange().location == storage.length && storage.string.hasSuffix("\n") {
-            trailingEmptyParagraphAttributes = nextBase
-        } else if !storage.string.hasSuffix("\n") {
-            trailingEmptyParagraphAttributes = nil
-        }
-        refreshFoldingState(notifyLayout: false)
-        recalculateIntrinsicHeight()
-        publishActiveFormattingState()
-        updateInsertionPointStateAndRestartTimer(true)
-        needsDisplay = true
-        emitDocumentChange()
+        if selectedRange().location == storage.length && storage.string.hasSuffix("\n") { trailingEmptyParagraphAttributes = nextBase }
+        else if !storage.string.hasSuffix("\n") { trailingEmptyParagraphAttributes = nil }
+        refreshFoldingState(notifyLayout: false); recalculateIntrinsicHeight(); publishActiveFormattingState()
+        updateInsertionPointStateAndRestartTimer(true); needsDisplay = true; emitDocumentChange()
     }
 
-    public override func insertNewlineIgnoringFieldEditor(_ sender: Any?) {
-        insertNewline(sender)
-    }
-
-    public override func insertParagraphSeparator(_ sender: Any?) {
-        insertNewline(sender)
-    }
+    public override func insertNewlineIgnoringFieldEditor(_ sender: Any?) { insertNewline(sender) }
+    public override func insertParagraphSeparator(_ sender: Any?) { insertNewline(sender) }
 
     public override func insertTab(_ sender: Any?) {
-        if hasMarkedText() {
-            super.insertTab(sender)
-            return
-        }
+        if hasMarkedText() { super.insertTab(sender); return }
         guard isEditable else { return }
-        if let info = activeParagraphInfo(), info.style == .monostyled {
+        if activeParagraphInfo()?.style == .monostyled {
             let sel = selectedRange()
-            if sel.length == 0 {
-                insertText("    ", replacementRange: sel)
-            } else {
-                adjustMonostyledLineSpaces(delta: 4)
-            }
+            if sel.length == 0 { insertText("    ", replacementRange: sel) } else { adjustMonostyledLineSpaces(delta: 4) }
             return
         }
         applyCommand(.indent)
     }
 
     public override func insertBacktab(_ sender: Any?) {
-        if hasMarkedText() {
-            super.insertBacktab(sender)
-            return
-        }
+        if hasMarkedText() { super.insertBacktab(sender); return }
         guard isEditable else { return }
-        if let info = activeParagraphInfo(), info.style == .monostyled {
-            adjustMonostyledLineSpaces(delta: -4)
-            return
-        }
+        if activeParagraphInfo()?.style == .monostyled { adjustMonostyledLineSpaces(delta: -4); return }
         applyCommand(.outdent)
     }
 
@@ -1992,248 +1071,100 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         guard textStorage != nil else { return }
         let selectedIndices = selectedParagraphIndices()
         guard !selectedIndices.isEmpty else { return }
-        var paragraphs = currentParagraphs()
-        var changed = false
+        var paragraphs = currentParagraphs(), changed = false
         for idx in selectedIndices where paragraphs.indices.contains(idx) && paragraphs[idx].style == .monostyled {
             let raw = paragraphs[idx].plainText
             let updated: String
-            if delta > 0 {
-                updated = String(repeating: " ", count: delta) + raw
-            } else {
-                let toDrop = abs(delta)
-                if raw.hasPrefix("\t") {
-                    updated = String(raw.dropFirst())
-                } else {
-                    var spaces = 0
-                    for ch in raw.prefix(toDrop) {
-                        if ch == " " { spaces += 1 } else { break }
-                    }
-                    updated = String(raw.dropFirst(spaces))
-                }
-            }
-            if updated != raw {
-                paragraphs[idx].runs = [TextRun(text: updated)]
-                changed = true
-            }
+            if delta > 0 { updated = String(repeating: " ", count: delta) + raw }
+            else if raw.hasPrefix("\t") { updated = String(raw.dropFirst()) }
+            else { updated = String(raw.dropFirst(raw.prefix(abs(delta)).prefix(while: { $0 == " " }).count)) }
+            if updated != raw { paragraphs[idx].runs = [TextRun(text: updated)]; changed = true }
         }
         if changed {
-            replaceStorageWithParagraphs(
-                paragraphs,
-                preservingSelection: true,
-                registerUndo: true,
-                actionName: delta > 0 ? L10n.t("缩进代码", "Indent Code") : L10n.t("取消代码缩进", "Outdent Code")
-            )
+            replaceStorageWithParagraphs(paragraphs, preservingSelection: true, registerUndo: true, actionName: delta > 0 ? L10n.t("缩进代码", "Indent Code") : L10n.t("取消代码缩进", "Outdent Code"))
             emitDocumentChange()
         }
     }
 
-    public override func deleteBackward(_ sender: Any?) {
-        if hasMarkedText() {
-            super.deleteBackward(sender)
-            return
-        }
-        guard isEditable, let storage = textStorage else {
-            super.deleteBackward(sender)
-            return
-        }
+    private func deleteMathOverlayIfPresent(at index: Int, in storage: NSTextStorage, sel: NSRange) -> Bool {
+        guard (storage.attribute(.aexusMathResultOverlay, at: index, effectiveRange: nil) as? Bool) == true else { return false }
+        var eff = NSRange(location: 0, length: 0)
+        _ = storage.attribute(.aexusMathResultOverlay, at: index, effectiveRange: &eff)
+        let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: sel)
+        isUpdatingInternally = true
+        storage.beginEditing(); storage.deleteCharacters(in: eff); storage.endEditing()
+        isUpdatingInternally = false
+        registerUndoSnapshot(before, actionName: L10n.t("删除计算结果", "Delete Math Result"))
+        setSelectedRange(NSRange(location: eff.location, length: 0))
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit(); recalculateIntrinsicHeight(); needsDisplay = true; emitDocumentChange()
+        return true
+    }
 
+    public override func deleteBackward(_ sender: Any?) {
+        guard !hasMarkedText(), isEditable, let storage = textStorage else { super.deleteBackward(sender); return }
         let sel = selectedRange()
         if sel.length == 0 {
-            // 1. If deleting right after a Math Notes overlay, clear the whole overlay cleanly
-            if sel.location > 0 && sel.location <= storage.length {
-                if (storage.attribute(.aexusMathResultOverlay, at: sel.location - 1, effectiveRange: nil) as? Bool) == true {
-                    var eff = NSRange(location: 0, length: 0)
-                    _ = storage.attribute(.aexusMathResultOverlay, at: sel.location - 1, effectiveRange: &eff)
-                    let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: sel)
-                    isUpdatingInternally = true
-                    storage.beginEditing()
-                    storage.deleteCharacters(in: eff)
-                    storage.endEditing()
-                    isUpdatingInternally = false
-                    registerUndoSnapshot(before, actionName: L10n.t("删除计算结果", "Delete Math Result"))
-                    setSelectedRange(NSRange(location: eff.location, length: 0))
-                    syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-                    recalculateIntrinsicHeight()
-                    needsDisplay = true
-                    emitDocumentChange()
-                    return
-                }
-            }
-
-            // 2. Backspace at start of list, block quote, code block, or heading outdents or reverts to body
-            // keeping the caret cleanly at the START of the line (never jumping to the end or leaving ghost `7.`!).
+            if sel.location > 0 && sel.location <= storage.length && deleteMathOverlayIfPresent(at: sel.location - 1, in: storage, sel: sel) { return }
             if let info = activeParagraphInfo(), sel.location == info.contentRange.location {
-                if info.indentLevel > 0 {
-                    adjustIndent(delta: -1)
-                    return
-                } else if info.style.isListStyle || info.style == .blockQuote || info.style == .monostyled {
-                    convertParagraph(
-                        info,
-                        to: .body,
-                        isChecked: false,
-                        indentLevel: 0,
-                        codeLanguage: nil,
-                        clearContent: false,
-                        caretPlacement: .start,
-                        actionName: L10n.t("移除列表样式", "Remove List Style")
-                    )
-                    return
-                } else if (info.style == .title || info.style == .heading || info.style == .subheading)
-                            && (sel.location == 0 || info.contentRange.length == 0) {
-                    convertParagraph(
-                        info,
-                        to: .body,
-                        isChecked: false,
-                        indentLevel: 0,
-                        codeLanguage: nil,
-                        clearContent: false,
-                        caretPlacement: .start,
-                        actionName: L10n.t("正文", "Body")
-                    )
-                    return
+                if info.indentLevel > 0 { adjustIndent(delta: -1); return }
+                if info.style.isListStyle || info.style == .blockQuote || info.style == .monostyled {
+                    convertParagraph(info, to: .body, isChecked: false, indentLevel: 0, codeLanguage: nil, clearContent: false, caretPlacement: .start, actionName: L10n.t("移除列表样式", "Remove List Style")); return
+                }
+                if (info.style == .title || info.style == .heading || info.style == .subheading) && (sel.location == 0 || info.contentRange.length == 0) {
+                    convertParagraph(info, to: .body, isChecked: false, indentLevel: 0, codeLanguage: nil, clearContent: false, caretPlacement: .start, actionName: L10n.t("正文", "Body")); return
                 }
             }
         }
 
-        let preDeleteInfo = activeParagraphInfo()
-        let hadSelection = sel.length > 0
-        let deletingNewline = sel.length == 0
-            && sel.location > 0
-            && sel.location <= storage.length
-            && (storage.string as NSString).character(at: sel.location - 1) == 10
-
+        let preInfo = activeParagraphInfo()
+        let hadSel = sel.length > 0
+        let delNL = sel.length == 0 && sel.location > 0 && sel.location <= storage.length && (storage.string as NSString).character(at: sel.location - 1) == 10
         super.deleteBackward(sender)
 
-        // If Backspace just emptied the last paragraph (e.g. deleted the last typed char on a `.body` line below `.title`),
-        // AppKit snaps `typingAttributes` to the preceding `\n`'s `.title` attributes! Restore the emptied line's own style!
-        if !deletingNewline,
-           let preDeleteInfo,
-           preDeleteInfo.contentRange.length > 0,
-           storage.length > 0,
-           storage.string.hasSuffix("\n"),
-           selectedRange().length == 0,
-           selectedRange().location == storage.length,
-           selectedRange().location == preDeleteInfo.contentRange.location {
-            let preservedBase = RichNoteConverter.baseAttributes(
-                for: preDeleteInfo.style,
-                settings: settings,
-                paragraphId: preDeleteInfo.id,
-                isChecked: preDeleteInfo.isChecked,
-                indentLevel: preDeleteInfo.indentLevel,
-                isCollapsed: preDeleteInfo.isCollapsed,
-                codeLanguage: preDeleteInfo.codeLanguage,
-                alignment: preDeleteInfo.alignment,
-                taskMeta: preDeleteInfo.style == .checklist ? preDeleteInfo.taskMeta : nil
-            )
-            trailingEmptyParagraphAttributes = preservedBase
-            typingAttributes = preservedBase
-            publishActiveFormattingState()
-            emitDocumentChange()
+        if !delNL, let preInfo, preInfo.contentRange.length > 0, storage.length > 0, storage.string.hasSuffix("\n"),
+           selectedRange().length == 0, selectedRange().location == storage.length, selectedRange().location == preInfo.contentRange.location {
+            let preserved = baseAttrs(for: preInfo)
+            trailingEmptyParagraphAttributes = preserved; typingAttributes = preserved
+            publishActiveFormattingState(); emitDocumentChange()
         } else {
-            if hadSelection || deletingNewline {
-                normalizeActiveParagraphAfterMergeIfNeeded()
-            }
+            if hadSel || delNL { normalizeActiveParagraphAfterMergeIfNeeded() }
             syncTrailingEmptyParagraphAttributesAfterDirectEdit()
         }
         needsDisplay = true
     }
 
     public override func deleteForward(_ sender: Any?) {
-        if hasMarkedText() {
-            super.deleteForward(sender)
-            return
-        }
-        guard isEditable, let storage = textStorage else {
-            super.deleteForward(sender)
-            return
-        }
-
+        guard !hasMarkedText(), isEditable, let storage = textStorage else { super.deleteForward(sender); return }
         let sel = selectedRange()
         if sel.length == 0 && sel.location < storage.length {
-            // 1. Delete whole Math Notes overlay atomically on forward delete
-            if (storage.attribute(.aexusMathResultOverlay, at: sel.location, effectiveRange: nil) as? Bool) == true {
-                var eff = NSRange(location: 0, length: 0)
-                _ = storage.attribute(.aexusMathResultOverlay, at: sel.location, effectiveRange: &eff)
-                let before = EditorDocumentSnapshot(paragraphs: currentParagraphs(), selectedRange: sel)
-                isUpdatingInternally = true
-                storage.beginEditing()
-                storage.deleteCharacters(in: eff)
-                storage.endEditing()
-                isUpdatingInternally = false
-                registerUndoSnapshot(before, actionName: L10n.t("删除计算结果", "Delete Math Result"))
-                setSelectedRange(NSRange(location: eff.location, length: 0))
-                syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-                recalculateIntrinsicHeight()
-                needsDisplay = true
-                emitDocumentChange()
-                return
-            }
-
-            // 2. Guard against forward-deleting the newline right before a collapsed hidden heading section
-            let ch = (storage.string as NSString).character(at: sel.location)
-            if ch == 10 && sel.location + 1 < storage.length && isCharacterIndexHidden(sel.location + 1) {
-                return
-            }
+            if deleteMathOverlayIfPresent(at: sel.location, in: storage, sel: sel) { return }
+            if (storage.string as NSString).character(at: sel.location) == 10 && sel.location + 1 < storage.length && isCharacterIndexHidden(sel.location + 1) { return }
         }
-
-        let hadSelection = sel.length > 0
-        let deletingNewline = sel.length == 0
-            && sel.location < storage.length
-            && (storage.string as NSString).character(at: sel.location) == 10
-
+        let hadSel = sel.length > 0
+        let delNL = sel.length == 0 && sel.location < storage.length && (storage.string as NSString).character(at: sel.location) == 10
         super.deleteForward(sender)
-
-        if hadSelection || deletingNewline {
-            normalizeActiveParagraphAfterMergeIfNeeded()
-        }
-        syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-        needsDisplay = true
+        if hadSel || delNL { normalizeActiveParagraphAfterMergeIfNeeded() }
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit(); needsDisplay = true
     }
 
     public override func deleteToBeginningOfLine(_ sender: Any?) {
-        if hasMarkedText() {
-            super.deleteToBeginningOfLine(sender)
-            return
-        }
-        guard isEditable, let storage = textStorage else {
-            super.deleteToBeginningOfLine(sender)
-            return
+        guard !hasMarkedText(), isEditable, let storage = textStorage, selectedRange().length == 0, let info = activeParagraphInfo() else {
+            super.deleteToBeginningOfLine(sender); return
         }
         let sel = selectedRange()
-        guard sel.length == 0, let info = activeParagraphInfo() else {
-            super.deleteToBeginningOfLine(sender)
-            return
-        }
         if sel.location == info.contentRange.location {
-            if info.indentLevel > 0 || info.style.isListStyle || info.style == .blockQuote || info.style == .monostyled {
-                deleteBackward(sender)
-            }
+            if info.indentLevel > 0 || info.style.isListStyle || info.style == .blockQuote || info.style == .monostyled { deleteBackward(sender) }
             return
         }
         if sel.location > info.contentRange.location {
-            let deleteRange = NSRange(location: info.contentRange.location, length: sel.location - info.contentRange.location)
-            if shouldChangeText(in: deleteRange, replacementString: "") {
-                storage.beginEditing()
-                storage.deleteCharacters(in: deleteRange)
-                storage.endEditing()
-                let preservedBase = RichNoteConverter.baseAttributes(
-                    for: info.style,
-                    settings: settings,
-                    paragraphId: info.id,
-                    isChecked: info.isChecked,
-                    indentLevel: info.indentLevel,
-                    isCollapsed: info.isCollapsed,
-                    codeLanguage: info.codeLanguage,
-                    alignment: info.alignment
-                )
-                setSelectedRange(NSRange(location: deleteRange.location, length: 0))
-                typingAttributes = preservedBase
-                if storage.string.hasSuffix("\n") && deleteRange.location == storage.length {
-                    trailingEmptyParagraphAttributes = preservedBase
-                }
-                didChangeText()
-                syncTrailingEmptyParagraphAttributesAfterDirectEdit()
-                needsDisplay = true
+            let delRange = NSRange(location: info.contentRange.location, length: sel.location - info.contentRange.location)
+            if shouldChangeText(in: delRange, replacementString: "") {
+                storage.beginEditing(); storage.deleteCharacters(in: delRange); storage.endEditing()
+                let preserved = baseAttrs(for: info, includeTaskMeta: false)
+                setSelectedRange(NSRange(location: delRange.location, length: 0))
+                typingAttributes = preserved
+                if storage.string.hasSuffix("\n") && delRange.location == storage.length { trailingEmptyParagraphAttributes = preserved }
+                didChangeText(); syncTrailingEmptyParagraphAttributesAfterDirectEdit(); needsDisplay = true
             }
             return
         }
@@ -2242,121 +1173,74 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
     internal func validReplaceRange(_ range: NSRange?) -> NSRange {
         guard let storage = textStorage else { return NSRange(location: 0, length: 0) }
-        if let range, range.location >= 0, NSMaxRange(range) <= storage.length {
-            return range
-        }
+        if let range, range.location >= 0, NSMaxRange(range) <= storage.length { return range }
         let sel = selectedRange()
         return NSRange(location: min(sel.location, storage.length), length: min(sel.length, max(0, storage.length - sel.location)))
     }
 
-    // MARK: - Text Color & NSColorPanel Support
+    // MARK: - Text Color, Font Size & Find
 
-    /// Responds to macOS `NSColorPanel` updates by converting the chosen color to sRGB `#RRGGBB` and applying it in one undoable edit.
     public override func changeColor(_ sender: Any?) {
         guard isEditable, !isInitializingColorPanel else { return }
         let panel = (sender as? NSColorPanel) ?? NSColorPanel.shared
         guard let hex = RichNoteConverter.hexString(from: panel.color) else { return }
-
-        let sel = selectedRange()
-        let isDragging = NSApp?.currentEvent?.type == .leftMouseDragged
+        let sel = selectedRange(), isDragging = NSApp?.currentEvent?.type == .leftMouseDragged
         let now = ProcessInfo.processInfo.systemUptime
         let shouldRegisterUndo: Bool
-
         if isDragging {
-            let continuingSameDrag = isCoalescingColorPanelDrag
-                && colorPanelDragSelectionRange == sel
-                && (now - lastColorPanelDragTimestamp) <= 0.4
-            shouldRegisterUndo = !continuingSameDrag
+            shouldRegisterUndo = !(isCoalescingColorPanelDrag && colorPanelDragSelectionRange == sel && (now - lastColorPanelDragTimestamp) <= 0.4)
         } else {
-            isCoalescingColorPanelDrag = false
-            colorPanelDragSelectionRange = nil
-            shouldRegisterUndo = true
-        }
-
-        if !isDragging {
+            isCoalescingColorPanelDrag = false; colorPanelDragSelectionRange = nil; shouldRegisterUndo = true
             SmartColorPaletteStore.shared.recordUsage(hex: hex, for: .textColor)
         }
-        let didMutate = applyTextColorToSelection(hex, registerUndo: shouldRegisterUndo)
-        if isDragging && didMutate {
-            isCoalescingColorPanelDrag = true
-            colorPanelDragSelectionRange = sel
-            lastColorPanelDragTimestamp = now
+        if applyTextColorToSelection(hex, registerUndo: shouldRegisterUndo) && isDragging {
+            isCoalescingColorPanelDrag = true; colorPanelDragSelectionRange = sel; lastColorPanelDragTimestamp = now
         }
     }
 
-    /// Makes this editor first responder and displays the shared macOS `NSColorPanel`.
     public func openCustomColorPanel() {
         guard isEditable else { return }
         let panel = NSColorPanel.shared
-        isInitializingColorPanel = true
-        defer { isInitializingColorPanel = false }
-
-        isCoalescingColorPanelDrag = false
-        colorPanelDragSelectionRange = nil
-        panel.setTarget(nil)
-        panel.setAction(nil)
-        panel.isContinuous = true
-        if let activeHex = currentActiveTextColorHex(), let nsColor = RichNoteConverter.nsColor(fromHex: activeHex) {
-            panel.color = nsColor
-        }
-        window?.makeKey()
-        window?.makeFirstResponder(self)
-        panel.orderFront(nil)
+        isInitializingColorPanel = true; defer { isInitializingColorPanel = false }
+        isCoalescingColorPanelDrag = false; colorPanelDragSelectionRange = nil
+        panel.setTarget(nil); panel.setAction(nil); panel.isContinuous = true
+        if let hex = currentActiveTextColorHex(), let c = RichNoteConverter.nsColor(fromHex: hex) { panel.color = c }
+        window?.makeKey(); window?.makeFirstResponder(self); panel.orderFront(nil)
     }
-
-    // MARK: - Per-Selection Font Size Adjustment (⌘+ / ⌘- / ⌘0 on Selected Text)
 
     public static let selectionFontSizeStep: CGFloat = 2.0
     public static let minSelectionFontPointSize: CGFloat = 8.0
     public static let maxSelectionFontPointSize: CGFloat = 96.0
 
-    // MARK: - Find Highlighting & Scroll-to-Paragraph
-
     public func applyFindHighlights(matches: [NSRange], activeMatch: NSRange?) {
         guard let layoutManager, let storage = textStorage else { return }
-        let fullRange = NSRange(location: 0, length: storage.length)
-        if fullRange.length > 0 {
-            layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+        if storage.length > 0 { layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: storage.length)) }
+        let matchColor = NSColor.systemYellow.withAlphaComponent(0.32), activeColor = NSColor.systemOrange.withAlphaComponent(0.65)
+        for r in matches where NSMaxRange(r) <= storage.length {
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: activeMatch == r ? activeColor : matchColor, forCharacterRange: r)
         }
-        let matchColor = NSColor.systemYellow.withAlphaComponent(0.32)
-        let activeColor = NSColor.systemOrange.withAlphaComponent(0.65)
-        for range in matches where NSMaxRange(range) <= storage.length {
-            let isCurrent = (activeMatch == range)
-            layoutManager.addTemporaryAttribute(.backgroundColor, value: isCurrent ? activeColor : matchColor, forCharacterRange: range)
-        }
-        if let activeMatch, NSMaxRange(activeMatch) <= storage.length {
-            scrollRangeToVisible(activeMatch)
-        }
+        if let activeMatch, NSMaxRange(activeMatch) <= storage.length { scrollRangeToVisible(activeMatch) }
         needsDisplay = true
     }
 
     public func replaceFindRange(_ range: NSRange, with replacement: String) {
         guard let storage = textStorage, range.location >= 0, NSMaxRange(range) <= storage.length else { return }
         isUpdatingInternally = true
-        storage.beginEditing()
-        storage.replaceCharacters(in: range, with: replacement)
-        storage.endEditing()
+        storage.beginEditing(); storage.replaceCharacters(in: range, with: replacement); storage.endEditing()
         isUpdatingInternally = false
         setSelectedRange(NSRange(location: range.location + (replacement as NSString).length, length: 0))
-        recalculateIntrinsicHeight()
-        emitDocumentChange()
+        recalculateIntrinsicHeight(); emitDocumentChange()
     }
 
     public func focusParagraph(id: UUID) -> Bool {
-        guard let storage = textStorage else { return false }
-        let infos = RichNoteConverter.paragraphInfos(in: storage)
-        guard let target = infos.first(where: { $0.id == id }) else { return false }
-        // Auto-expand any collapsed ancestor heading hiding this paragraph
-        if isParagraphHidden(target) {
-            setAllHeadingsCollapsed(false)
-        }
+        guard let storage = textStorage, let target = RichNoteConverter.paragraphInfos(in: storage).first(where: { $0.id == id }) else { return false }
+        if isParagraphHidden(target) { setAllHeadingsCollapsed(false) }
         setSelectedRange(NSRange(location: target.contentRange.location, length: 0))
-        scrollRangeToVisible(target.contentRange)
-        window?.makeFirstResponder(self)
+        scrollRangeToVisible(target.contentRange); window?.makeFirstResponder(self)
         return true
     }
 
-    // MARK: - Clipboard (Images, Files, Markdown, LaTeX, Lossless Rich Copy/Paste) & Drag-and-Drop
+    // MARK: - Clipboard & Drag-and-Drop
 
     public static let aexusParagraphsPasteboardType = NSPasteboard.PasteboardType("com.aexus.notes.paragraphs")
     private static let jpegPasteboardType = NSPasteboard.PasteboardType("public.jpeg")
@@ -2364,186 +1248,84 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     private static let webpPasteboardType = NSPasteboard.PasteboardType("org.webmproject.webp")
     private static let gifPasteboardType = NSPasteboard.PasteboardType("com.compuserve.gif")
 
-
     public struct ExtractedPasteboardImage: Sendable {
-        public let data: Data
-        public let fileExtension: String
-        public let mimeType: String
-        public let utTypeIdentifier: String
+        public let data: Data; public let fileExtension: String; public let mimeType: String; public let utTypeIdentifier: String
     }
 
     public override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(undo(_:)) {
-            return isEditable && (undoManager?.canUndo == true)
-        }
-        if item.action == #selector(redo(_:)) {
-            return isEditable && (undoManager?.canRedo == true)
-        }
-        if item.action == #selector(paste(_:)) {
-            return isEditable && Self.pasteboardHasImportableContent(.general)
-        }
-        if item.action == #selector(pasteAsPlainText(_:)) {
-            return isEditable && Self.extractPlainText(from: .general) != nil
-        }
+        if item.action == #selector(undo(_:)) { return isEditable && (undoManager?.canUndo == true) }
+        if item.action == #selector(redo(_:)) { return isEditable && (undoManager?.canRedo == true) }
+        if item.action == #selector(paste(_:)) { return isEditable && Self.pasteboardHasImportableContent(.general) }
+        if item.action == #selector(pasteAsPlainText(_:)) { return isEditable && Self.extractPlainText(from: .general) != nil }
         return super.validateUserInterfaceItem(item)
     }
 
     public static func pasteboardHasImportableContent(_ pb: NSPasteboard) -> Bool {
-        if pb.data(forType: aexusParagraphsPasteboardType) != nil { return true }
-        if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) { return true }
-        if extractImageData(from: pb) != nil { return true }
-        if pb.string(forType: .string) != nil { return true }
-        if pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil || pb.data(forType: .html) != nil { return true }
-        return false
+        pb.data(forType: aexusParagraphsPasteboardType) != nil
+            || pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            || extractImageData(from: pb) != nil
+            || pb.string(forType: .string) != nil
+            || pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil || pb.data(forType: .html) != nil
     }
 
     private static func looksLikeSingleImageReference(_ text: String) -> Bool {
         guard !text.isEmpty, !text.contains("\n") else { return false }
         let lower = text.lowercased()
-        if lower.hasPrefix("data:image/") {
-            return true
-        }
-        let pathPortion: String
-        if let url = URL(string: text), !url.path.isEmpty {
-            pathPortion = url.path.lowercased()
-        } else {
-            pathPortion = lower.split(separator: "?").first.map(String.init) ?? lower
-        }
-        let imageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".bmp", ".svg"]
-        return imageExtensions.contains(where: { pathPortion.hasSuffix($0) })
+        if lower.hasPrefix("data:image/") { return true }
+        let pathPortion = (URL(string: text).flatMap { $0.path.isEmpty ? nil : $0.path.lowercased() }) ?? (lower.split(separator: "?").first.map(String.init) ?? lower)
+        return [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tiff", ".tif", ".bmp", ".svg"].contains { pathPortion.hasSuffix($0) }
     }
 
-    /// Extracts raw image bytes from a pasteboard (screenshots, copied browser/WeChat/Preview/Figma images),
-    /// while safely avoiding hijacking rich multi-line text copies or normal webpage URLs that carry incidental preview TIFFs.
     public static func extractImageData(from pb: NSPasteboard, ignoreTextGuard: Bool = false) -> ExtractedPasteboardImage? {
+        let bitmapTypes: [(NSPasteboard.PasteboardType, String, String, String)] = [
+            (.png, "png", "image/png", UTType.png.identifier),
+            (jpegPasteboardType, "jpg", "image/jpeg", UTType.jpeg.identifier),
+            (heicPasteboardType, "heic", "image/heic", "public.heic"),
+            (webpPasteboardType, "webp", "image/webp", "org.webmproject.webp"),
+            (gifPasteboardType, "gif", "image/gif", UTType.gif.identifier)
+        ]
         if !ignoreTextGuard {
-            if pb.data(forType: aexusParagraphsPasteboardType) != nil {
-                return nil
-            }
-            let hasExplicitBitmap = pb.data(forType: .png) != nil
-                || pb.data(forType: jpegPasteboardType) != nil
-                || pb.data(forType: heicPasteboardType) != nil
-                || pb.data(forType: webpPasteboardType) != nil
-                || pb.data(forType: gifPasteboardType) != nil
-            let hasTiffOrNSImage = hasExplicitBitmap
-                || pb.data(forType: .tiff) != nil
-                || pb.canReadObject(forClasses: [NSImage.self], options: nil)
-            guard hasTiffOrNSImage else { return nil }
-
-            let plainText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let hasRTFOrHTML = pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil || pb.data(forType: .html) != nil
-
-            let treatAsImage: Bool
-            if plainText.isEmpty && !hasRTFOrHTML {
-                treatAsImage = true
-            } else if !hasRTFOrHTML && looksLikeSingleImageReference(plainText) {
-                treatAsImage = true
-            } else {
-                treatAsImage = false
-            }
-            guard treatAsImage else { return nil }
+            if pb.data(forType: aexusParagraphsPasteboardType) != nil { return nil }
+            let hasImage = bitmapTypes.contains(where: { pb.data(forType: $0.0) != nil }) || pb.data(forType: .tiff) != nil || pb.canReadObject(forClasses: [NSImage.self], options: nil)
+            guard hasImage else { return nil }
+            let plain = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasRich = pb.data(forType: .rtf) != nil || pb.data(forType: .rtfd) != nil || pb.data(forType: .html) != nil
+            guard !hasRich && (plain.isEmpty || looksLikeSingleImageReference(plain)) else { return nil }
         }
-
-        if let png = pb.data(forType: .png), !png.isEmpty {
-            return ExtractedPasteboardImage(data: png, fileExtension: "png", mimeType: "image/png", utTypeIdentifier: UTType.png.identifier)
+        for (type, ext, mime, uti) in bitmapTypes {
+            if let data = pb.data(forType: type), !data.isEmpty { return ExtractedPasteboardImage(data: data, fileExtension: ext, mimeType: mime, utTypeIdentifier: uti) }
         }
-        if let jpg = pb.data(forType: jpegPasteboardType), !jpg.isEmpty {
-            return ExtractedPasteboardImage(data: jpg, fileExtension: "jpg", mimeType: "image/jpeg", utTypeIdentifier: UTType.jpeg.identifier)
-        }
-        if let heic = pb.data(forType: heicPasteboardType), !heic.isEmpty {
-            return ExtractedPasteboardImage(data: heic, fileExtension: "heic", mimeType: "image/heic", utTypeIdentifier: "public.heic")
-        }
-        if let webp = pb.data(forType: webpPasteboardType), !webp.isEmpty {
-            return ExtractedPasteboardImage(data: webp, fileExtension: "webp", mimeType: "image/webp", utTypeIdentifier: "org.webmproject.webp")
-        }
-        if let gif = pb.data(forType: gifPasteboardType), !gif.isEmpty {
-            return ExtractedPasteboardImage(data: gif, fileExtension: "gif", mimeType: "image/gif", utTypeIdentifier: UTType.gif.identifier)
-        }
-        if let tiff = pb.data(forType: .tiff),
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]),
-           !png.isEmpty {
-            return ExtractedPasteboardImage(data: png, fileExtension: "png", mimeType: "image/png", utTypeIdentifier: UTType.png.identifier)
-        }
-        if let image = NSImage(pasteboard: pb),
-           let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]),
-           !png.isEmpty {
+        let tiffData = pb.data(forType: .tiff) ?? NSImage(pasteboard: pb)?.tiffRepresentation
+        if let tiffData, let png = NSBitmapImageRep(data: tiffData)?.representation(using: .png, properties: [:]), !png.isEmpty {
             return ExtractedPasteboardImage(data: png, fileExtension: "png", mimeType: "image/png", utTypeIdentifier: UTType.png.identifier)
         }
         return nil
     }
 
-
-
     public override func copy(_ sender: Any?) {
         let sel = selectedRange()
-        guard sel.length > 0, let storage = textStorage, NSMaxRange(sel) <= storage.length else {
-            super.copy(sender)
-            return
-        }
+        guard sel.length > 0, let storage = textStorage, NSMaxRange(sel) <= storage.length else { super.copy(sender); return }
         writeSelectionToPasteboard(.general, range: sel)
     }
-
-
-    public override func cut(_ sender: Any?) {
-        guard isEditable else { return }
-        let sel = selectedRange()
-        guard sel.length > 0 else { return }
-        copy(sender)
-        deleteBackward(sender)
-    }
-
-    public override func paste(_ sender: Any?) {
-        guard isEditable else { return }
-        _ = pasteFromPasteboard(.general)
-    }
-
-    public override func pasteAsPlainText(_ sender: Any?) {
-        guard isEditable else { return }
-        if let normalized = Self.extractPlainText(from: .general) {
-            insertPlainTextMatchingParagraphStyle(normalized)
-        }
-    }
-
-
-    public override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
-        [Self.aexusParagraphsPasteboardType, .string, .rtf]
-    }
-
+    public override func cut(_ sender: Any?) { guard isEditable, selectedRange().length > 0 else { return }; copy(sender); deleteBackward(sender) }
+    public override func paste(_ sender: Any?) { if isEditable { _ = pasteFromPasteboard(.general) } }
+    public override func pasteAsPlainText(_ sender: Any?) { if isEditable, let text = Self.extractPlainText(from: .general) { insertPlainTextMatchingParagraphStyle(text) } }
+    public override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [Self.aexusParagraphsPasteboardType, .string, .rtf] }
     public override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        let sel = selectedRange()
-        guard sel.length > 0 else { return false }
+        let sel = selectedRange(); guard sel.length > 0 else { return false }
         writeSelectionToPasteboard(pboard, range: sel)
         return pboard.data(forType: type) != nil || pboard.string(forType: type) != nil
     }
-
-    public override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-        [Self.aexusParagraphsPasteboardType, .string, .rtf, .rtfd, .html]
-    }
-
-    public override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        guard isEditable else { return false }
-        return pasteFromPasteboard(pboard)
-    }
-
+    public override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [Self.aexusParagraphsPasteboardType, .string, .rtf, .rtfd, .html] }
+    public override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool { isEditable && pasteFromPasteboard(pboard) }
     public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard isEditable else { return [] }
         let pb = sender.draggingPasteboard
-        if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-            || Self.extractImageData(from: pb, ignoreTextGuard: true) != nil {
-            return .copy
-        }
+        if pb.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) || Self.extractImageData(from: pb, ignoreTextGuard: true) != nil { return .copy }
         return super.draggingEntered(sender)
     }
-
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard isEditable else { return false }
-        if importPasteboardMedia(from: sender.draggingPasteboard, ignoreTextGuard: true) {
-            return true
-        }
-        return super.performDragOperation(sender)
+        isEditable && (importPasteboardMedia(from: sender.draggingPasteboard, ignoreTextGuard: true) || super.performDragOperation(sender))
     }
 
     // MARK: - Context Menu
@@ -2551,341 +1333,174 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public override func menu(for event: NSEvent) -> NSMenu? {
         let baseMenu = super.menu(for: event) ?? NSMenu()
         guard isEditable else { return baseMenu }
-
-        let activeHex = currentActiveTextColorHex()
-        let activeHighlight = currentActiveHighlight()
         let checklistIdx = contextualChecklistParagraphIndex(for: event)
-
         var customItems: [NSMenuItem] = []
-
-        // 1. Inline 1-Click Formatting Bar (B / I / U / S / </> / Tx)
-        let activeFormats = currentActiveInlineFormatActions()
         let formatItem = NSMenuItem()
-        formatItem.view = AexusInlineFormatMenuView(activeActions: activeFormats, width: 296) { [weak self] action in
-            guard let self else { return }
-            switch action {
-            case .bold: self.applyCommand(.bold)
-            case .italic: self.applyCommand(.italic)
-            case .underline: self.applyCommand(.underline)
-            case .strikethrough: self.applyCommand(.strikethrough)
-            case .inlineCode: self.applyCommand(.inlineCode)
-            case .clearFormatting: self.applyCommand(.clearFormatting)
+        formatItem.view = AexusInlineFormatMenuView(activeActions: currentActiveInlineFormatActions(), width: 296) { [weak self] in
+            switch $0 {
+            case .bold: self?.applyCommand(.bold); case .italic: self?.applyCommand(.italic); case .underline: self?.applyCommand(.underline)
+            case .strikethrough: self?.applyCommand(.strikethrough); case .inlineCode: self?.applyCommand(.inlineCode); case .clearFormatting: self?.applyCommand(.clearFormatting)
             }
         }
-        customItems.append(formatItem)
-
-        // 2. Inline Horizontal Text Color Swatch Strip (Reset + Pinned + Frecency + Drag Reorder + Universal Rainbow Wheel)
         let textColorItem = NSMenuItem()
-        textColorItem.view = AexusInlineColorStripMenuView(
-            title: L10n.t("文字颜色", "Text Color"),
-            kind: .textColor,
-            activeHex: activeHex,
-            width: 296,
-            onPickColor: { [weak self] hex in
-                self?.applyCommand(.setTextColor(hex))
-            },
-            onOpenUniversalPicker: { [weak self] in
-                self?.applyCommand(.showCustomColorPanel)
-            }
-        )
-        customItems.append(textColorItem)
-
-        // 3. Inline Horizontal Highlight Swatch Strip
-        let activeHighlightHex: String? = activeHighlight.flatMap { Self.highlightHex(for: $0) }
+        textColorItem.view = AexusInlineColorStripMenuView(title: L10n.t("文字颜色", "Text Color"), kind: .textColor, activeHex: currentActiveTextColorHex(), width: 296, onPickColor: { [weak self] in self?.applyCommand(.setTextColor($0)) }, onOpenUniversalPicker: { [weak self] in self?.applyCommand(.showCustomColorPanel) })
         let highlightItem = NSMenuItem()
-        highlightItem.view = AexusInlineColorStripMenuView(
-            title: L10n.t("高亮", "Highlight"),
-            kind: .highlight,
-            activeHex: activeHighlightHex,
-            width: 296,
-            onPickColor: { [weak self] hex in
-                guard let self else { return }
-                if let hex {
-                    self.applyCommand(.highlight(Self.closestHighlightColor(forHex: hex)))
-                } else {
-                    self.applyCommand(.highlight(nil))
-                }
-            },
-            onOpenUniversalPicker: { [weak self] in
-                self?.applyCommand(.showCustomColorPanel)
-            }
-        )
-        customItems.append(highlightItem)
-        customItems.append(NSMenuItem.separator())
+        highlightItem.view = AexusInlineColorStripMenuView(title: L10n.t("高亮", "Highlight"), kind: .highlight, activeHex: currentActiveHighlight().map { Self.highlightHex(for: $0) }, width: 296, onPickColor: { [weak self] h in self?.applyCommand(.highlight(h.map { Self.closestHighlightColor(forHex: $0) })) }, onOpenUniversalPicker: { [weak self] in self?.applyCommand(.showCustomColorPanel) })
+        customItems.append(contentsOf: [formatItem, textColorItem, highlightItem, NSMenuItem.separator()])
 
-        // 3. Top-level contextual action when on or near a checklist line
         if let checklistIdx {
-            let editTaskTopItem = makeActionItem(L10n.t("设置分类与截止日期…", "Set Category & Due Date…"), #selector(ctxEditTaskMetadata(_:)))
-            editTaskTopItem.representedObject = checklistIdx
-            customItems.append(editTaskTopItem)
+            let topTask = makeActionItem(L10n.t("设置分类与截止日期…", "Set Category & Due Date…"), #selector(ctxEditTaskMetadata(_:)))
+            topTask.representedObject = checklistIdx
+            customItems.append(topTask)
         }
 
-        // 4. Checklist Submenu
-        let checklistTitle = L10n.t("清单", "Checklist")
-        let checklistItem = NSMenuItem(title: checklistTitle, action: nil, keyEquivalent: "")
-        let checklistSubmenu = NSMenu(title: checklistTitle)
-        checklistSubmenu.addItem(makeActionItem(L10n.t("切换清单", "Toggle Checklist"), #selector(ctxToggleChecklist)))
-        checklistSubmenu.addItem(makeActionItem(L10n.t("全部勾选", "Check All"), #selector(ctxCheckAll)))
-        checklistSubmenu.addItem(makeActionItem(L10n.t("全部取消勾选", "Uncheck All"), #selector(ctxUncheckAll)))
-        checklistSubmenu.addItem(makeActionItem(L10n.t("删除已勾选项", "Delete Checked Items"), #selector(ctxDeleteChecked)))
-        checklistSubmenu.addItem(NSMenuItem.separator())
-        let editTaskSubItem = makeActionItem(L10n.t("设置分类与截止日期…", "Set Category & Due Date…"), #selector(ctxEditTaskMetadata(_:)))
-        editTaskSubItem.representedObject = checklistIdx
-        checklistSubmenu.addItem(editTaskSubItem)
-        checklistItem.submenu = checklistSubmenu
+        let checklistMenu = NSMenu(title: L10n.t("清单", "Checklist"))
+        for (t, sel) in [(L10n.t("切换清单", "Toggle Checklist"), #selector(ctxToggleChecklist)), (L10n.t("全部勾选", "Check All"), #selector(ctxCheckAll)), (L10n.t("全部取消勾选", "Uncheck All"), #selector(ctxUncheckAll)), (L10n.t("删除已勾选项", "Delete Checked Items"), #selector(ctxDeleteChecked))] {
+            checklistMenu.addItem(makeActionItem(t, sel))
+        }
+        checklistMenu.addItem(NSMenuItem.separator())
+        let editTaskSub = makeActionItem(L10n.t("设置分类与截止日期…", "Set Category & Due Date…"), #selector(ctxEditTaskMetadata(_:)))
+        editTaskSub.representedObject = checklistIdx; checklistMenu.addItem(editTaskSub)
+        let checklistItem = NSMenuItem(title: checklistMenu.title, action: nil, keyEquivalent: ""); checklistItem.submenu = checklistMenu
         customItems.append(checklistItem)
 
-        // 5. Insert Submenu
-        let insertTitle = L10n.t("插入", "Insert")
-        let insertItem = NSMenuItem(title: insertTitle, action: nil, keyEquivalent: "")
-        let insertSubmenu = NSMenu(title: insertTitle)
-        insertSubmenu.addItem(makeActionItem(L10n.t("表格", "Table"), #selector(ctxInsertTable)))
-        insertSubmenu.addItem(makeActionItem(L10n.t("手绘涂鸦", "Sketch"), #selector(ctxInsertSketch)))
-        insertSubmenu.addItem(makeActionItem(L10n.t("语音录音", "Audio Recording"), #selector(ctxInsertAudio)))
-        insertSubmenu.addItem(makeActionItem(L10n.t("LaTeX 公式", "LaTeX Equation"), #selector(ctxInsertLaTeX)))
-        insertSubmenu.addItem(makeActionItem(L10n.t("附件…", "Attachment…"), #selector(ctxInsertAttachment)))
-        insertSubmenu.addItem(makeActionItem(L10n.t("分割线", "Divider"), #selector(ctxInsertDivider)))
-        insertSubmenu.addItem(makeActionItem(L10n.t("添加链接…", "Add Link…"), #selector(ctxAddLink)))
-        insertSubmenu.addItem(NSMenuItem.separator())
-        insertSubmenu.addItem(makeActionItem(L10n.t("数据库", "Database"), #selector(ctxInsertDatabase)))
-        insertSubmenu.addItem(makeActionItem(L10n.t("看板", "Kanban Board"), #selector(ctxInsertBoard)))
-        insertItem.submenu = insertSubmenu
-        customItems.append(insertItem)
-
-        customItems.append(NSMenuItem.separator())
-
-        // Ensure "Paste and Match Style" is always easily reachable right beside standard Paste
-        let hasPastePlain = baseMenu.items.contains { $0.action == #selector(pasteAsPlainText(_:)) }
-        if !hasPastePlain, Self.extractPlainText(from: .general) != nil {
-            let pastePlainItem = NSMenuItem(title: L10n.t("粘贴并匹配样式", "Paste and Match Style"), action: #selector(pasteAsPlainText(_:)), keyEquivalent: "")
-            pastePlainItem.target = self
-            if let pasteIdx = baseMenu.items.firstIndex(where: { $0.action == #selector(paste(_:)) }) {
-                baseMenu.insertItem(pastePlainItem, at: pasteIdx + 1)
-            } else {
-                customItems.insert(pastePlainItem, at: max(0, customItems.count - 1))
-            }
+        let insertMenu = NSMenu(title: L10n.t("插入", "Insert"))
+        for (t, sel) in [(L10n.t("表格", "Table"), #selector(ctxInsertTable)), (L10n.t("手绘涂鸦", "Sketch"), #selector(ctxInsertSketch)), (L10n.t("语音录音", "Audio Recording"), #selector(ctxInsertAudio)), (L10n.t("LaTeX 公式", "LaTeX Equation"), #selector(ctxInsertLaTeX)), (L10n.t("附件…", "Attachment…"), #selector(ctxInsertAttachment)), (L10n.t("分割线", "Divider"), #selector(ctxInsertDivider)), (L10n.t("添加链接…", "Add Link…"), #selector(ctxAddLink))] {
+            insertMenu.addItem(makeActionItem(t, sel))
         }
+        insertMenu.addItem(NSMenuItem.separator())
+        insertMenu.addItem(makeActionItem(L10n.t("数据库", "Database"), #selector(ctxInsertDatabase)))
+        insertMenu.addItem(makeActionItem(L10n.t("看板", "Kanban Board"), #selector(ctxInsertBoard)))
+        let insertItem = NSMenuItem(title: insertMenu.title, action: nil, keyEquivalent: ""); insertItem.submenu = insertMenu
+        customItems.append(insertItem); customItems.append(NSMenuItem.separator())
 
-        for (offset, item) in customItems.enumerated() {
-            baseMenu.insertItem(item, at: offset)
+        if !baseMenu.items.contains(where: { $0.action == #selector(pasteAsPlainText(_:)) }), Self.extractPlainText(from: .general) != nil {
+            let pastePlain = makeActionItem(L10n.t("粘贴并匹配样式", "Paste and Match Style"), #selector(pasteAsPlainText(_:)))
+            if let idx = baseMenu.items.firstIndex(where: { $0.action == #selector(paste(_:)) }) { baseMenu.insertItem(pastePlain, at: idx + 1) }
+            else { customItems.insert(pastePlain, at: max(0, customItems.count - 1)) }
         }
-
+        for (offset, item) in customItems.enumerated() { baseMenu.insertItem(item, at: offset) }
         return baseMenu
     }
 
-    /// Renders a crisp circular swatch `NSImage` with a subtle hairline border for color menu items.
     public static func makeColorSwatchImage(color: NSColor, size: CGFloat = 12) -> NSImage {
-        let imageSize = NSSize(width: size, height: size)
-        let image = NSImage(size: imageSize, flipped: false) { rect in
-            let insetRect = rect.insetBy(dx: 1.0, dy: 1.0)
-            let circle = NSBezierPath(ovalIn: insetRect)
-            color.setFill()
-            circle.fill()
-
-            NSColor.black.withAlphaComponent(0.18).setStroke()
-            circle.lineWidth = 0.75
-            circle.stroke()
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let circle = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
+            color.setFill(); circle.fill()
+            NSColor.black.withAlphaComponent(0.18).setStroke(); circle.lineWidth = 0.75; circle.stroke()
             return true
         }
-        image.isTemplate = false
-        return image
+        img.isTemplate = false
+        return img
     }
 
-    /// Renders a circular swatch `NSImage` from a hex color string.
     public static func makeColorSwatchImage(hex: String, size: CGFloat = 12) -> NSImage {
-        let color = RichNoteConverter.nsColor(fromHex: hex) ?? .labelColor
-        return makeColorSwatchImage(color: color, size: size)
+        makeColorSwatchImage(color: RichNoteConverter.nsColor(fromHex: hex) ?? .labelColor, size: size)
     }
 
     private func contextualChecklistParagraphIndex(for event: NSEvent) -> Int? {
         let paragraphs = currentParagraphs()
         if let window, event.window === window {
-            let point = convert(event.locationInWindow, from: nil)
-            if bounds.contains(point), let storage = textStorage, storage.length > 0 {
-                let charIdx = characterIndexForInsertion(at: point)
-                let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
-                if let hit = infos.first(where: { charIdx >= $0.fullRange.location && charIdx <= NSMaxRange($0.contentRange) }),
-                   paragraphs.indices.contains(hit.index),
-                   paragraphs[hit.index].style == .checklist {
-                    return hit.index
-                }
+            let pt = convert(event.locationInWindow, from: nil)
+            if bounds.contains(pt), let storage = textStorage, storage.length > 0 {
+                let cIdx = characterIndexForInsertion(at: pt)
+                if let hit = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
+                    .first(where: { cIdx >= $0.fullRange.location && cIdx <= NSMaxRange($0.contentRange) }),
+                   paragraphs.indices.contains(hit.index), paragraphs[hit.index].style == .checklist { return hit.index }
             }
         }
-        let selected = selectedParagraphIndices()
-        if let match = selected.first(where: { paragraphs.indices.contains($0) && paragraphs[$0].style == .checklist }) {
-            return match
-        }
-        if let anchor = selected.first {
-            for candidate in [anchor - 1, anchor + 1] where paragraphs.indices.contains(candidate) {
-                if paragraphs[candidate].style == .checklist {
-                    return candidate
-                }
-            }
-        }
+        let sel = selectedParagraphIndices()
+        if let m = sel.first(where: { paragraphs.indices.contains($0) && paragraphs[$0].style == .checklist }) { return m }
+        if let anchor = sel.first { return [anchor - 1, anchor + 1].first { paragraphs.indices.contains($0) && paragraphs[$0].style == .checklist } }
         return nil
     }
 
     private func currentActiveInlineFormatActions() -> Set<InlineTextFormatAction> {
         var result: Set<InlineTextFormatAction> = []
-        let attrs: [NSAttributedString.Key: Any]
-        let sel = selectedRange()
-        if let storage = textStorage, storage.length > 0 {
-            let idx = min(max(0, sel.location), storage.length - 1)
-            attrs = storage.attributes(at: idx, effectiveRange: nil)
-        } else {
-            attrs = typingAttributes
-        }
+        let attrs: [NSAttributedString.Key: Any] = (textStorage.flatMap { $0.length > 0 ? $0.attributes(at: min(max(0, selectedRange().location), $0.length - 1), effectiveRange: nil) : nil }) ?? typingAttributes
         if let font = attrs[.font] as? NSFont {
             let traits = NSFontManager.shared.traits(of: font)
             if traits.contains(.boldFontMask) { result.insert(.bold) }
             if traits.contains(.italicFontMask) { result.insert(.italic) }
             if font.isFixedPitch { result.insert(.inlineCode) }
         }
-        if let u = attrs[.underlineStyle] as? Int, u != 0 { result.insert(.underline) }
-        if let s = attrs[.strikethroughStyle] as? Int, s != 0 { result.insert(.strikethrough) }
+        if ((attrs[.underlineStyle] as? Int) ?? 0) != 0 { result.insert(.underline) }
+        if ((attrs[.strikethroughStyle] as? Int) ?? 0) != 0 { result.insert(.strikethrough) }
         return result
     }
 
     private static func highlightHex(for color: HighlightColor) -> String {
         switch color {
-        case .purple: return "#E9D5FF"
-        case .pink: return "#FBCFE8"
-        case .orange: return "#FED7AA"
-        case .mint: return "#BBF7D0"
-        case .blue: return "#BFDBFE"
+        case .purple: return "#E9D5FF"; case .pink: return "#FBCFE8"; case .orange: return "#FED7AA"
+        case .mint: return "#BBF7D0"; case .blue: return "#BFDBFE"
         }
     }
 
     private static func closestHighlightColor(forHex hex: String) -> HighlightColor {
         let target = AexusInlineColorStripMenuView.nsColor(fromHex: hex).usingColorSpace(.sRGB) ?? .orange
-        var best: HighlightColor = .orange
-        var bestDist = CGFloat.greatestFiniteMagnitude
-        for candidate in HighlightColor.allCases {
-            let c = AexusInlineColorStripMenuView.nsColor(fromHex: highlightHex(for: candidate)).usingColorSpace(.sRGB) ?? .yellow
-            let dr = target.redComponent - c.redComponent
-            let dg = target.greenComponent - c.greenComponent
-            let db = target.blueComponent - c.blueComponent
-            let dist = dr * dr + dg * dg + db * db
-            if dist < bestDist {
-                bestDist = dist
-                best = candidate
+        return HighlightColor.allCases.min { a, b in
+            func dist(_ h: HighlightColor) -> CGFloat {
+                let c = AexusInlineColorStripMenuView.nsColor(fromHex: highlightHex(for: h)).usingColorSpace(.sRGB) ?? .yellow
+                let dr = target.redComponent - c.redComponent, dg = target.greenComponent - c.greenComponent, db = target.blueComponent - c.blueComponent
+                return dr * dr + dg * dg + db * db
             }
-        }
-        return best
+            return dist(a) < dist(b)
+        } ?? .orange
     }
 
     private func makeActionItem(_ title: String, _ selector: Selector) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
-        item.target = self
-        return item
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self; return item
     }
 
     @objc private func ctxClearTextColor() { applyCommand(.setTextColor(nil)) }
-    @objc private func ctxApplyPresetTextColor(_ sender: NSMenuItem) {
-        applyCommand(.setTextColor(sender.representedObject as? String))
-    }
+    @objc private func ctxApplyPresetTextColor(_ s: NSMenuItem) { applyCommand(.setTextColor(s.representedObject as? String)) }
     @objc private func ctxOpenCustomColorPanel() { applyCommand(.showCustomColorPanel) }
-    @objc private func ctxApplyHighlight(_ sender: NSMenuItem) {
-        let color = (sender.representedObject as? String).flatMap(HighlightColor.init(rawValue:))
-        applyCommand(.highlight(color))
-    }
+    @objc private func ctxApplyHighlight(_ s: NSMenuItem) { applyCommand(.highlight((s.representedObject as? String).flatMap(HighlightColor.init(rawValue:)))) }
     @objc private func ctxRemoveHighlight() { applyCommand(.highlight(nil)) }
-    @objc private func ctxEditTaskMetadata(_ sender: Any?) {
-        let preferredIdx = (sender as? NSMenuItem)?.representedObject as? Int
-        openTaskInspectorForActiveChecklist(preferredParagraphIndex: preferredIdx)
-    }
-    @objc private func ctxInsertTable() { applyCommand(.insertTable) }
-    @objc private func ctxInsertSketch() { applyCommand(.insertSketch) }
-    @objc private func ctxInsertAudio() { applyCommand(.insertAudio) }
-    @objc private func ctxInsertLaTeX() { applyCommand(.insertLaTeX(nil)) }
-    @objc private func ctxInsertAttachment() { applyCommand(.insertAttachment) }
-    @objc private func ctxInsertDivider() { applyCommand(.insertDivider) }
-    @objc private func ctxInsertDatabase() { applyCommand(.insertDatabase(nil)) }
-    @objc private func ctxInsertBoard() { applyCommand(.insertDatabase(.board)) }
-    @objc private func ctxAddLink() { onOpenAddLinkRequested?() }
-    @objc private func ctxToggleChecklist() { applyCommand(.toggleChecklist) }
-    @objc private func ctxCheckAll() { applyCommand(.checkAll) }
-    @objc private func ctxUncheckAll() { applyCommand(.uncheckAll) }
+    @objc private func ctxEditTaskMetadata(_ s: Any?) { openTaskInspectorForActiveChecklist(preferredParagraphIndex: (s as? NSMenuItem)?.representedObject as? Int) }
+    @objc private func ctxInsertTable() { applyCommand(.insertTable) }; @objc private func ctxInsertSketch() { applyCommand(.insertSketch) }
+    @objc private func ctxInsertAudio() { applyCommand(.insertAudio) }; @objc private func ctxInsertLaTeX() { applyCommand(.insertLaTeX(nil)) }
+    @objc private func ctxInsertAttachment() { applyCommand(.insertAttachment) }; @objc private func ctxInsertDivider() { applyCommand(.insertDivider) }
+    @objc private func ctxInsertDatabase() { applyCommand(.insertDatabase(nil)) }; @objc private func ctxInsertBoard() { applyCommand(.insertDatabase(.board)) }
+    @objc private func ctxAddLink() { onOpenAddLinkRequested?() }; @objc private func ctxToggleChecklist() { applyCommand(.toggleChecklist) }
+    @objc private func ctxCheckAll() { applyCommand(.checkAll) }; @objc private func ctxUncheckAll() { applyCommand(.uncheckAll) }
     @objc private func ctxDeleteChecked() { applyCommand(.deleteChecked) }
 
     // MARK: - Private Utilities
 
     internal func activeParagraphInfo() -> ParagraphLayoutInfo? {
-        guard let storage = textStorage else { return nil }
-        return RichNoteConverter.paragraphInfo(
-            in: storage,
-            at: selectedRange().location,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
+        textStorage.map { RichNoteConverter.paragraphInfo(in: $0, at: selectedRange().location, trailingParagraphAttributes: effectiveTrailingParagraphAttributes) }
     }
 
     internal func selectedParagraphIndices() -> [Int] {
         guard let storage = textStorage else { return [0] }
-        let infos = RichNoteConverter.paragraphInfos(
-            in: storage,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
+        let infos = RichNoteConverter.paragraphInfos(in: storage, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
         let sel = selectedRange()
         if sel.length == 0 {
-            if let info = infos.first(where: { sel.location >= $0.fullRange.location && sel.location <= NSMaxRange($0.contentRange) }) {
-                return [info.index]
-            }
-            return [max(0, infos.count - 1)]
+            return [infos.first(where: { sel.location >= $0.fullRange.location && sel.location <= NSMaxRange($0.contentRange) })?.index ?? max(0, infos.count - 1)]
         }
         let selEnd = NSMaxRange(sel)
-        var result: [Int] = []
-        for info in infos {
-            let pStart = info.fullRange.location
-            let pFullEnd = NSMaxRange(info.fullRange)
-            if info.fullRange.length == 0 {
-                if sel.location == pStart && selEnd == pStart {
-                    result.append(info.index)
-                }
-            } else if sel.location < pFullEnd && selEnd > pStart {
-                // Strictly intersects this paragraph (fixes triple-click / `⇧↓` off-by-one where selEnd == nextLine.pStart)
-                result.append(info.index)
-            }
+        let result = infos.compactMap { info -> Int? in
+            let pStart = info.fullRange.location, pEnd = NSMaxRange(info.fullRange)
+            if info.fullRange.length == 0 { return (sel.location == pStart && selEnd == pStart) ? info.index : nil }
+            return (sel.location < pEnd && selEnd > pStart) ? info.index : nil
         }
         return result.isEmpty ? [max(0, infos.count - 1)] : result
     }
 
-
     private func redecorateParagraph(at location: Int) {
         guard let storage = textStorage, location >= 0, location <= storage.length else { return }
-        let info = RichNoteConverter.paragraphInfo(
-            in: storage,
-            at: location,
-            trailingParagraphAttributes: effectiveTrailingParagraphAttributes
-        )
-        guard location >= info.contentRange.location, location <= NSMaxRange(info.contentRange),
-              info.contentRange.length > 0 else { return }
+        let info = RichNoteConverter.paragraphInfo(in: storage, at: location, trailingParagraphAttributes: effectiveTrailingParagraphAttributes)
+        guard location >= info.contentRange.location, location <= NSMaxRange(info.contentRange), info.contentRange.length > 0 else { return }
         isUpdatingInternally = true
-        storage.beginEditing()
-        RichNoteConverter.applyLiveInlineDecorations(to: storage, range: info.contentRange, settings: settings)
-        storage.endEditing()
+        storage.beginEditing(); RichNoteConverter.applyLiveInlineDecorations(to: storage, range: info.contentRange, settings: settings); storage.endEditing()
         isUpdatingInternally = false
     }
 
-    private func resetInlineTypingAttributes(matching info: ParagraphLayoutInfo) {
-        typingAttributes = RichNoteConverter.baseAttributes(
-            for: info.style,
-            settings: settings,
-            paragraphId: info.id,
-            isChecked: info.isChecked,
-            indentLevel: info.indentLevel,
-            isCollapsed: info.isCollapsed,
-            codeLanguage: info.codeLanguage,
-            alignment: info.alignment,
-            taskMeta: info.style == .checklist ? info.taskMeta : nil
-        )
-    }
+    private func resetInlineTypingAttributes(matching info: ParagraphLayoutInfo) { typingAttributes = baseAttrs(for: info) }
 
     internal func scheduleCoalescedDocumentChange() {
-        // Headless unit tests (no attached window) expect immediate synchronous emission.
-        guard window != nil else {
-            emitDocumentChange()
-            return
-        }
+        guard window != nil else { emitDocumentChange(); return }
         pendingDocumentEmitWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -2893,27 +1508,18 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             self.emitDocumentChange()
         }
         pendingDocumentEmitWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
     }
 
-    /// Pending ordinary edits awaiting their synchronous document callback.
-    /// Marked text must be settled separately before a persistence barrier.
-    public var hasPendingDocumentChange: Bool {
-        pendingDocumentEmitWorkItem != nil
-    }
+    public var hasPendingDocumentChange: Bool { pendingDocumentEmitWorkItem != nil }
 
     public func flushPendingDocumentChange() {
         guard let pending = pendingDocumentEmitWorkItem else { return }
-        pending.cancel()
-        pendingDocumentEmitWorkItem = nil
-        emitDocumentChange()
+        pending.cancel(); pendingDocumentEmitWorkItem = nil; emitDocumentChange()
     }
 
     internal func emitDocumentChange() {
-        pendingDocumentEmitWorkItem?.cancel()
-        pendingDocumentEmitWorkItem = nil
-        let updated = currentParagraphs()
-        onParagraphsChange?(updated)
+        pendingDocumentEmitWorkItem?.cancel(); pendingDocumentEmitWorkItem = nil
+        onParagraphsChange?(currentParagraphs())
     }
 }
-

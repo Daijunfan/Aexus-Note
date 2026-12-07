@@ -16,11 +16,9 @@ internal struct StageSectionHeaderRow: View {
     let onToggle: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering: Bool = false
 
     var body: some View {
-        let _ = l10n.language
         Button(action: onToggle) {
             HStack(spacing: 7) {
                 Image(systemName: "chevron.right")
@@ -80,11 +78,9 @@ internal struct QuickAddMenuPill<TriggerLabel: View, MenuContent: View>: View {
     @ViewBuilder let content: (_ dismiss: @escaping () -> Void) -> MenuContent
 
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering: Bool = false
 
     var body: some View {
-        let _ = l10n.language
         WorkspacePopoverDropdown(
             arrowEdge: .bottom,
             minMenuWidth: minMenuWidth,
@@ -141,11 +137,9 @@ internal struct QuickAddIconPillButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isHovering: Bool = false
 
     var body: some View {
-        let _ = l10n.language
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: WorkspaceDesignTokens.pillBadge, weight: .medium))

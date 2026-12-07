@@ -288,7 +288,6 @@ public struct SlashCommandMenu: View {
     public let onDismiss: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = AexusLocalization.shared
     @Namespace private var categorySliderNamespace
     @State private var hoveredCategory: SlashCommandCategory? = nil
 
@@ -313,7 +312,6 @@ public struct SlashCommandMenu: View {
     }
 
     public var body: some View {
-        let _ = l10n.language
         let items = filteredItems
 
         VStack(alignment: .leading, spacing: 0) {

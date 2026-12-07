@@ -24,7 +24,7 @@ extension NoteRepository {
 
         return try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
             try database.readTransaction { conn in
-                let decoder = JSONDecoder()
+                let decoder = AexusJSON.decoder
                 var summaries: [NoteSummary] = []
                 summaries.reserveCapacity(uniqueIds.count)
                 var start = 0
@@ -51,7 +51,7 @@ extension NoteRepository {
 
     public func fetchRecentlyDeletedNoteSummaries() throws -> [NoteSummary] {
         try database.read { conn in
-            let decoder = JSONDecoder()
+            let decoder = AexusJSON.decoder
             return try conn.query(
                 Self.noteSummarySelectionSQL + " WHERE n.is_deleted = 1 ORDER BY n.deleted_at DESC, n.updated_at DESC;"
             ) { try Self.mapNoteSummary($0, decoder: decoder) }
@@ -60,7 +60,7 @@ extension NoteRepository {
 
     public func fetchNoteSummary(id: UUID) throws -> NoteSummary? {
         try database.read { conn in
-            let decoder = JSONDecoder()
+            let decoder = AexusJSON.decoder
             return try conn.queryOne(
                 Self.noteSummarySelectionSQL + " WHERE n.id = ?;",
                 params: [.uuid(id)]
@@ -74,7 +74,7 @@ extension NoteRepository {
     ) throws -> [NoteSummary] {
         try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
             try database.read { conn in
-                let decoder = JSONDecoder()
+                let decoder = AexusJSON.decoder
                 return try conn.query(
                     Self.noteSummarySelectionSQL + " WHERE \(whereClause) ORDER BY n.is_pinned DESC, n.updated_at DESC;",
                     params: params
@@ -96,7 +96,7 @@ extension NoteRepository {
     internal static func fetchNoteSummaryRows(
         whereClause: String, params: [SQLiteValue], on conn: DatabaseConnection
     ) throws -> [(rawID: String, summary: NoteSummary)] {
-        let decoder = JSONDecoder()
+        let decoder = AexusJSON.decoder
         return try conn.query(
             noteSummarySelectionSQL + " WHERE \(whereClause) ORDER BY n.is_pinned DESC, n.updated_at DESC;",
             params: params
@@ -106,7 +106,7 @@ extension NoteRepository {
     internal static func fetchRecentlyDeletedNoteSummaryRows(
         on conn: DatabaseConnection
     ) throws -> [(rawID: String, summary: NoteSummary)] {
-        let decoder = JSONDecoder()
+        let decoder = AexusJSON.decoder
         return try conn.query(
             noteSummarySelectionSQL + " WHERE n.is_deleted = 1 ORDER BY n.deleted_at DESC, n.updated_at DESC;"
         ) { (rawID: $0.string(0), summary: try mapNoteSummary($0, decoder: decoder)) }

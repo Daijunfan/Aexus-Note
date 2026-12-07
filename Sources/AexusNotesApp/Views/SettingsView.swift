@@ -12,7 +12,6 @@ public struct SettingsView: View {
     public let onCreateBackup: () -> Void
     public let onRestoreBackup: () -> Void
 
-    @ObservedObject private var l10n = AexusLocalization.shared
     @State private var selectedTab: SettingsTab
 
     public enum SettingsTab: String, CaseIterable {
@@ -84,17 +83,15 @@ public struct SettingsView: View {
 
     private var languageBinding: Binding<AppLanguage> {
         Binding(
-            get: { l10n.language },
+            get: { AexusLocalization.shared.language },
             set: { next in
                 settings.language = next
-                l10n.setLanguage(next)
+                AexusLocalization.shared.setLanguage(next)
             }
         )
     }
 
     public var body: some View {
-        let _ = l10n.language
-
         VStack(spacing: 0) {
             AexusSegmentedControl(
                 selection: $selectedTab,
@@ -126,7 +123,7 @@ public struct SettingsView: View {
             .safeAreaInset(edge: .bottom) {
                 Color.clear.frame(height: 14)
             }
-            .id("\(selectedTab.rawValue)-\(l10n.language.rawValue)")
+            .id("\(selectedTab.rawValue)-\(AexusLocalization.shared.language.rawValue)")
         }
         .observeAexusLanguage()
         .frame(minWidth: 500, idealWidth: 620, maxWidth: 680, minHeight: 540, idealHeight: 600, maxHeight: 760)
