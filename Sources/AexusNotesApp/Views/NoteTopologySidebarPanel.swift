@@ -93,63 +93,33 @@ public struct NoteTopologySidebarPanel: View {
         VStack(spacing: 0) {
             header
 
-            HStack(spacing: 8) {
-                Button {
-                    createNewMap(in: focusedFolderId)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10.5 * min(1.25, z), weight: .semibold))
-                            .foregroundStyle(sidebarStore.accessibleAccentColor)
-                        Text(L10n.t("新建图谱", "New Map"))
-                            .font(.system(size: 12 * z, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.88)
-                    }
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: round(32 * min(1.25, max(0.88, z))))
-                    .foregroundStyle(AppleNotesTheme.primaryText)
-                    .background(AppleNotesTheme.primaryText.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 7)
-                            .strokeBorder(AppleNotesTheme.hairlineDivider)
-                    }
-                    .contentShape(Rectangle())
+            Button {
+                createNewMap(in: focusedFolderId)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5 * min(1.25, z), weight: .semibold))
+                        .foregroundStyle(sidebarStore.accessibleAccentColor)
+                    Text(L10n.t("新建图谱", "New Map"))
+                        .font(.system(size: 12 * z, weight: .semibold))
+                        .lineLimit(1)
                 }
-                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: true))
-                .aexusPointingHand()
-                .help(L10n.t("新建图谱", "Create New Map"))
-
-                Button {
-                    mapStore.isCodeDrawerPresented = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                            .font(.system(size: 10.5 * min(1.25, z), weight: .semibold))
-                            .foregroundStyle(sidebarStore.accessibleAccentColor)
-                        Text(L10n.t("代码", "Code"))
-                            .font(.system(size: 12 * z, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.88)
-                    }
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: round(32 * min(1.25, max(0.88, z))))
-                    .foregroundStyle(AppleNotesTheme.primaryText)
-                    .background(AppleNotesTheme.primaryText.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 7)
-                            .strokeBorder(AppleNotesTheme.hairlineDivider)
-                    }
-                    .contentShape(Rectangle())
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: round(32 * min(1.25, max(0.88, z))))
+                .foregroundStyle(AppleNotesTheme.primaryText)
+                .background(AppleNotesTheme.primaryText.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(AppleNotesTheme.hairlineDivider)
                 }
-                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: true))
-                .aexusPointingHand()
-                .help(L10n.t("导出或从代码渲染图谱", "Export or render map from code"))
+                .contentShape(Rectangle())
             }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: true))
+            .aexusPointingHand()
             .padding(.horizontal, 14)
             .padding(.bottom, round(11 * min(1.2, z)))
+            .help(L10n.t("新建图谱", "Create New Map"))
 
             HairlineDivider(axis: .horizontal)
 

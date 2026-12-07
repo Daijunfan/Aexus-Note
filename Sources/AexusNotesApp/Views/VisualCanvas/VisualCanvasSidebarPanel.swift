@@ -103,23 +103,12 @@ public struct VisualCanvasSidebarPanel: View {
         VStack(spacing: 0) {
             header
 
-            HStack(spacing: 8) {
-                createActionButton(
-                    icon: "plus",
-                    title: L10n.t("新建画板", "New Pad"),
-                    tooltip: L10n.t("新建空白画板 (⌘5)", "New Blank Pad (⌘5)")
-                ) {
-                    createNewPad(in: focusedFolderId)
-                }
-
-                createActionButton(
-                    icon: "square.grid.2x2",
-                    title: L10n.t("模板", "Templates"),
-                    tooltip: L10n.t("从精选模板新建画板", "Create Pad from Templates")
-                ) {
-                    appState.openDrawioStudio()
-                    drawioStore.isTemplateGalleryPresented = true
-                }
+            createActionButton(
+                icon: "plus",
+                title: L10n.t("新建画板", "New Pad"),
+                tooltip: L10n.t("新建空白画板 (⌘5)", "New Blank Pad (⌘5)")
+            ) {
+                createNewPad(in: focusedFolderId)
             }
             .padding(.horizontal, 14)
             .padding(.bottom, round(11 * min(1.2, z)))
