@@ -892,6 +892,9 @@ extension AppState {
         )
         invalidateDerivedNoteCaches()
         publishSidebarSnapshot(next)
+        if sidebarStore.selectedNoteId != nil {
+            syncEditorStatsFromActiveNote()
+        }
         let explicitRecovery = recoveryRequest != nil
             && recoveryRequest == noteCatalogRuntime.explicitRecoveryRequest
         if explicitRecovery { noteCatalogRuntime.explicitRecoveryRequest = nil }
@@ -953,7 +956,6 @@ extension AppState {
         let shouldBuildGraph = sidebarStore.activeSidebarTab == .graph
             || sidebarStore.viewMode == .graph
             || sidebarStore.centerMode == .topologyStudio
-            || sidebarStore.visualCanvasSubMode == .topology
         let graph = shouldBuildGraph
             ? SidebarStore.buildGraphSnapshot(
                 noteSummaries: projection.summaries, folders: folders, allLinks: allLinks

@@ -171,64 +171,6 @@ final class V2Lane02SummaryTests: XCTestCase {
         XCTAssertEqual(try pages.fetchPage(id: visible.id)?.blocks, visible.blocks)
     }
 
-    func testStudySummariesPreserveNormalizationAndMetadataFallbacks() throws {
-        let studies = StudyRepository(database: db)
-        let document = try studies.createDocument(
-            title: "Legacy document", filePath: directory.appendingPathComponent("legacy.PDF").path
-        )
-        let metadata = #"{"tags":["research"],"sourceURL":"https://www.example.test/paper","fileExtension":"md"}"#
-        try db.perform { connection in
-            try connection.run(
-                """
-                UPDATE study_documents SET format = 'TEXT', paper_tone = 'night',
-                    page_count = 0, current_page = -8, reading_progress = 4,
-                    source_url = '  ', file_extension = ' ..TXT.. ', metadata_json = ?
-                WHERE id = ?;
-                """,
-                params: [.text(metadata), .uuid(document.id)]
-            )
-        }
-        let full = try XCTUnwrap(studies.fetchDocument(id: document.id))
-        let summary = try XCTUnwrap(studies.fetchDocumentSummaries().first)
-        XCTAssertEqual(summary.id, full.id)
-        XCTAssertEqual(summary.format, .plainText)
-        XCTAssertEqual(summary.paperTone, .dark)
-        XCTAssertEqual(summary.pageCount, 1)
-        XCTAssertEqual(summary.currentPage, 0)
-        XCTAssertEqual(summary.readingProgress, 1)
-        XCTAssertEqual(summary.sourceURL, full.sourceURL)
-        XCTAssertEqual(summary.sourceDomain, full.sourceDomain)
-        XCTAssertEqual(summary.resolvedFileExtension, full.resolvedFileExtension)
-        XCTAssertEqual(summary.resolvedFileExtension, "txt")
-        XCTAssertEqual(summary.tags, ["research"])
-
-        try db.perform { connection in
-            try connection.run(
-                "UPDATE study_documents SET file_extension = ' . pdf . ' WHERE id = ?;",
-                params: [.uuid(document.id)]
-            )
-        }
-        let spaced = try XCTUnwrap(studies.fetchDocumentSummaries().first)
-        XCTAssertEqual(spaced.resolvedFileExtension, "pdf")
-        XCTAssertEqual(
-            spaced.resolvedFileExtension,
-            try studies.fetchDocument(id: document.id)?.resolvedFileExtension
-        )
-
-        let malformed = #"{"tags":[1],"sourceURL":"https://must-not-survive.test/paper"}"#
-        try db.perform { connection in
-            try connection.run(
-                "UPDATE study_documents SET source_url = NULL, file_extension = NULL, metadata_json = ? WHERE id = ?;",
-                params: [.text(malformed), .uuid(document.id)]
-            )
-        }
-        let fallback = try XCTUnwrap(studies.fetchDocumentSummaries().first)
-        XCTAssertNil(fallback.sourceURL)
-        XCTAssertTrue(fallback.tags.isEmpty)
-        XCTAssertEqual(fallback.resolvedFileExtension, "pdf")
-        XCTAssertEqual(try studies.fetchDocument(id: document.id)?.metadataJSON, malformed)
-    }
-
     func testCanvasStudioSummariesNormalizeMetadataWithoutChangingPayloads() throws {
         let maps = MindMapRepository(database: db)
         let map = try maps.createDocument(title: "Map")

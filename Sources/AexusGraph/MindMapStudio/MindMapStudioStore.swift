@@ -86,8 +86,6 @@ public final class MindMapStudioStore: ObservableObject {
     public var onBindOrCreateNoteForNode: ((MindMapDocument, MindMapNodeModel) -> UUID?)?
     /// Invoked to jump directly to an existing Note in the Note Editor.
     public var onNavigateToNote: ((UUID) -> Void)?
-    /// Invoked to jump directly to a MarginNote Study excerpt (`studyDocId, excerptId, pageIndex`).
-    public var onNavigateToStudyExcerpt: ((_ studyDocId: UUID?, _ excerptId: UUID, _ pageIndex: Int?) -> Void)?
     /// Invoked to jump directly to a Notion BlockPage.
     public var onNavigateToBlockPage: ((UUID) -> Void)?
     /// Invoked when user exports a MindMap as a rich Note (`(document, markdownOutline) -> createdNoteId`).
@@ -339,55 +337,6 @@ public final class MindMapStudioStore: ObservableObject {
         let saved = persistAndInsert(compiled, makeActive: true)
         syncCrossLinks(for: saved)
         showToast(L10n.t("已从笔记「\(saved.title)」生成导图", "Generated Mind Map from \"\(saved.title)\""))
-        return saved
-    }
-
-    @discardableResult
-    public func appendExcerptsToMindMap(
-        documentTitle: String,
-        studyDocId: UUID? = nil,
-        excerpts: [StudyExcerpt],
-        targetDocumentId: UUID? = nil
-    ) -> MindMapDocument {
-        let items = excerpts.map(MindMapExcerptImportItem.init(excerpt:))
-        return appendExcerptsToMindMap(
-            documentTitle: documentTitle,
-            studyDocId: studyDocId ?? excerpts.first?.documentId,
-            excerpts: items,
-            targetDocumentId: targetDocumentId
-        )
-    }
-
-    @discardableResult
-    public func appendExcerptsToMindMap(
-        documentTitle: String,
-        studyDocId: UUID? = nil,
-        excerpts: [MindMapExcerptImportItem],
-        targetDocumentId: UUID? = nil
-    ) -> MindMapDocument {
-        var targetDoc: MindMapDocument
-        if let targetId = targetDocumentId, let existing = documents.first(where: { $0.id == targetId }) {
-            targetDoc = existing
-        } else if let sId = studyDocId, let existingForStudy = documents.first(where: { $0.linkedStudyDocId == sId }) {
-            targetDoc = existingForStudy
-        } else {
-            let rootId = UUID()
-            targetDoc = MindMapDocument(
-                id: UUID(),
-                title: documentTitle.isEmpty ? L10n.t("精读综合导图", "Reader Synthesis Map") : documentTitle,
-                icon: "book.pages",
-                structureRaw: MindMapStructure.mindMap.rawValue,
-                themeId: "dawnPaper",
-                rootNodeId: rootId,
-                nodes: [MindMapNodeModel(id: rootId, parentId: nil, title: documentTitle.isEmpty ? L10n.t("精读综合", "Reader Synthesis") : documentTitle)],
-                linkedStudyDocId: studyDocId
-            )
-        }
-
-        _ = targetDoc.mergeStudyExcerpts(excerpts, documentId: studyDocId)
-        let saved = persistAndInsert(targetDoc, makeActive: true)
-        syncCrossLinks(for: saved)
-        showToast(L10n.t("已同步 \(excerpts.count) 条精读摘录至思维导图", "Synced \(excerpts.count) reader excerpts to Mind Map"))
         return saved
     }
 
@@ -1085,13 +1034,7 @@ public final class MindMapStudioStore: ObservableObject {
         if let nId = doc.linkedNoteId {
             outgoing.append((.note, nId, nil, nil))
         }
-        if let sId = doc.linkedStudyDocId {
-            outgoing.append((.studyDocument, sId, nil, nil))
-        }
         for node in doc.nodes {
-            if let exId = node.linkedStudyExcerptId {
-                outgoing.append((.studyExcerpt, exId, nil, node.id.uuidString))
-            }
             if let bpId = node.linkedBlockPageId {
                 outgoing.append((.blockPage, bpId, nil, node.id.uuidString))
             }

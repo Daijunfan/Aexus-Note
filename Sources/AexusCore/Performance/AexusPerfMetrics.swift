@@ -14,7 +14,6 @@ public enum AexusPerfSubsystem: String, CaseIterable, Hashable, Sendable {
     case svgPreview = "svg_preview"
     case formulaRender = "formula_render"
     case crossLinkResolve = "cross_link_resolve"
-    case studyQuery = "study_query"
     case mindMapQuery = "mindmap_query"
     case workspaceQuery = "workspace_query"
 }
@@ -143,9 +142,8 @@ public final class AexusPerfMetrics: @unchecked Sendable {
         case .svgPreview: return 8
         case .formulaRender: return 9
         case .crossLinkResolve: return 10
-        case .studyQuery: return 11
-        case .mindMapQuery: return 12
-        case .workspaceQuery: return 13
+        case .mindMapQuery: return 11
+        case .workspaceQuery: return 12
         }
     }
 

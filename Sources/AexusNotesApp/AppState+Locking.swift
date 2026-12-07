@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 @MainActor
 extension AppState {

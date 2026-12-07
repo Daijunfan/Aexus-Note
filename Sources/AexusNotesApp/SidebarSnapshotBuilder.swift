@@ -321,8 +321,8 @@ enum SidebarSnapshotBuilder {
             return NoteRowModel(
                 id: note.id,
                 folderId: note.folderId,
-                title: note.title,
-                snippet: note.isLocked ? "" : note.snippet,
+                title: LaTeXDisplayFormatter.formatForDisplay(note.title),
+                snippet: note.isLocked ? "" : LaTeXDisplayFormatter.formatForDisplay(note.snippet),
                 updatedAt: note.updatedAt,
                 createdAt: note.createdAt,
                 formattedCompactDate: compactDate(dateToFormat),
@@ -622,7 +622,9 @@ enum SidebarSnapshotBuilder {
         let hubs: [GraphHubItem] = hubCandidates.prefix(6).map { entry in
             GraphHubItem(
                 id: entry.note.id,
-                title: entry.note.title.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : entry.note.title,
+                title: entry.note.title.isEmpty
+                    ? L10n.t("未命名笔记", "Untitled Note")
+                    : LaTeXDisplayFormatter.formatForDisplay(entry.note.title),
                 folderColorHex: resolvedFolderColorById[entry.note.folderId] ?? GraphTheme.accentYellowHex,
                 degree: entry.degree,
                 isPinned: entry.note.isPinned
@@ -633,7 +635,9 @@ enum SidebarSnapshotBuilder {
         let orphans: [GraphOrphanItem] = orphanCandidates.map { note in
             GraphOrphanItem(
                 id: note.id,
-                title: note.title.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : note.title,
+                title: note.title.isEmpty
+                    ? L10n.t("未命名笔记", "Untitled Note")
+                    : LaTeXDisplayFormatter.formatForDisplay(note.title),
                 folderColorHex: resolvedFolderColorById[note.folderId] ?? GraphTheme.accentYellowHex,
                 updatedAt: note.updatedAt
             )

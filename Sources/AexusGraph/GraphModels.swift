@@ -86,6 +86,14 @@ public enum GraphTheme {
         swiftUIColor(hex: accentYellowHex)
     }
 
+    /// High-contrast amber ink for text and icons: warm Golden Yellow in Dark Mode,
+    /// accessible deep amber (~5.2:1 on white) in Light Mode.
+    public static func accessibleAccentInk(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? accentYellow
+            : Color(.sRGB, red: 0.58, green: 0.39, blue: 0.02, opacity: 1.0)
+    }
+
     public static func swiftUIColor(hex: String?, opacity: Double = 1.0) -> Color {
         let c = parseHexColor(hex)
         return Color(.sRGB, red: c.red, green: c.green, blue: c.blue, opacity: c.alpha * opacity)
@@ -125,7 +133,7 @@ public enum GraphVisualizationMode: String, Codable, CaseIterable, Hashable, Sen
         switch self {
         case .forceGraph: return L10n.t("全局拓扑", "Global Topology")
         case .radialLocal: return L10n.t("局部", "Local")
-        case .mindmapReady: return L10n.t("层级布局", "Hierarchy")
+        case .mindmapReady: return L10n.t("层级", "Tree")
         }
     }
 
@@ -282,10 +290,12 @@ public struct GraphNode: Identifiable, Equatable, Hashable, Sendable {
         return fallback
     }
 
-    /// Display-friendly title falling back when a note title is blank.
+    /// Display-friendly title falling back when a note title is blank, formatting LaTeX for presentation only.
     public var displayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : trimmed
+        guard !trimmed.isEmpty else { return L10n.t("未命名笔记", "Untitled Note") }
+        let formatted = LaTeXDisplayFormatter.formatForDisplay(trimmed)
+        return formatted.isEmpty ? trimmed : formatted
     }
 
     /// Degree-weighted node radius in world points (clamped for visual balance).
@@ -467,7 +477,9 @@ public struct KnowledgeGraph: Equatable, Sendable {
         let available = folderId.map { folder in inducedSubgraph(nodes.filter { $0.folderId == folder }) } ?? self
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         func matches(_ node: GraphNode) -> Bool {
-            query.isEmpty || node.title.localizedStandardContains(query)
+            query.isEmpty
+                || node.title.localizedStandardContains(query)
+                || node.displayTitle.localizedStandardContains(query)
                 || node.folderName.localizedStandardContains(query)
                 || node.tags.contains { $0.localizedStandardContains(query) }
         }
@@ -507,6 +519,7 @@ public struct KnowledgeGraph: Equatable, Sendable {
                 }
                 if !trimmedQuery.isEmpty {
                     let titleMatch = note.title.lowercased().contains(trimmedQuery)
+                        || LaTeXDisplayFormatter.formatForDisplay(note.title).lowercased().contains(trimmedQuery)
                     let tagMatch = !note.isLocked && note.tags.contains { $0.lowercased().contains(trimmedQuery) }
                     let folderMatch = (foldersById[note.folderId]?.name.lowercased().contains(trimmedQuery) ?? false)
                     if !(titleMatch || tagMatch || folderMatch) {
@@ -648,7 +661,8 @@ public struct KnowledgeGraph: Equatable, Sendable {
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty && !$0.hasPrefix("→ ") && $0 != "→" }
                 let raw = cleanedLines.joined(separator: " ")
-                safeSnippet = raw.count > 120 ? String(raw.prefix(119)) + "…" : raw
+                let formatted = LaTeXDisplayFormatter.formatForDisplay(raw)
+                safeSnippet = formatted.count > 120 ? String(formatted.prefix(119)) + "…" : formatted
             }
 
             return GraphNode(
@@ -1524,7 +1538,16 @@ public struct MindmapPreviewLayout: GraphLayoutStrategy, Sendable {
             return max(verticalSpacing, cursorY - topY)
         }
 
-        if let primaryRoot = roots.first {
+        func subtreeMaxDepth(_ id: UUID) -> Int {
+            let children = childrenByParent[id] ?? []
+            if children.isEmpty { return 0 }
+            return 1 + (children.map { subtreeMaxDepth($0) }.max() ?? 0)
+        }
+
+        let connectedRoots = roots.filter { !(childrenByParent[$0]?.isEmpty ?? true) }
+        let orphanRoots = roots.filter { (childrenByParent[$0]?.isEmpty ?? true) }
+
+        if let primaryRoot = connectedRoots.first {
             let primaryChildren = childrenByParent[primaryRoot] ?? []
             var rightChildren: [UUID] = []
             var leftChildren: [UUID] = []
@@ -1565,16 +1588,118 @@ public struct MindmapPreviewLayout: GraphLayoutStrategy, Sendable {
                 )
             }
 
-            let maxPrimaryY = targets.values.map(\.y).max() ?? center.y
-            var forestCursorY = maxPrimaryY + verticalSpacing * 1.8
-            for extraRoot in roots.dropFirst() {
-                let used = placeSubtree(
-                    nodeId: extraRoot,
-                    originX: center.x,
-                    topY: forestCursorY,
-                    direction: 1.0
+            // Lay out additional connected trees in tidy horizontal rows below the primary tree.
+            let extraConnected = Array(connectedRoots.dropFirst())
+            if !extraConnected.isEmpty {
+                let maxPrimaryY = targets.values.map(\.y).max() ?? center.y
+                let rowMaxWidth = max(bounds.width * 0.88, horizontalSpacing * 3.4)
+                let treeGapX: CGFloat = horizontalSpacing * 0.85
+                let treeGapY: CGFloat = verticalSpacing * 0.9
+
+                struct TreeBlock {
+                    let rootId: UUID
+                    let width: CGFloat
+                    let height: CGFloat
+                }
+
+                let blocks: [TreeBlock] = extraConnected.map { rootId in
+                    let depthSpan = CGFloat(max(1, subtreeMaxDepth(rootId)))
+                    let width = depthSpan * horizontalSpacing + 120
+                    let height = CGFloat(max(1, subtreeLeafSpan(rootId))) * verticalSpacing
+                    return TreeBlock(rootId: rootId, width: width, height: height)
+                }
+
+                var rows: [[TreeBlock]] = []
+                var currentRow: [TreeBlock] = []
+                var currentRowWidth: CGFloat = 0
+                for block in blocks {
+                    let candidateWidth = currentRow.isEmpty ? block.width : currentRowWidth + treeGapX + block.width
+                    if !currentRow.isEmpty && candidateWidth > rowMaxWidth {
+                        rows.append(currentRow)
+                        currentRow = [block]
+                        currentRowWidth = block.width
+                    } else {
+                        currentRow.append(block)
+                        currentRowWidth = candidateWidth
+                    }
+                }
+                if !currentRow.isEmpty {
+                    rows.append(currentRow)
+                }
+
+                var rowCursorY = maxPrimaryY + verticalSpacing * 1.5
+                for row in rows {
+                    let totalWidth = row.reduce(CGFloat(0)) { $0 + $1.width } + treeGapX * CGFloat(max(0, row.count - 1))
+                    var cursorX = center.x - totalWidth * 0.5
+                    var maxRowHeight: CGFloat = verticalSpacing
+                    for block in row {
+                        let used = placeSubtree(
+                            nodeId: block.rootId,
+                            originX: cursorX,
+                            topY: rowCursorY,
+                            direction: 1.0
+                        )
+                        maxRowHeight = max(maxRowHeight, used)
+                        cursorX += block.width + treeGapX
+                    }
+                    rowCursorY += maxRowHeight + treeGapY
+                }
+            }
+
+            // Place unlinked/orphan notes in a balanced, compact multi-column grid below connected trees.
+            if !orphanRoots.isEmpty {
+                let gridColSpacing: CGFloat = min(horizontalSpacing, 156)
+                let gridRowSpacing: CGFloat = max(verticalSpacing, 60)
+                let aspect = max(1.0, min(2.2, bounds.width / max(240, bounds.height)))
+                let idealCols = Int(ceil(sqrt(Double(orphanRoots.count) * Double(aspect))))
+                let maxColsForWidth = max(2, Int((max(bounds.width, 640) - 80) / gridColSpacing))
+                let cols: Int
+                if orphanRoots.count <= 3 {
+                    cols = orphanRoots.count
+                } else {
+                    cols = max(2, min(orphanRoots.count, min(maxColsForWidth, max(3, idealCols))))
+                }
+
+                let maxTreeY = targets.values.map(\.y).max() ?? center.y
+                let gridStartY = maxTreeY + verticalSpacing * 1.5
+                let totalGridWidth = CGFloat(max(0, cols - 1)) * gridColSpacing
+                let gridStartX = center.x - totalGridWidth * 0.5
+
+                for (idx, orphanId) in orphanRoots.enumerated() {
+                    let row = idx / cols
+                    let col = idx % cols
+                    targets[orphanId] = CGPoint(
+                        x: gridStartX + CGFloat(col) * gridColSpacing,
+                        y: gridStartY + CGFloat(row) * gridRowSpacing
+                    )
+                }
+            }
+        } else if !orphanRoots.isEmpty {
+            // All notes are unlinked: arrange them in a centered, balanced multi-column grid.
+            let gridColSpacing: CGFloat = min(horizontalSpacing, 156)
+            let gridRowSpacing: CGFloat = max(verticalSpacing, 60)
+            let aspect = max(1.0, min(2.2, bounds.width / max(240, bounds.height)))
+            let idealCols = Int(ceil(sqrt(Double(orphanRoots.count) * Double(aspect))))
+            let maxColsForWidth = max(2, Int((max(bounds.width, 640) - 80) / gridColSpacing))
+            let cols: Int
+            if orphanRoots.count <= 3 {
+                cols = orphanRoots.count
+            } else {
+                cols = max(2, min(orphanRoots.count, min(maxColsForWidth, max(3, idealCols))))
+            }
+            let rowCount = Int(ceil(Double(orphanRoots.count) / Double(cols)))
+            let totalGridWidth = CGFloat(max(0, cols - 1)) * gridColSpacing
+            let totalGridHeight = CGFloat(max(0, rowCount - 1)) * gridRowSpacing
+            let gridStartX = center.x - totalGridWidth * 0.5
+            let gridStartY = center.y - totalGridHeight * 0.5
+
+            for (idx, orphanId) in orphanRoots.enumerated() {
+                let row = idx / cols
+                let col = idx % cols
+                targets[orphanId] = CGPoint(
+                    x: gridStartX + CGFloat(col) * gridColSpacing,
+                    y: gridStartY + CGFloat(row) * gridRowSpacing
                 )
-                forestCursorY += used + verticalSpacing * 0.6
             }
         }
     }
@@ -1685,12 +1810,49 @@ public struct GraphViewportTransform: Equatable, Sendable {
         panOffset.height += anchor.y - screenAfter.y
     }
 
+    /// Estimates a node's rendered label pill width in points (capped at 222pt matching `GraphLabelMetrics`).
+    public static func estimatedLabelWidth(for title: String) -> CGFloat {
+        guard !title.isEmpty else { return 64 }
+        var units: CGFloat = 0
+        for scalar in title.unicodeScalars {
+            // CJK / full-width characters are wider (~11pt) than Latin (~6.6pt) at 11pt system font.
+            if scalar.value >= 0x2E80 {
+                units += 11.2
+            } else {
+                units += 6.6
+            }
+        }
+        return min(222, max(48, ceil(units) + 16))
+    }
+
     /// Computes a camera transform that cleanly frames all nodes inside `viewportSize`.
     public static func fit(
         nodes: [GraphNode],
         in viewportSize: CGSize,
         padding: CGFloat = 44,
         maxFitZoom: CGFloat = 1.45
+    ) -> GraphViewportTransform {
+        fit(
+            nodes: nodes,
+            in: viewportSize,
+            topInset: padding,
+            bottomInset: padding,
+            horizontalInset: padding,
+            maxFitZoom: maxFitZoom,
+            includeLabelFootprint: true
+        )
+    }
+
+    /// Computes a camera transform that cleanly frames all nodes and their label pills inside `viewportSize`
+    /// with asymmetric safe viewport insets (e.g. clearing top chrome and the bottom-right zoom pill).
+    public static func fit(
+        nodes: [GraphNode],
+        in viewportSize: CGSize,
+        topInset: CGFloat,
+        bottomInset: CGFloat,
+        horizontalInset: CGFloat,
+        maxFitZoom: CGFloat = 1.15,
+        includeLabelFootprint: Bool = true
     ) -> GraphViewportTransform {
         guard !nodes.isEmpty, viewportSize.width > 20, viewportSize.height > 20 else {
             return GraphViewportTransform()
@@ -1702,32 +1864,50 @@ public struct GraphViewportTransform: Equatable, Sendable {
 
         for node in nodes {
             guard node.position.x.isFinite, node.position.y.isFinite else { continue }
-            let r = node.radius + 14
-            minX = min(minX, node.position.x - r)
-            maxX = max(maxX, node.position.x + r)
-            minY = min(minY, node.position.y - r)
-            maxY = max(maxY, node.position.y + r)
+            let halfW: CGFloat
+            let topExtent: CGFloat
+            let bottomExtent: CGFloat
+            if includeLabelFootprint {
+                let labelW = estimatedLabelWidth(for: node.displayTitle)
+                halfW = max(node.radius + 14, min(140, max(60, labelW * 0.5 + 16)))
+                topExtent = max(node.radius + 16, 36)
+                bottomExtent = max(node.radius + 26, 46)
+            } else {
+                let r = node.radius + 14
+                halfW = r
+                topExtent = r
+                bottomExtent = r
+            }
+            minX = min(minX, node.position.x - halfW)
+            maxX = max(maxX, node.position.x + halfW)
+            minY = min(minY, node.position.y - topExtent)
+            maxY = max(maxY, node.position.y + bottomExtent)
         }
         guard minX <= maxX, minY <= maxY else {
             return GraphViewportTransform()
         }
 
+        let safeHInset = min(horizontalInset, viewportSize.width * 0.25)
+        let safeTop = min(topInset, viewportSize.height * 0.28)
+        let safeBottom = min(bottomInset, viewportSize.height * 0.30)
+
         let contentW = max(60, maxX - minX)
         let contentH = max(60, maxY - minY)
-        let availW = max(40, viewportSize.width - padding * 2)
-        let availH = max(40, viewportSize.height - padding * 2)
+        let availW = max(40, viewportSize.width - safeHInset * 2)
+        let availH = max(40, viewportSize.height - safeTop - safeBottom)
 
         let rawScale = min(availW / contentW, availH / contentH)
         let scale = clampedZoom(min(maxFitZoom, rawScale))
 
         let contentCenterX = (minX + maxX) * 0.5
         let contentCenterY = (minY + maxY) * 0.5
+        let safeCenterY = safeTop + availH * 0.5
         let viewCenterX = viewportSize.width * 0.5
         let viewCenterY = viewportSize.height * 0.5
 
         let pan = CGSize(
             width: (viewCenterX - contentCenterX) * scale,
-            height: (viewCenterY - contentCenterY) * scale
+            height: (safeCenterY - viewCenterY) + (viewCenterY - contentCenterY) * scale
         )
         return GraphViewportTransform(panOffset: pan, zoomScale: scale)
     }

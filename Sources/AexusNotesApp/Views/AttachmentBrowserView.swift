@@ -159,7 +159,7 @@ public struct AttachmentBrowserView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    TextField(L10n.t("搜索文件名或识别文字", "Search filenames or recognized text"), text: query)
+                    TextField(L10n.t("搜索文件名或识别文字", "Search filename or OCR"), text: query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .focused($isSearchFocused)
@@ -189,7 +189,7 @@ public struct AttachmentBrowserView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .frame(width: 240)
+                .frame(minWidth: 230, idealWidth: 260, maxWidth: 290)
                 .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -258,7 +258,8 @@ public struct AttachmentBrowserView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.vertical, showsCategoryTabs ? 12 : 0)
+        .frame(height: showsCategoryTabs ? nil : 58)
     }
 
     // MARK: - Grid Content
@@ -333,7 +334,8 @@ public struct AttachmentBrowserView: View {
                     LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
                         ForEach(items) { attachment in
                             let url = attachmentStore.fileURL(for: attachment)
-                            let noteTitle = noteSummariesById[attachment.noteId]?.title ?? L10n.t("未知来源", "Unknown Source")
+                            let rawNoteTitle = noteSummariesById[attachment.noteId]?.title ?? L10n.t("未知来源", "Unknown Source")
+                            let noteTitle = LaTeXDisplayFormatter.formatForDisplay(rawNoteTitle)
                             let preview = {
                                 selectAttachment(attachment.id)
                                 onQuickLook(url)
@@ -703,6 +705,7 @@ private struct AttachmentBrowserTile: View {
     let isEnglish: Bool
     let onQuickLook: () -> Void
     let onJumpToNote: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     let onRequestDelete: () -> Void
 
     @State private var previewImage: NSImage?
@@ -789,7 +792,7 @@ private struct AttachmentBrowserTile: View {
                             .font(.system(size: 11))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(accentColor)
+                    .foregroundStyle(colorScheme == .dark ? accentColor : Color(.sRGB, red: 0.58, green: 0.39, blue: 0.02, opacity: 1.0))
                 }
                 .buttonStyle(.plain)
                 .aexusPointingHand()

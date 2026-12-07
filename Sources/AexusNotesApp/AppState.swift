@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 // MARK: - AppState
 
@@ -24,9 +23,7 @@ public final class AppState: ObservableObject {
     public let workspaceRepository: WorkspaceRepository
     public let workspaceStore: WorkspaceStore
     public let crossLinkRepository: CrossLinkRepository
-    public let studyStore: StudyStore
     public let blockWorkspaceStore: BlockWorkspaceStore
-    public let mindMapStore: MindMapStudioStore
     public let ocrService: OCRService
     public let importExportService: ImportExportService
     public let backupManager: BackupManager
@@ -49,6 +46,7 @@ public final class AppState: ObservableObject {
     var noteCatalogReloadTask: Task<Void, Never>?
     var noteCatalogProjectionTask: Task<Void, Never>?
     public let drawioStore: DrawioStudioStore
+    public let topologyMapStore: TopologyMapStore
     public let knowledgeGraphSession = KnowledgeGraphSession()
 
     private struct StorageUnavailableError: LocalizedError {
@@ -163,6 +161,7 @@ public final class AppState: ObservableObject {
     @Published public var columnVisibility: NavigationSplitViewVisibility = .all
     @Published public var isFocusMode: Bool = false
     @Published public var isInspectorVisible: Bool = false
+    var inspectorVisibleBeforeFocusMode: Bool = false
     @Published public var isFormattingPopoverPresented: Bool = false
     @Published public var isAddLinkSheetPresented: Bool = false
     @Published public var editingSmartFolder: SmartFolder? = nil
@@ -279,20 +278,16 @@ public final class AppState: ObservableObject {
         let wsStore = WorkspaceStore(repository: wsRepository)
         self.workspaceStore = wsStore
         self.crossLinkRepository = CrossLinkRepository(database: workspaceDatabase)
-        self.studyStore = StudyStore(
-            database: workspaceDatabase,
-            storageRootURL: store.baseURL.appendingPathComponent("StudyLibrary", isDirectory: true),
-            autoSeedSampleIfEmpty: true
-        )
         self.blockWorkspaceStore = BlockWorkspaceStore(
             database: workspaceDatabase,
             workspaceStore: wsStore
         )
-        self.mindMapStore = MindMapStudioStore(database: workspaceDatabase)
         self.drawioStore = DrawioStudioStore(database: workspaceDatabase)
+        self.topologyMapStore = TopologyMapStore(database: workspaceDatabase)
 
         self.startupError = initErrorMessage
         self.drawioStore.appState = self
+        self.topologyMapStore.appState = self
 
         self.workspaceStore.onOpenLinkedNote = { [weak self] noteId in
             self?.openNoteFromWorkspace(noteId: noteId)
@@ -372,10 +367,6 @@ public final class AppState: ObservableObject {
             sidebarStore.zoomScale = settings.clampedZoomScale
             sidebarStore.groupByDate = settings.groupByDate
             sidebarStore.activeSortOption = activeSortOption
-            if let savedPadRaw = UserDefaults.standard.string(forKey: Self.padPreferredSubModeStorageKey),
-               let savedPad = VisualCanvasSubMode(rawValue: savedPadRaw) {
-                sidebarStore.visualCanvasSubMode = savedPad
-            }
             hasMasterPassword = cryptoService.hasMasterPassword()
             reloadAll()
             if selectedNoteId == nil {
@@ -517,10 +508,6 @@ public final class AppState: ObservableObject {
             .sink { [weak self] mode in
                 guard let self else { return }
                 if mode == .graph {
-                    if self.sidebarStore.visualCanvasSubMode != .topology {
-                        self.sidebarStore.visualCanvasSubMode = .topology
-                        UserDefaults.standard.set(VisualCanvasSubMode.topology.rawValue, forKey: Self.padPreferredSubModeStorageKey)
-                    }
                     if self.sidebarStore.activeSidebarTab != .graph {
                         self.sidebarStore.activeSidebarTab = .graph
                     }
@@ -543,9 +530,7 @@ public final class AppState: ObservableObject {
                     if self.sidebarStore.activeSidebarTab == .attachments
                         || self.sidebarStore.activeSidebarTab == .graph
                         || self.sidebarStore.activeSidebarTab == .drawio
-                        || self.sidebarStore.activeSidebarTab == .study
-                        || self.sidebarStore.activeSidebarTab == .workspace
-                        || self.sidebarStore.activeSidebarTab == .mindmap {
+                        || self.sidebarStore.activeSidebarTab == .workspace {
                         self.sidebarStore.activeSidebarTab = .explorer
                     }
                     if mode == .gallery && (!self.liveDraftDocuments.isEmpty || !self.liveDraftMetadata.isEmpty) {
@@ -650,6 +635,9 @@ public final class AppState: ObservableObject {
                 selectedDestinationOverride: destination,
                 selectedTagsOverride: tags
             )
+            if destination != .recentlyDeleted {
+                self.ensureSelectedNoteMatchesNonTrashContext()
+            }
         }
         .store(in: &cancellables)
     }
@@ -726,8 +714,8 @@ public final class AppState: ObservableObject {
         syncEditorStats(forTargetNoteId: sidebarStore.selectedNoteId, preserveLinkCounts: true)
     }
 
-    private func syncEditorStats(forTargetNoteId targetId: UUID?, preserveLinkCounts: Bool) {
-        guard let targetId, let current = note(for: targetId) else {
+    func syncEditorStats(forTargetNoteId targetId: UUID?, preserveLinkCounts: Bool) {
+        guard let targetId else {
             editorStatsStore.update(
                 wordCount: 0,
                 characterCount: 0,
@@ -739,31 +727,124 @@ public final class AppState: ObservableObject {
             )
             return
         }
-        let backlinksCount = preserveLinkCounts ? activeBacklinks.count : 0
-        let outgoingCount = preserveLinkCounts ? activeOutgoingLinks.count : 0
-
-        if let draftMeta = liveDraftMetadata[targetId] {
-            let visibleTags = (!current.isLocked || unlockedNoteCache[targetId] != nil) ? draftMeta.tags : []
-            editorStatsStore.update(
-                wordCount: draftMeta.wordCount,
-                characterCount: draftMeta.characterCount,
-                tags: visibleTags,
-                backlinksCount: backlinksCount,
-                outgoingLinksCount: outgoingCount,
-                updatedAt: draftMeta.updatedAt,
-                createdAt: current.createdAt
-            )
+        let backlinksCount: Int
+        let outgoingCount: Int
+        if preserveLinkCounts {
+            backlinksCount = isInspectorVisible ? activeBacklinks.count : editorStatsStore.backlinksCount
+            outgoingCount = isInspectorVisible ? activeOutgoingLinks.count : editorStatsStore.outgoingLinksCount
         } else {
-            editorStatsStore.update(
-                wordCount: current.wordCount,
-                characterCount: current.characterCount,
-                tags: current.tags,
-                backlinksCount: backlinksCount,
-                outgoingLinksCount: outgoingCount,
-                updatedAt: current.updatedAt,
-                createdAt: current.createdAt
-            )
+            backlinksCount = 0
+            outgoingCount = 0
         }
+
+        if let current = note(for: targetId) {
+            let isRedacted = current.isLocked && unlockedNoteCache[targetId] == nil
+            if let draftMeta = liveDraftMetadata[targetId] {
+                editorStatsStore.update(
+                    wordCount: isRedacted ? 0 : draftMeta.wordCount,
+                    characterCount: isRedacted ? 0 : draftMeta.characterCount,
+                    tags: isRedacted ? [] : draftMeta.tags,
+                    backlinksCount: backlinksCount,
+                    outgoingLinksCount: outgoingCount,
+                    updatedAt: draftMeta.updatedAt,
+                    createdAt: current.createdAt
+                )
+            } else if !isRedacted,
+                      let draftDoc = liveDraftDocuments[targetId] ?? pendingDocumentSaves.latestDocument(for: targetId) {
+                let metrics = LinkAndTagParser.analyze(
+                    document: draftDoc,
+                    attachments: attachmentsByNoteId[targetId] ?? []
+                )
+                editorStatsStore.update(
+                    wordCount: metrics.wordCount,
+                    characterCount: metrics.characterCount,
+                    tags: metrics.tags,
+                    backlinksCount: backlinksCount,
+                    outgoingLinksCount: outgoingCount,
+                    updatedAt: current.updatedAt,
+                    createdAt: current.createdAt
+                )
+            } else if !isRedacted,
+                      current.wordCount == 0,
+                      current.characterCount == 0,
+                      !current.document.segments.isEmpty {
+                let metrics = LinkAndTagParser.analyze(
+                    document: current.document,
+                    attachments: attachmentsByNoteId[targetId] ?? []
+                )
+                editorStatsStore.update(
+                    wordCount: metrics.wordCount,
+                    characterCount: metrics.characterCount,
+                    tags: current.tags.isEmpty ? metrics.tags : current.tags,
+                    backlinksCount: backlinksCount,
+                    outgoingLinksCount: outgoingCount,
+                    updatedAt: current.updatedAt,
+                    createdAt: current.createdAt
+                )
+            } else {
+                editorStatsStore.update(
+                    wordCount: isRedacted ? 0 : current.wordCount,
+                    characterCount: isRedacted ? 0 : current.characterCount,
+                    tags: isRedacted ? [] : current.tags,
+                    backlinksCount: backlinksCount,
+                    outgoingLinksCount: outgoingCount,
+                    updatedAt: current.updatedAt,
+                    createdAt: current.createdAt
+                )
+            }
+            return
+        }
+
+        if let summary = referenceNoteSummary(for: targetId) {
+            let isRedacted = summary.isLocked && unlockedNoteCache[targetId] == nil
+            if let draftMeta = liveDraftMetadata[targetId] {
+                editorStatsStore.update(
+                    wordCount: isRedacted ? 0 : draftMeta.wordCount,
+                    characterCount: isRedacted ? 0 : draftMeta.characterCount,
+                    tags: isRedacted ? [] : draftMeta.tags,
+                    backlinksCount: backlinksCount,
+                    outgoingLinksCount: outgoingCount,
+                    updatedAt: draftMeta.updatedAt,
+                    createdAt: summary.createdAt
+                )
+            } else if !isRedacted,
+                      let draftDoc = liveDraftDocuments[targetId] ?? pendingDocumentSaves.latestDocument(for: targetId) {
+                let metrics = LinkAndTagParser.analyze(
+                    document: draftDoc,
+                    attachments: attachmentsByNoteId[targetId] ?? []
+                )
+                editorStatsStore.update(
+                    wordCount: metrics.wordCount,
+                    characterCount: metrics.characterCount,
+                    tags: metrics.tags,
+                    backlinksCount: backlinksCount,
+                    outgoingLinksCount: outgoingCount,
+                    updatedAt: summary.updatedAt,
+                    createdAt: summary.createdAt
+                )
+            } else {
+                editorStatsStore.update(
+                    wordCount: isRedacted ? 0 : summary.wordCount,
+                    characterCount: isRedacted ? 0 : summary.characterCount,
+                    tags: isRedacted ? [] : summary.tags,
+                    backlinksCount: backlinksCount,
+                    outgoingLinksCount: outgoingCount,
+                    updatedAt: summary.updatedAt,
+                    createdAt: summary.createdAt
+                )
+            }
+            return
+        }
+
+        editorStatsStore.update(
+            wordCount: 0,
+            characterCount: 0,
+            tags: [],
+            backlinksCount: 0,
+            outgoingLinksCount: 0,
+            updatedAt: Date(),
+            createdAt: Date()
+        )
     }
 
     // MARK: - Computed Properties (O(1) Cached Lookups)
@@ -801,10 +882,11 @@ public final class AppState: ObservableObject {
         let built = activeNoteSummaries
             .filter { !$0.isDeleted }
             .map { note in
-                let title = liveDraftMetadata[note.id]?.title ?? note.title
+                let rawTitle = liveDraftMetadata[note.id]?.title ?? note.title
+                let displayTitle = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
                 return AexusEditor.NoteSummary(
                     id: note.id,
-                    title: title.isEmpty ? L10n.t("新建笔记", "New Note") : title,
+                    title: displayTitle.isEmpty ? L10n.t("新建笔记", "New Note") : displayTitle,
                     folderName: folderLookup[note.folderId]?.name ?? L10n.t("笔记", "Notes")
                 )
             }
@@ -819,8 +901,9 @@ public final class AppState: ObservableObject {
         let built = activeNoteSummaries
             .filter { !$0.isDeleted }
             .map { note in
-                let title = liveDraftMetadata[note.id]?.title ?? note.title
-                return (id: note.id, title: title.isEmpty ? L10n.t("新建笔记", "New Note") : title)
+                let rawTitle = liveDraftMetadata[note.id]?.title ?? note.title
+                let displayTitle = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
+                return (id: note.id, title: displayTitle.isEmpty ? L10n.t("新建笔记", "New Note") : displayTitle)
             }
         cachedAvailableNoteTuples = built
         return built
@@ -1016,7 +1099,8 @@ public final class AppState: ObservableObject {
     public func pageChildren(pageId: UUID) -> [BlockWorkspaceBreadcrumb] {
         pageLibraryStore.activeChildren(of: .init(kind: .notion, id: pageId)).map { entry in
             let childNote = entry.kind == .notes ? pageLibraryNoteMetadata(for: entry.reference.id) : nil
-            let title = childNote?.title ?? entry.title
+            let rawTitle = childNote?.title ?? entry.title
+            let title = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
             return .init(destination: .page(entry.reference), title: title.isEmpty ? L10n.t("无标题页面", "Untitled Page") : title,
                          icon: childNote?.isLocked == true ? "lock.doc" : entry.icon)
         }
@@ -1031,7 +1115,8 @@ public final class AppState: ObservableObject {
         var crumbs: [BlockWorkspaceBreadcrumb] = []
         var cursor: PageTreeReference? = reference
         while let reference = cursor, let entry = pageLibraryStore.entry(for: reference) {
-            let title = reference.kind == .notes ? (pageLibraryNoteMetadata(for: reference.id)?.title ?? entry.title) : entry.title
+            let rawTitle = reference.kind == .notes ? (pageLibraryNoteMetadata(for: reference.id)?.title ?? entry.title) : entry.title
+            let title = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
             crumbs.append(.init(destination: .page(reference), title: title.isEmpty ? L10n.t("无标题页面", "Untitled Page") : title, icon: entry.icon))
             cursor = entry.parent
         }

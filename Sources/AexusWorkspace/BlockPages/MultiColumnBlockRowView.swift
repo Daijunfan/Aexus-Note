@@ -49,7 +49,6 @@ internal struct BlockTreeEditingCallbacks {
     let onCreateSubpage: ((UUID) -> BlockPage?)?
     let onOpenDatabaseFullScreen: ((UUID) -> Void)?
     let onOpenLinkedNote: ((UUID) -> Void)?
-    let onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)?
     let onOpenMindMap: ((UUID) -> Void)?
 }
 

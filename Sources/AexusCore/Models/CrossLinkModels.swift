@@ -3,12 +3,9 @@ import Foundation
 // MARK: - Cross-Module Entity Kinds & Relation Types
 
 /// Canonical domain entity kinds participating in Aexus-Notes bidirectional cross-space linking
-/// (`Note <-> Study Studio <-> Block Workspace <-> MindMap Studio <-> Structured Database <-> Draw.io`).
+/// (`Note <-> Block Workspace <-> MindMap <-> Structured Database <-> Draw.io`).
 public enum CrossLinkEntityKind: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
     case note = "note"
-    case studyDocument = "studyDocument"
-    case studyExcerpt = "studyExcerpt"
-    case studyFlashcard = "studyFlashcard"
     case blockPage = "blockPage"
     case workspaceDatabase = "workspaceDatabase"
     case workspaceItem = "workspaceItem"
@@ -19,9 +16,6 @@ public enum CrossLinkEntityKind: String, Codable, CaseIterable, Hashable, Sendab
     public var id: String { rawValue }
 
     // Convenience static aliases for ergonomic call sites across modules
-    public static let study: CrossLinkEntityKind = .studyDocument
-    public static let excerpt: CrossLinkEntityKind = .studyExcerpt
-    public static let flashcard: CrossLinkEntityKind = .studyFlashcard
     public static let page: CrossLinkEntityKind = .blockPage
     public static let database: CrossLinkEntityKind = .workspaceDatabase
     public static let mindmap: CrossLinkEntityKind = .mindMap
@@ -30,9 +24,6 @@ public enum CrossLinkEntityKind: String, Codable, CaseIterable, Hashable, Sendab
     public var displayName: String {
         switch self {
         case .note: return L10n.t("笔记", "Note")
-        case .studyDocument: return L10n.t("阅读文献", "Reader Document")
-        case .studyExcerpt: return L10n.t("阅读摘录", "Study Excerpt")
-        case .studyFlashcard: return L10n.t("闪卡", "Flashcard")
         case .blockPage: return L10n.t("工作区页面", "Workspace Page")
         case .workspaceDatabase: return L10n.t("数据库", "Database")
         case .workspaceItem: return L10n.t("数据库条目", "Database Item")
@@ -45,9 +36,6 @@ public enum CrossLinkEntityKind: String, Codable, CaseIterable, Hashable, Sendab
     public var systemImage: String {
         switch self {
         case .note: return "doc.text"
-        case .studyDocument: return "book.pages"
-        case .studyExcerpt: return "highlighter"
-        case .studyFlashcard: return "rectangle.on.rectangle.angled"
         case .blockPage: return "doc.richtext"
         case .workspaceDatabase: return "tablecells"
         case .workspaceItem: return "checklist"
@@ -66,12 +54,6 @@ public enum CrossLinkEntityKind: String, Codable, CaseIterable, Hashable, Sendab
         switch trimmed.lowercased() {
         case "note", "notes":
             return .note
-        case "study", "studydocument", "study_document", "studydoc", "study_doc", "reader":
-            return .studyDocument
-        case "excerpt", "studyexcerpt", "study_excerpt":
-            return .studyExcerpt
-        case "flashcard", "studyflashcard", "study_flashcard":
-            return .studyFlashcard
         case "page", "blockpage", "block_page", "workspace", "mission":
             return .blockPage
         case "database", "workspacedatabase", "workspace_database":

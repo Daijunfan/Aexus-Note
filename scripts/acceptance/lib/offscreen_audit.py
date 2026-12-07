@@ -368,13 +368,6 @@ class OffscreenAuditor:
         drawio_ws = self._read_source_if_exists("Sources/AexusNotesApp/Views/DrawioStudioWorkspaceView.swift")
         drawio_dock = self._read_source_if_exists("Sources/AexusNotesApp/Views/Drawio/DrawioFloatingToolbarView.swift")
 
-        study_ws = self._read_source_if_exists("Sources/AexusStudy/Studio/StudyStudioWorkspaceView.swift")
-        study_board = self._read_source_if_exists("Sources/AexusStudy/Studio/StudyCardBoardView.swift")
-        study_outline = self._read_source_if_exists("Sources/AexusStudy/Studio/StudyOutlineTreeView.swift")
-        study_flashcards = self._read_source_if_exists(
-            "Sources/AexusStudy/Flashcards/StudyFlashcardReviewView.swift"
-        )
-        study_reader = self._read_source_if_exists("Sources/AexusStudy/Reader/StudyDocumentReaderView.swift")
         block_ws = self._read_source_if_exists("Sources/AexusWorkspace/Studio/BlockWorkspaceStudioView.swift")
 
         preview_host = self.read_source("Sources/AexusNotesApp/Views/CanvasNotePreviewHostView.swift")
@@ -395,20 +388,6 @@ class OffscreenAuditor:
             "if note.isLocked && !appState.isNoteUnlocked(note.id) { LockedNoteGateView(" in preview_flat,
             "} else { NoteEditorView( document: appState.documentBinding(for: note.id)" in preview_flat,
         ))
-        study_flat = compact(study_ws)
-        study_split_geometry = all(token in study_flat for token in (
-            "minimumPaneWidth: CGFloat = width < 680 ? 240 : 285",
-            "dividerWidth: CGFloat = 9", "store.layoutMode == .split && width >= 520",
-            "min(width - minimumPaneWidth - dividerWidth",
-            "max(minimumPaneWidth", "store.compactShowsReader",
-            ".frame(width: split ? leftWidth : width)",
-        ))
-        study_controls = all((
-            all(token in study_outline for token in ("ViewThatFits", "outlineToolbarContent(compact: false)", "outlineToolbarContent(compact: true)")),
-            all(token in study_flashcards for token in ("ViewThatFits", "reviewTopBarContent(compact: false", "reviewTopBarContent(compact: true")),
-            all(token in study_reader for token in ("readerBottomStrip(width:", "width >= 540", "width < 360", "width >= 430", ".more")),
-            all(token in study_board for token in ("floatingTopRightControls", "floatingZoomControls", ".popover(isPresented: $isFilterPopoverPresented", "boardFilterPopover", "presentation == .treeCanvas ? .colorSwimlanes : .treeCanvas", "onAddCard(selectedNodeId)", "zoomAroundCenter(to: baseZoomScale - 0.15)", "zoomAroundCenter(to: baseZoomScale + 0.15)", "setZoomScale(1.0)")),
-        ))
 
         m_col = re.search(r"private var optionalInspectorColumn:.*?(?=\n    @|\n    private )", main_ws, re.S)
         insp_block = m_col.group(0) if m_col else main_ws
@@ -425,7 +404,6 @@ class OffscreenAuditor:
         inspector_files = [
             "Sources/AexusGraph/NoteInspectorView.swift",
             "Sources/AexusGraph/MindMapStudio/MindMapFormatInspectorPanel.swift",
-            "Sources/AexusStudy/Studio/StudyCardInspectorDrawer.swift",
             "Sources/AexusNotesApp/Views/DrawioStudioWorkspaceView.swift",
             "Sources/AexusWorkspace/Studio/BlockWorkspaceStudioView.swift",
             "Sources/AexusGraph/KnowledgeGraphView.swift",
@@ -451,8 +429,6 @@ class OffscreenAuditor:
 
         return {
             "drawio_split_locked_note_gate": drawio_locked_gate,
-            "study_responsive_controls": study_controls,
-            "study_split_baseline_geometry": study_split_geometry,
             "onboarding_unconditional_bug_present": "|| !isAutomatedHeadlessRun" in main_ws,
             "search_sidebar_panel_exists": (
                 self.repo_root / "Sources/AexusNotesApp/Views/SearchSidebarPanel.swift"
@@ -511,7 +487,11 @@ class OffscreenAuditor:
                 "AexusCanvasDSL" in visual_canvas
                 and "scaleEffect(isPinHovered" not in visual_canvas
                 and "scaleEffect(isConvertHovered" not in visual_canvas
-                and ("showsTopHeader: false" in visual_canvas or "topStudioToolbar" not in mindmap_ws)
+                and (
+                    ("nodeFlowHeaderBar" in visual_canvas and "MindMapStudioWorkspaceView(" not in visual_canvas)
+                    or "showsTopHeader: false" in visual_canvas
+                    or "topStudioToolbar" not in mindmap_ws
+                )
             ),
             "visual_canvas_dsl_drawer_min_width": (
                 "AexusCanvasDSL" in visual_canvas
@@ -527,26 +507,11 @@ class OffscreenAuditor:
             "drawio_narrow_adaptive": (
                 bool(drawio_ws)
                 and "canvasPaneWidth >= 380" not in drawio_ws
-                and ("ViewThatFits" in drawio_dock or "ViewThatFits" in drawio_ws)
-            ),
-            # M4 contracts
-            "study_inspector_non_overlapping": (
-                "StudyCardInspectorDrawer" in study_ws
-                and not re.search(r"ZStack\s*\(\s*alignment:\s*\.trailing\s*\)\s*\{\s*mainStageArea", study_ws)
-                and not re.search(
-                    r"ZStack\s*\(\s*alignment:\s*\.trailing\s*\)\s*\{[^}]*StudyCardInspectorDrawer",
-                    study_ws,
-                    re.S,
+                and (
+                    "ViewThatFits" in drawio_dock
+                    or "ViewThatFits" in drawio_ws
+                    or ("DockTier" in drawio_dock and "availableWidth" in drawio_ws)
                 )
-            ),
-            "study_split_min_width_clamped": (
-                bool(study_ws)
-                and ("280" in study_ws or "minPaneWidth" in study_ws or "minSplitPaneWidth" in study_ws)
-            ),
-            "study_subtoolbars_view_that_fits": (
-                "ViewThatFits" in study_board
-                and "ViewThatFits" in study_outline
-                and ("ViewThatFits" in study_flashcards or "ViewThatFits" in study_reader)
             ),
             "block_workspace_view_that_fits": ("ViewThatFits" in block_ws),
             # M5 contracts

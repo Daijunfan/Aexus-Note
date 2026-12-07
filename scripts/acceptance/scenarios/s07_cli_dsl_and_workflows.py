@@ -465,56 +465,6 @@ def t1_f03_03(ctx: TestContext) -> str:
 
 
 @register_test(
-    test_id="T1-F03-04",
-    tier="tier1",
-    feature="F03",
-    surface="CLI",
-    readiness=READINESS_M1,
-    title="CLI Study workflow: import PDF -> excerpt-add -> flashcard -> FSRS review -> Markdown export",
-    description="Exercise study CLI subcommands against real generated PDF and verify FSRS & Markdown output.",
-    module=MOD,
-)
-def t1_f03_04(ctx: TestContext) -> str:
-    ctx.check_milestone(READINESS_M1)
-    cli, ws = ctx.fresh_cli_workspace("f03_04")
-    pdf_path = ctx.create_minimal_pdf(
-        ctx.run_dir / f"study_cli_sample_{uuid.uuid4().hex[:6]}.pdf",
-        "Distributed Knowledge",
-        ["Page 1: WAL consistency across processes.", "Page 2: FSRS-4.5 cloze retention."],
-    )
-    doc = cli.assert_ok(cli.run(["study", "import", str(pdf_path)]), "study import pdf")
-    doc_id = extract_uuid_from_data(doc)
-
-    cli.assert_ok(
-        cli.run(
-            [
-                "study",
-                "excerpt-add",
-                doc_id,
-                "--page",
-                "1",
-                "--quote",
-                "WAL consistency across {{c1::processes}}",
-                "--make-card",
-            ]
-        ),
-        "study excerpt-add",
-    )
-    cards = cli.assert_ok(cli.run(["study", "flashcards", "--doc", doc_id]), "study flashcards")
-    card_list = cards.get("flashcards") if isinstance(cards, dict) else cards
-    if not isinstance(card_list, list) or not card_list:
-        raise TestFailure(f"Expected non-empty flashcards list after --make-card, got {cards!r}")
-    card_id = extract_uuid_from_data(card_list[0])
-    cli.assert_ok(cli.run(["study", "review", card_id, "--rating", "good"]), "study review good")
-
-    md_exp = cli.run(["study", "export", doc_id, "--format", "md"], parse_json=False)
-    if md_exp.returncode != 0 or "WAL consistency" not in md_exp.stdout:
-        raise TestFailure(f"Study MD export invalid: rc={md_exp.returncode} out={md_exp.stdout[:200]}")
-    ws.assert_real_db_untouched()
-    return f"CLI Study import, excerpt, FSRS review, and MD export verified for doc {doc_id}"
-
-
-@register_test(
     test_id="T1-F03-05",
     tier="tier1",
     feature="F03",
@@ -579,7 +529,7 @@ def t2_f03_01(ctx: TestContext) -> str:
     surface="CLI",
     readiness=READINESS_M1,
     title="Missing entity UUID across all domains exits 3 with NOT_FOUND",
-    description="Query nonexistent UUID across note, folder, canvas, study, workspace, link and assert exit 3.",
+    description="Query nonexistent UUID across note, folder, canvas, workspace and link and assert exit 3.",
     module=MOD,
 )
 def t2_f03_02(ctx: TestContext) -> str:
@@ -590,7 +540,6 @@ def t2_f03_02(ctx: TestContext) -> str:
         ["note", "get", missing],
         ["folder", "rename", missing, "X"],
         ["canvas", "get", missing],
-        ["study", "excerpts", missing],
         ["workspace", "page-get", missing],
         ["link", "remove", missing],
     ]
@@ -608,7 +557,7 @@ def t2_f03_02(ctx: TestContext) -> str:
     surface="CLI",
     readiness=READINESS_M1,
     title="Empty DB list/status/doctor/search queries return exit 0 with empty arrays",
-    description="Run status, doctor, note list, search, canvas list, study docs, workspace pages on fresh empty DB.",
+    description="Run status, doctor, note list, search, canvas list and workspace pages on fresh empty DB.",
     module=MOD,
 )
 def t2_f03_03(ctx: TestContext) -> str:
@@ -620,13 +569,12 @@ def t2_f03_03(ctx: TestContext) -> str:
         ["note", "list"],
         ["search", "anything"],
         ["canvas", "list"],
-        ["study", "docs"],
         ["workspace", "pages"],
     ):
         res = fresh_cli.run(args)
         fresh_cli.assert_ok(res, f"empty DB {args}")
     ws.assert_real_db_untouched()
-    return "All 7 read queries on empty DB exited 0 with valid JSON envelopes"
+    return "All 6 read queries on empty DB exited 0 with valid JSON envelopes"
 
 
 @register_test(

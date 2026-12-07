@@ -304,10 +304,6 @@ final class CLIContext {
         CrossLinkRepository(database: try openDatabase())
     }
 
-    func studyRepository() throws -> StudyRepository {
-        StudyRepository(database: try openDatabase())
-    }
-
     func workspaceRepository() throws -> WorkspaceRepository {
         WorkspaceRepository(database: try openDatabase())
     }
@@ -575,8 +571,6 @@ struct AexusCLIMain {
             try CoreCommands.runSearch(args: rest, ctx: ctx)
         case "canvas":
             try CanvasCommands.run(args: rest, ctx: ctx)
-        case "study":
-            try StudyCommands.run(args: rest, ctx: ctx)
         case "workspace":
             try WorkspaceAndLinkCommands.runWorkspace(args: rest, ctx: ctx)
         case "link":
@@ -622,7 +616,6 @@ struct AexusCLIMain {
           canvas                 Manage MindMaps, Draw.io diagrams, and AexusCanvasDSL
                                  (list, get, create, update, delete, convert, export, import,
                                   render, diff, validate, template, dsl)
-          study                  Manage Study Studio docs, excerpts, flashcards, and FSRS review
           workspace              Manage Notion-style block pages and Kanban/Table databases
           link                   Manage note_links and entity_cross_links + graph topology
           backup                 Create, restore, and inspect .aexusbackup bundles
@@ -652,7 +645,6 @@ struct AexusCLIMain {
         case "note": return NoteCommands.rootHelp
         case "pages": return PageTreeCommands.rootHelp
         case "canvas": return CanvasCommands.rootHelp
-        case "study": return StudyCommands.rootHelp
         case "workspace": return WorkspaceAndLinkCommands.workspaceHelp
         case "link": return WorkspaceAndLinkCommands.linkHelp
         default: return nil

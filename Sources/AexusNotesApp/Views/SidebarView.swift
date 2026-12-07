@@ -49,8 +49,7 @@ public struct SidebarView: View {
 
     private var isNarrowCanvas: Bool {
         guard let availableWorkspaceWidth, availableWorkspaceWidth < 1040 else { return false }
-        return sidebarStore.activeSidebarTab == .mindmap
-            || sidebarStore.activeSidebarTab == .drawio
+        return sidebarStore.activeSidebarTab == .drawio
             || sidebarStore.activeSidebarTab == .graph
     }
 
@@ -97,10 +96,10 @@ public struct SidebarView: View {
             } else {
                 ExplorerSidebarPanel(appState: appState)
             }
-        case .study:
-            StudySidebarHostView(appState: appState)
-        case .mindmap, .drawio, .graph:
-            VisualCanvasSidebarPanel(appState: appState, graphSession: graphSession)
+        case .drawio:
+            VisualCanvasSidebarPanel(appState: appState)
+        case .graph:
+            NoteTopologySidebarPanel(appState: appState, graphSession: graphSession)
         case .tagsAndSmart:
             TagsAndSmartSidebarPanel(appState: appState)
         case .attachments:

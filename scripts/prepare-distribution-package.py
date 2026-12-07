@@ -12,7 +12,7 @@ repository = args.repo.resolve()
 destination = args.output.resolve()
 sources = destination / "Sources"
 sources.mkdir(parents=True, exist_ok=True)
-for name in ("AexusNotesApp", "AexusCLI", "AexusEditor", "AexusWorkspace", "AexusStudy"):
+for name in ("AexusNotesApp", "AexusCLI", "AexusEditor", "AexusWorkspace"):
     original = repository / "Sources" / name
     if not original.is_dir():
         raise SystemExit(f"Missing source target: {original}")
@@ -44,10 +44,9 @@ let package = Package(
     targets: [
         .target(name: "AexusEditor", dependencies: [engine], swiftSettings: [.swiftLanguageMode(.v5)]),
         .target(name: "AexusWorkspace", dependencies: [engine], swiftSettings: [.swiftLanguageMode(.v5)]),
-        .target(name: "AexusStudy", dependencies: [engine], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(
             name: "AexusNotesApp",
-            dependencies: [engine, "AexusEditor", "AexusWorkspace", "AexusStudy"],
+            dependencies: [engine, "AexusEditor", "AexusWorkspace"],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: runpaths
         ),

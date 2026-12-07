@@ -121,7 +121,7 @@ final class DrawioNoteOverlayProjection {
         for id in captured.requiredBodyIDs {
             if let cached = appState.cachedNoteBody(for: id) { bodies[id] = cached }
         }
-        let projection = try project(captured, bodies: bodies, using: appState)
+        let projection = try project(captured, bodies: bodies, using: appState, allowSummaryFallback: true)
         try Task.checkCancellation()
         cachedBodies = projection.bodies
         return projection.metadata
@@ -186,7 +186,8 @@ final class DrawioNoteOverlayProjection {
     private func project(
         _ request: Request,
         bodies: [UUID: Note],
-        using appState: AppState
+        using appState: AppState,
+        allowSummaryFallback: Bool = false
     ) throws -> Projection {
         let folders = appState.foldersById
         var metadata: [DrawioNoteOverlayMetadata] = []
@@ -208,11 +209,12 @@ final class DrawioNoteOverlayProjection {
 
             let overlay: DrawioNoteOverlayMetadata
             if summary.isLocked && !identity.isSessionUnlocked {
-                let title = appState.liveNoteTitle(for: id) ?? summary.title
+                let rawTitle = appState.liveNoteTitle(for: id) ?? summary.title
+                let displayTitle = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
                 let folder = folders[summary.folderId]
                 overlay = DrawioNoteOverlayMetadata(
                     noteId: id,
-                    title: title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : title,
+                    title: displayTitle.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : displayTitle,
                     snippet: "Locked Note",
                     folderName: folder?.name ?? L10n.t("笔记", "Notes"),
                     folderColorHex: folder?.colorHex ?? "#F08705",
@@ -229,35 +231,63 @@ final class DrawioNoteOverlayProjection {
                     isDeleted: summary.isDeleted
                 )
             } else {
-                guard let stored = bodies[id] else { throw RepositoryError.noteNotFound(id) }
-                let note = appState.effectiveNoteBodyForFeature(stored)
-                guard note.id == id, note.isLocked == summary.isLocked else { throw CancellationError() }
-                let checklist: (done: Int, total: Int)
-                if let previous = cachedBodies[id], previous.identity == identity {
-                    checklist = previous.checklist
+                if let stored = bodies[id] {
+                    let note = appState.effectiveNoteBodyForFeature(stored)
+                    guard note.id == id, note.isLocked == summary.isLocked else { throw CancellationError() }
+                    let checklist: (done: Int, total: Int)
+                    if let previous = cachedBodies[id], previous.identity == identity {
+                        checklist = previous.checklist
+                    } else {
+                        checklist = DrawioCompilerEngine.countChecklist(in: note.document)
+                    }
+                    let folder = folders[note.folderId]
+                    let displayTitle = LaTeXDisplayFormatter.formatForDisplay(note.title)
+                    let displaySnippet = LaTeXDisplayFormatter.formatForDisplay(note.snippet)
+                    overlay = DrawioNoteOverlayMetadata(
+                        noteId: note.id,
+                        title: displayTitle.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : displayTitle,
+                        snippet: displaySnippet,
+                        folderName: folder?.name ?? L10n.t("笔记", "Notes"),
+                        folderColorHex: folder?.colorHex ?? "#F08705",
+                        tags: note.tags,
+                        wordCount: note.wordCount,
+                        checklistDone: checklist.done,
+                        checklistTotal: checklist.total,
+                        hasMath: note.hasMath,
+                        hasTables: note.hasTables,
+                        hasAttachments: note.hasAttachments,
+                        isPinned: note.isPinned,
+                        isLocked: note.isLocked,
+                        isRedacted: false,
+                        isDeleted: note.isDeleted
+                    )
+                    nextBodies[id] = CachedBody(identity: identity, note: note, checklist: checklist)
+                } else if allowSummaryFallback {
+                    let rawTitle = appState.liveNoteTitle(for: id) ?? summary.title
+                    let displayTitle = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
+                    let displaySnippet = LaTeXDisplayFormatter.formatForDisplay(summary.snippet)
+                    let folder = folders[summary.folderId]
+                    overlay = DrawioNoteOverlayMetadata(
+                        noteId: summary.id,
+                        title: displayTitle.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : displayTitle,
+                        snippet: displaySnippet,
+                        folderName: folder?.name ?? L10n.t("笔记", "Notes"),
+                        folderColorHex: folder?.colorHex ?? "#F08705",
+                        tags: summary.tags,
+                        wordCount: summary.wordCount,
+                        checklistDone: 0,
+                        checklistTotal: 0,
+                        hasMath: summary.hasMath,
+                        hasTables: summary.hasTables,
+                        hasAttachments: summary.hasAttachments,
+                        isPinned: summary.isPinned,
+                        isLocked: summary.isLocked,
+                        isRedacted: false,
+                        isDeleted: summary.isDeleted
+                    )
                 } else {
-                    checklist = DrawioCompilerEngine.countChecklist(in: note.document)
+                    throw RepositoryError.noteNotFound(id)
                 }
-                let folder = folders[note.folderId]
-                overlay = DrawioNoteOverlayMetadata(
-                    noteId: note.id,
-                    title: note.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : note.title,
-                    snippet: note.snippet,
-                    folderName: folder?.name ?? L10n.t("笔记", "Notes"),
-                    folderColorHex: folder?.colorHex ?? "#F08705",
-                    tags: note.tags,
-                    wordCount: note.wordCount,
-                    checklistDone: checklist.done,
-                    checklistTotal: checklist.total,
-                    hasMath: note.hasMath,
-                    hasTables: note.hasTables,
-                    hasAttachments: note.hasAttachments,
-                    isPinned: note.isPinned,
-                    isLocked: note.isLocked,
-                    isRedacted: false,
-                    isDeleted: note.isDeleted
-                )
-                nextBodies[id] = CachedBody(identity: identity, note: note, checklist: checklist)
             }
             metadataByID[id] = overlay
             metadata.append(overlay)

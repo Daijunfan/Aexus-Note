@@ -89,7 +89,6 @@ public struct BlockPageEditorView: View {
     public let onCreateSubpage: ((UUID) -> BlockPage?)?
     public let onOpenDatabaseFullScreen: ((UUID) -> Void)?
     public let onOpenLinkedNote: ((UUID) -> Void)?
-    public let onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)?
     public let onOpenMindMap: ((UUID) -> Void)?
     public let onOpenTemplates: (() -> Void)?
     public let inlineDatabaseBuilder: ((UUID) -> AnyView)?
@@ -147,7 +146,6 @@ public struct BlockPageEditorView: View {
         onCreateSubpage: ((UUID) -> BlockPage?)? = nil,
         onOpenDatabaseFullScreen: ((UUID) -> Void)? = nil,
         onOpenLinkedNote: ((UUID) -> Void)? = nil,
-        onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)? = nil,
         onOpenMindMap: ((UUID) -> Void)? = nil,
         onOpenTemplates: (() -> Void)? = nil,
         inlineDatabaseBuilder: ((UUID) -> AnyView)? = nil,
@@ -168,7 +166,6 @@ public struct BlockPageEditorView: View {
         self.onCreateSubpage = onCreateSubpage
         self.onOpenDatabaseFullScreen = onOpenDatabaseFullScreen
         self.onOpenLinkedNote = onOpenLinkedNote
-        self.onOpenStudyExcerpt = onOpenStudyExcerpt
         self.onOpenMindMap = onOpenMindMap
         self.onOpenTemplates = onOpenTemplates
         self.inlineDatabaseBuilder = inlineDatabaseBuilder ?? inlineDatabaseRenderer
@@ -192,7 +189,6 @@ public struct BlockPageEditorView: View {
         onCreateSubpage: ((UUID) -> BlockPage?)? = nil,
         onOpenDatabaseFullScreen: ((UUID) -> Void)? = nil,
         onOpenLinkedNote: ((UUID) -> Void)? = nil,
-        onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)? = nil,
         onOpenMindMap: ((UUID) -> Void)? = nil,
         onOpenTemplates: (() -> Void)? = nil,
         inlineDatabaseBuilder: ((UUID) -> AnyView)? = nil,
@@ -213,7 +209,6 @@ public struct BlockPageEditorView: View {
         self.onCreateSubpage = onCreateSubpage
         self.onOpenDatabaseFullScreen = onOpenDatabaseFullScreen
         self.onOpenLinkedNote = onOpenLinkedNote
-        self.onOpenStudyExcerpt = onOpenStudyExcerpt
         self.onOpenMindMap = onOpenMindMap
         self.onOpenTemplates = onOpenTemplates
         self.inlineDatabaseBuilder = inlineDatabaseBuilder ?? inlineDatabaseRenderer
@@ -1196,7 +1191,6 @@ public struct BlockPageEditorView: View {
             onCreateSubpage: onCreateSubpage,
             onOpenDatabaseFullScreen: onOpenDatabaseFullScreen,
             onOpenLinkedNote: onOpenLinkedNote,
-            onOpenStudyExcerpt: onOpenStudyExcerpt,
             onOpenMindMap: onOpenMindMap
         )
     }

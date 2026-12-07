@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 @MainActor
 extension AppState {
@@ -170,15 +169,6 @@ extension AppState {
         set {
             if sidebarStore.isTemplatePickerPresented != newValue {
                 sidebarStore.isTemplatePickerPresented = newValue
-            }
-        }
-    }
-
-    public var visualCanvasSubMode: VisualCanvasSubMode {
-        get { sidebarStore.visualCanvasSubMode }
-        set {
-            if sidebarStore.visualCanvasSubMode != newValue {
-                sidebarStore.visualCanvasSubMode = newValue
             }
         }
     }

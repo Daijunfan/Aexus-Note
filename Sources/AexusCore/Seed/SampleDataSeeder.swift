@@ -68,7 +68,7 @@ public enum SampleDataSeeder {
                     TextRun(text: welcomeNoteTitle, isBold: true)
                 ]),
                 RichParagraph(style: .body, runs: [
-                    TextRun(text: "Native 120Hz writing, live Math Notes, MarginNote literature study, and unified visual canvases — crafted for local-first clarity. "),
+                    TextRun(text: "Native 120Hz writing, live Math Notes, Node Flow Pad, and Note Topology Map — crafted for local-first clarity. "),
                     TextRun(text: "#welcome", tagName: "welcome"),
                     TextRun(text: " "),
                     TextRun(text: "#guide", tagName: "guide")
@@ -102,7 +102,7 @@ public enum SampleDataSeeder {
                     TextRun(text: "Explore [[Architecture & Knowledge Graph]] and [[Product Roadmap & Sprint Table]]")
                 ], isChecked: false),
                 RichParagraph(style: .checklist, runs: [
-                    TextRun(text: "Switch to Study Studio (⌘6), Workspace (⌘7), or Visual Canvas (⌘5 / ⌘8)")
+                    TextRun(text: "Switch to Pad · Node Flow (⌘5), Map · Note Topology (⌘4), or Workspace (⌘7)")
                 ], isChecked: false)
             ])
         ])
@@ -115,7 +115,7 @@ public enum SampleDataSeeder {
                     TextRun(text: "Product Roadmap & Sprint Table", isBold: true)
                 ]),
                 RichParagraph(style: .body, runs: [
-                    TextRun(text: "Unified execution milestones across Core Storage, Rich Editor, Study Studio, and Visual Canvas. "),
+                    TextRun(text: "Unified execution milestones across Core Storage, Rich Editor, Pad Node Flow, and Map Topology. "),
                     TextRun(text: "#roadmap", tagName: "roadmap"),
                     TextRun(text: " "),
                     TextRun(text: "#work", tagName: "work")
@@ -128,9 +128,9 @@ public enum SampleDataSeeder {
                 rows: [
                     ["Workstream", "Engine", "Status", "Shortcut"],
                     ["Rich Notes & Math Canvas", "TextKit + Math AST", "Complete", "⌃1 / ⌘N"],
-                    ["MarginNote Study & FSRS", "PDFKit + EPUB + Cloze", "Complete", "⌘6"],
                     ["Block Pages & 6-View DB", "Workspace V2 + Formula", "Complete", "⌘7"],
-                    ["Visual Canvas Studio", "120Hz MindMap + Draw.io", "Complete", "⌘5 / ⌘8"]
+                    ["Pad · Node Flow", "Draw.io + Shape-Note Sync", "Complete", "⌘5"],
+                    ["Map · Note Topology", "Interactive Knowledge Graph", "Complete", "⌘4"]
                 ],
                 hasHeaderRow: true
             )),
@@ -218,7 +218,7 @@ public enum SampleDataSeeder {
                     TextRun(text: "Drop PDFs or images into any note for automatic offline OCR indexing")
                 ]),
                 RichParagraph(style: .bulletList, runs: [
-                    TextRun(text: "Compile structured outlines directly into MindMap or Draw.io diagrams")
+                    TextRun(text: "Compile structured outlines directly into Pad Node Flow diagrams")
                 ])
             ])
         ])

@@ -607,10 +607,10 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         }
         if abs(newHeight - lastReportedHeight) > 0.5 {
             lastReportedHeight = newHeight
-            invalidateIntrinsicContentSize()
             let expectedSegmentId = self.segmentId
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.segmentId == expectedSegmentId else { return }
+                self.invalidateIntrinsicContentSize()
                 self.onHeightChange?(newHeight)
             }
         }

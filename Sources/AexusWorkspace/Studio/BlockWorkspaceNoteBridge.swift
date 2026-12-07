@@ -167,9 +167,6 @@ public enum BlockWorkspaceNoteBridge {
                     }
                 case .syncedBlock:
                     render(block.children, indent: indent)
-                case .studyExcerptEmbed:
-                    let pageTag = block.embeddedPageIndex.map { " (P.\($0 + 1))" } ?? ""
-                    lines.append("\(pad)> 📖 \(text)\(pageTag)")
                 case .mindMapEmbed:
                     lines.append("\(pad)- 🧠 \(L10n.t("思维导图", "Mind Map")): \(text)")
                 case .tableOfContents:

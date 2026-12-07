@@ -92,22 +92,6 @@ public struct BlockWorkspaceBridge {
         return database
     }
 
-    public func studyExcerptBlock(excerptId: UUID) throws -> PageBlock? {
-        guard let excerpt = try StudyRepository(database: pages.database).fetchExcerpt(id: excerptId) else { return nil }
-        return .studyExcerptEmbed(
-            excerptId: excerpt.id, documentId: excerpt.documentId, pageIndex: excerpt.pageIndex,
-            quote: excerpt.quoteText, comment: excerpt.commentText
-        )
-    }
-
-    public func embedStudyExcerpt(pageId: UUID, excerptId: UUID) throws -> PageBlock? {
-        _ = try activePage(pageId)
-        guard let block = try studyExcerptBlock(excerptId: excerptId) else { return nil }
-        _ = try pages.updateWorkspacePage(id: pageId) { $0.blocks.append(block) }
-        try link(pageId: pageId, kind: .studyExcerpt, id: excerptId, relation: .reference)
-        return block
-    }
-
     @discardableResult
     public func createStructuredDatabase(
         title: String, icon: String = "tablecells", colorHex: String = "#007AFF",

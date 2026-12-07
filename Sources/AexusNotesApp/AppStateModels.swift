@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 // MARK: - Navigation & Workspace Enums
 
@@ -35,9 +34,7 @@ public enum SidebarDestination: Hashable, Identifiable {
 
 public enum SidebarActivityTab: String, CaseIterable, Identifiable {
     case explorer
-    case study
     case workspace
-    case mindmap
     case tagsAndSmart
     case attachments
     case graph
@@ -49,9 +46,7 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .explorer: return L10n.t("笔记与页面", "Notes & Pages")
-        case .study: return L10n.t("超级阅读器", "Super Reader")
         case .workspace: return L10n.t("页面与数据库", "Pages & Databases")
-        case .mindmap: return L10n.t("思维导图", "Mind Map")
         case .tagsAndSmart: return L10n.t("标签与智能文件夹", "Tags & Smart Folders")
         case .attachments: return L10n.t("附件中心", "Attachments")
         case .graph: return L10n.t("笔记拓扑", "Note Topology")
@@ -63,9 +58,7 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
     public var systemImage: String {
         switch self {
         case .explorer: return "folder"
-        case .study: return "book.pages"
         case .workspace: return "square.grid.2x2"
-        case .mindmap: return "arrow.triangle.branch"
         case .tagsAndSmart: return "tag"
         case .attachments: return "paperclip"
         case .graph: return "point.3.connected.trianglepath.dotted"
@@ -77,9 +70,7 @@ public enum SidebarActivityTab: String, CaseIterable, Identifiable {
     public var shortcutHint: String {
         switch self {
         case .explorer: return "⌃1"
-        case .study: return "⌘6"
         case .workspace: return "⌘7"
-        case .mindmap: return "⌘8"
         case .tagsAndSmart: return "⌃3"
         case .attachments: return "⌃4"
         case .graph: return "⌘4"

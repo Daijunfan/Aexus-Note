@@ -198,9 +198,10 @@ public final class DrawioStudioStore: ObservableObject {
     public func bindCellToExistingNote(cellId: String?, noteId: UUID) {
         guard let appState, let summary = appState.referenceNoteSummary(for: noteId), !summary.isDeleted else { return }
         let title = appState.liveNoteTitle(for: noteId) ?? summary.title
-        let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let formattedTitle = LaTeXDisplayFormatter.formatForDisplay(title)
+        let displayTitle = formattedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? L10n.t("无标题笔记", "Untitled Note")
-            : title
+            : formattedTitle
         pushAllNoteMetadataOverlays()
         canvasController.bindCellToExistingNote(
             cellId: cellId ?? canvasController.selectedCellId,
@@ -522,7 +523,20 @@ public final class DrawioStudioStore: ObservableObject {
 
     public func reloadDiagramsAndBindings() {
         guard let repository else { return }
-        if let fetchedDiagrams = try? repository.fetchAllDiagrams() {
+        if var fetchedDiagrams = try? repository.fetchAllDiagrams() {
+            for idx in fetchedDiagrams.indices {
+                if let counts = DrawioRepository.countXMLVerticesAndEdges(in: fetchedDiagrams[idx].xmlContent),
+                   (counts.nodes > 0 || counts.edges > 0),
+                   (counts.nodes != fetchedDiagrams[idx].nodeCount || counts.edges != fetchedDiagrams[idx].edgeCount) {
+                    fetchedDiagrams[idx].nodeCount = counts.nodes
+                    fetchedDiagrams[idx].edgeCount = counts.edges
+                    try? repository.updateCachedMetrics(
+                        diagramId: fetchedDiagrams[idx].id,
+                        nodeCount: counts.nodes,
+                        edgeCount: counts.edges
+                    )
+                }
+            }
             if diagrams != fetchedDiagrams {
                 diagrams = fetchedDiagrams
             }
@@ -717,13 +731,14 @@ public final class DrawioStudioStore: ObservableObject {
                     noteId: $0.noteId
                 )
             }
-            created.nodeCount = bindings.count
+            let effectiveNodeCount = max(created.nodeCount, bindings.count)
+            created.nodeCount = effectiveNodeCount
             created.edgeCount = compiled.edgeCount
             try repository.saveDiagramSnapshotAndBindings(
                 diagramId: created.id,
                 xmlContent: compiled.xml,
                 svgPreview: previewSVG,
-                nodeCount: bindings.count,
+                nodeCount: effectiveNodeCount,
                 edgeCount: compiled.edgeCount,
                 pageCount: 1,
                 bindings: bindings
@@ -947,7 +962,7 @@ public final class DrawioStudioStore: ObservableObject {
                 diagramId: created.id,
                 xmlContent: compiled.xml,
                 svgPreview: previewSVG,
-                nodeCount: max(1, bindings.count),
+                nodeCount: max(1, max(created.nodeCount, bindings.count)),
                 edgeCount: compiled.edgeCount,
                 pageCount: 1,
                 bindings: bindings
@@ -1020,7 +1035,7 @@ public final class DrawioStudioStore: ObservableObject {
                 diagramId: created.id,
                 xmlContent: compiled.xml,
                 svgPreview: previewSVG,
-                nodeCount: bindings.count,
+                nodeCount: max(created.nodeCount, bindings.count),
                 edgeCount: compiled.edgeCount,
                 pageCount: 1,
                 bindings: bindings

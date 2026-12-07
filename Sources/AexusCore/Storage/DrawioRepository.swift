@@ -403,6 +403,116 @@ public final class DrawioRepository: @unchecked Sendable {
         return working
     }
 
+    /// Updates cached `node_count` and `edge_count` for a diagram without touching `updated_at` or bindings.
+    public func updateCachedMetrics(diagramId: UUID, nodeCount: Int, edgeCount: Int) throws {
+        try database.inTransaction { conn in
+            try conn.run(
+                """
+                UPDATE drawio_diagrams
+                SET node_count = ?, edge_count = ?
+                WHERE id = ?;
+                """,
+                params: [
+                    .int(Int64(max(0, nodeCount))),
+                    .int(Int64(max(0, edgeCount))),
+                    .uuid(diagramId)
+                ]
+            )
+        }
+    }
+
+    /// Counts countable vertices and edges in Draw.io XML, matching `PostConfig.js`'s `_extractAllBindingsAndEdges`.
+    /// Returns `nil` when `xml` is empty, unparseable, or contains no `<root>` graph model (so callers preserve stored counts).
+    public static func countXMLVerticesAndEdges(in xml: String) -> (nodes: Int, edges: Int)? {
+        guard !xml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let unpacked = AexusCanvasDSL.unpackDrawioPagesWithBindings(xml)
+        guard let doc = try? XMLDocument(xmlString: unpacked, options: []),
+              let root = doc.rootElement() else {
+            return nil
+        }
+        let rootElements = ((try? root.nodes(forXPath: ".//root")) ?? []).compactMap { $0 as? XMLElement }
+        guard !rootElements.isEmpty else { return nil }
+
+        var totalVertices = 0
+        var totalEdges = 0
+
+        for rootEl in rootElements {
+            let allElements = ((try? rootEl.nodes(forXPath: ".//*")) ?? []).compactMap { $0 as? XMLElement }
+            var layerIds: Set<String> = ["1"]
+            for el in allElements where el.name == "mxCell" && el.attribute(forName: "parent")?.stringValue == "0" {
+                if let lid = el.attribute(forName: "id")?.stringValue, !lid.isEmpty, lid != "0" {
+                    layerIds.insert(lid)
+                }
+            }
+
+            for el in allElements {
+                let tagName = el.name ?? ""
+                if tagName == "UserObject" || tagName == "object" {
+                    guard let innerCell = el.elements(forName: "mxCell").first else { continue }
+                    if innerCell.attribute(forName: "vertex")?.stringValue == "1" {
+                        let nid = el.attribute(forName: "aexusNoteId")?.stringValue?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if isCountableXMLVertex(innerCell, hasBoundNote: !nid.isEmpty, layerIds: layerIds) {
+                            totalVertices += 1
+                        }
+                    } else if innerCell.attribute(forName: "edge")?.stringValue == "1" {
+                        totalEdges += 1
+                    }
+                } else if tagName == "mxCell" {
+                    let parentTag = (el.parent as? XMLElement)?.name ?? ""
+                    if parentTag == "UserObject" || parentTag == "object" {
+                        continue
+                    }
+                    if el.attribute(forName: "vertex")?.stringValue == "1" {
+                        if isCountableXMLVertex(el, hasBoundNote: false, layerIds: layerIds) {
+                            totalVertices += 1
+                        }
+                    } else if el.attribute(forName: "edge")?.stringValue == "1" {
+                        totalEdges += 1
+                    }
+                }
+            }
+        }
+
+        return (nodes: totalVertices, edges: totalEdges)
+    }
+
+    private static func isTextCaptionCellStyle(_ style: String) -> Bool {
+        let isTextPrimitive = style.hasPrefix("text;") || style.contains(";text;") || style.contains("text=1")
+        let hasNoBox = style.contains("strokeColor=none") && style.contains("fillColor=none")
+        return isTextPrimitive && hasNoBox
+    }
+
+    private static func isCountableXMLVertex(
+        _ mxCell: XMLElement,
+        hasBoundNote: Bool,
+        layerIds: Set<String>
+    ) -> Bool {
+        guard mxCell.attribute(forName: "vertex")?.stringValue == "1" else { return false }
+        let id = mxCell.attribute(forName: "id")?.stringValue ?? ""
+        let parentId = mxCell.attribute(forName: "parent")?.stringValue ?? ""
+        if id == "0" || id == "1" || id == "__figure_title__" || parentId == "0" {
+            return false
+        }
+        if let firstGeo = mxCell.elements(forName: "mxGeometry").first,
+           firstGeo.attribute(forName: "relative")?.stringValue == "1" {
+            return false
+        }
+        let style = mxCell.attribute(forName: "style")?.stringValue ?? ""
+        if style.contains("part=1")
+            || style.contains("childLayout=")
+            || style.contains("portConstraint=")
+            || style.contains("shape=line")
+            || style.contains("shape=partialRectangle") {
+            return false
+        }
+        if hasBoundNote { return true }
+        if isTextCaptionCellStyle(style) {
+            return parentId.isEmpty || parentId == "1" || layerIds.contains(parentId)
+        }
+        return true
+    }
+
     /// Strips `aexusNoteId="..."` attributes from Draw.io XML (all bindings when `matchingNoteIds == nil`, or only matching UUIDs).
     public static func stripNoteBindingsFromXML(_ xml: String, matchingNoteIds: Set<String>?) -> String {
         guard xml.range(of: "aexusNoteId", options: .caseInsensitive) != nil else { return xml }

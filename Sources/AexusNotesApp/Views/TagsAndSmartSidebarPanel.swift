@@ -52,10 +52,23 @@ public struct TagsAndSmartSidebarPanel: View {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     sectionTitle(L10n.t("智能文件夹", "Smart Folders"))
                     if sidebarStore.snapshot.smartFolderRows.isEmpty {
-                        Button(L10n.t("新建智能文件夹…", "New Smart Folder…")) { appState.openNewSmartFolderSheet() }
-                            .buttonStyle(.link)
+                        Button {
+                            appState.openNewSmartFolderSheet()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus.circle")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                Text(L10n.t("新建智能文件夹…", "New Smart Folder…"))
+                                    .font(.system(size: 12.5, weight: .medium))
+                            }
+                            .foregroundStyle(sidebarStore.accessibleAccentColor)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 7, showHoverBackground: true))
+                        .aexusPointingHand()
                     }
                     ForEach(sidebarStore.snapshot.smartFolderRows) { row in
                         smartFolderRow(row)
@@ -162,10 +175,12 @@ public struct TagsAndSmartSidebarPanel: View {
                 Button(L10n.t("删除智能文件夹", "Delete Smart Folder"), systemImage: "trash", role: .destructive) { appState.deleteSmartFolder(id: row.id) }
             } label: {
                 Image(systemName: "ellipsis")
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
                     .frame(width: 19)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .tint(AppleNotesTheme.secondaryText)
             .fixedSize()
             .aexusPointingHand()
             .help(L10n.t("智能文件夹操作：\(row.smartFolder.name)", "Smart folder actions: \(row.smartFolder.name)"))
@@ -190,10 +205,12 @@ public struct TagsAndSmartSidebarPanel: View {
                 Button(L10n.t("删除标签…", "Delete Tag…"), systemImage: "trash", role: .destructive) { deletingTag = item.tag }
             } label: {
                 Image(systemName: "ellipsis")
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
                     .frame(width: 19)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .tint(AppleNotesTheme.secondaryText)
             .fixedSize()
             .aexusPointingHand()
             .help(L10n.t("标签操作：#\(item.tag)", "Tag actions: #\(item.tag)"))

@@ -34,7 +34,6 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
             "workspace_databases", "workspace_items",
             "drawio_diagrams", "drawio_node_bindings",
             "task_categories", "note_tasks_index",
-            "study_documents", "study_excerpts", "study_ink_strokes", "study_flashcards",
             "block_pages", "mindmap_documents", "entity_cross_links"
         ]
         for table in expectedTables {
@@ -255,7 +254,7 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
             INSERT INTO smart_folders VALUES ('\(smartFolderId.uuidString)', 'Migration Watch', 'sparkles', 'all', '[]', \(now), \(now));
             INSERT INTO drawio_diagrams VALUES ('\(diagramId.uuidString)', '\(rootFolderId.uuidString)', 'System Topology', '<mxfile></mxfile>', NULL, 'flowchart', '#F08705', 1, 0, 1, 1, 0, 1, 0, \(now), \(now));
             INSERT INTO workspace_databases VALUES ('\(workspaceDbId.uuidString)', 'Product Roadmap', 'tablecells', '#007AFF', '[]', '[]', '[]', 'board', 0, \(now), \(now));
-            INSERT INTO workspace_items VALUES ('\(workspaceItemId.uuidString)', '\(workspaceDbId.uuidString)', 'Ship Study Studio', 'Native PDFKit', '\(UUID().uuidString)', 0, 0, NULL, NULL, 0, 2, 1, '["v6"]', NULL, '[]', '{}', NULL, NULL, \(now), \(now));
+            INSERT INTO workspace_items VALUES ('\(workspaceItemId.uuidString)', '\(workspaceDbId.uuidString)', 'Ship Node Flow Studio', 'Native PDFKit', '\(UUID().uuidString)', 0, 0, NULL, NULL, 0, 2, 1, '["v6"]', NULL, '[]', '{}', NULL, NULL, \(now), \(now));
             INSERT INTO workspace_databases VALUES ('\(legacyReminderDbId.uuidString)', 'System Reminders', 'checklist', '#FF9500', '[]', '[]', '[]', 'reminders', 1, \(now), \(now));
             INSERT INTO workspace_items VALUES ('\(legacyReminderItemId.uuidString)', '\(legacyReminderDbId.uuidString)', 'Anti-Eng-Verify Migration', 'Check WAL', '\(UUID().uuidString)', 0, 0, NULL, \(now + 3600), 1, 1, 1, '[]', NULL, '[]', '{}', NULL, NULL, \(now), \(now));
             """)
@@ -477,51 +476,11 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
             XCTAssertEqual(dbFolder?.1, "{}")
         }
 
-        // Verify v6 foreign key cascades across study_documents -> excerpts / ink / flashcards & note SET NULL
-        let studyDocId = UUID()
-        let parentExcerptId = UUID()
-        let childExcerptId = UUID()
-        let strokeId = UUID()
-        let flashcardId = UUID()
+        // Verify v6 foreign key cascades across note -> block_pages / mindmap_documents SET NULL
         let blockPageId = UUID()
         let mindmapId = UUID()
 
         try db.inTransaction { conn in
-            try conn.run(
-                """
-                INSERT INTO study_documents (id, title, file_path, format, page_count, current_page, reading_progress, paper_tone, folder_id, linked_mindmap_id, linked_note_id, metadata_json, created_at, updated_at)
-                VALUES (?, 'Attention Is All You Need', '/tmp/paper.pdf', 'pdf', 15, 2, 0.2, 'paper', ?, ?, ?, '{}', ?, ?);
-                """,
-                params: [.uuid(studyDocId), .uuid(folderId), .text(mindmapId.uuidString), .uuid(noteId), .double(now), .double(now)]
-            )
-            try conn.run(
-                """
-                INSERT INTO study_excerpts (id, document_id, parent_id, kind, page_index, rect_json, chapter_id, quote_text, card_title, comment_text, color_hex, tags_json, snapshot_image_path, sort_order, is_collapsed, linked_note_id, linked_mindmap_node_id, created_at, updated_at)
-                VALUES (?, ?, NULL, 'text', 2, NULL, NULL, 'Scaled Dot-Product Attention', 'Core Attention', '', '#FFD60A', '[]', NULL, 0, 0, ?, NULL, ?, ?);
-                """,
-                params: [.uuid(parentExcerptId), .uuid(studyDocId), .uuid(noteId), .double(now), .double(now)]
-            )
-            try conn.run(
-                """
-                INSERT INTO study_excerpts (id, document_id, parent_id, kind, page_index, rect_json, chapter_id, quote_text, card_title, comment_text, color_hex, tags_json, snapshot_image_path, sort_order, is_collapsed, linked_note_id, linked_mindmap_node_id, created_at, updated_at)
-                VALUES (?, ?, ?, 'text', 3, NULL, NULL, 'Multi-Head Attention', 'MHA', '', '#34C759', '[]', NULL, 1, 0, NULL, NULL, ?, ?);
-                """,
-                params: [.uuid(childExcerptId), .uuid(studyDocId), .uuid(parentExcerptId), .double(now), .double(now)]
-            )
-            try conn.run(
-                """
-                INSERT INTO study_ink_strokes (id, document_id, page_index, tool, color_hex, line_width, opacity, points_json, created_at)
-                VALUES (?, ?, 2, 'pen', '#FF3B30', 2.5, 1.0, '[]', ?);
-                """,
-                params: [.uuid(strokeId), .uuid(studyDocId), .double(now)]
-            )
-            try conn.run(
-                """
-                INSERT INTO study_flashcards (id, document_id, excerpt_id, front, back, cloze_source, deck_name, state, stability, difficulty, elapsed_days, scheduled_days, reps, lapses, due_at, last_review_at, created_at, updated_at)
-                VALUES (?, ?, ?, 'What scales QK^T?', '1/sqrt(d_k)', NULL, 'Transformers', 'new', 0, 5.0, 0, 0, 0, 0, ?, NULL, ?, ?);
-                """,
-                params: [.uuid(flashcardId), .uuid(studyDocId), .uuid(parentExcerptId), .double(now), .double(now), .double(now)]
-            )
             try conn.run(
                 """
                 INSERT INTO block_pages (id, parent_page_id, folder_id, title, icon, cover_style, is_favorite, is_template, is_full_width, is_deleted, blocks_json, properties_json, linked_note_id, sort_order, created_at, updated_at)
@@ -532,37 +491,10 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
             try conn.run(
                 """
                 INSERT INTO mindmap_documents (id, title, icon, folder_id, structure_raw, theme_id, root_node_id, nodes_json, annotations_json, linked_study_doc_id, linked_note_id, is_favorite, node_count, created_at, updated_at)
-                VALUES (?, 'Attention Map', 'arrow.triangle.branch', ?, 'mindMap', 'classicPaper', 'root-1', '[]', '{}', ?, ?, 1, 5, ?, ?);
+                VALUES (?, 'Attention Map', 'arrow.triangle.branch', ?, 'mindMap', 'classicPaper', 'root-1', '[]', '{}', NULL, ?, 1, 5, ?, ?);
                 """,
-                params: [.uuid(mindmapId), .uuid(folderId), .uuid(studyDocId), .uuid(noteId), .double(now), .double(now)]
+                params: [.uuid(mindmapId), .uuid(folderId), .uuid(noteId), .double(now), .double(now)]
             )
-        }
-
-        // Deleting parent excerpt sets child excerpt's parent_id and flashcard's excerpt_id to NULL without deleting them
-        try db.inTransaction { conn in
-            try conn.run("DELETE FROM study_excerpts WHERE id = ?;", params: [.uuid(parentExcerptId)])
-            let childParent = try XCTUnwrap(
-                try conn.queryOne("SELECT parent_id FROM study_excerpts WHERE id = ?;", params: [.uuid(childExcerptId)]) { $0.optionalString(0) }
-            )
-            XCTAssertNil(childParent)
-
-            let cardExcerpt = try XCTUnwrap(
-                try conn.queryOne("SELECT excerpt_id FROM study_flashcards WHERE id = ?;", params: [.uuid(flashcardId)]) { $0.optionalString(0) }
-            )
-            XCTAssertNil(cardExcerpt)
-        }
-
-        // Deleting study_document cascades excerpts, ink strokes, and flashcards, and sets mindmap_documents.linked_study_doc_id = NULL
-        try db.inTransaction { conn in
-            try conn.run("DELETE FROM study_documents WHERE id = ?;", params: [.uuid(studyDocId)])
-            XCTAssertEqual(try conn.scalarInt("SELECT COUNT(*) FROM study_excerpts WHERE document_id = ?;", params: [.uuid(studyDocId)]), 0)
-            XCTAssertEqual(try conn.scalarInt("SELECT COUNT(*) FROM study_ink_strokes WHERE document_id = ?;", params: [.uuid(studyDocId)]), 0)
-            XCTAssertEqual(try conn.scalarInt("SELECT COUNT(*) FROM study_flashcards WHERE document_id = ?;", params: [.uuid(studyDocId)]), 0)
-
-            let mapLinkedDoc = try XCTUnwrap(
-                try conn.queryOne("SELECT linked_study_doc_id FROM mindmap_documents WHERE id = ?;", params: [.uuid(mindmapId)]) { $0.optionalString(0) }
-            )
-            XCTAssertNil(mapLinkedDoc)
         }
 
         // Deleting note sets block_pages.linked_note_id & mindmap_documents.linked_note_id = NULL
@@ -572,6 +504,11 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
                 try conn.queryOne("SELECT linked_note_id FROM block_pages WHERE id = ?;", params: [.uuid(blockPageId)]) { $0.optionalString(0) }
             )
             XCTAssertNil(pageLinkedNote)
+
+            let mapLinkedNote = try XCTUnwrap(
+                try conn.queryOne("SELECT linked_note_id FROM mindmap_documents WHERE id = ?;", params: [.uuid(mindmapId)]) { $0.optionalString(0) }
+            )
+            XCTAssertNil(mapLinkedNote)
         }
     }
 
@@ -582,8 +519,7 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         let crossRepo = CrossLinkRepository(database: db)
 
         let noteId = UUID()
-        let studyDocId = UUID()
-        let excerptId = UUID()
+        let drawioId = UUID()
         let pageId = UUID()
         let mapId = UUID()
 
@@ -610,49 +546,49 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         XCTAssertEqual(intraPage.sourceSubId, "block-intro")
         XCTAssertEqual(intraPage.targetSubId, "block-conclusion")
 
-        // 3. Idempotent creation across Note <-> StudyExcerpt <-> MindMap <-> BlockPage
+        // 3. Idempotent creation across Note <-> DrawioDiagram <-> MindMapNode <-> BlockPage
         let firstEdge = try crossRepo.link(
             sourceKind: .mindMapNode,
             sourceId: mapId,
             sourceSubId: "topic-42",
-            targetKind: .studyExcerpt,
-            targetId: excerptId,
+            targetKind: .drawioDiagram,
+            targetId: drawioId,
             targetSubId: "page:7",
-            relation: .excerptSource
+            relation: .embed
         )
         let duplicateEdge = try crossRepo.link(
             sourceKind: .mindMapNode,
             sourceId: mapId,
             sourceSubId: "topic-42",
-            targetKind: .studyExcerpt,
-            targetId: excerptId,
+            targetKind: .drawioDiagram,
+            targetId: drawioId,
             targetSubId: "page:7",
-            relation: .excerptSource
+            relation: .embed
         )
         XCTAssertEqual(firstEdge.id, duplicateEdge.id)
 
-        let pageToStudy = try crossRepo.link(
+        let pageToDiagram = try crossRepo.link(
             from: CrossLinkEndpoint(kind: .blockPage, id: pageId, subId: "embed-1"),
-            to: CrossLinkEndpoint(kind: .studyDocument, id: studyDocId),
+            to: CrossLinkEndpoint(kind: .drawioDiagram, id: drawioId),
             relation: .embed
         )
-        let studyToNote = try crossRepo.link(
-            sourceKind: .studyExcerpt,
-            sourceId: excerptId,
+        let diagramToNote = try crossRepo.link(
+            sourceKind: .drawioDiagram,
+            sourceId: drawioId,
             targetKind: .note,
             targetId: noteId,
             relation: .derivedFrom
         )
-        XCTAssertNotEqual(pageToStudy.id, studyToNote.id)
+        XCTAssertNotEqual(pageToDiagram.id, diagramToNote.id)
 
-        // 4. Bidirectional queries on `excerptId` (has 1 incoming from MindMapNode + 1 outgoing to Note)
-        let excerptAll = try crossRepo.links(for: .studyExcerpt, id: excerptId)
-        XCTAssertEqual(excerptAll.count, 2)
-        XCTAssertEqual(try crossRepo.incomingLinks(to: .studyExcerpt, id: excerptId).map(\.id), [firstEdge.id])
-        XCTAssertEqual(try crossRepo.outgoingLinks(from: .studyExcerpt, id: excerptId).map(\.id), [studyToNote.id])
+        // 4. Bidirectional queries on `drawioId` (2 incoming from MindMapNode & BlockPage + 1 outgoing to Note)
+        let diagramAll = try crossRepo.links(for: .drawioDiagram, id: drawioId)
+        XCTAssertEqual(diagramAll.count, 3)
+        XCTAssertEqual(Set(try crossRepo.incomingLinks(to: .drawioDiagram, id: drawioId).map(\.id)), Set([firstEdge.id, pageToDiagram.id]))
+        XCTAssertEqual(try crossRepo.outgoingLinks(from: .drawioDiagram, id: drawioId).map(\.id), [diagramToNote.id])
 
-        let excerptCounterparts = try crossRepo.relatedEntities(for: .studyExcerpt, id: excerptId)
-        XCTAssertEqual(Set(excerptCounterparts.map(\.kind)), Set([.mindMapNode, .note]))
+        let diagramCounterparts = try crossRepo.relatedEntities(for: .drawioDiagram, id: drawioId)
+        XCTAssertEqual(Set(diagramCounterparts.map(\.kind)), Set([.blockPage, .mindMapNode, .note]))
 
         // 5. Sub-anchor scoped query
         let subFiltered = try crossRepo.links(for: .mindMapNode, id: mapId, subId: "topic-42")
@@ -660,9 +596,9 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         XCTAssertTrue(try crossRepo.links(for: .mindMapNode, id: mapId, subId: "topic-999").isEmpty)
 
         // 6. `aexus://` URI round-trip & alias parsing
-        let uri = AexusEntityURI(kind: .studyExcerpt, entityId: excerptId, subId: "page-7", pageIndex: 6, title: "Transformer Attention")
+        let uri = AexusEntityURI(kind: .drawioDiagram, entityId: drawioId, subId: "page-7", pageIndex: 6, title: "Transformer Attention")
         let encoded = uri.urlString
-        XCTAssertTrue(encoded.hasPrefix("aexus://studyExcerpt/"))
+        XCTAssertTrue(encoded.hasPrefix("aexus://drawioDiagram/"))
         let decoded = try XCTUnwrap(AexusEntityURI.parse(encoded))
         XCTAssertEqual(decoded, uri)
 
@@ -695,7 +631,7 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
 
         let pageId = UUID()
         let mapId = UUID()
-        let ghostDocId = UUID()
+        let ghostDiagramId = UUID()
         let now = Date().timeIntervalSince1970
 
         try db.inTransaction { conn in
@@ -755,8 +691,8 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         XCTAssertFalse(revealedSummary.isRedactedLocked)
         XCTAssertEqual(revealedSummary.title, "Top Secret Salary")
 
-        // 3. Orphan pruning removes links to non-existent study_documents while keeping valid links
-        _ = try crossRepo.link(sourceKind: .blockPage, sourceId: pageId, targetKind: .studyDocument, targetId: ghostDocId)
+        // 3. Orphan pruning removes links to non-existent drawio_diagrams while keeping valid links
+        _ = try crossRepo.link(sourceKind: .blockPage, sourceId: pageId, targetKind: .drawioDiagram, targetId: ghostDiagramId)
         XCTAssertEqual(try crossRepo.outgoingLinks(from: .blockPage, id: pageId).count, 4)
 
         let pruned = try crossRepo.pruneOrphanedLinks()
@@ -780,7 +716,6 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
 
         let srcDB = try DatabaseManager(databaseURL: srcDir.appendingPathComponent("notes.sqlite"))
         let srcNoteRepo = NoteRepository(database: srcDB, attachmentStore: AttachmentStore(baseURL: srcDir))
-        let srcStudyRepo = StudyRepository(database: srcDB)
         let srcPageRepo = BlockPageRepository(database: srcDB)
         let srcWsRepo = WorkspaceRepository(database: srcDB)
         let srcMapRepo = MindMapRepository(database: srcDB)
@@ -789,69 +724,11 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         let folder = try srcNoteRepo.defaultNotesFolder()
         let note = try srcNoteRepo.createNote(inFolder: folder.id, document: .fromPlainText("Unified Provenance Note\nBody"))
 
-        // 1. Study Studio entities (Document + Parent/Child Excerpts + Ink Stroke + Flashcard)
-        let studyDoc = try srcStudyRepo.saveDocument(
-            StudyDocument(
-                title: "MarginNote Native Spec",
-                filePath: "/tmp/spec.pdf",
-                format: .pdf,
-                pageCount: 24,
-                currentPage: 5,
-                readingProgress: 0.25,
-                paperTone: .sepia,
-                folderId: folder.id,
-                linkedNoteId: note.id
-            )
-        )
-        let rootExcerpt = try srcStudyRepo.saveExcerpt(
-            StudyExcerpt(
-                documentId: studyDoc.id,
-                pageIndex: 5,
-                rect: StudyNormalizedRect(x: 0.1, y: 0.2, width: 0.6, height: 0.08),
-                quoteText: "Normalized coordinates survive Retina scaling.",
-                cardTitle: "Coordinate Invariant",
-                colorHex: "#FFD60A",
-                tags: ["pdf", "geometry"],
-                linkedNoteId: note.id
-            )
-        )
-        let childExcerpt = try srcStudyRepo.saveExcerpt(
-            StudyExcerpt(
-                documentId: studyDoc.id,
-                parentId: rootExcerpt.id,
-                pageIndex: 6,
-                quoteText: "FSRS v4 power-law forgetting curve.",
-                cardTitle: "Spaced Repetition"
-            )
-        )
-        try srcStudyRepo.saveInkStrokesBatch([
-            StudyInkStroke(
-                documentId: studyDoc.id,
-                pageIndex: 5,
-                tool: .pen,
-                colorHex: "#FF3B30",
-                points: [StudyInkPoint(x: 0.15, y: 0.22, pressure: 0.8), StudyInkPoint(x: 0.45, y: 0.25, pressure: 0.6)]
-            )
-        ])
-        try srcStudyRepo.saveFlashcardsBatch([
-            StudyFlashcard(
-                documentId: studyDoc.id,
-                excerptId: rootExcerpt.id,
-                front: "What range does StudyNormalizedRect use?",
-                back: "[0, 1] unit square",
-                deckName: "Architecture",
-                state: .review,
-                stability: 8.5,
-                difficulty: 4.2,
-                reps: 3
-            )
-        ])
-
-        // 2. Block Workspace (Parent & Child BlockPages + DatabaseV2 AdvancedConfig)
+        // 1. Block Workspace (Parent & Child BlockPages + DatabaseV2 AdvancedConfig)
         let rootPage = try srcPageRepo.createPage(
             title: "Workspace Hub",
             folderId: folder.id,
-            blocks: [.heading1("Overview"), .studyExcerptEmbed(excerptId: rootExcerpt.id, quote: "Coordinate Invariant")]
+            blocks: [.heading1("Overview"), .paragraph("Coordinate Invariant")]
         )
         let childPage = try srcPageRepo.createPage(title: "Nested Subpage", parentPageId: rootPage.id, folderId: folder.id)
         let wsDB = try srcWsRepo.saveDatabase(
@@ -865,19 +742,18 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
             forDatabase: wsDB.id
         )
 
-        // 3. MindMap Studio workbook & CrossLinks
+        // 2. MindMap Studio workbook & CrossLinks
         var mapDoc = try srcMapRepo.createDocument(
             title: "XMind Knowledge Synthesis",
             folderId: folder.id,
             structure: .logicChart,
             themeId: "midnightNeon"
         )
-        _ = mapDoc.addChildTopic(to: mapDoc.rootNodeId, title: "Study Excerpt Node", linkedStudyExcerptId: rootExcerpt.id)
-        mapDoc.linkedStudyDocId = studyDoc.id
+        _ = mapDoc.addChildTopic(to: mapDoc.rootNodeId, title: "Node Flow Topic")
         mapDoc.linkedNoteId = note.id
         mapDoc = try srcMapRepo.saveDocument(mapDoc)
 
-        _ = try srcCrossRepo.link(sourceKind: .blockPage, sourceId: rootPage.id, targetKind: .studyExcerpt, targetId: rootExcerpt.id, relation: .embed)
+        _ = try srcCrossRepo.link(sourceKind: .blockPage, sourceId: rootPage.id, targetKind: .mindMap, targetId: mapDoc.id, relation: .embed)
         _ = try srcCrossRepo.link(sourceKind: .mindMap, sourceId: mapDoc.id, targetKind: .note, targetId: note.id, relation: .compiledTo)
 
         // Export & Restore into clean destination database
@@ -888,23 +764,102 @@ final class SchemaV6MigrationAndCrossLinkTests: XCTestCase {
         let dstNoteRepo = NoteRepository(database: dstDB, attachmentStore: AttachmentStore(baseURL: dstDir))
         try backupManager.restoreBackup(from: backupURL, into: dstNoteRepo)
 
-        let dstStudyRepo = StudyRepository(database: dstDB)
         let dstPageRepo = BlockPageRepository(database: dstDB)
         let dstWsRepo = WorkspaceRepository(database: dstDB)
         let dstMapRepo = MindMapRepository(database: dstDB)
         let dstCrossRepo = CrossLinkRepository(database: dstDB)
 
-        XCTAssertEqual(try dstStudyRepo.fetchDocument(id: studyDoc.id)?.paperTone, .sepia)
-        let restoredExcerpts = try dstStudyRepo.fetchExcerpts(documentId: studyDoc.id)
-        XCTAssertEqual(restoredExcerpts.count, 2)
-        XCTAssertEqual(restoredExcerpts.first(where: { $0.id == childExcerpt.id })?.parentId, rootExcerpt.id)
-        XCTAssertEqual(try dstStudyRepo.fetchInkStrokes(documentId: studyDoc.id).count, 1)
-        XCTAssertEqual(try dstStudyRepo.fetchAllFlashcards().first?.stability, 8.5)
-
         XCTAssertEqual(try dstPageRepo.fetchPage(id: childPage.id)?.parentPageId, rootPage.id)
         XCTAssertEqual(try dstWsRepo.fetchAdvancedConfig(databaseId: wsDB.id).activeViewType, .timeline)
         XCTAssertEqual(try dstMapRepo.fetchDocument(id: mapDoc.id)?.nodeCount, 2)
         XCTAssertEqual(try dstCrossRepo.fetchAllLinks().count, 2)
+    }
+
+    // MARK: - 7. Schema v7 MindMapRepository Safety & Legacy `study*` Cross-Link Detection/Pruning
+
+    func testMindMapRepositorySaveDocumentOnSchemaV7HandlesNilAndLegacyLinkedStudyDocId() throws {
+        let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("mindmap_v7_safety.sqlite"))
+        let tables = try fetchTableNames(in: db)
+        XCTAssertFalse(tables.contains("study_documents"), "Schema v7 must not have study_documents table")
+
+        let mindMapRepo = MindMapRepository(database: db)
+        try mindMapRepo.ensureSchemaExists()
+
+        // 1. Save with linkedStudyDocId == nil
+        let cleanDoc = try mindMapRepo.createDocument(title: "Clean V7 Map", linkedStudyDocId: nil)
+        XCTAssertNil(cleanDoc.linkedStudyDocId)
+        XCTAssertEqual(try mindMapRepo.fetchDocument(id: cleanDoc.id)?.title, "Clean V7 Map")
+
+        // 2. Save with non-nil legacy linkedStudyDocId must NOT crash with `no such table: study_documents`
+        let legacyStudyId = UUID()
+        var legacyDoc = cleanDoc
+        legacyDoc.title = "Migrated Legacy Map"
+        legacyDoc.linkedStudyDocId = legacyStudyId
+        let saved = try mindMapRepo.saveDocument(legacyDoc)
+        XCTAssertNil(saved.linkedStudyDocId, "Missing study_documents table should clear stale linkedStudyDocId")
+
+        let reloaded = try XCTUnwrap(try mindMapRepo.fetchDocument(id: cleanDoc.id))
+        XCTAssertEqual(reloaded.title, "Migrated Legacy Map")
+        XCTAssertNil(reloaded.linkedStudyDocId)
+    }
+
+    func testLegacyStudyCrossLinksSkippedOnReadDetectedAndPrunedWithoutTouchingValidLinks() throws {
+        let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("legacy_study_crosslinks.sqlite"))
+        let store = AttachmentStore(baseURL: tempDir)
+        let noteRepo = NoteRepository(database: db, attachmentStore: store)
+        let pageRepo = BlockPageRepository(database: db)
+        let crossRepo = CrossLinkRepository(database: db)
+
+        let folder = try noteRepo.defaultNotesFolder()
+        let note = try noteRepo.createNote(inFolder: folder.id, document: .fromPlainText("Valid Note\nBody"))
+        let page = try pageRepo.createPage(title: "Valid Block Page", folderId: folder.id)
+        let validLink = try crossRepo.link(
+            sourceKind: .note,
+            sourceId: note.id,
+            targetKind: .blockPage,
+            targetId: page.id,
+            relation: .reference
+        )
+
+        let legacyDocLinkId = UUID().uuidString
+        let legacyExcerptLinkId = UUID().uuidString
+        let now = Date().timeIntervalSince1970
+        try db.inTransaction { conn in
+            try conn.run(
+                """
+                INSERT INTO entity_cross_links (
+                    id, source_kind, source_id, source_sub_id,
+                    target_kind, target_id, target_sub_id,
+                    relation_type, created_at
+                ) VALUES (?, 'study_doc', ?, NULL, 'note', ?, NULL, 'reference', ?);
+                """,
+                params: [.text(legacyDocLinkId), .uuid(UUID()), .uuid(note.id), .double(now)]
+            )
+            try conn.run(
+                """
+                INSERT INTO entity_cross_links (
+                    id, source_kind, source_id, source_sub_id,
+                    target_kind, target_id, target_sub_id,
+                    relation_type, created_at
+                ) VALUES (?, 'note', ?, NULL, 'study_excerpt', ?, 'page-3', 'excerptOf', ?);
+                """,
+                params: [.text(legacyExcerptLinkId), .uuid(note.id), .uuid(UUID()), .double(now)]
+            )
+        }
+
+        // a) Ordinary reads silently skip legacy study* rows without crashing
+        let activeLinks = try crossRepo.fetchAllLinks()
+        XCTAssertEqual(activeLinks.map(\.id), [validLink.id])
+
+        // b) Unsupported/legacy detection finds both legacy study* rows
+        let unsupported = Set(try crossRepo.fetchUnsupportedKindLinkIDs())
+        XCTAssertEqual(unsupported, Set([legacyDocLinkId, legacyExcerptLinkId]))
+
+        // c) Pruning deletes legacy study* rows cleanly while preserving valid links
+        let pruned = try crossRepo.pruneOrphanedLinks()
+        XCTAssertEqual(pruned, 2)
+        XCTAssertTrue(try crossRepo.fetchUnsupportedKindLinkIDs().isEmpty)
+        XCTAssertEqual(try crossRepo.fetchAllLinks().map(\.id), [validLink.id])
     }
 
     // MARK: - Private Raw SQLite Helpers

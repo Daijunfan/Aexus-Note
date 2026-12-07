@@ -2147,7 +2147,7 @@ public struct FormattingPopoverView: View {
         let _ = l10n.language
         VStack(alignment: .leading, spacing: 12) {
             // 1. Paragraph Styles
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 stylePill(ParagraphStyle.title.localizedShortLabel, style: .title, font: .system(size: 16, weight: .bold))
                 stylePill(ParagraphStyle.heading.localizedShortLabel, style: .heading, font: .system(size: 14, weight: .bold))
                 stylePill(ParagraphStyle.subheading.localizedShortLabel, style: .subheading, font: .system(size: 13, weight: .semibold))
@@ -2359,7 +2359,7 @@ public struct FormattingPopoverView: View {
             }
         }
         .padding(16)
-        .frame(width: 368)
+        .frame(width: 396)
     }
 
     @ViewBuilder
@@ -2371,7 +2371,8 @@ public struct FormattingPopoverView: View {
             Text(title)
                 .font(font)
                 .lineLimit(1)
-                .padding(.horizontal, 9)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8.5)
                 .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)

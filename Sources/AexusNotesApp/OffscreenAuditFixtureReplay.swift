@@ -270,21 +270,8 @@ enum OffscreenAuditFixtureReplay {
         guard isActive else { app.openNoteTopologyStudio(); return }
         if app.sidebarStore.centerMode == .drawioStudio { app.drawioStore.canvasController.flushSnapshotNow() }
         app.isFocusMode = false
-        app.sidebarStore.visualCanvasSubMode = .topology
         app.sidebarStore.activeSidebarTab = .graph
         app.sidebarStore.centerMode = .topologyStudio
-        app.sidebarStore.isSidebarPanelExpanded = true
-        app.reloadAll()
-    }
-
-    static func openMindMap(_ app: AppState) {
-        guard isActive else { app.openMindMapStudio(); return }
-        if app.sidebarStore.centerMode == .drawioStudio { app.drawioStore.canvasController.flushSnapshotNow() }
-        app.mindMapStore.bootstrapIfNeeded() // Only the original record run reaches this wrapper.
-        app.isFocusMode = false
-        app.sidebarStore.visualCanvasSubMode = .mindmap
-        app.sidebarStore.activeSidebarTab = .mindmap
-        app.sidebarStore.centerMode = .mindmapStudio
         app.sidebarStore.isSidebarPanelExpanded = true
         app.reloadAll()
     }
@@ -297,7 +284,6 @@ enum OffscreenAuditFixtureReplay {
         app.flushPendingSaves(flushDrawioCanvas: false)
         app.drawioStore.bootstrapIfNeeded()
         app.isFocusMode = false
-        app.sidebarStore.visualCanvasSubMode = .diagram
         app.sidebarStore.activeSidebarTab = .drawio
         app.sidebarStore.centerMode = .drawioStudio
         app.sidebarStore.isSidebarPanelExpanded = true
@@ -517,7 +503,7 @@ enum OffscreenAuditFixtureReplay {
         try db.perform { connection in
             _ = try connection.run("VACUUM main INTO ?;", params: [.text(databaseURL.path)])
         }
-        for name in ["Attachments", "StudyLibrary"] {
+        for name in ["Attachments"] {
             let source = app.attachmentStore.baseURL.appendingPathComponent(name, isDirectory: true)
             if fm.fileExists(atPath: source.path) {
                 try fm.copyItem(at: source, to: directory.appendingPathComponent(name, isDirectory: true))
@@ -547,15 +533,11 @@ enum OffscreenAuditFixtureReplay {
         state.strings = [
             "sidebar.tab": side.activeSidebarTab.rawValue,
             "sidebar.center": side.centerMode.rawValue,
-            "sidebar.canvas": side.visualCanvasSubMode.rawValue,
             "sidebar.scope": side.explorerScope.rawValue,
             "sidebar.destination": side.selectedDestination.id,
             "sidebar.view": side.viewMode.rawValue,
             "sidebar.sort": side.activeSortOption.rawValue,
             "sidebar.search": side.searchQuery,
-            "mindmap.mode": String(describing: app.mindMapStore.activeSubMode),
-            "mindmap.query": app.mindMapStore.searchQuery,
-            "mindmap.draft": app.mindMapStore.inlineEditDraft,
             "graph.mode": String(describing: app.knowledgeGraphSession.mode),
             "graph.search": app.knowledgeGraphSession.search,
             "workspace.view": app.workspaceStore.activeViewType.rawValue,
@@ -565,9 +547,6 @@ enum OffscreenAuditFixtureReplay {
         func id(_ key: String, _ value: UUID?) { if let value { state.strings[key] = value.uuidString } }
         id("sidebar.note", side.selectedNoteId)
         id("sidebar.graphFolder", side.highlightedGraphFolderId)
-        id("mindmap.document", app.mindMapStore.activeDocumentId)
-        id("mindmap.focus", app.mindMapStore.focusedNodeId)
-        id("mindmap.edit", app.mindMapStore.editingNodeId)
         id("graph.focus", app.knowledgeGraphSession.focusNoteId)
         id("graph.folder", app.knowledgeGraphSession.folderId)
         id("drawio.diagram", app.drawioStore.activeDiagramId)
@@ -593,9 +572,6 @@ enum OffscreenAuditFixtureReplay {
             "app.inspector": app.isInspectorVisible,
             "app.focus": app.isFocusMode,
             "app.masterPassword": app.hasMasterPassword,
-            "mindmap.searchVisible": app.mindMapStore.isSearchBarVisible,
-            "mindmap.inspector": app.mindMapStore.isFormatInspectorVisible,
-            "mindmap.minimap": app.mindMapStore.isMiniMapVisible,
             "graph.tags": app.knowledgeGraphSession.includeSharedTags,
             "graph.crosslinks": app.knowledgeGraphSession.showCrossLinks,
             "drawio.split": app.drawioStore.isSplitStudioVisible,
@@ -607,16 +583,12 @@ enum OffscreenAuditFixtureReplay {
         state.numbers = [
             "sidebar.zoom": Double(side.zoomScale),
             "sidebar.returnHops": Double(side.returnHopsSinceDiagram),
-            "mindmap.scale": Double(app.mindMapStore.canvasScale),
-            "mindmap.offsetX": Double(app.mindMapStore.canvasOffset.width),
-            "mindmap.offsetY": Double(app.mindMapStore.canvasOffset.height),
             "graph.depth": Double(app.knowledgeGraphSession.depth),
             "graph.nodeCount": Double(app.knowledgeGraphSession.nodeCount)
         ]
         state.lists = [
             "sidebar.notes": side.selectedNoteIds.map(\.uuidString).sorted(),
-            "sidebar.tags": side.selectedTags.sorted(),
-            "mindmap.nodes": app.mindMapStore.selectedNodeIds.map(\.uuidString).sorted()
+            "sidebar.tags": side.selectedTags.sorted()
         ]
         if ProcessInfo.processInfo.environment["AEXUS_AUDIT_FIXTURE_SUITE"] == OffscreenSupplementaryAudit.suite,
            let supplementary = try OffscreenSupplementaryAudit.stateJSON(app) {
@@ -701,8 +673,6 @@ enum OffscreenAuditFixtureReplay {
         let side = app.sidebarStore
         side.selectedDestination = try decodeDestination(s["sidebar.destination"] ?? "allNotes")
         side.selectedTags = Set(lists["sidebar.tags"] ?? [])
-        // Set canvas before viewMode, avoiding the production .graph preference write.
-        try assign(s["sidebar.canvas"], to: &side.visualCanvasSubMode)
         try assign(s["sidebar.view"], to: &side.viewMode)
         side.selectedNoteId = uuid("sidebar.note")
         side.selectedNoteIds = ids("sidebar.notes")
@@ -722,31 +692,6 @@ enum OffscreenAuditFixtureReplay {
         app.isInspectorVisible = f["app.inspector"] ?? false
         app.isFocusMode = f["app.focus"] ?? false
         app.toastItem = nil
-
-        let mind = app.mindMapStore
-        mind.reloadDocuments()
-        if let document = uuid("mindmap.document"),
-           !mind.documents.contains(where: { $0.id == document }) {
-            throw AuditFailure("Recorded MindMap document is absent from raw fixture")
-        }
-        mind.activeDocumentId = uuid("mindmap.document")
-        switch s["mindmap.mode"] {
-        case "map": mind.activeSubMode = .map
-        case "gantt": mind.activeSubMode = .gantt
-        case "outliner": mind.activeSubMode = .outliner
-        default: throw AuditFailure("Unknown MindMap mode")
-        }
-        mind.selectedNodeIds = ids("mindmap.nodes")
-        mind.focusedNodeId = uuid("mindmap.focus")
-        mind.editingNodeId = uuid("mindmap.edit")
-        mind.inlineEditDraft = s["mindmap.draft"] ?? ""
-        mind.searchQuery = s["mindmap.query"] ?? ""
-        mind.isSearchBarVisible = f["mindmap.searchVisible"] ?? false
-        mind.isFormatInspectorVisible = f["mindmap.inspector"] ?? false
-        mind.isMiniMapVisible = f["mindmap.minimap"] ?? false
-        // These are persisted UI camera inputs, never graph-node coordinates or reference pixels.
-        mind.canvasScale = CGFloat(n["mindmap.scale"] ?? 1)
-        mind.canvasOffset = CGSize(width: n["mindmap.offsetX"] ?? 0, height: n["mindmap.offsetY"] ?? 0)
 
         let graph = app.knowledgeGraphSession
         switch s["graph.mode"] {
@@ -794,7 +739,6 @@ enum OffscreenAuditFixtureReplay {
 
         // Observer-sensitive assignments MUST be last.
         try assign(s["sidebar.tab"], to: &side.activeSidebarTab)
-        try assign(s["sidebar.canvas"], to: &side.visualCanvasSubMode)
         try assign(s["sidebar.center"], to: &side.centerMode)
         side.isSidebarPanelExpanded = f["sidebar.expanded"] ?? true
         app.reloadAll() // Rebuild the sidebar graph projection after restoring topology center mode.
@@ -837,19 +781,7 @@ enum OffscreenAuditFixtureReplay {
     }
 
     private static func relocateFilePaths(_ database: DatabaseManager, from oldRoot: String, to newRoot: String) throws {
-        let oldPrefix = oldRoot.hasSuffix("/") ? oldRoot : oldRoot + "/"
-        let newPrefix = newRoot.hasSuffix("/") ? newRoot : newRoot + "/"
-        try database.perform { connection in
-            for (table, column) in [
-                ("study_documents", "file_path"),
-                ("study_excerpts", "snapshot_image_path")
-            ] {
-                _ = try connection.run(
-                    "UPDATE \(table) SET \(column) = ? || substr(\(column), ?) WHERE substr(\(column), 1, ?) = ?;",
-                    params: [.text(newPrefix), .int(Int64(oldPrefix.count + 1)),
-                             .int(Int64(oldPrefix.count)), .text(oldPrefix)])
-            }
-        }
+        _ = (database, oldRoot, newRoot)
     }
 
     private static func fileDigests(in directory: URL) throws -> [String: String] {

@@ -22,7 +22,6 @@ enum WorkspaceAndLinkCommands {
       page-from-note <noteId> [--parent <pageId>] [--password <pw>]
       page-to-mindmap <pageId>                     Compile and embed a linked MindMap
       page-embed-db <pageId> [--title <title>]     Create and embed a structured database
-      page-embed-study <pageId> <excerptId>       Embed a Study excerpt with its source link
       templates                                   List built-in and saved Notion templates
       template-apply <templateId> [--title <t>] [--parent <pageId> | --page <pageId>]
 
@@ -229,7 +228,7 @@ enum WorkspaceAndLinkCommands {
             ctx.notifyMutation(entity: "block_page")
             ctx.emitSuccess(saved) { "\(saved.id.uuidString)\t\(saved.displayTitle)" }
 
-        case "page-to-note", "page-from-note", "page-to-mindmap", "page-embed-db", "page-embed-study", "templates", "template-apply":
+        case "page-to-note", "page-from-note", "page-to-mindmap", "page-embed-db", "templates", "template-apply":
             try runPageBridge(action, args: rest, pages: bpRepo, ctx: ctx)
 
         case "page-duplicate":
@@ -663,17 +662,6 @@ enum WorkspaceAndLinkCommands {
             ctx.notifyMutation(entity: "workspace_database")
             ctx.notifyMutation(entity: "block_page")
             ctx.emitSuccess(database) { "\(database.id.uuidString)\t\(database.title)" }
-        case "page-embed-study":
-            guard parsed.positionals.count == 2 else {
-                throw CLIError.usage("Usage: aexus workspace page-embed-study <pageId> <excerptId>")
-            }
-            let excerptId = try CLIContext.parseUUID(parsed.positionals[1], label: "study excerpt")
-            guard let block = try bridge.embedStudyExcerpt(pageId: id, excerptId: excerptId) else {
-                throw CLIError.notFound("Study excerpt not found: \(excerptId.uuidString)")
-            }
-            ctx.notifyMutation(entity: "block_page")
-            ctx.notifyMutation(entity: "cross_link")
-            ctx.emitSuccess(block) { "\(block.id.uuidString)\t\(block.text)" }
         default:
             break
         }
@@ -1178,12 +1166,6 @@ enum WorkspaceAndLinkCommands {
             return try ctx.mindMapRepository().fetchDocument(id: id) != nil
         case .drawioDiagram:
             return try ctx.drawioRepository().fetchDiagram(id: id) != nil
-        case .studyDocument:
-            return try ctx.studyRepository().fetchDocument(id: id) != nil
-        case .studyExcerpt:
-            return try ctx.studyRepository().fetchExcerpt(id: id) != nil
-        case .studyFlashcard:
-            return try ctx.studyRepository().fetchFlashcard(id: id) != nil
         case .blockPage:
             return try ctx.blockPageRepository().fetchPage(id: id) != nil
         case .workspaceDatabase:

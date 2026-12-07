@@ -29,7 +29,14 @@ extension AppState {
     /// The presentation owns a pin from appearance through disappearance.
     /// A missing cache entry is resolved off the main actor before editor construction.
     func prepareNoteBodyForPresentation(id: UUID) async throws -> NoteBodyPreparationResult {
-        if cachedNoteBody(for: id) != nil { return .ready }
+        if cachedNoteBody(for: id) != nil {
+            if id == sidebarStore.selectedNoteId,
+               editorStatsStore.wordCount == 0,
+               editorStatsStore.characterCount == 0 {
+                syncEditorStatsFromActiveNote()
+            }
+            return .ready
+        }
         let repository = try requireRepository()
         let identity = noteBodyPresentationIdentity(for: id)
         let worker = Task.detached(priority: .userInitiated) { () throws -> (NoteRowReference?, Note?) in
@@ -71,6 +78,9 @@ extension AppState {
             // A stale catalog lifecycle or an unretained body is not proof of absence.
             requestNoteCatalogReload(recoverCommittedOverlays: false)
             throw NoteBodyPreparationError.presentationNotReady
+        }
+        if id == sidebarStore.selectedNoteId {
+            syncEditorStatsFromActiveNote()
         }
         return .ready
     }

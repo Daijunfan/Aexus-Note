@@ -8,8 +8,7 @@ public enum ShortcutCheatCategory: String, CaseIterable, Identifiable, Sendable 
     case all = "全部"
     case globalAndNav = "全局与导航"
     case notesAndMath = "笔记与公式"
-    case studyAndFlashcards = "文献精读"
-    case canvasAndWorkspace = "画布与空间"
+    case canvasAndWorkspace = "画布与图谱"
 
     public var id: String { rawValue }
 
@@ -18,8 +17,7 @@ public enum ShortcutCheatCategory: String, CaseIterable, Identifiable, Sendable 
         case .all: return L10n.t("全部", "All")
         case .globalAndNav: return L10n.t("全局与导航", "Global & Navigation")
         case .notesAndMath: return L10n.t("笔记与公式", "Notes & Math")
-        case .studyAndFlashcards: return L10n.t("超级阅读器", "Super Reader")
-        case .canvasAndWorkspace: return L10n.t("Pad 画板与空间", "Pad & Workspace")
+        case .canvasAndWorkspace: return L10n.t("Pad 画板与 Map 图谱", "Pad & Map")
         }
     }
 
@@ -28,8 +26,7 @@ public enum ShortcutCheatCategory: String, CaseIterable, Identifiable, Sendable 
         case .all: return "sparkles"
         case .globalAndNav: return "command"
         case .notesAndMath: return "doc.richtext"
-        case .studyAndFlashcards: return "book.pages"
-        case .canvasAndWorkspace: return "scribble.variable"
+        case .canvasAndWorkspace: return "flowchart"
         }
     }
 }
@@ -152,7 +149,7 @@ public struct ShortcutCheatSheetHUDView: View {
     private var filteredSections: [ShortcutCheatSection] {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let activeCategories: [ShortcutCheatCategory] = selectedCategory == .all
-            ? [.globalAndNav, .notesAndMath, .studyAndFlashcards, .canvasAndWorkspace]
+            ? [.globalAndNav, .notesAndMath, .canvasAndWorkspace]
             : [selectedCategory]
 
         var sections: [ShortcutCheatSection] = []
@@ -251,7 +248,7 @@ public struct ShortcutCheatSheetHUDView: View {
                     .frame(width: 34, height: 34)
                 Image(systemName: "keyboard")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(accentColor)
+                    .foregroundStyle(AppleNotesTheme.accessibleAccentText(for: accentHex))
             }
 
             VStack(alignment: .leading, spacing: 1.5) {
@@ -261,7 +258,7 @@ public struct ShortcutCheatSheetHUDView: View {
                         .foregroundStyle(AexusTokens.primaryInk)
                     SculptedKeycapRow(tokens: ["⌘", "/"])
                 }
-                Text(L10n.t("全键盘驱动笔记、数学公式、超级阅读器与统一 Pad 画板", "Keyboard-first flow across Notes, Math, Super Reader, and unified Pad"))
+                Text(L10n.t("全键盘驱动笔记、数学公式、Pad 节点流图与 Map 笔记拓扑", "Keyboard-first flow across Notes, Math, Pad Node Flow, and Map Note Topology"))
                     .font(.system(size: 12))
                     .foregroundStyle(AexusTokens.secondaryInk)
             }
@@ -335,9 +332,9 @@ public struct ShortcutCheatSheetHUDView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isSearchFocused || !searchQuery.isEmpty ? accentColor : AexusTokens.secondaryInk)
+                    .foregroundStyle(isSearchFocused || !searchQuery.isEmpty ? AppleNotesTheme.accessibleAccentText(for: accentHex) : AexusTokens.secondaryInk)
 
-                TextField(L10n.t("搜索功能或键位，如 ⌘K、公式、阅读器、流图…", "Search actions or keys, e.g. ⌘K, Math, Reader, Node Flow…"), text: $searchQuery)
+                TextField(L10n.t("搜索快捷键，如 ⌘K、流图、拓扑…", "Search keys, e.g. ⌘K, Pad, Map…"), text: $searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(AexusTokens.primaryInk)
@@ -407,7 +404,7 @@ public struct ShortcutCheatSheetHUDView: View {
             ModuleEmptyStateView(
                 kind: .searchNoResults,
                 titleOverride: L10n.t("未匹配到相关快捷键", "No Matching Shortcuts"),
-                subtitleOverride: L10n.t("尝试输入「搜索」「新建」「阅读器」「流图」或键位符号（如 K、Tab）。", "Try searching for \"Search\", \"Reader\", \"Node Flow\", or a key (e.g. K, Tab)."),
+                subtitleOverride: L10n.t("尝试输入「搜索」「新建」「流图」「拓扑」或键位符号（如 K、F2）。", "Try searching for \"Search\", \"Node Flow\", \"Map\", or a key (e.g. K, F2)."),
                 accentColor: accentColor,
                 accentHex: accentHex,
                 isCompact: true,
@@ -464,7 +461,7 @@ public struct ShortcutCheatSheetHUDView: View {
             HStack(spacing: 6) {
                 Image(systemName: "lightbulb.fill")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(accentColor)
+                    .foregroundStyle(AppleNotesTheme.accessibleAccentText(for: accentHex))
                 Text(L10n.t("提示：在正文输入 / 唤起块命令菜单，输入 [[ 关联任意笔记，输入算式加 = 即刻自动求值。", "Tip: Type / for block commands, [[ to link any note, or end a math expression with = to evaluate."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(AexusTokens.secondaryInk)
@@ -476,7 +473,7 @@ public struct ShortcutCheatSheetHUDView: View {
             if let copied = copiedShortcutBanner {
                 Text(copied)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accentColor)
+                    .foregroundStyle(AppleNotesTheme.accessibleAccentText(for: accentHex))
                     .padding(.horizontal, 8.5)
                     .padding(.vertical, 3)
                     .background(accentColor.opacity(0.14), in: Capsule())
@@ -534,7 +531,7 @@ public struct ShortcutCheatSheetHUDView: View {
                 id: "omni-search",
                 category: .globalAndNav,
                 title: L10n.t("统一全局搜索与命令中心", "Global Omni-Search & Commands"),
-                subtitle: L10n.t("跨笔记、OCR、阅读器、Pad 画板与文件夹检索；输入 > 执行命令", "Search notes, OCR, Reader, Pad & folders; type > for commands"),
+                subtitle: L10n.t("跨笔记、OCR、Pad 节点流图与文件夹检索；输入 > 执行命令", "Search notes, OCR, Pad Node Flow & folders; type > for commands"),
                 systemImage: "magnifyingglass",
                 keyTokens: ["⌘", "K"],
                 keywords: ["search", "omni", "quick", "switcher", "command", "全局搜索", "快速跳转", "命令", "⇧⌘F", "⌘O"]
@@ -558,24 +555,6 @@ public struct ShortcutCheatSheetHUDView: View {
                 keywords: ["files", "explorer", "notes", "笔记"]
             ),
             ShortcutCheatEntry(
-                id: "nav-study",
-                category: .globalAndNav,
-                title: L10n.t("切换至 Reader 超级阅读器", "Switch to Super Reader"),
-                subtitle: L10n.t("PDF / EPUB / 网页 HTML / MD / 文档沉浸阅读与思维导图", "PDF, EPUB, Web HTML, Markdown & docs reading with Mind Map"),
-                systemImage: "book.pages",
-                keyTokens: ["⌘", "6"],
-                keywords: ["study", "reader", "super reader", "pdf", "epub", "html", "web", "阅读", "超级阅读器", "精读"]
-            ),
-            ShortcutCheatEntry(
-                id: "nav-canvas-mindmap",
-                category: .globalAndNav,
-                title: L10n.t("Pad · 思维导图", "Pad · Mind Map"),
-                subtitle: L10n.t("120Hz 原生思维导图、7 大结构、大纲与演说视图", "120Hz native mind map with 7 layouts, outline & presentation view"),
-                systemImage: "arrow.triangle.branch",
-                keyTokens: ["⌘", "8"],
-                keywords: ["pad", "xmind", "mindmap", "mind map", "脑图", "思维导图", "画板"]
-            ),
-            ShortcutCheatEntry(
                 id: "nav-canvas-diagram",
                 category: .globalAndNav,
                 title: L10n.t("Pad · 节点流图", "Pad · Node Flow"),
@@ -587,11 +566,11 @@ public struct ShortcutCheatSheetHUDView: View {
             ShortcutCheatEntry(
                 id: "nav-graph",
                 category: .globalAndNav,
-                title: L10n.t("Pad · 笔记拓扑", "Pad · Note Topology"),
+                title: L10n.t("Map · 笔记拓扑", "Map · Note Topology"),
                 subtitle: L10n.t("可视化探索全库笔记双链星系与局部拓扑网络", "Explore vault-wide backlink constellations and local note topology"),
                 systemImage: "point.3.connected.trianglepath.dotted",
                 keyTokens: ["⌘", "4"],
-                keywords: ["pad", "topology", "note topology", "graph", "笔记拓扑", "知识图谱", "双链"]
+                keywords: ["map", "topology", "note topology", "graph", "笔记拓扑", "图谱", "双链"]
             ),
             ShortcutCheatEntry(
                 id: "nav-back",
@@ -610,6 +589,24 @@ public struct ShortcutCheatSheetHUDView: View {
                 systemImage: "chevron.forward.circle",
                 keyTokens: ["⌘", "]"],
                 keywords: ["forward", "history", "前进"]
+            ),
+            ShortcutCheatEntry(
+                id: "nav-views",
+                category: .globalAndNav,
+                title: L10n.t("切换列表 / 画廊 / 附件视图", "List / Gallery / Attachments View"),
+                subtitle: L10n.t("快速在笔记列表 (⌘1)、卡片画廊 (⌘2) 与附件中心 (⌘3) 之间切换", "Switch between Notes List (⌘1), Gallery (⌘2), and Attachments (⌘3)"),
+                systemImage: "square.grid.2x2",
+                keyTokens: ["⌘", "1 / 2 / 3"],
+                keywords: ["list", "gallery", "attachments", "view", "列表", "画廊", "附件"]
+            ),
+            ShortcutCheatEntry(
+                id: "toggle-inspector",
+                category: .globalAndNav,
+                title: L10n.t("切换右侧检查器 / 分屏笔记", "Toggle Inspector / Split Note"),
+                subtitle: L10n.t("在笔记中展开详情检查器，或在 Pad 中切换右侧分屏笔记", "Toggle Note Inspector in Notes or Split Note in Pad"),
+                systemImage: "sidebar.trailing",
+                keyTokens: ["⌥", "⌘", "I"],
+                keywords: ["inspector", "split", "outline", "backlinks", "检查器", "分屏"]
             ),
             ShortcutCheatEntry(
                 id: "focus-mode",
@@ -686,6 +683,15 @@ public struct ShortcutCheatSheetHUDView: View {
                 keywords: ["wikilink", "backlink", "双链"]
             ),
             ShortcutCheatEntry(
+                id: "insert-link",
+                category: .notesAndMath,
+                title: L10n.t("添加链接…", "Add Link…"),
+                subtitle: L10n.t("插入外部网址或内部笔记超链接", "Insert a web URL or internal note hyperlink"),
+                systemImage: "link.badge.plus",
+                keyTokens: ["⌥", "⌘", "K"],
+                keywords: ["link", "url", "hyperlink", "链接", "超链接"]
+            ),
+            ShortcutCheatEntry(
                 id: "math-eval",
                 category: .notesAndMath,
                 title: L10n.t("Math Notes 实时公式推演", "Live Math Evaluation"),
@@ -722,72 +728,7 @@ public struct ShortcutCheatSheetHUDView: View {
                 keywords: ["delete", "trash", "删除"]
             ),
 
-            // 3. 超级阅读器 (Super Reader)
-            ShortcutCheatEntry(
-                id: "reader-open",
-                category: .studyAndFlashcards,
-                title: L10n.t("打开超级阅读器", "Open Super Reader"),
-                subtitle: L10n.t("直读 PDF / EPUB / 网页 HTML / MD / RTF / DOCX / 图片并联动思维导图", "Read PDF, EPUB, Web HTML, MD, RTF, DOCX & images with Mind Map"),
-                systemImage: "book.pages",
-                keyTokens: ["⌘", "6"],
-                keywords: ["reader", "super reader", "pdf", "epub", "html", "web", "markdown", "docx", "超级阅读器", "阅读"]
-            ),
-            ShortcutCheatEntry(
-                id: "reader-find",
-                category: .studyAndFlashcards,
-                title: L10n.t("阅读器文档内查找", "Find in Document"),
-                subtitle: L10n.t("在当前文献正文中快速检索并高亮跳转", "Search and jump to matching passages inside the active document"),
-                systemImage: "text.magnifyingglass",
-                keyTokens: ["⌘", "F"],
-                keywords: ["find", "search", "reader", "pdf", "查找", "检索", "阅读器"]
-            ),
-            ShortcutCheatEntry(
-                id: "reader-page-nav",
-                category: .studyAndFlashcards,
-                title: L10n.t("文档前后翻页", "Previous / Next Page"),
-                subtitle: L10n.t("在 PDF、EPUB 与长文档页面间流畅翻阅", "Flip through pages in PDF, EPUB, and long documents"),
-                systemImage: "arrow.left.arrow.right",
-                keyTokens: ["←", "→"],
-                keywords: ["page", "next", "prev", "翻页", "阅读"]
-            ),
-            ShortcutCheatEntry(
-                id: "reader-zoom",
-                category: .studyAndFlashcards,
-                title: L10n.t("阅读器页面缩放 / 重置", "Reader Zoom & Reset"),
-                subtitle: L10n.t("放大或缩小阅读视图，按 ⌘0 恢复默认适配比例", "Scale reading viewport smoothly; press ⌘0 to reset"),
-                systemImage: "plus.magnifyingglass",
-                keyTokens: ["⌘", "+ / -"],
-                keywords: ["zoom", "scale", "reader", "缩放", "阅读器"]
-            ),
-
-            // 4. Pad 画板与空间
-            ShortcutCheatEntry(
-                id: "mm-add-child",
-                category: .canvasAndWorkspace,
-                title: L10n.t("思维导图新建子分支", "Add Child Topic (Mind Map)"),
-                subtitle: L10n.t("为当前选中主题极速派生下一级子主题", "Create a child branch from the selected topic"),
-                systemImage: "plus.rectangle.on.rectangle",
-                keyTokens: ["Tab"],
-                keywords: ["subtopic", "child", "mindmap", "子节点", "分支", "导图"]
-            ),
-            ShortcutCheatEntry(
-                id: "mm-add-sibling",
-                category: .canvasAndWorkspace,
-                title: L10n.t("思维导图新建同级节点", "Add Sibling Topic (Mind Map)"),
-                subtitle: L10n.t("在当前主题旁并行创建兄弟节点", "Create a sibling topic beside the selected topic"),
-                systemImage: "return",
-                keyTokens: ["↩"],
-                keywords: ["sibling", "mindmap", "同级", "导图"]
-            ),
-            ShortcutCheatEntry(
-                id: "mm-edit-topic",
-                category: .canvasAndWorkspace,
-                title: L10n.t("导图原位编辑主题", "Edit Topic Inline (Mind Map)"),
-                subtitle: L10n.t("无需弹窗直接在画板节点内输入文字", "Rename the selected topic directly on canvas"),
-                systemImage: "square.and.pencil",
-                keyTokens: ["Space"],
-                keywords: ["rename", "edit", "mindmap", "编辑", "导图"]
-            ),
+            // 3. Pad 画板与 Map 图谱
             ShortcutCheatEntry(
                 id: "nodeflow-edit-label",
                 category: .canvasAndWorkspace,
@@ -809,8 +750,8 @@ public struct ShortcutCheatSheetHUDView: View {
             ShortcutCheatEntry(
                 id: "canvas-fit",
                 category: .canvasAndWorkspace,
-                title: L10n.t("画板自适应居中缩放", "Fit & Center Pad Canvas"),
-                subtitle: L10n.t("一键将思维导图、节点流图或笔记拓扑优雅居中呈现", "Fit Mind Map, Node Flow, or Note Topology into view"),
+                title: L10n.t("画板自适应居中缩放", "Fit & Center Canvas"),
+                subtitle: L10n.t("一键将节点流图或笔记拓扑优雅居中呈现", "Fit Node Flow or Note Topology cleanly into view"),
                 systemImage: "viewfinder",
                 keyTokens: ["⌘", "0"],
                 keywords: ["fit", "zoom", "reset", "pad", "居中", "缩放"]

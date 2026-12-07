@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 import AexusCore
-import AexusStudy
 import AexusGraph
 
 // MARK: - Commercial First-Launch Frosted-Glass Welcome Onboarding Flow
@@ -26,7 +25,8 @@ public struct WelcomeOnboardingOverlayView: View {
     @Namespace private var stepPillNamespace
     @Namespace private var previewCanvasNamespace
 
-    @State private var currentStepIndex: Int = 0
+    private let initialStepIndex: Int
+    @State private var currentStepIndex: Int
     @State private var isDismissing: Bool = false
     @State private var isSkipHovered: Bool = false
     @State private var isNextStepHovered: Bool = false
@@ -39,34 +39,33 @@ public struct WelcomeOnboardingOverlayView: View {
     @State private var demoChecklistDone: Set<Int> = [0]
     @State private var hoveredWikiLink: Bool = false
 
-    // Interactive Step 2 Micro-Sandbox State (Super Reader Highlight & Mind Map Excerpt Jump-Back)
-    @State private var activeHighlightHex: String = "#FFD60A"
-    @State private var selectedReaderFormatIndex: Int = 0
-    @State private var isDemoJumpBackActive: Bool = false
+    // Interactive Step 2 Micro-Sandbox State (Pad · Node Flow Bound Shapes & Split Note)
+    @State private var selectedNodeFlowIndex: Int = 0
+    @State private var isDemoSplitNoteVisible: Bool = true
 
-    // Interactive Step 3 Micro-Sandbox State (Unified Pad: Mind Map, Node Flow, Note Topology)
-    @State private var activeStudioPreviewTab: StudioPreviewKind = .mindMap
+    // Interactive Step 3 Micro-Sandbox State (Map · Note Topology Layouts)
+    @State private var activeTopologyPreviewMode: TopologyPreviewKind = .global
 
-    private enum StudioPreviewKind: String, CaseIterable, Identifiable {
-        case mindMap
-        case nodeFlow
-        case topology
+    private enum TopologyPreviewKind: String, CaseIterable, Identifiable {
+        case global
+        case local
+        case tree
 
         var id: String { rawValue }
 
         var title: String {
             switch self {
-            case .mindMap: return L10n.t("思维导图", "Mind Map")
-            case .nodeFlow: return L10n.t("节点流图", "Node Flow")
-            case .topology: return L10n.t("笔记拓扑", "Note Topology")
+            case .global: return L10n.t("全局", "Global")
+            case .local: return L10n.t("局部", "Local")
+            case .tree: return L10n.t("层级", "Tree")
             }
         }
 
         var icon: String {
             switch self {
-            case .mindMap: return "arrow.triangle.branch"
-            case .nodeFlow: return "flowchart"
-            case .topology: return "point.3.connected.trianglepath.dotted"
+            case .global: return "circle.hexagongrid.fill"
+            case .local: return "target"
+            case .tree: return "point.3.connected.trianglepath.dotted"
             }
         }
     }
@@ -101,34 +100,34 @@ public struct WelcomeOnboardingOverlayView: View {
             ),
             OnboardingSlideSpec(
                 id: 1,
-                badgeText: L10n.t("02 · Reader 超级阅读器 × 思维导图摘录", "02 · Reader · Super Reader × Mind Map"),
-                icon: "book.pages.fill",
+                badgeText: L10n.t("02 · Pad 节点流图 × 双向绑定笔记", "02 · Pad · Node Flow × Bound Notes"),
+                icon: "flowchart.fill",
                 accentHex: "#007AFF",
-                headline: L10n.t("全格式沉浸精读，划词即刻沉淀为思维导图", "Read any format, turn highlights into Mind Maps"),
+                headline: L10n.t("无边框节点流图画板，图形与笔记 1:1 融合", "Borderless Node Flow where every shape links to a note"),
                 description: L10n.t(
-                    "纯净无干扰超级阅读器直读 PDF / EPUB / 网页 HTML / Markdown / RTF / DOCX / 图片，划词高亮或框选图表即刻生成导图摘录节点，一键精准回跳原文。",
-                    "Distraction-free Super Reader opens PDF, EPUB, Web HTML, Markdown, RTF, DOCX, and images. Highlight passages or snip figures directly into Mind Map excerpts with one-click jump-back."
+                    "内置原生离线 Draw.io 节点流图引擎，支持自由架构图与流程图、图形 1:1 绑定笔记、双击直达正文、⌘[ 秒回来源图形，以及双向 Canvas DSL 代码同步。",
+                    "Built-in offline Draw.io Node Flow canvas for architectures and workflows. Bind shapes 1:1 to notes, double-click to open, press ⌘[ to return, or edit live Canvas DSL."
                 ),
                 highlights: [
-                    ("doc.on.doc.fill", L10n.t("全格式文档与网页精读", "PDF / EPUB / Web / MD"), "⌘6"),
-                    ("highlighter", L10n.t("多色划词与图表框选", "Highlights & Snips"), nil),
-                    ("arrow.triangle.branch", L10n.t("同步思维导图并回跳原文", "Mind Map & Jump-Back"), nil)
+                    ("flowchart.fill", L10n.t("自由绘制节点流图", "Node Flow Diagrams"), "⌘5"),
+                    ("link.badge.plus", L10n.t("图形 1:1 绑定笔记", "1:1 Shape-Note Binding"), "F2"),
+                    ("arrow.uturn.backward.circle.fill", L10n.t("分屏编辑与一键返回", "Split Note & ⌘[ Return"), "⌘[")
                 ]
             ),
             OnboardingSlideSpec(
                 id: 2,
-                badgeText: L10n.t("03 · Pad 统一视觉画板", "03 · Pad · Unified Visual Canvas"),
-                icon: "scribble.variable",
+                badgeText: L10n.t("03 · Map 独立笔记拓扑星系", "03 · Map · Standalone Note Topology"),
+                icon: "point.3.connected.trianglepath.dotted",
                 accentHex: "#AF52DE",
-                headline: L10n.t("思维导图、节点流图与笔记拓扑三合一", "Mind Map, Node Flow & Note Topology in one Pad"),
+                headline: L10n.t("从双链脉络俯瞰全局知识网络", "See your entire knowledge network at a glance"),
                 description: L10n.t(
-                    "在统一 Pad 画板中无缝切换 120Hz 思维导图、无边框节点流图（支持图形绑定笔记、双击直达与 ⌘[ 一键返回）以及全库笔记拓扑星系。",
-                    "Switch seamlessly inside Pad between 120Hz Mind Maps, borderless Node Flow canvases (bind shapes to notes, double-click to open, ⌘[ to return), and vault-wide Note Topology."
+                    "独立的 Map 笔记拓扑工作台实时呈现全库双向链接、共享标签与跨空间关联，支持全局 / 局部 / 层级三种视图、按文件夹着色筛选，快速发现核心枢纽与孤立笔记。",
+                    "The standalone Map studio visualizes vault-wide backlinks, shared tags, and cross-space links across Global, Local, and Tree layouts with folder filters, Top Hubs, and Unlinked Notes."
                 ),
                 highlights: [
-                    ("arrow.triangle.branch", L10n.t("思维导图 · 7 大结构", "Mind Map · 7 Layouts"), "⌘8"),
-                    ("flowchart.fill", L10n.t("节点流图 · 绑定笔记", "Node Flow · Bound Notes"), "⌘5"),
-                    ("point.3.connected.trianglepath.dotted", L10n.t("笔记拓扑 · 双链星系", "Note Topology · Graph"), "⌘4")
+                    ("circle.hexagongrid.fill", L10n.t("全局双链星系", "Global Constellation"), "⌘4"),
+                    ("target", L10n.t("局部 1–3 跳关联", "Local 1–3 Hop Focus"), nil),
+                    ("point.3.connected.trianglepath.dotted", L10n.t("层级脉络与核心节点", "Tree & Top Hubs"), nil)
                 ]
             )
         ]
@@ -138,6 +137,7 @@ public struct WelcomeOnboardingOverlayView: View {
     public init(
         appState: AppState? = nil,
         isPresented: Binding<Bool>? = nil,
+        initialStepIndex: Int = 0,
         onExploreSampleWorkspace: (() -> Void)? = nil,
         onStartBlankWorkspace: (() -> Void)? = nil,
         onOpenShortcutCheatSheet: (() -> Void)? = nil
@@ -145,6 +145,8 @@ public struct WelcomeOnboardingOverlayView: View {
         self.appState = appState
         self._observedSidebarStore = ObservedObject(wrappedValue: appState?.sidebarStore ?? SidebarStore())
         self.externalIsPresented = isPresented
+        self.initialStepIndex = initialStepIndex
+        self._currentStepIndex = State(initialValue: initialStepIndex)
         self.onExploreSampleWorkspace = onExploreSampleWorkspace
         self.onStartBlankWorkspace = onStartBlankWorkspace
         self.onOpenShortcutCheatSheet = onOpenShortcutCheatSheet
@@ -184,6 +186,24 @@ public struct WelcomeOnboardingOverlayView: View {
 
     private var slideAccent: Color {
         Color(hex: activeSlide.accentHex)
+    }
+
+    private var accessibleAmberInk: Color {
+        colorScheme == .dark
+            ? AppleNotesTheme.goldenYellow
+            : Color(red: 0.60, green: 0.40, blue: 0.0)
+    }
+
+    private func accessibleAccentInk(for hex: String) -> Color {
+        let upper = hex.uppercased()
+        if colorScheme != .dark && (upper == "#E5A900" || upper == "#F08705" || upper == "#FF9500") {
+            return Color(red: 0.60, green: 0.40, blue: 0.0)
+        }
+        return Color(hex: hex)
+    }
+
+    private var slideAccentInk: Color {
+        accessibleAccentInk(for: activeSlide.accentHex)
     }
 
     public var body: some View {
@@ -275,7 +295,7 @@ public struct WelcomeOnboardingOverlayView: View {
         )
         .zIndex(95)
         .onAppear {
-            currentStepIndex = 0
+            currentStepIndex = initialStepIndex
             installKeyboardNavigation()
         }
         .onDisappear {
@@ -294,7 +314,7 @@ public struct WelcomeOnboardingOverlayView: View {
                         .frame(width: 28, height: 28)
                     Image(systemName: "sparkles")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppleNotesTheme.goldenYellow)
+                        .foregroundStyle(accessibleAmberInk)
                 }
                 Text("Aexus-Note")
                     .font(.system(size: 14, weight: .bold))
@@ -319,7 +339,7 @@ public struct WelcomeOnboardingOverlayView: View {
                                 .font(.system(size: 11, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                         }
-                        .foregroundStyle(isSelected ? Color(hex: slide.accentHex) : AexusTokens.secondaryInk)
+                        .foregroundStyle(isSelected ? accessibleAccentInk(for: slide.accentHex) : AexusTokens.secondaryInk)
                         .padding(.horizontal, isSelected ? 11 : 8.5)
                         .padding(.vertical, 5)
                         .background {
@@ -392,10 +412,10 @@ public struct WelcomeOnboardingOverlayView: View {
                     stepOneMathAndNotesSandbox
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 16)), removal: .opacity.combined(with: .offset(x: -16))))
                 case 1:
-                    stepTwoSuperReaderSandbox
+                    stepTwoNodeFlowSandbox
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 16)), removal: .opacity.combined(with: .offset(x: -16))))
                 default:
-                    stepThreeVisualCanvasSandbox
+                    stepThreeTopologyMapSandbox
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 16)), removal: .opacity.combined(with: .offset(x: -16))))
                 }
             }
@@ -438,7 +458,7 @@ public struct WelcomeOnboardingOverlayView: View {
                         } label: {
                             Text(item.label)
                                 .font(.system(size: 11, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color(hex: "#E5A900") : AexusTokens.secondaryInk)
+                                .foregroundStyle(active ? accessibleAmberInk : AexusTokens.secondaryInk)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3.5)
                                 .background(
@@ -458,7 +478,7 @@ public struct WelcomeOnboardingOverlayView: View {
                         .foregroundStyle(AexusTokens.primaryInk)
                     Text(currentMath.ans)
                         .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color(hex: "#E5A900"))
+                        .foregroundStyle(accessibleAmberInk)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Color(hex: "#E5A900").opacity(0.15), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -478,7 +498,7 @@ public struct WelcomeOnboardingOverlayView: View {
 
                     Text(L10n.t("[[系统架构与笔记拓扑]]", "[[Architecture & Note Topology]]"))
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color(hex: "#E5A900"))
+                        .foregroundStyle(accessibleAmberInk)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
                         .background(
@@ -529,7 +549,7 @@ public struct WelcomeOnboardingOverlayView: View {
                         HStack(spacing: 7) {
                             Image(systemName: checked ? "checkmark.circle.fill" : "circle")
                                 .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(checked ? Color(hex: "#E5A900") : AexusTokens.tertiaryInk)
+                                .foregroundStyle(checked ? accessibleAmberInk : AexusTokens.tertiaryInk)
                             Text(title)
                                 .font(.system(size: 12, weight: .medium))
                                 .strikethrough(checked, color: AexusTokens.tertiaryInk)
@@ -549,167 +569,100 @@ public struct WelcomeOnboardingOverlayView: View {
         }
     }
 
-    // Step 2 Interactive Sandbox: Super Reader Multi-Format & Highlight -> Mind Map Excerpt Jump-Back
-    private var stepTwoSuperReaderSandbox: some View {
-        let highlightColor = Color(hex: activeHighlightHex)
-        let swatches = ["#FFD60A", "#34C759", "#007AFF", "#AF52DE", "#FF9500"]
-        let formats = ["PDF", "EPUB", "Web HTML", "MD"]
-        let activeFormat = formats[selectedReaderFormatIndex % formats.count]
+    // Step 2 Interactive Sandbox: Pad · Node Flow Bound Shapes <-> Split Note Preview
+    private var stepTwoNodeFlowSandbox: some View {
+        let nodes: [(title: String, badge: String, hex: String, noteBody: String)] = [
+            (
+                "Client UI",
+                L10n.t("已绑定笔记", "Bound Note"),
+                "#007AFF",
+                L10n.t("原生 SwiftUI 三栏壳与 120Hz 交互动效，双击节点直达设计文档。", "Native SwiftUI 3-pane shell and 120Hz motion; double-click shape to open spec.")
+            ),
+            (
+                "Domain Store",
+                L10n.t("⌘[ 秒回流图", "⌘[ Return"),
+                "#F08705",
+                L10n.t("单向数据流与局部状态隔离，支持实时双向 Canvas DSL 编译同步。", "Unidirectional stores with bidirectional Canvas DSL sync and instant ⌘[ return.")
+            ),
+            (
+                "SQLite WAL",
+                "FTS5 + OCR",
+                "#34C759",
+                L10n.t("本地优先 WAL 并发存储，毫秒级全文与附件 OCR 联合检索。", "Local-first WAL storage powering sub-millisecond full-text and attachment OCR search.")
+            )
+        ]
+        let activeNode = nodes[selectedNodeFlowIndex % nodes.count]
 
         return HStack(spacing: 14) {
-            // Left: Simulated Clean Multi-Format Super Reader + Floating Highlight Capsule
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    Label(L10n.t("超级阅读器", "Super Reader"), systemImage: "doc.richtext")
+                    Label(L10n.t("Pad · 节点流图画板", "Pad · Node Flow Canvas"), systemImage: "flowchart")
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundStyle(AexusTokens.secondaryInk)
-
                     Spacer()
-
-                    HStack(spacing: 3) {
-                        ForEach(Array(formats.enumerated()), id: \.offset) { idx, label in
-                            let selected = idx == selectedReaderFormatIndex
-                            Button {
-                                withAnimation(AexusMotion.snappySpring) {
-                                    selectedReaderFormatIndex = idx
-                                }
-                            } label: {
-                                Text(label)
-                                    .font(.system(size: 9.5, weight: selected ? .bold : .medium, design: .rounded))
-                                    .foregroundStyle(selected ? Color(hex: "#007AFF") : AexusTokens.tertiaryInk)
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(selected ? Color(hex: "#007AFF").opacity(0.14) : AexusTokens.subtleControlFill)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .aexusPointingHand()
-                        }
-                    }
+                    Text(L10n.t("点选图形预览绑定笔记", "Click a shape to inspect its bound note"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(AexusTokens.tertiaryInk)
                 }
 
-                Text(highlightedReaderExcerptAttributedString(tint: highlightColor))
-                    .lineSpacing(3)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(AexusTokens.elevatedCard)
-                            .overlay(alignment: .leading) {
-                                UnevenRoundedRectangle(topLeadingRadius: 9, bottomLeadingRadius: 9)
-                                    .fill(highlightColor)
-                                    .frame(width: 4)
-                            }
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(
-                                        isDemoJumpBackActive ? highlightColor.opacity(0.85) : Color.clear,
-                                        lineWidth: isDemoJumpBackActive ? 1.5 : 0
-                                    )
-                            )
-                    )
-
-                // Mini Floating Annotation Capsule Demo
                 HStack(spacing: 8) {
-                    Text(L10n.t("点选高亮色：", "Highlight:"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AexusTokens.tertiaryInk)
-
-                    ForEach(swatches, id: \.self) { hex in
-                        let selected = activeHighlightHex == hex
+                    ForEach(Array(nodes.enumerated()), id: \.offset) { idx, node in
+                        let selected = idx == selectedNodeFlowIndex
                         Button {
                             withAnimation(AexusMotion.snappySpring) {
-                                activeHighlightHex = hex
+                                selectedNodeFlowIndex = idx
                             }
                         } label: {
-                            Circle()
-                                .fill(Color(hex: hex))
-                                .frame(width: 15, height: 15)
+                            miniDiagramNode(title: node.title, badge: node.badge, hex: node.hex)
                                 .overlay(
-                                    Circle()
-                                        .strokeBorder(selected ? AexusTokens.primaryInk : Color.clear, lineWidth: 1.8)
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(selected ? Color(hex: node.hex) : Color.clear, lineWidth: 1.6)
                                 )
-                                .scaleEffect(selected ? 1.16 : 1.0)
                         }
                         .buttonStyle(.plain)
                         .aexusPointingHand()
+
+                        if idx < nodes.count - 1 {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(AexusTokens.tertiaryInk)
+                        }
                     }
-                    Spacer()
-                    Text("P.14 · \(activeFormat)")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(AexusTokens.tertiaryInk)
                 }
-                .padding(.top, 2)
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(AexusTokens.elevatedCard, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AexusTokens.hairline, lineWidth: 0.7))
             }
             .frame(maxWidth: .infinity)
 
-            HairlineDivider(axis: .vertical)
+            if isDemoSplitNoteVisible {
+                HairlineDivider(axis: .vertical)
 
-            // Right: Live Synced Mind Map Excerpt Card with Click-to-Jump-Back Pulse
-            Button {
-                withAnimation(AexusMotion.snappySpring) {
-                    isDemoJumpBackActive.toggle()
-                }
-            } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label(L10n.t("摘录思维导图", "Mind Map Excerpt"), systemImage: "arrow.triangle.branch")
+                        Label(activeNode.title, systemImage: "doc.text.fill")
                             .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(Color(hex: "#007AFF"))
+                            .foregroundStyle(accessibleAccentInk(for: activeNode.hex))
                         Spacer()
-                        Text(isDemoJumpBackActive ? L10n.t("已回跳 P.14", "At P.14") : L10n.t("点按回跳原文", "Click to jump"))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(isDemoJumpBackActive ? Color(hex: "#34C759") : AexusTokens.tertiaryInk)
+                        AexusKbdBadge("⌘[", fontSize: 9.5)
                     }
 
-                    Spacer(minLength: 0)
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "circle.fill")
-                                .font(.system(size: 6))
-                                .foregroundStyle(Color(hex: "#007AFF"))
-                            Text(L10n.t("本地优先存储内核", "Local-First Engine"))
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(AexusTokens.secondaryInk)
-                        }
-
-                        HStack(spacing: 7) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(highlightColor)
-                                .frame(width: 3)
-                            VStack(alignment: .leading, spacing: 2.5) {
-                                Text(L10n.t("SQLite WAL + FTS5 倒排索引", "SQLite WAL + FTS5 Full-Text Index"))
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(AexusTokens.primaryInk)
-                                    .multilineTextAlignment(.leading)
-                                Text(L10n.t("摘自 \(activeFormat) · 第 14 页", "Excerpted from \(activeFormat) · Page 14"))
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(AexusTokens.tertiaryInk)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(highlightColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
+                    Text(activeNode.noteBody)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                        .lineSpacing(2.5)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Spacer(minLength: 0)
 
                     HStack(spacing: 5) {
-                        Image(systemName: "arrow.up.backward.circle.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(isDemoJumpBackActive ? Color(hex: "#34C759") : Color(hex: "#007AFF"))
-                        Text(
-                            isDemoJumpBackActive
-                                ? L10n.t("已高亮定位左侧原文段落", "Highlighted source passage on the left")
-                                : L10n.t("一键回跳至原文页码位置", "Jump back to exact source page")
-                        )
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(AexusTokens.secondaryInk)
-                        .lineLimit(1)
+                        Image(systemName: "sidebar.right")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Color(hex: "#007AFF"))
+                        Text(L10n.t("笔记分屏实时同步", "Live Split Note Sync"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AexusTokens.secondaryInk)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4.5)
@@ -717,29 +670,27 @@ public struct WelcomeOnboardingOverlayView: View {
                     .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .padding(11)
-                .frame(width: 245)
+                .frame(width: 215)
                 .frame(maxHeight: .infinity)
                 .background(AexusTokens.elevatedCard, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(highlightColor.opacity(0.45), lineWidth: 1.0)
+                        .strokeBorder(Color(hex: activeNode.hex).opacity(0.45), lineWidth: 1.0)
                 )
             }
-            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 11))
-            .aexusPointingHand()
         }
     }
 
-    // Step 3 Interactive Sandbox: Unified Pad (Mind Map <-> Node Flow <-> Note Topology)
-    private var stepThreeVisualCanvasSandbox: some View {
+    // Step 3 Interactive Sandbox: Standalone Map (Global <-> Local <-> Tree Topology)
+    private var stepThreeTopologyMapSandbox: some View {
         VStack(spacing: 11) {
             HStack {
                 HStack(spacing: 3) {
-                    ForEach(StudioPreviewKind.allCases) { mode in
-                        let selected = activeStudioPreviewTab == mode
+                    ForEach(TopologyPreviewKind.allCases) { mode in
+                        let selected = activeTopologyPreviewMode == mode
                         Button {
                             withAnimation(AexusMotion.snappySpring) {
-                                activeStudioPreviewTab = mode
+                                activeTopologyPreviewMode = mode
                             }
                         } label: {
                             HStack(spacing: 5) {
@@ -769,45 +720,14 @@ public struct WelcomeOnboardingOverlayView: View {
 
                 Spacer()
 
-                Text(L10n.t("点击上方胶囊实时预览 Pad 三大视图", "Click above to preview Pad's 3 modes"))
+                Text(L10n.t("点击上方胶囊切换 Map 三种拓扑布局", "Click above to preview Map's 3 topology layouts"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AexusTokens.tertiaryInk)
             }
 
             ZStack {
-                switch activeStudioPreviewTab {
-                case .mindMap:
-                    HStack(spacing: 18) {
-                        miniCanvasPill(L10n.t("核心研究课题", "Research Hub"), hex: "#AF52DE", filled: true)
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color(hex: "#AF52DE"))
-                        VStack(alignment: .leading, spacing: 6) {
-                            miniCanvasPill(L10n.t("1. 文献综述与假设", "1. Literature & Hypothesis"), hex: "#007AFF", filled: false)
-                            miniCanvasPill(L10n.t("2. 实验设计与指标", "2. Experiment & Metrics"), hex: "#34C759", filled: false)
-                            miniCanvasPill(L10n.t("3. 架构演进路线", "3. Architecture Roadmap"), hex: "#FF9500", filled: false)
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
-
-                case .nodeFlow:
-                    HStack(spacing: 12) {
-                        miniDiagramNode(title: "Client UI", badge: L10n.t("双击开笔记", "Open Note"), hex: "#007AFF")
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(AexusTokens.tertiaryInk)
-                        miniDiagramNode(title: "Domain Store", badge: L10n.t("⌘[ 返回流图", "⌘[ Return"), hex: "#F08705")
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(AexusTokens.tertiaryInk)
-                        miniDiagramNode(title: "SQLite WAL", badge: "FTS5", hex: "#34C759")
-                    }
-                    .padding(.horizontal, 8)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
-
-                case .topology:
+                switch activeTopologyPreviewMode {
+                case .global:
                     HStack(spacing: 14) {
                         miniTopologyNode(
                             title: L10n.t("核心架构笔记", "Core Architecture"),
@@ -819,13 +739,43 @@ public struct WelcomeOnboardingOverlayView: View {
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(Color(hex: "#AF52DE"))
                         VStack(alignment: .leading, spacing: 6) {
-                            miniCanvasPill(L10n.t("[[超级阅读器摘录]]", "[[Super Reader Excerpts]]"), hex: "#007AFF", filled: false)
-                            miniCanvasPill(L10n.t("[[节点流图系统设计]]", "[[Node Flow Architecture]]"), hex: "#F08705", filled: false)
+                            miniCanvasPill(L10n.t("[[节点流图系统设计]]", "[[Node Flow Architecture]]"), hex: "#007AFF", filled: false)
                             miniCanvasPill(L10n.t("[[季度研发里程碑]]", "[[Quarterly Milestones]]"), hex: "#34C759", filled: false)
+                            miniCanvasPill(L10n.t("[[性能与搜索基准]]", "[[Performance Benchmarks]]"), hex: "#FF9500", filled: false)
                         }
                         Spacer()
                     }
                     .padding(.horizontal, 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+
+                case .local:
+                    HStack(spacing: 16) {
+                        miniCanvasPill(L10n.t("[[当前聚焦笔记]]", "[[Focused Note]]"), hex: "#AF52DE", filled: true)
+                        Image(systemName: "target")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color(hex: "#AF52DE"))
+                        VStack(alignment: .leading, spacing: 6) {
+                            miniCanvasPill(L10n.t("1 跳 · 直接双链 (4)", "1-Hop · Direct Links (4)"), hex: "#007AFF", filled: false)
+                            miniCanvasPill(L10n.t("2 跳 · 共享标签 (7)", "2-Hop · Shared Tags (7)"), hex: "#34C759", filled: false)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+
+                case .tree:
+                    HStack(spacing: 16) {
+                        miniCanvasPill(L10n.t("知识库根节点", "Vault Root"), hex: "#007AFF", filled: true)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(AexusTokens.tertiaryInk)
+                        VStack(alignment: .leading, spacing: 6) {
+                            miniCanvasPill(L10n.t("项目与架构 (6)", "Projects & Architecture (6)"), hex: "#AF52DE", filled: false)
+                            miniCanvasPill(L10n.t("周记与复盘 (4)", "Weekly Reviews (4)"), hex: "#F08705", filled: false)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
                 }
             }
@@ -861,7 +811,7 @@ public struct WelcomeOnboardingOverlayView: View {
                 Spacer()
                 Text(badge)
                     .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(c)
+                    .foregroundStyle(accessibleAccentInk(for: hex))
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
                     .background(c.opacity(0.14), in: Capsule())
@@ -904,7 +854,7 @@ public struct WelcomeOnboardingOverlayView: View {
             HStack(spacing: 8) {
                 Text(slide.badgeText)
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(slideAccent)
+                    .foregroundStyle(slideAccentInk)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3.5)
                     .background(slideAccent.opacity(0.13), in: Capsule())
@@ -927,7 +877,7 @@ public struct WelcomeOnboardingOverlayView: View {
                                 Image(systemName: "arrow.right")
                                     .font(.system(size: 10, weight: .bold))
                             }
-                            .foregroundStyle(slideAccent)
+                            .foregroundStyle(slideAccentInk)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 4)
                             .background(
@@ -1005,7 +955,7 @@ public struct WelcomeOnboardingOverlayView: View {
             HStack(spacing: 6) {
                 Image(systemName: item.icon)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(slideAccent)
+                    .foregroundStyle(slideAccentInk)
                 Text(item.label)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AexusTokens.primaryInk)
@@ -1133,27 +1083,10 @@ public struct WelcomeOnboardingOverlayView: View {
             isPrimary: true,
             accentColor: AppleNotesTheme.goldenYellow,
             accentHex: AppleNotesTheme.defaultAccentHex,
-            tooltip: L10n.t("一键预置精炼示例笔记、实时数学预算表、双链笔记拓扑与超级阅读器示例", "Preload sample notes, live math sheet, Note Topology, and Super Reader examples")
+            tooltip: L10n.t("一键预置精炼示例笔记、实时数学预算表、Pad 节点流图与 Map 笔记拓扑示例", "Preload sample notes, live math sheet, Pad Node Flow, and Map Note Topology examples")
         ) {
             completeAndClose(seedShowcase: true)
         }
-    }
-
-    private func highlightedReaderExcerptAttributedString(tint: Color) -> AttributedString {
-        var prefix = AttributedString(L10n.t("本地优先知识引擎通过 ", "The local-first knowledge engine pairs "))
-        prefix.font = .system(size: 12.5)
-        prefix.foregroundColor = AexusTokens.secondaryInk
-
-        var marked = AttributedString(L10n.t(" SQLite WAL 并发日志与 FTS5 倒排索引 ", " SQLite WAL concurrency with FTS5 full-text search "))
-        marked.font = .system(size: 12.5, weight: .semibold)
-        marked.foregroundColor = AexusTokens.primaryInk
-        marked.backgroundColor = tint.opacity(colorScheme == .dark ? 0.30 : 0.24)
-
-        var suffix = AttributedString(L10n.t(" 实现亚毫秒级全文检索与顺滑阅读导图联动。", " for sub-millisecond recall and fluid Mind Map excerpts."))
-        suffix.font = .system(size: 12.5)
-        suffix.foregroundColor = AexusTokens.secondaryInk
-
-        return prefix + marked + suffix
     }
 
     // MARK: - Actions & Workspace Provisioning
@@ -1196,15 +1129,7 @@ public struct WelcomeOnboardingOverlayView: View {
         if let repository = appState.repository {
             welcomeId = try? SampleDataSeeder.seedShowcaseWorkspaceIfNeeded(repository: repository)
         }
-        appState.studyStore.bootstrapIfNeeded()
-        if appState.studyStore.documents.isEmpty {
-            _ = appState.studyStore.createSampleStudyDocument()
-        }
         appState.blockWorkspaceStore.bootstrapIfNeeded()
-        appState.mindMapStore.bootstrapIfNeeded()
-        if appState.mindMapStore.documents.isEmpty {
-            _ = appState.mindMapStore.createFromTemplate(.swotAnalysis)
-        }
         appState.drawioStore.bootstrapIfNeeded()
 
         appState.reloadAll()
@@ -1234,19 +1159,15 @@ public struct WelcomeOnboardingOverlayView: View {
             case 0:
                 selectedMathPresetIndex = (selectedMathPresetIndex + 1) % 3
             case 1:
-                if index == 0 {
-                    selectedReaderFormatIndex = (selectedReaderFormatIndex + 1) % 4
-                } else if index == 2 {
-                    isDemoJumpBackActive.toggle()
+                if index == 2 {
+                    isDemoSplitNoteVisible.toggle()
                 } else {
-                    let order = ["#FFD60A", "#34C759", "#007AFF", "#AF52DE", "#FF9500"]
-                    let nextIdx = ((order.firstIndex(of: activeHighlightHex) ?? 0) + 1) % order.count
-                    activeHighlightHex = order[nextIdx]
+                    selectedNodeFlowIndex = (selectedNodeFlowIndex + 1) % 3
                 }
             default:
-                let tabs = StudioPreviewKind.allCases
+                let tabs = TopologyPreviewKind.allCases
                 if index < tabs.count {
-                    activeStudioPreviewTab = tabs[index]
+                    activeTopologyPreviewMode = tabs[index]
                 }
             }
         }

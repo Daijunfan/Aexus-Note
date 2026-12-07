@@ -102,6 +102,7 @@ public struct NotesGalleryView: View {
                                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
                                     ForEach(section.notes) { note in
                                         let isSelected = selectedNoteId == note.id || selectedNoteIds.contains(note.id)
+                                        let accessibleAccent = appState.sidebarStore.accessibleAccentColor
                                         GalleryVisibleNoteCard(
                                             note: note,
                                             previewNote: previewNotesById?[note.id],
@@ -110,6 +111,7 @@ public struct NotesGalleryView: View {
                                             folder: foldersById[note.folderId],
                                             attachmentStore: attachmentStore,
                                             accentColor: accentColor,
+                                            accessibleAccentColor: accessibleAccent,
                                             isSelected: isSelected,
                                             isEnglish: isEnglish
                                         )
@@ -503,6 +505,7 @@ private struct GalleryVisibleNoteCard: View {
     let folder: Folder?
     let attachmentStore: AttachmentStore
     let accentColor: Color
+    let accessibleAccentColor: Color
     let isSelected: Bool
     let isEnglish: Bool
 
@@ -518,6 +521,7 @@ private struct GalleryVisibleNoteCard: View {
         folder: Folder?,
         attachmentStore: AttachmentStore,
         accentColor: Color,
+        accessibleAccentColor: Color,
         isSelected: Bool,
         isEnglish: Bool
     ) {
@@ -528,6 +532,7 @@ private struct GalleryVisibleNoteCard: View {
         self.folder = folder
         self.attachmentStore = attachmentStore
         self.accentColor = accentColor
+        self.accessibleAccentColor = accessibleAccentColor
         self.isSelected = isSelected
         self.isEnglish = isEnglish
     }
@@ -553,6 +558,7 @@ private struct GalleryVisibleNoteCard: View {
             folder: folder,
             attachmentStore: attachmentStore,
             accentColor: accentColor,
+            accessibleAccentColor: accessibleAccentColor,
             isSelected: isSelected,
             isEnglish: isEnglish,
             precomputedLines: currentPreview?.lines
@@ -624,12 +630,13 @@ private struct GalleryVisibleNoteCard: View {
 
         for segment in note.document.segments {
             guard !Task.isCancelled else { return nil }
-            if case .richText(_, let paragraphs) = segment {
+            switch segment {
+            case .richText(_, let paragraphs):
                 for paragraph in paragraphs {
                     guard !Task.isCancelled else { return nil }
-                    let text = paragraph.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { continue }
-                    if !skippedTitle && (paragraph.style == .title || text.lowercased() == normalizedTitle) {
+                    let rawText = paragraph.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !rawText.isEmpty else { continue }
+                    if !skippedTitle && (paragraph.style == .title || rawText.lowercased() == normalizedTitle) {
                         skippedTitle = true
                         continue
                     }
@@ -646,11 +653,29 @@ private struct GalleryVisibleNoteCard: View {
                     case .body, .blockQuote:
                         kind = .body
                     }
+                    let text = kind == .code ? rawText : LaTeXDisplayFormatter.formatForDisplay(rawText)
                     lines.append(MiniPreviewLine(text: text, kind: kind))
                     if lines.count >= 7 {
                         return lines
                     }
                 }
+            case .latex(_, let expression):
+                let rawExpr = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawExpr.isEmpty else { continue }
+                let formatted = LaTeXDisplayFormatter.formatForDisplay(rawExpr)
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !formatted.isEmpty else { continue }
+                if !skippedTitle && (rawExpr.lowercased() == normalizedTitle || formatted.lowercased() == normalizedTitle) {
+                    skippedTitle = true
+                    continue
+                }
+                lines.append(MiniPreviewLine(text: formatted, kind: .body))
+                if lines.count >= 7 {
+                    return lines
+                }
+            default:
+                continue
             }
         }
         return lines
@@ -662,6 +687,7 @@ private struct GalleryNoteCard: View, Equatable {
     let folder: Folder?
     let attachmentStore: AttachmentStore
     let accentColor: Color
+    let accessibleAccentColor: Color
     let isSelected: Bool
     let isEnglish: Bool
     let precomputedLines: [MiniPreviewLine]?
@@ -693,6 +719,7 @@ private struct GalleryNoteCard: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.isEnglish == rhs.isEnglish
             && lhs.accentColor == rhs.accentColor
+            && lhs.accessibleAccentColor == rhs.accessibleAccentColor
             && lhs.precomputedLines == rhs.precomputedLines
     }
 
@@ -704,8 +731,8 @@ private struct GalleryNoteCard: View, Equatable {
             // Paper preview frame
             ZStack(alignment: .bottomTrailing) {
                 paperSurface
+                    .frame(minWidth: 0, maxWidth: .infinity)
                     .frame(height: 150)
-                    .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)
@@ -765,7 +792,7 @@ private struct GalleryNoteCard: View, Equatable {
                     if !note.isLocked, let firstTag = note.tags.first {
                         Text("#\(firstTag)")
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(accentColor)
+                            .foregroundStyle(colorScheme == .dark ? accentColor : accessibleAccentColor)
                             .lineLimit(1)
                     }
                 }
@@ -789,7 +816,13 @@ private struct GalleryNoteCard: View, Equatable {
 
     private var displayTitle: String {
         let trimmed = note.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? (isEnglish ? "New Note" : "新建笔记") : trimmed
+        return trimmed.isEmpty
+            ? (isEnglish ? "New Note" : "新建笔记")
+            : LaTeXDisplayFormatter.formatForDisplay(trimmed)
+    }
+
+    private var displaySnippet: String {
+        LaTeXDisplayFormatter.formatForDisplay(note.snippet)
     }
 
     private var borderColor: Color {
@@ -818,10 +851,12 @@ private struct GalleryNoteCard: View, Equatable {
             lockedCardPreview
         } else if let thumbnailImage {
             ZStack(alignment: .bottom) {
-                Image(nsImage: thumbnailImage)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color.clear
+                    .overlay {
+                        Image(nsImage: thumbnailImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    }
                     .clipped()
 
                 LinearGradient(
@@ -831,6 +866,8 @@ private struct GalleryNoteCard: View, Equatable {
                 )
                 .frame(height: 36)
             }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
             .background(AexusTokens.elevatedCard)
         } else {
             miniDocumentPreview
@@ -865,8 +902,9 @@ private struct GalleryNoteCard: View, Equatable {
 
             if let precomputedLines {
                 if precomputedLines.isEmpty {
-                    if !note.snippet.isEmpty {
-                        Text(note.snippet)
+                    let snippet = displaySnippet
+                    if !snippet.isEmpty {
+                        Text(snippet)
                             .font(.system(size: 8.5))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .lineLimit(7)

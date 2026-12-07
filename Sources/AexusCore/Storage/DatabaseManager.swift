@@ -365,8 +365,8 @@ public final class DatabaseManager: @unchecked Sendable {
                 }
                 try Self.createSchema(on: conn)
                 try Self.migrateIfNeeded(on: conn)
-                try Self.ensureStudyDocumentColumns(on: conn)
                 try Self.ensurePerformanceIndexes(on: conn)
+                try Self.ensureTopologyMapTables(on: conn)
                 return try conn.queryOne("PRAGMA journal_mode;") { $0.string(0) } ?? ""
             }
             let readerCount = max(0, min(16, maximumReaderCount))
@@ -536,19 +536,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    /// Idempotently ensures Super Reader multi-format columns (`source_url`, `file_extension`) exist
-    /// on both newly created and existing databases without breaking legacy schema versions.
-    private static func ensureStudyDocumentColumns(on conn: DatabaseConnection) throws {
-        let cols: [String] = try conn.query("PRAGMA table_info(study_documents);") { $0.string(1) }
-        guard !cols.isEmpty else { return }
-        if !cols.contains("source_url") {
-            try conn.execute("ALTER TABLE study_documents ADD COLUMN source_url TEXT;")
-        }
-        if !cols.contains("file_extension") {
-            try conn.execute("ALTER TABLE study_documents ADD COLUMN file_extension TEXT;")
-        }
-    }
-
     /// Idempotently creates non-breaking performance indexes on both newly created and existing v7 databases
     /// without bumping `currentSchemaVersion`.
     private static func ensurePerformanceIndexes(on conn: DatabaseConnection) throws {
@@ -561,14 +548,52 @@ public final class DatabaseManager: @unchecked Sendable {
             ON entity_cross_links(source_kind, UPPER(source_id));
         CREATE INDEX IF NOT EXISTS idx_cross_links_target_upper
             ON entity_cross_links(target_kind, UPPER(target_id));
-        CREATE INDEX IF NOT EXISTS idx_study_excerpts_doc_page
-            ON study_excerpts(document_id, page_index, sort_order ASC);
-        CREATE INDEX IF NOT EXISTS idx_study_flashcards_doc_due
-            ON study_flashcards(document_id, due_at ASC);
-        CREATE INDEX IF NOT EXISTS idx_study_flashcards_excerpt
-            ON study_flashcards(excerpt_id);
         CREATE INDEX IF NOT EXISTS idx_block_pages_active_sort
             ON block_pages(is_deleted, is_template, sort_order ASC, created_at ASC);
+        """)
+    }
+
+    /// Idempotently creates standalone Topology Map tables (folders, maps, and decoupled map-owned notes)
+    /// without bumping `currentSchemaVersion`.
+    private static func ensureTopologyMapTables(on conn: DatabaseConnection) throws {
+        try conn.execute("""
+        CREATE TABLE IF NOT EXISTS topology_folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            parent_id TEXT REFERENCES topology_folders(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_topology_folders_parent
+            ON topology_folders(parent_id, sort_order ASC);
+
+        CREATE TABLE IF NOT EXISTS topology_maps (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            folder_id TEXT REFERENCES topology_folders(id) ON DELETE SET NULL,
+            nodes_json TEXT NOT NULL DEFAULT '[]',
+            edges_json TEXT NOT NULL DEFAULT '[]',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_topology_maps_folder
+            ON topology_maps(folder_id, sort_order ASC, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS topology_detached_notes (
+            id TEXT PRIMARY KEY,
+            map_id TEXT NOT NULL REFERENCES topology_maps(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            document_json TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_topology_detached_notes_map
+            ON topology_detached_notes(map_id);
         """)
     }
 
@@ -585,97 +610,11 @@ public final class DatabaseManager: @unchecked Sendable {
         """)
     }
 
-    /// Idempotent, non-destructive v5 -> v6 migration introducing MarginNote Study Studio tables,
-    /// Notion Block Pages & DatabaseV2 config columns, XMind standalone MindMap workbooks, and Entity Cross-Links.
+    /// Idempotent, non-destructive v5 -> v6 migration introducing
+    /// Notion Block Pages & DatabaseV2 config columns, MindMap workbooks, and Entity Cross-Links.
     private static func migrateToV6(on conn: DatabaseConnection) throws {
         try migrateToV2(on: conn)
         try conn.execute("""
-        CREATE TABLE IF NOT EXISTS study_documents (
-            id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            file_path TEXT NOT NULL,
-            format TEXT NOT NULL DEFAULT 'pdf',
-            page_count INTEGER NOT NULL DEFAULT 1,
-            current_page INTEGER NOT NULL DEFAULT 0,
-            reading_progress REAL NOT NULL DEFAULT 0,
-            paper_tone TEXT NOT NULL DEFAULT 'paper',
-            folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
-            linked_mindmap_id TEXT,
-            linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
-            metadata_json TEXT NOT NULL DEFAULT '{}',
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL,
-            source_url TEXT,
-            file_extension TEXT
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_study_documents_updated
-            ON study_documents(updated_at DESC);
-
-        CREATE TABLE IF NOT EXISTS study_excerpts (
-            id TEXT PRIMARY KEY,
-            document_id TEXT NOT NULL REFERENCES study_documents(id) ON DELETE CASCADE,
-            parent_id TEXT REFERENCES study_excerpts(id) ON DELETE SET NULL,
-            kind TEXT NOT NULL DEFAULT 'text',
-            page_index INTEGER NOT NULL DEFAULT 0,
-            rect_json TEXT,
-            chapter_id TEXT,
-            quote_text TEXT NOT NULL DEFAULT '',
-            card_title TEXT NOT NULL DEFAULT '',
-            comment_text TEXT NOT NULL DEFAULT '',
-            color_hex TEXT NOT NULL DEFAULT '#FFD60A',
-            tags_json TEXT NOT NULL DEFAULT '[]',
-            snapshot_image_path TEXT,
-            sort_order INTEGER NOT NULL DEFAULT 0,
-            is_collapsed INTEGER NOT NULL DEFAULT 0,
-            linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
-            linked_mindmap_node_id TEXT,
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_study_excerpts_doc
-            ON study_excerpts(document_id, sort_order ASC);
-
-        CREATE TABLE IF NOT EXISTS study_ink_strokes (
-            id TEXT PRIMARY KEY,
-            document_id TEXT NOT NULL REFERENCES study_documents(id) ON DELETE CASCADE,
-            page_index INTEGER NOT NULL DEFAULT 0,
-            tool TEXT NOT NULL DEFAULT 'pen',
-            color_hex TEXT NOT NULL DEFAULT '#FF3B30',
-            line_width REAL NOT NULL DEFAULT 2.5,
-            opacity REAL NOT NULL DEFAULT 1.0,
-            points_json TEXT NOT NULL DEFAULT '[]',
-            created_at REAL NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_study_ink_doc_page
-            ON study_ink_strokes(document_id, page_index);
-
-        CREATE TABLE IF NOT EXISTS study_flashcards (
-            id TEXT PRIMARY KEY,
-            document_id TEXT REFERENCES study_documents(id) ON DELETE CASCADE,
-            excerpt_id TEXT REFERENCES study_excerpts(id) ON DELETE SET NULL,
-            front TEXT NOT NULL,
-            back TEXT NOT NULL,
-            cloze_source TEXT,
-            deck_name TEXT NOT NULL DEFAULT 'Default',
-            state TEXT NOT NULL DEFAULT 'new',
-            stability REAL NOT NULL DEFAULT 0,
-            difficulty REAL NOT NULL DEFAULT 5.0,
-            elapsed_days REAL NOT NULL DEFAULT 0,
-            scheduled_days REAL NOT NULL DEFAULT 0,
-            reps INTEGER NOT NULL DEFAULT 0,
-            lapses INTEGER NOT NULL DEFAULT 0,
-            due_at REAL NOT NULL,
-            last_review_at REAL,
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_study_flashcards_due
-            ON study_flashcards(due_at ASC);
-
         CREATE TABLE IF NOT EXISTS block_pages (
             id TEXT PRIMARY KEY,
             parent_page_id TEXT REFERENCES block_pages(id) ON DELETE SET NULL,
@@ -708,7 +647,7 @@ public final class DatabaseManager: @unchecked Sendable {
             root_node_id TEXT NOT NULL,
             nodes_json TEXT NOT NULL DEFAULT '[]',
             annotations_json TEXT NOT NULL DEFAULT '{}',
-            linked_study_doc_id TEXT REFERENCES study_documents(id) ON DELETE SET NULL,
+            linked_study_doc_id TEXT,
             linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
             is_favorite INTEGER NOT NULL DEFAULT 0,
             node_count INTEGER NOT NULL DEFAULT 1,

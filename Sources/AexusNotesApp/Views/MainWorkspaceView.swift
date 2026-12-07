@@ -74,7 +74,7 @@ public struct MainWorkspaceView: View {
     private var scenePrintableNote: Note? {
         let candidate: Note?
         switch sidebarStore.centerMode {
-        case .databaseStudio, .studyStudio, .blockWorkspace, .mindmapStudio:
+        case .databaseStudio, .blockWorkspace:
             candidate = nil
         case .drawioStudio, .topologyStudio:
             candidate = editableTargetNote
@@ -174,6 +174,31 @@ public struct MainWorkspaceView: View {
                 sidebarStore.shouldFocusSearchField = false
             }
         }
+        .onChange(of: canEditActiveNote) { _, editable in
+            if !editable && appState.isFormattingPopoverPresented {
+                appState.isFormattingPopoverPresented = false
+            }
+        }
+        .onChange(of: sidebarStore.centerMode) { _, _ in
+            if appState.isFormattingPopoverPresented {
+                appState.isFormattingPopoverPresented = false
+            }
+        }
+        .onChange(of: sidebarStore.viewMode) { _, _ in
+            if appState.isFormattingPopoverPresented {
+                appState.isFormattingPopoverPresented = false
+            }
+        }
+        .onChange(of: sidebarStore.selectedNoteId) { _, _ in
+            if appState.isFormattingPopoverPresented {
+                appState.isFormattingPopoverPresented = false
+            }
+        }
+        .onChange(of: sidebarStore.activeSidebarTab) { _, _ in
+            if appState.isFormattingPopoverPresented {
+                appState.isFormattingPopoverPresented = false
+            }
+        }
         .alert(
             L10n.t("存储初始化提示", "Storage Initialization Warning"),
             isPresented: Binding(
@@ -258,9 +283,25 @@ public struct MainWorkspaceView: View {
 
     // MARK: - VS Code-Ergonomics Luminous Paper Workspace
 
-    private var isNoteInspectorApplicable: Bool {
+    private var showsNoteEditorToolbarTools: Bool {
         sidebarStore.centerMode == .noteEditor
-            && (appState.isFocusMode || sidebarStore.viewMode != .attachments)
+            && (appState.isFocusMode || sidebarStore.viewMode == .list)
+            && sidebarStore.activeSidebarTab != .trash
+            && sidebarStore.selectedDestination != .recentlyDeleted
+            && !(sidebarStore.activeSidebarTab == .tagsAndSmart
+                && (appState.activeNote == nil || appState.activeNote?.isDeleted == true))
+    }
+
+    private var canShowNoteInspectorToggle: Bool {
+        sidebarStore.centerMode == .noteEditor
+            && sidebarStore.activeSidebarTab != .trash
+            && sidebarStore.selectedDestination != .recentlyDeleted
+            && (appState.isFocusMode || (sidebarStore.viewMode != .attachments && sidebarStore.viewMode != .graph))
+            && appState.activeNote.map { !$0.isDeleted } == true
+    }
+
+    private var isNoteInspectorApplicable: Bool {
+        canShowNoteInspectorToggle
             && appState.isInspectorVisible
             && appState.activeNote.map { appState.isNoteUnlocked($0.id) } == true
     }
@@ -359,29 +400,31 @@ public struct MainWorkspaceView: View {
     }
 
     private var mainDetailArea: some View {
-        let isVisualCanvasActive = (sidebarStore.centerMode == .mindmapStudio
-            || sidebarStore.centerMode == .drawioStudio
-            || sidebarStore.centerMode == .topologyStudio)
+        let isPadActive = (sidebarStore.centerMode == .drawioStudio)
 
         return ZStack {
-            if drawioStore.hasMountedWorkspace || isVisualCanvasActive {
+            if drawioStore.hasMountedWorkspace || isPadActive {
                 VisualCanvasStudioView(
                     appState: appState,
-                    isWorkspaceActive: isVisualCanvasActive,
+                    isWorkspaceActive: isPadActive
+                )
+                .opacity(isPadActive ? 1 : 0)
+                .allowsHitTesting(isPadActive)
+                .accessibilityHidden(!isPadActive)
+            }
+
+            switch sidebarStore.centerMode {
+            case .drawioStudio:
+                EmptyView()
+            case .topologyStudio:
+                NoteTopologyStudioView(
+                    appState: appState,
                     graphSession: graphSession,
                     graphPreviewCommandController: graphPreviewCommandController,
                     onGraphPreviewNoteChanged: { nextId in
                         activeGraphPreviewNoteId = nextId
                     }
                 )
-                .opacity(isVisualCanvasActive ? 1 : 0)
-                .allowsHitTesting(isVisualCanvasActive)
-                .accessibilityHidden(!isVisualCanvasActive)
-            }
-
-            switch sidebarStore.centerMode {
-            case .drawioStudio, .mindmapStudio, .topologyStudio:
-                EmptyView()
             case .databaseStudio:
                 EnhancedDatabaseStudioView(
                     store: appState.workspaceStore,
@@ -390,8 +433,6 @@ public struct MainWorkspaceView: View {
                     accentHex: workspaceAccentHex,
                     uiZoomScale: sidebarStore.uiZoomScale
                 )
-            case .studyStudio:
-                StudyStudioHostView(appState: appState)
             case .blockWorkspace:
                 BlockWorkspaceStudioHostView(appState: appState)
             case .noteEditor:
@@ -589,20 +630,14 @@ public struct MainWorkspaceView: View {
                         note: active,
                         direction: .leftToRight,
                         splitHeadingsIntoSubNotes: true,
-                        isDark: appState.preferredColorScheme == .dark
+                        isDark: appState.resolvedIsDarkAppearance
                     )
                 },
                 onOpenCrossLink: { summary in
                     appState.openCrossLink(summary)
                 },
-                onSendToStudyStudio: active.isDeleted ? nil : {
-                    appState.sendNoteToStudyStudio(active)
-                },
                 onConvertToBlockPage: active.isDeleted ? nil : {
                     appState.convertNoteToBlockPage(active)
-                },
-                onGenerateMindMap: active.isDeleted ? nil : {
-                    appState.generateMindMapFromNote(active)
                 }
             )
         }
@@ -691,7 +726,7 @@ public struct MainWorkspaceView: View {
             } label: {
                 ToolbarHoverIconLabel(
                     systemName: "sidebar.left",
-                    isActive: sidebarStore.isSidebarPanelExpanded,
+                    isActive: !appState.isFocusMode && sidebarStore.isSidebarPanelExpanded,
                     isEnabled: true,
                     accentColor: workspaceAccentColor
                 )
@@ -699,7 +734,7 @@ public struct MainWorkspaceView: View {
             .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 6))
             .workspacePointingHand()
             .help(
-                sidebarStore.isSidebarPanelExpanded
+                (!appState.isFocusMode && sidebarStore.isSidebarPanelExpanded)
                     ? L10n.t("隐藏侧边栏 (⌥⌘S)", "Hide Sidebar (⌥⌘S)")
                     : L10n.t("显示侧边栏 (⌥⌘S)", "Show Sidebar (⌥⌘S)")
             )
@@ -760,13 +795,13 @@ public struct MainWorkspaceView: View {
 
         // Focused Writing Controls: Aa Formatting, Checklist, and Custom + Insert Popover
         ToolbarItemGroup(placement: .primaryAction) {
-            if sidebarStore.centerMode != .blockWorkspace {
+            if showsNoteEditorToolbarTools {
                 Button {
                     appState.isFormattingPopoverPresented.toggle()
                 } label: {
                     ToolbarHoverTextLabel(
                         text: "Aa",
-                        isActive: appState.isFormattingPopoverPresented,
+                        isActive: canEditActiveNote && appState.isFormattingPopoverPresented,
                         isEnabled: canEditActiveNote,
                         accentColor: workspaceAccentColor
                     )
@@ -800,15 +835,11 @@ public struct MainWorkspaceView: View {
 
         // Right: Inspector Toggle & Custom More Actions Popover
         ToolbarItemGroup(placement: .primaryAction) {
-            let canToggleRightPane = (sidebarStore.centerMode == .noteEditor
-                || sidebarStore.centerMode == .drawioStudio
-                || sidebarStore.centerMode == .mindmapStudio)
-            if canToggleRightPane {
+            if canShowNoteInspectorToggle {
                 ToolbarRightPaneToggleButton(
                     centerMode: sidebarStore.centerMode,
-                    isNoteInspectorVisible: appState.isInspectorVisible,
+                    isNoteInspectorVisible: isNoteInspectorApplicable,
                     drawioStore: drawioStore,
-                    mindMapStore: appState.mindMapStore,
                     accentColor: workspaceAccentColor
                 ) {
                     withAnimation(AexusMotion.panelSpring) {
@@ -864,7 +895,7 @@ public struct MainWorkspaceView: View {
             WorkspaceDropdownRow(
                 title: L10n.t("添加链接…", "Add Link…"),
                 systemImage: "link",
-                trailingBadge: "⌘K",
+                trailingBadge: "⌥⌘K",
                 accentColor: dropdownAccent
             ) {
                 dismiss()
@@ -965,20 +996,6 @@ public struct MainWorkspaceView: View {
             }
 
             WorkspaceDropdownRow(
-                title: L10n.t("生成思维导图…", "Generate Mind Map…"),
-                systemImage: "arrow.triangle.branch",
-                trailingBadge: "⌘8",
-                accentColor: dropdownAccent
-            ) {
-                dismiss()
-                if let active = editableTargetNote {
-                    appState.generateMindMapFromNote(active)
-                } else {
-                    appState.openMindMapStudio()
-                }
-            }
-
-            WorkspaceDropdownRow(
                 title: L10n.t("转为块页面…", "Convert to Block Page…"),
                 systemImage: "square.grid.2x2",
                 trailingBadge: "⌘7",
@@ -993,22 +1010,9 @@ public struct MainWorkspaceView: View {
             }
 
             WorkspaceDropdownRow(
-                title: L10n.t("发送到超级阅读器…", "Send to Super Reader…"),
-                systemImage: "book.pages",
-                trailingBadge: "⌘6",
-                accentColor: dropdownAccent
-            ) {
-                dismiss()
-                if let active = editableTargetNote {
-                    appState.sendNoteToStudyStudio(active)
-                } else {
-                    appState.openStudyStudio()
-                }
-            }
-
-            WorkspaceDropdownRow(
                 title: L10n.t("编译为节点流图…", "Compile to Node Flow…"),
                 systemImage: "flowchart",
+                trailingBadge: "⌘5",
                 accentColor: dropdownAccent
             ) {
                 dismiss()
@@ -1044,7 +1048,7 @@ public struct MainWorkspaceView: View {
             && sidebarStore.viewMode == .gallery
         let targetNoteForMenu: Note? = {
             switch sidebarStore.centerMode {
-            case .databaseStudio, .studyStudio, .blockWorkspace, .mindmapStudio:
+            case .databaseStudio, .blockWorkspace:
                 return nil
             case .drawioStudio, .topologyStudio:
                 return editableTargetNote
@@ -1104,9 +1108,7 @@ public struct MainWorkspaceView: View {
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = isGallery ? .list : .gallery
                 if sidebarStore.activeSidebarTab == .drawio
-                    || sidebarStore.activeSidebarTab == .study
                     || sidebarStore.activeSidebarTab == .workspace
-                    || sidebarStore.activeSidebarTab == .mindmap
                     || sidebarStore.activeSidebarTab == .graph {
                     sidebarStore.activeSidebarTab = .explorer
                 }
@@ -1293,7 +1295,6 @@ private struct ToolbarRightPaneToggleButton: View {
     let centerMode: WorkspaceCenterMode
     let isNoteInspectorVisible: Bool
     @ObservedObject var drawioStore: DrawioStudioStore
-    @ObservedObject var mindMapStore: MindMapStudioStore
     let accentColor: Color
     let action: () -> Void
 
@@ -1301,7 +1302,6 @@ private struct ToolbarRightPaneToggleButton: View {
         switch centerMode {
         case .noteEditor: return isNoteInspectorVisible
         case .drawioStudio: return drawioStore.isSplitStudioVisible
-        case .mindmapStudio: return mindMapStore.isFormatInspectorVisible
         default: return false
         }
     }

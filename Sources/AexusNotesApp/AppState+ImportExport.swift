@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 @MainActor
 extension AppState {
@@ -218,9 +217,7 @@ extension AppState {
                 sidebarStore.zoomScale = settings.clampedZoomScale
                 reloadAll()
                 workspaceStore.reloadAll()
-                studyStore.reloadAll()
                 blockWorkspaceStore.reloadAll()
-                mindMapStore.reloadDocuments()
                 drawioStore.resetAfterBackupRestore(isDark: preferredColorScheme == .dark)
                 selectedDestination = .allNotes
                 selectedNoteId = displayedNoteRows.first?.id

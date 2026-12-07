@@ -154,6 +154,9 @@ final class KnowledgeGraphController: ObservableObject {
     private(set) var lastCenterNoteId: UUID?
     private let isMiniMode: Bool
     private var hasDoneInitialFit: Bool = false
+    private var hasUserAdjustedCamera: Bool = false
+    private var pendingPostSettleFit: Bool = false
+    var showsTopControlsBar: Bool = false
     private var sourceNotes: [Note] = []
     private var sourceFolders: [Folder] = []
     private var sourceLinks: [NoteLink] = []
@@ -163,9 +166,30 @@ final class KnowledgeGraphController: ObservableObject {
     private var forceFilters: Filters?
     private var forceOverview: ForceOverview?
 
-    private var fitPadding: CGFloat {
-        if isMiniMode { return 24 }
-        return currentCanvasSize.width < 600 ? 104 : 96
+    private func fitTransform(for nodes: [GraphNode]) -> GraphViewportTransform {
+        if isMiniMode {
+            return GraphViewportTransform.fit(
+                nodes: nodes,
+                in: currentCanvasSize,
+                topInset: 20,
+                bottomInset: 28,
+                horizontalInset: 24,
+                maxFitZoom: 1.45,
+                includeLabelFootprint: false
+            )
+        }
+        let topInset: CGFloat = showsTopControlsBar ? 68 : 44
+        let bottomInset: CGFloat = 68
+        let horizontalInset: CGFloat = currentCanvasSize.width < 600 ? 36 : 42
+        return GraphViewportTransform.fit(
+            nodes: nodes,
+            in: currentCanvasSize,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            horizontalInset: horizontalInset,
+            maxFitZoom: 1.15,
+            includeLabelFootprint: true
+        )
     }
 
     var radialRings: (center: CGPoint, spacing: CGFloat, count: Int) {
@@ -192,17 +216,20 @@ final class KnowledgeGraphController: ObservableObject {
     func updateCanvasSize(_ size: CGSize) {
         guard size.width > 20, size.height > 20 else { return }
         let previousSize = currentCanvasSize
+        guard abs(size.width - previousSize.width) > 0.5 || abs(size.height - previousSize.height) > 0.5 else { return }
         currentCanvasSize = size
         forceLayout.bounds = size
-        if previousSize != size {
-            forceOverview = nil
-            forceFilters = nil
-        }
-        if hasDoneInitialFit && previousSize != size {
-            viewport.panOffset = CGSize(
-                width: viewport.panOffset.width + (size.width - previousSize.width) * viewport.zoomScale / 2,
-                height: viewport.panOffset.height + (size.height - previousSize.height) * viewport.zoomScale / 2
-            )
+        forceOverview = nil
+        forceFilters = nil
+        if hasDoneInitialFit && !graph.isEmpty {
+            if !hasUserAdjustedCamera {
+                fitToScreen()
+            } else {
+                viewport.panOffset = CGSize(
+                    width: viewport.panOffset.width + (size.width - previousSize.width) * viewport.zoomScale / 2,
+                    height: viewport.panOffset.height + (size.height - previousSize.height) * viewport.zoomScale / 2
+                )
+            }
         }
     }
 
@@ -326,14 +353,11 @@ final class KnowledgeGraphController: ObservableObject {
 
         let targetViewport: GraphViewportTransform
         if fitCamera || isMiniMode || !hasDoneInitialFit || modeChanged {
-            targetViewport = GraphViewportTransform.fit(
-                nodes: workingGraph.nodes,
-                in: currentCanvasSize,
-                padding: fitPadding,
-                maxFitZoom: isMiniMode ? 1.45 : 1.15
-            )
+            targetViewport = fitTransform(for: workingGraph.nodes)
             if !workingGraph.isEmpty {
                 hasDoneInitialFit = true
+                hasUserAdjustedCamera = false
+                pendingPostSettleFit = !preStepSettled
             }
         } else {
             targetViewport = viewport
@@ -375,12 +399,8 @@ final class KnowledgeGraphController: ObservableObject {
 
     func fitToScreen() {
         guard !graph.isEmpty, currentCanvasSize.width > 20, currentCanvasSize.height > 20 else { return }
-        let target = GraphViewportTransform.fit(
-            nodes: graph.nodes,
-            in: currentCanvasSize,
-            padding: fitPadding,
-            maxFitZoom: isMiniMode ? 1.45 : 1.15
-        )
+        let target = fitTransform(for: graph.nodes)
+        hasUserAdjustedCamera = false
         objectWillChange.send()
         suppressViewportPublish = true
         viewport = target
@@ -390,6 +410,8 @@ final class KnowledgeGraphController: ObservableObject {
     func beginDraggingNode(_ nodeId: UUID) {
         guard let idx = graph.indexOfNode(nodeId) else { return }
         draggingNodeId = nodeId
+        hasUserAdjustedCamera = true
+        pendingPostSettleFit = false
         graph.nodes[idx].isFixed = true
         graph.nodes[idx].velocity = .zero
         reheatLayout(alpha: 0.45)
@@ -436,6 +458,7 @@ final class KnowledgeGraphController: ObservableObject {
             _ = forceLayout.step(graph: &graph, iterations: graph.nodes.count > 192 ? 4 : 16)
         }
         fitToScreen()
+        pendingPostSettleFit = true
         startAnimationLoop()
     }
 
@@ -450,6 +473,8 @@ final class KnowledgeGraphController: ObservableObject {
 
     func pan(by delta: CGSize) {
         guard delta.width.isFinite, delta.height.isFinite else { return }
+        hasUserAdjustedCamera = true
+        pendingPostSettleFit = false
         objectWillChange.send()
         suppressViewportPublish = true
         viewport.panOffset = CGSize(
@@ -460,6 +485,8 @@ final class KnowledgeGraphController: ObservableObject {
     }
 
     func resetZoomTo100() {
+        hasUserAdjustedCamera = true
+        pendingPostSettleFit = false
         objectWillChange.send()
         suppressViewportPublish = true
         viewport.zoomScale = 1.0
@@ -468,6 +495,8 @@ final class KnowledgeGraphController: ObservableObject {
     }
 
     func zoom(by factor: CGFloat, around anchor: CGPoint) {
+        hasUserAdjustedCamera = true
+        pendingPostSettleFit = false
         objectWillChange.send()
         suppressViewportPublish = true
         viewport.zoom(by: factor, around: anchor, viewportSize: currentCanvasSize)
@@ -532,6 +561,10 @@ final class KnowledgeGraphController: ObservableObject {
             if !Task.isCancelled {
                 self?.remainingSimulationSteps = 0
                 self?.isSimulating = false
+                if let self, self.pendingPostSettleFit && !self.hasUserAdjustedCamera && self.draggingNodeId == nil {
+                    self.pendingPostSettleFit = false
+                    self.fitToScreen()
+                }
             }
         }
     }
@@ -540,7 +573,7 @@ final class KnowledgeGraphController: ObservableObject {
 // MARK: - Pure Link-Topology Knowledge Graph View
 
 /// Restrained, high-performance link-topology Knowledge Graph visualizing `note_links` (`[[WikiLinks]]`),
-/// optional `#sharedTag` edges, and `entity_cross_links` across Notes, Study docs, Workspace pages,
+/// optional `#sharedTag` edges, and `entity_cross_links` across Notes, Workspace pages, and Draw.io diagrams.
 /// MindMaps, and Draw.io diagrams.
 @MainActor
 public struct KnowledgeGraphView: View {
@@ -697,7 +730,6 @@ public struct KnowledgeGraphView: View {
     private static func colorHex(for kind: CrossLinkEntityKind) -> String {
         switch kind {
         case .note: return GraphTheme.accentYellowHex
-        case .studyDocument, .studyExcerpt, .studyFlashcard: return "#AF52DE"
         case .blockPage, .workspaceDatabase, .workspaceItem: return "#007AFF"
         case .mindMap, .mindMapNode: return "#F97316"
         case .drawioDiagram: return "#0284C7"
@@ -709,6 +741,7 @@ public struct KnowledgeGraphView: View {
         GeometryReader { geo in
             ZStack {
                 topologyCanvas(size: geo.size)
+                    .clipped()
 
                 if !isMiniMode {
                     VStack(spacing: 0) {
@@ -734,14 +767,20 @@ public struct KnowledgeGraphView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(canvasBackground)
+            .clipped()
             .onAppear {
-                canvasSize = geo.size
-                controller.updateCanvasSize(geo.size)
+                controller.showsTopControlsBar = showsTopControlsBar
+                if geo.size.width > 20, geo.size.height > 20,
+                   abs(geo.size.width - canvasSize.width) > 0.5 || abs(geo.size.height - canvasSize.height) > 0.5 {
+                    canvasSize = geo.size
+                    controller.updateCanvasSize(geo.size)
+                }
                 if externalFolderFilter == nil, let highlightedFolderId { session.folderId = highlightedFolderId }
                 triggerRebuild(fitCamera: false)
             }
             .onChange(of: geo.size) { _, newSize in
                 guard newSize.width > 20, newSize.height > 20 else { return }
+                guard abs(newSize.width - canvasSize.width) > 0.5 || abs(newSize.height - canvasSize.height) > 0.5 else { return }
                 canvasSize = newSize
                 controller.updateCanvasSize(newSize)
             }
@@ -852,6 +891,12 @@ public struct KnowledgeGraphView: View {
                 return radialTitleOffsets(
                     nodes: graph.nodes, positions: screenNodes.mapValues { $0.point }, size: size, zoom: viewport.zoomScale,
                     focused: focusedId, hovered: hoveredId, showOverview: graph.nodes.count <= 100 || showsOverviewTitles
+                )
+            } else if !isMiniMode && topologyMode == .mindmapReady && showsOverviewTitles {
+                return treeTitleOffsets(
+                    nodes: graph.nodes,
+                    screenNodes: screenNodes,
+                    size: size
                 )
             } else if !isMiniMode && showsOverviewTitles && graph.nodes.count <= 80 {
                 return forceTitleOffsets(
@@ -1036,7 +1081,8 @@ public struct KnowledgeGraphView: View {
             // Cross-space entity satellite chips
             ForEach(satellites) { sat in
                 if let screenPos = satelliteCenters[sat.id] {
-                    let title = session.crossLinkTitles[sat.endpoint] ?? sat.endpoint.kind.displayName
+                    let rawTitle = session.crossLinkTitles[sat.endpoint] ?? sat.endpoint.kind.displayName
+                    let title = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
                     GraphCrossLinkSatelliteChip(
                         title: title,
                         systemImage: sat.endpoint.kind.systemImage,
@@ -1098,6 +1144,8 @@ public struct KnowledgeGraphView: View {
                 }
             }
         }
+        .frame(width: size.width, height: size.height)
+        .clipped()
         .coordinateSpace(name: "knowledgeGraphCanvasSpace")
 #if canImport(AppKit)
         .background(
@@ -1119,8 +1167,14 @@ public struct KnowledgeGraphView: View {
         focused: UUID?, hovered: UUID?, showOverview: Bool
     ) -> [UUID: CGSize] {
         let canvas = CGRect(origin: .zero, size: size)
-        let topInset: CGFloat = showsTopControlsBar ? 56 : 16
-        let textBounds = CGRect(x: 10, y: topInset, width: max(0, size.width - 20), height: max(0, size.height - topInset - 50))
+        let topInset: CGFloat = showsTopControlsBar ? 60 : 24
+        let bottomInset: CGFloat = 58
+        let textBounds = CGRect(
+            x: 14,
+            y: topInset,
+            width: max(0, size.width - 28),
+            height: max(0, size.height - topInset - bottomInset)
+        )
         let visible = nodes.compactMap { node -> (node: GraphNode, point: CGPoint, diameter: CGFloat)? in
             guard let point = positions[node.id], canvas.contains(point) else { return nil }
             return (node, point, topologyNodeDiameter(node, zoom: zoom))
@@ -1139,10 +1193,20 @@ public struct KnowledgeGraphView: View {
             let vertical = (height + diameter) / 2 + 5
             let horizontal = (width + diameter) / 2 + 5
             let outward = point.x < canvas.midX ? -horizontal : horizontal
-            let candidates = [
-                CGSize(width: 0, height: vertical), CGSize(width: 0, height: -vertical),
-                CGSize(width: outward, height: 0), CGSize(width: -outward, height: 0)
-            ]
+            let nearBottomEdge = (point.y + vertical + height * 0.5) > (textBounds.maxY - 12)
+            let nearTopEdge = (point.y - vertical - height * 0.5) < (textBounds.minY + 12)
+            let candidates: [CGSize]
+            if nearBottomEdge && !nearTopEdge {
+                candidates = [
+                    CGSize(width: 0, height: -vertical), CGSize(width: 0, height: vertical),
+                    CGSize(width: outward, height: 0), CGSize(width: -outward, height: 0)
+                ]
+            } else {
+                candidates = [
+                    CGSize(width: 0, height: vertical), CGSize(width: 0, height: -vertical),
+                    CGSize(width: outward, height: 0), CGSize(width: -outward, height: 0)
+                ]
+            }
             let rectangles = candidates.map { offset in
                 CGRect(x: point.x + offset.width - width / 2, y: point.y + offset.height - height / 2,
                        width: width, height: height).insetBy(dx: -2, dy: -2)
@@ -1167,6 +1231,41 @@ public struct KnowledgeGraphView: View {
         return offsets
     }
 
+    /// Places ALL labels in Tree (`.mindmapReady`) mode consistently BELOW each node dot,
+    /// clamping only horizontally if needed so labels never flip upward on Row 1 or clip horizontally.
+    private func treeTitleOffsets(
+        nodes: [GraphNode],
+        screenNodes: [UUID: (point: CGPoint, diameter: CGFloat, folderColorHex: String)],
+        size: CGSize
+    ) -> [UUID: CGSize] {
+        let canvas = CGRect(origin: .zero, size: size)
+        let horizontalInset: CGFloat = 14
+        let minCenterXBound = horizontalInset
+        let maxCenterXBound = max(horizontalInset, size.width - horizontalInset)
+        let height = GraphLabelMetrics.height
+        var offsets: [UUID: CGSize] = [:]
+
+        for node in nodes {
+            guard let entry = screenNodes[node.id], canvas.contains(entry.point) else { continue }
+            let point = entry.point
+            let diameter = entry.diameter
+            let width = GraphLabelMetrics.width(for: node.displayTitle)
+            let vertical = (height + diameter) * 0.5 + 6
+            let targetCenterY = point.y + vertical
+            let clampedCenterX: CGFloat
+            if maxCenterXBound - minCenterXBound > width {
+                clampedCenterX = min(maxCenterXBound - width * 0.5, max(minCenterXBound + width * 0.5, point.x))
+            } else {
+                clampedCenterX = point.x
+            }
+            offsets[node.id] = CGSize(
+                width: clampedCenterX - point.x,
+                height: targetCenterY - point.y - (diameter - height) * 0.5
+            )
+        }
+        return offsets
+    }
+
     /// Places node labels on small/medium force-directed graphs to avoid overlapping edges, markers, and sibling labels.
     private func forceTitleOffsets(
         nodes: [GraphNode],
@@ -1177,12 +1276,13 @@ public struct KnowledgeGraphView: View {
         hovered: UUID?
     ) -> [UUID: CGSize] {
         let canvas = CGRect(origin: .zero, size: size)
-        let topInset: CGFloat = showsTopControlsBar ? 56 : 16
+        let topInset: CGFloat = showsTopControlsBar ? 60 : 24
+        let bottomInset: CGFloat = 58
         let textBounds = CGRect(
-            x: 12,
+            x: 14,
             y: topInset,
-            width: max(0, size.width - 24),
-            height: max(0, size.height - topInset - 54)
+            width: max(0, size.width - 28),
+            height: max(0, size.height - topInset - bottomInset)
         )
         let visible = nodes.compactMap { node -> (node: GraphNode, point: CGPoint, diameter: CGFloat)? in
             guard let entry = screenNodes[node.id], canvas.contains(entry.point) else { return nil }
@@ -1239,7 +1339,17 @@ public struct KnowledgeGraphView: View {
             let vertical = (height + diameter) / 2 + 7
             let horizontal = (width + diameter) / 2 + 9
             let outwardX: CGFloat = point.x < centroidX ? -horizontal : horizontal
-            let outwardY: CGFloat = point.y < centroidY ? -vertical : vertical
+            let topClearance = point.y - (vertical + height * 0.5)
+            let bottomClearance = textBounds.maxY - (point.y + vertical + height * 0.5)
+            let preferBelow: Bool
+            if topClearance < textBounds.minY + 18 {
+                preferBelow = true
+            } else if bottomClearance < 18 {
+                preferBelow = false
+            } else {
+                preferBelow = point.y >= centroidY
+            }
+            let outwardY: CGFloat = preferBelow ? vertical : -vertical
             let candidates: [(offset: CGSize, prefCost: Int)] = [
                 (CGSize(width: 0, height: outwardY), 0),
                 (CGSize(width: 0, height: -outwardY), 1),
@@ -1260,7 +1370,7 @@ public struct KnowledgeGraphView: View {
                 )
                 let padded = rect.insetBy(dx: -3, dy: -3)
                 var score = candidate.prefCost
-                if !textBounds.contains(rect) { score += 120 }
+                if !textBounds.contains(rect) { score += 400 }
                 if labels.intersects(padded) { score += 65 }
                 if markers.intersects(padded) { score += 45 }
                 let edgeCheckRect = rect.insetBy(dx: -4, dy: -4)
@@ -1276,7 +1386,13 @@ public struct KnowledgeGraphView: View {
                 }
             }
 
-            if let rect = bestRect {
+            if var rect = bestRect {
+                if textBounds.width >= width {
+                    rect.origin.x = min(textBounds.maxX - width, max(textBounds.minX, rect.origin.x))
+                }
+                if textBounds.height >= height {
+                    rect.origin.y = min(textBounds.maxY - height, max(textBounds.minY, rect.origin.y))
+                }
                 labels.insert(rect.insetBy(dx: -2, dy: -2))
                 offsets[node.id] = CGSize(
                     width: rect.midX - point.x,
@@ -1432,7 +1548,7 @@ public struct KnowledgeGraphView: View {
         HStack(spacing: 3) {
             modePillButton(.forceGraph, title: compact ? L10n.t("全局", "Global") : L10n.t("全局拓扑", "Global Topology"), icon: "circle.hexagongrid.fill")
             modePillButton(.radialLocal, title: L10n.t("局部", "Local"), icon: "target")
-            modePillButton(.mindmapReady, title: L10n.t("层级", "Hierarchy"), icon: "point.3.connected.trianglepath.dotted")
+            modePillButton(.mindmapReady, title: L10n.t("层级", "Tree"), icon: "point.3.connected.trianglepath.dotted")
         }
         .padding(2)
         .background(surfaceFill.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -1443,13 +1559,15 @@ public struct KnowledgeGraphView: View {
             Picker(L10n.t("图谱布局", "Graph Layout"), selection: $session.mode) {
                 Label(L10n.t("全局拓扑", "Global Topology"), systemImage: GraphVisualizationMode.forceGraph.systemImage).tag(GraphVisualizationMode.forceGraph)
                 Label(L10n.t("局部", "Local"), systemImage: GraphVisualizationMode.radialLocal.systemImage).tag(GraphVisualizationMode.radialLocal)
-                Label(L10n.t("层级布局", "Hierarchy"), systemImage: GraphVisualizationMode.mindmapReady.systemImage).tag(GraphVisualizationMode.mindmapReady)
+                Label(L10n.t("层级", "Tree"), systemImage: GraphVisualizationMode.mindmapReady.systemImage).tag(GraphVisualizationMode.mindmapReady)
             }
         } label: {
             Label(L10n.t("布局", "Layout"), systemImage: topologyMode.systemImage)
                 .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.primary)
         }
         .menuStyle(.borderlessButton)
+        .tint(.primary)
         .fixedSize()
         .aexusPointingHand()
         .help(L10n.t("切换图谱布局", "Switch topology layout"))
@@ -1457,6 +1575,7 @@ public struct KnowledgeGraphView: View {
 
     private func modePillButton(_ mode: GraphVisualizationMode, title: String, icon: String) -> some View {
         let isSelected = (topologyMode == mode)
+        let accentInk = GraphTheme.accessibleAccentInk(for: colorScheme)
         return Button {
             session.mode = mode
         } label: {
@@ -1467,7 +1586,7 @@ public struct KnowledgeGraphView: View {
                     .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isSelected ? GraphTheme.accentYellow : Color.secondary)
+            .foregroundStyle(isSelected ? accentInk : Color.secondary)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(
@@ -1483,7 +1602,8 @@ public struct KnowledgeGraphView: View {
     }
 
     private var hopSelectorPill: some View {
-        HStack(spacing: 2) {
+        let accentInk = GraphTheme.accessibleAccentInk(for: colorScheme)
+        return HStack(spacing: 2) {
             ForEach([1, 2, 3], id: \.self) { hop in
                 let active = (localDepth == hop)
                 Button {
@@ -1491,7 +1611,7 @@ public struct KnowledgeGraphView: View {
                 } label: {
                     Text("\(hop)H")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(active ? GraphTheme.accentYellow : Color.secondary)
+                        .foregroundStyle(active ? accentInk : Color.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3.5)
                         .background(
@@ -1549,7 +1669,7 @@ public struct KnowledgeGraphView: View {
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(includeSharedTagEdges ? GraphTheme.accentYellow : Color.secondary)
+            .foregroundStyle(includeSharedTagEdges ? GraphTheme.accessibleAccentInk(for: colorScheme) : Color.secondary)
             .padding(.horizontal, 8)
             .padding(.vertical, 4.5)
             .background(
@@ -1587,7 +1707,7 @@ public struct KnowledgeGraphView: View {
         }
         .buttonStyle(.plain)
         .aexusPointingHand()
-        .help(L10n.t("显示笔记与精读、块页面、思维导图、节点流图间的双向关联", "Show cross-module links across Reader, Pages, Mind Map, and Node Flow"))
+        .help(L10n.t("显示笔记与块页面、节点流图间的双向关联", "Show cross-module links across Pages and Node Flow"))
     }
 
     private func reheatButton(showLabel: Bool) -> some View {
@@ -1671,6 +1791,7 @@ public struct KnowledgeGraphView: View {
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
+        .tint(.secondary)
         .fixedSize()
         .aexusPointingHand()
         .help(L10n.t("更多图谱操作", "More topology actions"))
@@ -1694,7 +1815,7 @@ public struct KnowledgeGraphView: View {
                         commitCreateNote()
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(GraphTheme.accentYellow)
+                    .foregroundStyle(GraphTheme.accessibleAccentInk(for: colorScheme))
                 }
             }
             .padding(14)
@@ -1719,7 +1840,7 @@ public struct KnowledgeGraphView: View {
                             .lineLimit(1)
                         Button(L10n.t("取消", "Cancel")) { connectSourceNoteId = nil }
                             .buttonStyle(.plain)
-                            .foregroundStyle(GraphTheme.accentYellow)
+                            .foregroundStyle(GraphTheme.accessibleAccentInk(for: colorScheme))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -1944,6 +2065,7 @@ public struct KnowledgeGraphView: View {
     }
 
     private func triggerRebuild(fitCamera: Bool) {
+        controller.showsTopControlsBar = showsTopControlsBar
         controller.rebuild(
             notes: notes,
             folders: folders,

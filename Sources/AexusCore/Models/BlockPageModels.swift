@@ -297,7 +297,7 @@ public enum SlashCommandCategory: String, Codable, CaseIterable, Hashable, Senda
         case .basic: return "Basic"
         case .layout: return "Columns"
         case .database: return "Database"
-        case .embeds: return "Study & Map"
+        case .embeds: return "Links & Embeds"
         case .advanced: return "Advanced"
         }
     }
@@ -322,7 +322,6 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
     case subpageLink
     case syncedBlock
     case inlineDatabase
-    case studyExcerptEmbed
     case mindMapEmbed
     case tableOfContents
     case bookmark
@@ -343,6 +342,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case "toggleListItem": self = .toggle
         case "pageLink": self = .subpageLink
         case "databaseView": self = .inlineDatabase
+        case "studyExcerptEmbed": self = .quote
         case "heading": self = .heading1
         default: self = .paragraph
         }
@@ -367,7 +367,6 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .subpageLink: return "Sub-page Link"
         case .syncedBlock: return "Synced Block"
         case .inlineDatabase: return "Inline Database"
-        case .studyExcerptEmbed: return "Study Excerpt"
         case .mindMapEmbed: return "Mind Map Embed"
         case .tableOfContents: return "Table of Contents"
         case .bookmark: return "Web Bookmark"
@@ -393,7 +392,6 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .subpageLink: return "Create or link a nested child page"
         case .syncedBlock: return "Mirror blocks live across multiple pages"
         case .inlineDatabase: return "Embed a multi-view Table / Board / Timeline database"
-        case .studyExcerptEmbed: return "Reference a MarginNote PDF/EPUB excerpt card"
         case .mindMapEmbed: return "Embed an XMind workbook reference card"
         case .tableOfContents: return "Live auto-generated outline of page headings"
         case .bookmark: return "Rich link card with title and URL"
@@ -419,7 +417,6 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .subpageLink: return "doc.text"
         case .syncedBlock: return "arrow.triangle.2.circlepath"
         case .inlineDatabase: return "tablecells"
-        case .studyExcerptEmbed: return "book.pages"
         case .mindMapEmbed: return "arrow.triangle.branch"
         case .tableOfContents: return "list.bullet.indent"
         case .bookmark: return "link"
@@ -451,7 +448,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
             return .layout
         case .inlineDatabase:
             return .database
-        case .studyExcerptEmbed, .mindMapEmbed, .subpageLink, .bookmark:
+        case .mindMapEmbed, .subpageLink, .bookmark:
             return .embeds
         case .codeBlock, .equation, .syncedBlock, .tableOfContents:
             return .advanced
@@ -477,7 +474,6 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .subpageLink: return ["page", "subpage", "child", "子页面", "页面"]
         case .syncedBlock: return ["sync", "synced", "mirror", "同步块"]
         case .inlineDatabase: return ["database", "db", "table", "board", "kanban", "timeline", "数据库", "看板", "表格"]
-        case .studyExcerptEmbed: return ["study", "excerpt", "marginnote", "pdf", "精读", "摘录"]
         case .mindMapEmbed: return ["mindmap", "xmind", "map", "思维导图", "导图"]
         case .tableOfContents: return ["toc", "outline", "contents", "目录", "大纲"]
         case .bookmark: return ["bookmark", "url", "link", "书签", "链接"]
@@ -511,7 +507,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         switch self {
         case .paragraph, .heading1, .heading2, .heading3, .todo, .bulletList, .numberedList, .toggle, .callout, .quote, .codeBlock, .equation:
             return true
-        case .divider, .columnList, .subpageLink, .syncedBlock, .inlineDatabase, .studyExcerptEmbed, .mindMapEmbed, .tableOfContents, .bookmark:
+        case .divider, .columnList, .subpageLink, .syncedBlock, .inlineDatabase, .mindMapEmbed, .tableOfContents, .bookmark:
             return false
         }
     }
@@ -742,25 +738,6 @@ public struct PageBlock: Identifiable, Codable, Hashable, Sendable {
 
     public static func inlineDatabase(_ databaseId: UUID?, title: String = "") -> PageBlock {
         PageBlock(type: .inlineDatabase, text: title, inlineDatabaseId: databaseId)
-    }
-
-    public static func studyExcerptEmbed(
-        excerptId: UUID,
-        documentId: UUID? = nil,
-        pageIndex: Int? = nil,
-        quote: String,
-        comment: String = ""
-    ) -> PageBlock {
-        var meta: [String: String] = [:]
-        if !comment.isEmpty { meta["comment"] = comment }
-        return PageBlock(
-            type: .studyExcerptEmbed,
-            text: quote,
-            embeddedEntityId: excerptId,
-            embeddedDocumentId: documentId,
-            embeddedPageIndex: pageIndex,
-            metadata: meta
-        )
     }
 
     public static func mindMapEmbed(mindMapId: UUID, title: String, summary: String = "") -> PageBlock {
@@ -1061,9 +1038,6 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
                 } else {
                     out.append("\(prefixPad)[Database: \(dbLabel)]")
                 }
-            case .studyExcerptEmbed:
-                let pageBadge = block.embeddedPageIndex.map { " (P.\($0 + 1))" } ?? ""
-                out.append("\(prefixPad)> 📖 \(content)\(pageBadge)")
             case .mindMapEmbed:
                 out.append("\(prefixPad)- 🧠 Mind Map: \(content)")
             case .tableOfContents:
@@ -1224,7 +1198,7 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
                             indentLevel: indent
                         )
                     )
-                case .quote, .studyExcerptEmbed:
+                case .quote:
                     currentParagraphs.append(RichParagraph(id: block.id, style: .blockQuote, runs: runs, indentLevel: indent))
                 case .codeBlock:
                     currentParagraphs.append(

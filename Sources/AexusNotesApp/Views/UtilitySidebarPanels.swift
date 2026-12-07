@@ -69,27 +69,29 @@ public struct AttachmentsSidebarPanel: View {
                 .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .tracking(0.6)
                 .foregroundStyle(AppleNotesTheme.secondaryText)
+                .lineLimit(1)
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if sidebarStore.selectedAttachmentKindFilter != nil {
                 Button {
                     appState.selectedAttachmentKindFilter = nil
                 } label: {
                     Text(L10n.t("显示全部", "Show All"))
-                        .font(.system(size: 13.5 * z, weight: .semibold))
+                        .font(.system(size: 12 * z, weight: .semibold))
                         .foregroundStyle(sidebarStore.accessibleAccentColor)
                 }
                 .buttonStyle(.plain)
+                .aexusPointingHand()
             } else if attSnapshot.totalCount > 0 {
                 Text(UtilityPanelFormatters.byteSize(attSnapshot.totalBytes))
-                    .font(.system(size: 13 * z, weight: .medium))
+                    .font(.system(size: 12 * z, weight: .medium))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
                     .monospacedDigit()
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: round(58 * min(1.3, z)))
+        .frame(height: 58)
     }
 
     private func categoryFilterList(attSnapshot: AttachmentsSidebarSnapshot, z: CGFloat) -> some View {
@@ -138,7 +140,9 @@ public struct AttachmentsSidebarPanel: View {
             LazyVStack(spacing: 4) {
                 ForEach(recent) { attachment in
                     let rawTitle = notesLookup[attachment.noteId]?.title ?? L10n.t("未命名笔记", "Untitled Note")
-                    let noteTitle = rawTitle.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : rawTitle
+                    let noteTitle = rawTitle.isEmpty
+                        ? L10n.t("未命名笔记", "Untitled Note")
+                        : LaTeXDisplayFormatter.formatForDisplay(rawTitle)
                     RecentAttachmentMiniRow(
                         attachment: attachment,
                         noteTitle: noteTitle,
@@ -557,7 +561,7 @@ struct RecentlyDeletedWorkspaceView: View {
         let folders = sidebarStore.snapshot.foldersById
         return VStack(spacing: 0) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(
                         sidebarStore.recentlyDeletedKind.map {
                             $0 == .notes
@@ -566,27 +570,51 @@ struct RecentlyDeletedWorkspaceView: View {
                         } ?? L10n.t("最近删除", "Recently Deleted")
                     )
                     .font(.title3.weight(.semibold))
-                    Text(L10n.t("\(visible.count) 个页面", "\(visible.count) \(visible.count == 1 ? "page" : "pages")"))
-                        .font(.subheadline.monospacedDigit())
+                    Text(L10n.t("\(visible.count) 项", "\(visible.count) \(visible.count == 1 ? "item" : "items")"))
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !visible.isEmpty {
-                    let emptyLabel: String = {
-                        switch sidebarStore.recentlyDeletedKind {
-                        case .notes: return L10n.t("清空笔记…", "Empty Notes…")
-                        case .notion: return L10n.t("清空块页面…", "Empty Block Pages…")
-                        case nil: return L10n.t("清空全部…", "Empty Trash…")
-                        }
-                    }()
-                    Button(emptyLabel) { isEmptyConfirmationPresented = true }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .aexusPointingHand()
+                let emptyLabel: String = {
+                    switch sidebarStore.recentlyDeletedKind {
+                    case .notes: return L10n.t("清空笔记…", "Empty Notes…")
+                    case .notion: return L10n.t("清空块页面…", "Empty Block Pages…")
+                    case nil: return L10n.t("清倒废纸篓…", "Empty Trash…")
+                    }
+                }()
+                let isTrashEmpty = visible.isEmpty
+                let destructiveInk = Color(nsColor: .systemRed)
+                Button {
+                    isEmptyConfirmationPresented = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(emptyLabel)
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(isTrashEmpty ? AppleNotesTheme.secondaryText : destructiveInk)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        isTrashEmpty ? AppleNotesTheme.secondarySurface : destructiveInk.opacity(0.10),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                isTrashEmpty ? AppleNotesTheme.hairlineDivider : destructiveInk.opacity(0.28),
+                                lineWidth: 0.75
+                            )
+                    )
                 }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 14))
+                .aexusPointingHand(!isTrashEmpty)
+                .disabled(isTrashEmpty)
+                .opacity(isTrashEmpty ? 0.55 : 1.0)
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 16)
+            .frame(height: 58)
             HairlineDivider(axis: .horizontal)
 
             if let restored = lastRestored {
@@ -725,9 +753,11 @@ struct RecentlyDeletedWorkspaceView: View {
                 Button(L10n.t("永久删除…", "Delete Permanently…"), role: .destructive) { pendingDelete = entry }
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .tint(AppleNotesTheme.secondaryText)
             .fixedSize()
             .accessibilityLabel(L10n.t("页面操作：\(displayTitle(entry))", "Page Actions: \(displayTitle(entry))"))
         }
@@ -737,7 +767,9 @@ struct RecentlyDeletedWorkspaceView: View {
     }
 
     private func displayTitle(_ entry: PageTreeEntry) -> String {
-        entry.title.isEmpty ? L10n.t("未命名", "Untitled") : entry.title
+        entry.title.isEmpty
+            ? L10n.t("未命名", "Untitled")
+            : LaTeXDisplayFormatter.formatForDisplay(entry.title)
     }
 }
 
@@ -777,48 +809,49 @@ private struct AttachmentCategoryRow: View, Equatable {
     var body: some View {
         let z = uiZoomScale
         Button(action: onTap) {
-            HStack(spacing: 11) {
+            HStack(spacing: 9) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                         .fill(category.tint.opacity(isSelected ? 0.22 : 0.12))
-                        .frame(width: round(34 * z), height: round(34 * z))
+                        .frame(width: round(26 * z), height: round(26 * z))
 
                     Image(systemName: category.icon)
-                        .font(.system(size: 17 * z, weight: .semibold))
+                        .font(.system(size: 13 * z, weight: .semibold))
                         .foregroundStyle(category.tint)
                 }
 
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(category.title)
-                        .font(.system(size: 16.5 * z, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 13 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
 
                     if let sizeLabel {
                         Text(sizeLabel)
-                            .font(.system(size: 13.5 * z))
+                            .font(.system(size: 11 * z))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
                             .monospacedDigit()
+                            .lineLimit(1)
                     }
                 }
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 Text("\(count)")
-                    .font(AppleNotesTheme.compactBadgeFont(scale: z))
+                    .font(.system(size: 11 * z, weight: .medium, design: .rounded))
                     .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2)
                     .background(
                         Capsule()
                             .fill(isSelected ? accentColor.opacity(0.24) : AppleNotesTheme.secondarySurface)
                     )
                     .monospacedDigit()
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9 * min(1.3, z))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6 * min(1.25, z))
             .background(
-                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                     .fill(
                         isSelected
                             ? AppleNotesTheme.sidebarSelectedFill(accent: accentColor)
@@ -826,7 +859,7 @@ private struct AttachmentCategoryRow: View, Equatable {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                     .stroke(
                         isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: accentColor) : Color.clear,
                         lineWidth: 1
@@ -834,7 +867,7 @@ private struct AttachmentCategoryRow: View, Equatable {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 9))
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.985, cornerRadius: 7.5))
         .aexusPointingHand()
         .onHover { hovering in
             withAnimation(AexusMotion.microHover) {
@@ -874,29 +907,29 @@ private struct RecentAttachmentMiniRow: View, Equatable {
     var body: some View {
         let z = uiZoomScale
         Button(action: onTap) {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 Image(systemName: iconName)
-                    .font(.system(size: 15 * z, weight: .medium))
+                    .font(.system(size: 13 * z, weight: .medium))
                     .foregroundStyle(accentColor)
-                    .frame(width: round(20 * z))
+                    .frame(width: round(18 * z))
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(attachment.filename)
-                        .font(.system(size: 14 * z, weight: .medium))
+                        .font(.system(size: 12.5 * z, weight: .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
                         .truncationMode(.middle)
 
                     Text("\(noteTitle) · \(UtilityPanelFormatters.byteSize(attachment.byteSize))")
-                        .font(.system(size: 12 * z))
+                        .font(.system(size: 11 * z))
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                         .lineLimit(1)
                 }
 
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8 * min(1.3, z))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6 * min(1.25, z))
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
@@ -1024,6 +1057,9 @@ private struct GraphNoteHubRow: View, Equatable {
 
     var body: some View {
         let z = uiZoomScale
+        let displayTitle = title.isEmpty
+            ? L10n.t("未命名笔记", "Untitled Note")
+            : LaTeXDisplayFormatter.formatForDisplay(title)
         HStack(spacing: 5) {
             Button(action: onSelect) {
                 HStack(spacing: 10 * min(1.3, z)) {
@@ -1031,7 +1067,7 @@ private struct GraphNoteHubRow: View, Equatable {
                         .fill(Color(hex: folderColorHex))
                         .frame(width: round(11 * z), height: round(11 * z))
 
-                    Text(title.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : title)
+                    Text(displayTitle)
                         .font(.system(size: 15 * z, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(AppleNotesTheme.primaryText)
                         .lineLimit(1)
@@ -1074,7 +1110,7 @@ private struct GraphNoteHubRow: View, Equatable {
                 .buttonStyle(.plain)
                 .aexusPointingHand()
                 .opacity(isHovered ? 1 : 0)
-                .accessibilityLabel(L10n.t("在编辑器中打开 \(title)", "Open \(title) in Editor"))
+                .accessibilityLabel(L10n.t("在编辑器中打开 \(displayTitle)", "Open \(displayTitle) in Editor"))
                 .help(L10n.t("在编辑器中打开笔记", "Open note in editor"))
             }
         }

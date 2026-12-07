@@ -1626,13 +1626,37 @@ public struct LaTeXBlockView: View {
             ZStack(alignment: .topTrailing) {
                 Group {
                     if let rendered {
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        let minScaleWidth = max(1, (rendered.size.width * 0.72).rounded(.up))
+                        ViewThatFits(in: .horizontal) {
                             Image(nsImage: rendered.image)
                                 .interpolation(.high)
                                 .frame(width: rendered.size.width, height: rendered.size.height)
-                                .frame(maxWidth: .infinity, alignment: .center)
                                 .padding(.vertical, 16)
                                 .padding(.horizontal, 20)
+                                .frame(maxWidth: .infinity, alignment: .center)
+
+                            Image(nsImage: rendered.image)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(
+                                    minWidth: minScaleWidth,
+                                    idealWidth: minScaleWidth,
+                                    maxWidth: rendered.size.width,
+                                    maxHeight: rendered.size.height
+                                )
+                                .padding(.vertical, 14)
+                                .padding(.horizontal, 14)
+                                .frame(maxWidth: .infinity, alignment: .center)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                Image(nsImage: rendered.image)
+                                    .interpolation(.high)
+                                    .frame(width: rendered.size.width, height: rendered.size.height)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.vertical, 16)
+                                    .padding(.horizontal, 20)
+                            }
                         }
                     } else {
                         HStack(spacing: 8) {

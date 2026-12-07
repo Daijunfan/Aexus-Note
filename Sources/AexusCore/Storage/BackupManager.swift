@@ -29,11 +29,6 @@ public struct BackupManifest: Codable, Sendable {
     public var drawioDiagrams: [DrawioDiagram]?
     public var drawioNodeBindings: [DrawioNodeBinding]?
     public var taskCategories: [TaskCategory]?
-    public var studyDocuments: [StudyDocument]?
-    public var studyExcerpts: [StudyExcerpt]?
-    public var studyInkStrokes: [StudyInkStroke]?
-    public var studyFlashcards: [StudyFlashcard]?
-    public var studyReviewUndoRecords: [UUID: Data]?
     public var blockPages: [BlockPage]?
     public var pageTreePlacements: [PageTreePlacement]?
     public var databaseAdvancedConfigs: [UUID: DatabaseAdvancedConfig]?
@@ -60,11 +55,6 @@ public struct BackupManifest: Codable, Sendable {
         drawioDiagrams: [DrawioDiagram]? = nil,
         drawioNodeBindings: [DrawioNodeBinding]? = nil,
         taskCategories: [TaskCategory]? = nil,
-        studyDocuments: [StudyDocument]? = nil,
-        studyExcerpts: [StudyExcerpt]? = nil,
-        studyInkStrokes: [StudyInkStroke]? = nil,
-        studyFlashcards: [StudyFlashcard]? = nil,
-        studyReviewUndoRecords: [UUID: Data]? = nil,
         blockPages: [BlockPage]? = nil,
         pageTreePlacements: [PageTreePlacement]? = nil,
         databaseAdvancedConfigs: [UUID: DatabaseAdvancedConfig]? = nil,
@@ -90,11 +80,6 @@ public struct BackupManifest: Codable, Sendable {
         self.drawioDiagrams = drawioDiagrams
         self.drawioNodeBindings = drawioNodeBindings
         self.taskCategories = taskCategories
-        self.studyDocuments = studyDocuments
-        self.studyExcerpts = studyExcerpts
-        self.studyInkStrokes = studyInkStrokes
-        self.studyFlashcards = studyFlashcards
-        self.studyReviewUndoRecords = studyReviewUndoRecords
         self.blockPages = blockPages
         self.pageTreePlacements = pageTreePlacements
         self.databaseAdvancedConfigs = databaseAdvancedConfigs
@@ -182,25 +167,6 @@ public final class BackupManager: Sendable {
         let drawioNodeBindings = try drawioRepository.fetchAllBindings()
         let taskCategories = try repository.fetchTaskCategories()
 
-        let studyRepository = StudyRepository(database: repository.database)
-        let studyDocuments = (try? studyRepository.fetchAllDocuments()) ?? []
-        let studyExcerpts = (try? studyRepository.fetchAllExcerpts()) ?? []
-        let studyInkStrokes = studyDocuments.flatMap { (try? studyRepository.fetchInkStrokes(documentId: $0.id)) ?? [] }
-        let studyFlashcards = (try? studyRepository.fetchAllFlashcards()) ?? []
-        let studyCardIds = Set(studyFlashcards.map(\.id))
-        let studyReviewUndoRecords = try repository.database.perform { conn in
-            let prefix = StudyRepository.lastReviewPrefix
-            let rows = try conn.query("SELECT key, value FROM metadata WHERE key GLOB ?;", params: [.text(prefix + "*")]) {
-                ($0.string(0), $0.blob(1))
-            }
-            return rows.reduce(into: [UUID: Data]()) { result, row in
-                if let id = UUID(uuidString: String(row.0.dropFirst(prefix.count))),
-                   studyCardIds.contains(id), let undo = row.1 {
-                    result[id] = undo
-                }
-            }
-        }
-
         let blockPageRepository = BlockPageRepository(database: repository.database)
         let blockPages = (try? blockPageRepository.fetchAllPages(
             includeDeleted: true,
@@ -240,11 +206,6 @@ public final class BackupManager: Sendable {
             drawioDiagrams: drawioDiagrams,
             drawioNodeBindings: drawioNodeBindings,
             taskCategories: taskCategories,
-            studyDocuments: studyDocuments,
-            studyExcerpts: studyExcerpts,
-            studyInkStrokes: studyInkStrokes,
-            studyFlashcards: studyFlashcards,
-            studyReviewUndoRecords: studyReviewUndoRecords.isEmpty ? nil : studyReviewUndoRecords,
             blockPages: blockPages,
             pageTreePlacements: try PageTreeRepository(notes: repository).fetchPlacements(),
             databaseAdvancedConfigs: databaseAdvancedConfigs,
@@ -263,12 +224,6 @@ public final class BackupManager: Sendable {
         if FileManager.default.fileExists(atPath: attachmentsSource.path) {
             let attachmentsDest = bundleURL.appendingPathComponent("Attachments", isDirectory: true)
             try FileManager.default.copyItem(at: attachmentsSource, to: attachmentsDest)
-        }
-
-        let studyLibrarySource = repository.attachmentStore.baseURL.appendingPathComponent("StudyLibrary", isDirectory: true)
-        if FileManager.default.fileExists(atPath: studyLibrarySource.path) {
-            let studyLibraryDest = bundleURL.appendingPathComponent("StudyLibrary", isDirectory: true)
-            try FileManager.default.copyItem(at: studyLibrarySource, to: studyLibraryDest)
         }
 
         return bundleURL
@@ -290,15 +245,12 @@ public final class BackupManager: Sendable {
             _ = try repository.attachmentStore.validatedFileURL(relativePath: attachment.relativePath)
         }
 
-        // 2. Stage the two asset directories without changing the target library.
+        // 2. Stage the Attachments directory without changing the target library.
         let sourceAttachments = bundleURL.appendingPathComponent("Attachments", isDirectory: true)
         let hasSourceAttachments = fm.fileExists(atPath: sourceAttachments.path)
-        let sourceStudyLibrary = bundleURL.appendingPathComponent("StudyLibrary", isDirectory: true)
-        let hasSourceStudyLibrary = fm.fileExists(atPath: sourceStudyLibrary.path)
         let stagingRoot = repository.attachmentStore.baseURL
             .appendingPathComponent(".restore-staging-\(UUID().uuidString)", isDirectory: true)
         let stagedAttachments = stagingRoot.appendingPathComponent("Attachments", isDirectory: true)
-        let stagedStudyLibrary = stagingRoot.appendingPathComponent("StudyLibrary", isDirectory: true)
 
         defer {
             if fm.fileExists(atPath: stagingRoot.path) {
@@ -310,11 +262,6 @@ public final class BackupManager: Sendable {
             try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
             try fm.copyItem(at: sourceAttachments, to: stagedAttachments)
             try validateNoEscapingSymlinks(in: stagedAttachments)
-        }
-        if hasSourceStudyLibrary {
-            try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
-            try fm.copyItem(at: sourceStudyLibrary, to: stagedStudyLibrary)
-            try validateNoEscapingSymlinks(in: stagedStudyLibrary)
         }
 
         // 3. Pre-compute note payloads, derived metrics, and outgoing links outside the transaction.
@@ -403,11 +350,7 @@ public final class BackupManager: Sendable {
         // 4. Perform the entire DB restore inside ONE atomic transaction.
         try repository.database.inTransaction { conn in
             try conn.run("DELETE FROM entity_cross_links;")
-            try conn.run("DELETE FROM study_flashcards;")
-            try conn.run("DELETE FROM study_ink_strokes;")
-            try conn.run("DELETE FROM study_excerpts;")
             try conn.run("DELETE FROM mindmap_documents;")
-            try conn.run("DELETE FROM study_documents;")
             try conn.run("DELETE FROM block_pages;")
             try conn.run("DELETE FROM note_tasks_index;")
             try conn.run("DELETE FROM task_categories;")
@@ -431,7 +374,6 @@ public final class BackupManager: Sendable {
                     .text(NoteCryptoService.MetadataKey.hint)
                 ]
             )
-            try conn.run("DELETE FROM metadata WHERE key GLOB ?;", params: [.text(StudyRepository.lastReviewPrefix + "*")])
 
             // Insert folders topologically (root folders before child folders).
             var remaining = manifest.folders
@@ -719,7 +661,7 @@ public final class BackupManager: Sendable {
             }
         }
 
-        // 4b. Restore Schema v6 Study Studio, Block Pages, DatabaseV2 configs, MindMaps & CrossLinks (outside inner DB queue closure).
+        // 4b. Restore Schema v6 Block Pages, DatabaseV2 configs, MindMaps & CrossLinks (outside inner DB queue closure).
         let restoredFolderIds = Set(manifest.folders.map(\.id))
         let restoredNoteIds = Set(preparedNotes.map(\.note.id))
 
@@ -728,72 +670,6 @@ public final class BackupManager: Sendable {
             let wsRepo = WorkspaceRepository(database: repository.database)
             for (dbId, cfg) in dbConfigs where restoredDBIds.contains(dbId) {
                 try? wsRepo.saveAdvancedConfig(cfg, forDatabase: dbId)
-            }
-        }
-
-        let studyLibrary: URL?
-        if hasSourceStudyLibrary {
-            let base = repository.attachmentStore.baseURL
-            let destination = base.appendingPathComponent("StudyLibrary", isDirectory: true)
-            try installStagedDirectory(
-                stagedStudyLibrary, at: destination,
-                previous: base.appendingPathComponent(".study-library-old-\(UUID().uuidString)", isDirectory: true)
-            )
-            studyLibrary = destination
-        } else {
-            studyLibrary = nil
-        }
-        let studyRepo = StudyRepository(database: repository.database)
-        var restoredStudyDocIds = Set<UUID>()
-        if let studyDocs = manifest.studyDocuments, !studyDocs.isEmpty {
-            for var doc in studyDocs {
-                if let fid = doc.folderId, !restoredFolderIds.contains(fid) { doc.folderId = nil }
-                if let nid = doc.linkedNoteId, !restoredNoteIds.contains(nid) { doc.linkedNoteId = nil }
-                doc.filePath = restoredStudyAssetPath(doc.filePath, in: studyLibrary)
-                if (try? studyRepo.saveDocument(doc, preserveUpdatedAt: true)) != nil {
-                    restoredStudyDocIds.insert(doc.id)
-                }
-            }
-
-            if let excerpts = manifest.studyExcerpts {
-                var remainingExcerpts = excerpts.filter { restoredStudyDocIds.contains($0.documentId) }
-                var insertedExcerptIds = Set<UUID>()
-                while !remainingExcerpts.isEmpty {
-                    let batch = remainingExcerpts.filter { ex in
-                        guard let pid = ex.parentId else { return true }
-                        return insertedExcerptIds.contains(pid)
-                    }
-                    let nextBatch = batch.isEmpty ? remainingExcerpts : batch
-                    for var ex in nextBatch {
-                        if batch.isEmpty { ex.parentId = nil }
-                        if let nid = ex.linkedNoteId, !restoredNoteIds.contains(nid) { ex.linkedNoteId = nil }
-                        if let snapshot = ex.snapshotImagePath {
-                            ex.snapshotImagePath = restoredStudyAssetPath(snapshot, in: studyLibrary)
-                        }
-                        _ = try? studyRepo.saveExcerpt(ex, preserveUpdatedAt: true)
-                        insertedExcerptIds.insert(ex.id)
-                    }
-                    remainingExcerpts.removeAll { insertedExcerptIds.contains($0.id) }
-                }
-            }
-
-            if let strokes = manifest.studyInkStrokes {
-                let validStrokes = strokes.filter { restoredStudyDocIds.contains($0.documentId) }
-                if !validStrokes.isEmpty {
-                    try? studyRepo.saveInkStrokesBatch(validStrokes)
-                }
-            }
-        }
-
-        if let flashcards = manifest.studyFlashcards, !flashcards.isEmpty {
-            let validCards = flashcards.filter { card in
-                guard let did = card.documentId else { return true }
-                return restoredStudyDocIds.contains(did)
-            }
-            if !validCards.isEmpty {
-                try studyRepo.saveFlashcardsBatch(
-                    validCards, preserveUpdatedAt: true, restoringReviewUndos: manifest.studyReviewUndoRecords ?? [:]
-                )
             }
         }
 
@@ -831,11 +707,10 @@ public final class BackupManager: Sendable {
 
         if let mindMaps = manifest.mindMapDocuments, !mindMaps.isEmpty {
             let mmRepo = MindMapRepository(database: repository.database)
-            let restoredStudyIds = Set((manifest.studyDocuments ?? []).map(\.id))
             for var mm in mindMaps {
                 if let fid = mm.folderId, !restoredFolderIds.contains(fid) { mm.folderId = nil }
                 if let nid = mm.linkedNoteId, !restoredNoteIds.contains(nid) { mm.linkedNoteId = nil }
-                if let sid = mm.linkedStudyDocId, !restoredStudyIds.contains(sid) { mm.linkedStudyDocId = nil }
+                mm.linkedStudyDocId = nil
                 _ = try? mmRepo.saveDocument(mm, preserveUpdatedAt: true)
             }
         }
@@ -860,20 +735,6 @@ public final class BackupManager: Sendable {
             .appendingPathComponent(".attachments-old-\(UUID().uuidString)", isDirectory: true)
         try installStagedDirectory(hasSourceAttachments ? stagedAttachments : nil, at: destAttachments, previous: backupOldAttachments)
         AexusRenderCache.shared.invalidatePrefix(directoryURL: destAttachments)
-    }
-
-    private func restoredStudyAssetPath(_ storedPath: String, in library: URL?) -> String {
-        guard let library else { return storedPath }
-        let components = (storedPath as NSString).pathComponents
-        guard let marker = components.lastIndex(of: "StudyLibrary") else { return storedPath }
-        let relative = components.dropFirst(marker + 1)
-        guard !relative.isEmpty, relative.allSatisfy({ $0 != "." && $0 != ".." }) else { return storedPath }
-        let candidate = relative.reduce(library) { $0.appendingPathComponent($1) }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
-            return storedPath
-        }
-        return candidate.path
     }
 
     private func installStagedDirectory(_ staged: URL?, at destination: URL, previous: URL) throws {

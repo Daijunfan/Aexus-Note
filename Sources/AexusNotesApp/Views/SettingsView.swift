@@ -13,9 +13,9 @@ public struct SettingsView: View {
     public let onRestoreBackup: () -> Void
 
     @ObservedObject private var l10n = AexusLocalization.shared
-    @State private var selectedTab: SettingsTab = .general
+    @State private var selectedTab: SettingsTab
 
-    private enum SettingsTab: String, CaseIterable {
+    public enum SettingsTab: String, CaseIterable {
         case general
         case editor
         case lock
@@ -59,6 +59,7 @@ public struct SettingsView: View {
     public init(
         settings: Binding<AppSettings>,
         hasMasterPassword: Bool,
+        initialTab: SettingsTab = .general,
         onOpenSetPassword: @escaping () -> Void,
         onOpenChangePassword: @escaping () -> Void,
         onImportFiles: @escaping () -> Void,
@@ -69,6 +70,7 @@ public struct SettingsView: View {
     ) {
         self._settings = settings
         self.hasMasterPassword = hasMasterPassword
+        self._selectedTab = State(initialValue: initialTab)
         self.onOpenSetPassword = onOpenSetPassword
         self.onOpenChangePassword = onOpenChangePassword
         self.onImportFiles = onImportFiles
@@ -121,10 +123,13 @@ public struct SettingsView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
+            .safeAreaInset(edge: .bottom) {
+                Color.clear.frame(height: 14)
+            }
             .id("\(selectedTab.rawValue)-\(l10n.language.rawValue)")
         }
         .observeAexusLanguage()
-        .frame(minWidth: 500, idealWidth: 620, maxWidth: 680, minHeight: 440, idealHeight: 560, maxHeight: 740)
+        .frame(minWidth: 500, idealWidth: 620, maxWidth: 680, minHeight: 540, idealHeight: 600, maxHeight: 760)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AexusTokens.warmCanvasBackdrop)
         .background {

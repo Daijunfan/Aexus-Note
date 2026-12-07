@@ -165,7 +165,7 @@ public extension BlockWorkspaceBridge {
                 ]),
                 .toggle("展开：待复现实验与延伸 Idea", isExpanded: true, children: [
                     .todo("在本地跑通最小基线对比实验", isChecked: false),
-                    .todo("将核心定理与批注推送至 Study 闪卡复习", isChecked: false)
+                    .todo("将核心定理与批注整理至节点流图", isChecked: false)
                 ])
             ],
             defaultProperties: ["Domain": "AI / Systems", "Venue": "2026", "Reading Status": "Deep Reading"]

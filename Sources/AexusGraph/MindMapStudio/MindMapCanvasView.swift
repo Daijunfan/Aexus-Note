@@ -133,7 +133,6 @@ public struct MindMapCanvasView: View {
                                 MindMapTopicNodeCardView(
                                     store: store,
                                     node: node,
-                                    linkedStudyDocId: doc.linkedStudyDocId,
                                     hasKids: hasKids,
                                     snapshot: snapshot,
                                     frameSize: worldFrame.size,
@@ -1076,7 +1075,6 @@ public struct MindMapCanvasView: View {
 private struct MindMapTopicNodeCardView: View {
     let store: MindMapStudioStore
     let node: MindMapNodeModel
-    let linkedStudyDocId: UUID?
     let hasKids: Bool
     let snapshot: MindMapLayoutSnapshot
     let frameSize: CGSize
@@ -1205,23 +1203,7 @@ private struct MindMapTopicNodeCardView: View {
                         .help(node.noteText)
                 }
 
-                // Provenance Jump Badges (Note / Study Excerpt / BlockPage)
-                if let pageIdx = node.sourcePageIndex, let exId = node.linkedStudyExcerptId {
-                    Button {
-                        store.onNavigateToStudyExcerpt?(node.linkedStudyDocumentId ?? linkedStudyDocId, exId, pageIdx)
-                    } label: {
-                        Text("P.\(pageIdx + 1)")
-                            .font(.system(size: 10, weight: .bold))
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .background(branchColor.opacity(0.20), in: Capsule())
-                            .foregroundStyle(provenanceInk)
-                            .fixedSize()
-                    }
-                    .buttonStyle(.plain)
-                    .mindMapPointingHand()
-                    .help(L10n.t("定位至精读原文第 \(pageIdx + 1) 页", "Jump to Reader page \(pageIdx + 1)"))
-                }
+                // Provenance Jump Badges (Note / BlockPage)
                 if let noteId = node.linkedNoteId {
                     Button {
                         store.onNavigateToNote?(noteId)

@@ -11,6 +11,7 @@ public struct DrawioFloatingToolbarView: View {
     public let accentColor: Color
     public let isDarkAppearance: Bool
     public let isCompact: Bool
+    public let availableWidth: CGFloat?
 
     @ObservedObject private var l10n = AexusLocalization.shared
     @Namespace private var toolModeNamespace
@@ -22,13 +23,15 @@ public struct DrawioFloatingToolbarView: View {
         drawioStore: DrawioStudioStore,
         accentColor: Color = Color(hex: "#F08705"),
         isDarkAppearance: Bool = false,
-        isCompact: Bool = false
+        isCompact: Bool = false,
+        availableWidth: CGFloat? = nil
     ) {
         self.canvasController = canvasController
         self.drawioStore = drawioStore
         self.accentColor = accentColor
         self.isDarkAppearance = isDarkAppearance
         self.isCompact = isCompact
+        self.availableWidth = availableWidth
     }
 
     private struct QuickShapeButtonSpec: Identifiable {
@@ -65,18 +68,44 @@ public struct DrawioFloatingToolbarView: View {
         ]
     }
 
+    private enum DockTier {
+        case fullWithLabels
+        case fullIconsOnly
+        case compactShapes
+        case narrow
+        case ultraNarrow
+    }
+
+    private var resolvedDockTier: DockTier {
+        let width = availableWidth ?? (isCompact ? 680 : 1080)
+        if width >= 960 && !isCompact {
+            return .fullWithLabels
+        } else if width >= 820 {
+            return .fullIconsOnly
+        } else if width >= 700 {
+            return .compactShapes
+        } else if width >= 460 {
+            return .narrow
+        } else {
+            return .ultraNarrow
+        }
+    }
+
     public var body: some View {
         let _ = l10n.language
         let shapes = primaryShapes
+        let tier = resolvedDockTier
+
         AexusFloatingGlassBar(
             cornerRadius: 15,
             horizontalPadding: 8,
             verticalPadding: 5
         ) {
-            ViewThatFits(in: .horizontal) {
-                // Tier 1: Full dock
-                HStack(spacing: 4) {
-                    toolModeSwitcher
+            HStack(spacing: tier == .ultraNarrow ? 2.5 : 4) {
+                toolModeSwitcher
+
+                switch tier {
+                case .fullWithLabels:
                     dockDivider
                     HStack(spacing: 2.5) {
                         ForEach(shapes) { item in
@@ -94,12 +123,29 @@ public struct DrawioFloatingToolbarView: View {
                         smartEdgeButton
                     }
                     dockDivider
-                    inspectorAndTemplatePills(showsLabel: !isCompact)
-                }
+                    inspectorAndTemplatePills(showsLabel: true)
 
-                // Tier 2: Compact shapes + overflow shape menu
-                HStack(spacing: 4) {
-                    toolModeSwitcher
+                case .fullIconsOnly:
+                    dockDivider
+                    HStack(spacing: 2.5) {
+                        ForEach(shapes) { item in
+                            DockIconButton(
+                                systemImage: item.icon,
+                                glyphText: item.glyphText,
+                                isActive: false,
+                                showBadgeDot: false,
+                                accentColor: accentColor,
+                                tooltip: item.tooltip
+                            ) {
+                                canvasController.insertQuickShape(item.kind)
+                            }
+                        }
+                        smartEdgeButton
+                    }
+                    dockDivider
+                    inspectorAndTemplatePills(showsLabel: false)
+
+                case .compactShapes:
                     dockDivider
                     HStack(spacing: 2.5) {
                         ForEach(shapes.prefix(4)) { item in
@@ -119,18 +165,19 @@ public struct DrawioFloatingToolbarView: View {
                     }
                     dockDivider
                     inspectorAndTemplatePills(showsLabel: false)
-                }
 
-                // Tier 3: Narrow (< 420pt)
-                HStack(spacing: 4) {
-                    toolModeSwitcher
+                case .narrow:
                     dockDivider
                     moreShapesMenu(shapes: shapes, includeSmartEdge: true)
                     dockDivider
                     inspectorAndTemplatePills(showsLabel: false)
+
+                case .ultraNarrow:
+                    moreShapesMenu(shapes: shapes, includeSmartEdge: true)
+                    compactOverflowToolsMenu
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .fixedSize(horizontal: true, vertical: true)
         }
     }
 
@@ -193,9 +240,61 @@ public struct DrawioFloatingToolbarView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .menuStyle(.borderlessButton)
+        .tint(AexusTokens.secondaryInk)
         .fixedSize()
         .aexusPointingHand()
         .help(L10n.t("插入形状", "Insert Shape"))
+    }
+
+    private var compactOverflowToolsMenu: some View {
+        Menu {
+            Button {
+                isStencilPopoverPresented = true
+            } label: {
+                Label(L10n.t("图形库", "Shapes"), systemImage: "square.on.circle")
+            }
+            Button {
+                isStylePopoverPresented = true
+            } label: {
+                Label(L10n.t("样式排版", "Style"), systemImage: "paintbrush.pointed")
+            }
+            Button {
+                drawioStore.isTemplateGalleryPresented = true
+            } label: {
+                Label(L10n.t("模板", "Templates"), systemImage: "sparkles.rectangle.stack")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(AexusTokens.secondaryInk)
+                .frame(width: 28, height: 30)
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(AexusTokens.secondaryInk)
+        .fixedSize()
+        .aexusPointingHand()
+        .help(L10n.t("图形库、样式与模板", "Shapes, Style & Templates"))
+        .popover(isPresented: $isStencilPopoverPresented, arrowEdge: .top) {
+            DrawioStencilPopoverView(
+                canvasController: canvasController,
+                accentColor: accentColor,
+                onDismiss: {
+                    isStencilPopoverPresented = false
+                }
+            )
+        }
+        .popover(isPresented: $isStylePopoverPresented, arrowEdge: .top) {
+            DrawioStyleInspectorPopover(
+                canvasController: canvasController,
+                drawioStore: drawioStore,
+                accentColor: accentColor,
+                onDismiss: {
+                    isStylePopoverPresented = false
+                }
+            )
+        }
     }
 
     private func inspectorAndTemplatePills(showsLabel: Bool) -> some View {

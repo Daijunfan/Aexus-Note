@@ -359,63 +359,84 @@ window.ICON_SERVICE_PATH = null;
     return px;
   }
 
-  function createBadgeDataUri(meta, heatmapMode, isDark) {
+  function createBadgeDataUri(meta, heatmapMode, isDark, displayOptions) {
     var dark = Boolean(isDark);
+    var opts = displayOptions || {};
+    var isLockedBadge = Boolean(meta && meta.isLocked && (meta.isRedacted || meta.snippet === 'Locked Note'));
+    var accentColor = (meta && meta.folderColorHex) ? meta.folderColorHex : (dark ? '#F59E0B' : '#D97706');
+
+    // Normal mode: ultra-minimal transparent borderless intrinsic interior corner micro-icon
+    if (!heatmapMode) {
+      var size = opts.isCompact ? 10 : 13;
+      var strokeOpacity = dark ? '0.88' : '0.82';
+      var fillOpacity = dark ? '0.20' : '0.16';
+      var glyphMarkup = isLockedBadge
+        ? '<path d="M4.2 5.7V4.1a2.3 2.3 0 0 1 4.6 0v1.6" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<rect x="2.6" y="5.7" width="7.8" height="5.8" rx="1.4" fill="' + accentColor + '" fill-opacity="' + fillOpacity + '" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.2" stroke-linejoin="round"/>' +
+          '<circle cx="6.5" cy="8.6" r="0.85" fill="' + accentColor + '" fill-opacity="' + strokeOpacity + '"/>'
+        : '<path d="M2.6 1.5h5.2l2.6 2.6v7.4a1 1 0 0 1-1 1H2.6a1 1 0 0 1-1-1V2.5a1 1 0 0 1 1-1z" fill="' + accentColor + '" fill-opacity="' + fillOpacity + '" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.2" stroke-linejoin="round"/>' +
+          '<path d="M7.8 1.5v2.6h2.6" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>' +
+          '<path d="M3.9 6.9h4.6M3.9 9.2h3.1" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.15" stroke-linecap="round"/>';
+
+      var iconSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 13 13">' +
+        glyphMarkup +
+        '</svg>';
+      return {
+        url: 'data:image/svg+xml;utf8,' + encodeURIComponent(iconSvg),
+        width: size,
+        height: size,
+        isHeatmap: false
+      };
+    }
+
+    // Heatmap mode: compact interior numeric pill (16px height)
     var hasChecklist = Boolean(meta && meta.checklistTotal > 0);
     var pct = hasChecklist ? Math.round((meta.checklistDone / meta.checklistTotal) * 100) : -1;
-    var badgeText = L('笔记', 'Note');
-    var isLockedBadge = Boolean(meta && meta.isLocked && (meta.isRedacted || meta.snippet === 'Locked Note'));
+    var badgeText = '0w';
     if (isLockedBadge) {
-      badgeText = L('锁定', 'Locked');
-    } else if (heatmapMode) {
-      if (hasChecklist) {
-        badgeText = meta.checklistDone + '/' + meta.checklistTotal;
-      } else if (meta && meta.wordCount > 0) {
-        badgeText = meta.wordCount + 'w';
-      }
+      badgeText = L('锁', 'Lock');
+    } else if (hasChecklist) {
+      badgeText = meta.checklistDone + '/' + meta.checklistTotal;
+    } else if (meta && meta.wordCount > 0) {
+      badgeText = meta.wordCount + 'w';
     }
 
-    var accentColor = (meta && meta.folderColorHex) ? meta.folderColorHex : (dark ? '#F59E0B' : '#EA580C');
-    var bg = dark ? '#27272A' : '#FFFFFF';
+    var bg = '#1E293B';
     var bgOpacity = dark ? '0.94' : '0.96';
-    var border = dark ? '#52525B' : '#CBD5E1';
-    var textColor = dark ? '#F4F4F5' : '#1E293B';
+    var border = '#475569';
+    var textColor = '#F8FAFC';
 
-    if (heatmapMode) {
-      textColor = '#F8FAFC';
-      if (hasChecklist && pct === 100) {
-        bg = '#065F46'; border = '#10B981'; accentColor = '#34D399';
-      } else if (hasChecklist && pct > 0) {
-        bg = '#92400E'; border = '#F59E0B'; accentColor = '#FBBF24';
-      } else if (!meta || meta.wordCount < 5) {
-        bg = '#334155'; border = '#94A3B8'; accentColor = '#CBD5E1';
-      } else {
-        bg = '#1E293B'; border = '#475569';
-      }
+    if (hasChecklist && pct === 100) {
+      bg = '#065F46'; border = '#10B981'; accentColor = '#34D399';
+    } else if (hasChecklist && pct > 0) {
+      bg = '#92400E'; border = '#F59E0B'; accentColor = '#FBBF24';
+    } else if (!meta || meta.wordCount < 5) {
+      bg = '#334155'; border = '#94A3B8'; accentColor = '#CBD5E1';
     }
 
-    var textW = estimateBadgeTextWidth(badgeText);
-    var width = Math.max(46, Math.ceil(23 + textW + 6));
-    var height = 19;
+    var textW = estimateBadgeTextWidth(badgeText) * 0.92;
+    var width = Math.max(36, Math.ceil(18 + textW + 5));
+    var height = 16;
 
-    // Crisp mini note-link icon (left side of pill)
-    var iconMarkup = isLockedBadge
-      ? '<rect x="7.2" y="8.8" width="6.0" height="5.0" rx="1.1" fill="' + accentColor + '"/>' +
-        '<path d="M8.6 8.8V7.2a1.6 1.6 0 0 1 3.2 0v1.6" fill="none" stroke="' + accentColor + '" stroke-width="1.15" stroke-linecap="round"/>'
-      : '<path d="M7.3 5.0h4.2l2.0 2.0v6.9a1 1 0 0 1-1 1H7.3a1 1 0 0 1-1-1V6.0a1 1 0 0 1 1-1z" fill="' + accentColor + '" fill-opacity="0.18" stroke="' + accentColor + '" stroke-width="1.1" stroke-linejoin="round"/>' +
-        '<path d="M8.4 9.7h3.2M8.4 12.0h2.2" stroke="' + accentColor + '" stroke-width="1.0" stroke-linecap="round"/>';
+    var heatmapIcon = isLockedBadge
+      ? '<rect x="5.6" y="7.4" width="5.2" height="4.4" rx="1.0" fill="' + accentColor + '"/>' +
+        '<path d="M6.8 7.4V6.0a1.4 1.4 0 0 1 2.8 0v1.4" fill="none" stroke="' + accentColor + '" stroke-width="1.1" stroke-linecap="round"/>'
+      : '<path d="M5.8 4.0h3.6l1.7 1.7v5.8a0.9 0.9 0 0 1-0.9 0.9H5.8a0.9 0.9 0 0 1-0.9-0.9V4.9a0.9 0.9 0 0 1 0.9-0.9z" fill="' + accentColor + '" fill-opacity="0.20" stroke="' + accentColor + '" stroke-width="1.05" stroke-linejoin="round"/>' +
+        '<path d="M6.7 8.1h2.7M6.7 10.0h1.8" stroke="' + accentColor + '" stroke-width="0.95" stroke-linecap="round"/>';
 
     var svg =
       '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' +
-      '<rect x="0.75" y="0.75" width="' + (width - 1.5) + '" height="' + (height - 1.5) + '" rx="9.0" fill="' + bg + '" fill-opacity="' + bgOpacity + '" stroke="' + border + '" stroke-width="1"/>' +
-      iconMarkup +
-      '<text x="17.4" y="13.2" fill="' + textColor + '" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="9.8" font-weight="600">' +
+      '<rect x="0.75" y="0.75" width="' + (width - 1.5) + '" height="' + (height - 1.5) + '" rx="7.25" fill="' + bg + '" fill-opacity="' + bgOpacity + '" stroke="' + border + '" stroke-width="1"/>' +
+      heatmapIcon +
+      '<text x="14.6" y="11.1" fill="' + textColor + '" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="9.0" font-weight="600">' +
       escapeHtml(badgeText) +
       '</text></svg>';
     return {
       url: 'data:image/svg+xml;utf8,' + encodeURIComponent(svg),
       width: Math.round(width),
-      height: height
+      height: height,
+      isHeatmap: true
     };
   }
 
@@ -1558,6 +1579,37 @@ window.ICON_SERVICE_PATH = null;
       var graph = ui.editor.graph;
       var model = graph.getModel();
 
+      if (!graph._aexusConvertValueWrapped) {
+        graph._aexusConvertValueWrapped = true;
+        var origConvertValueToString = graph.convertValueToString;
+        graph.convertValueToString = function (cell) {
+          var res = origConvertValueToString.apply(this, arguments);
+          if (cell && model.isVertex(cell)) {
+            var plainRes = extractPrimaryNoteTitle(typeof res === 'string' ? res : '');
+            if (!plainRes) {
+              var nid = getCellNoteId(cell);
+              if (nid) {
+                var meta = self.noteMetadataMap && self.noteMetadataMap[nid];
+                var fallbackTitle = '';
+                if (meta && !meta.isDeleted && meta.title) {
+                  fallbackTitle = String(meta.title).trim();
+                } else if (cell.value && mxUtils.isNode(cell.value)) {
+                  fallbackTitle = String(
+                    cell.value.getAttribute('aexusNoteTitle') ||
+                    cell.value.getAttribute('aexusLinkedNoteTitle') ||
+                    ''
+                  ).trim();
+                }
+                if (fallbackTitle) {
+                  return '<b>' + escapeHtml(fallbackTitle) + '</b>';
+                }
+              }
+            }
+          }
+          return res;
+        };
+      }
+
       model.addListener(mxEvent.CHANGE, function (_sender, evt) {
         if (self.isApplyingExternalSync) return;
         var edit = evt.getProperty('edit');
@@ -2309,6 +2361,8 @@ window.ICON_SERVICE_PATH = null;
       var cells = model.cells || {};
       var isDark = (typeof Editor !== 'undefined' && typeof Editor.isDarkMode === 'function') ? Editor.isDarkMode() : false;
 
+      var cellsNeedingLabelRepaint = [];
+
       for (var id in cells) {
         if (!Object.prototype.hasOwnProperty.call(cells, id)) continue;
         var cell = cells[id];
@@ -2328,13 +2382,34 @@ window.ICON_SERVICE_PATH = null;
 
         var meta = this.noteMetadataMap[nid] || null;
         var isPending = Boolean(this._pendingCreatedNoteIds && this._pendingCreatedNoteIds[nid]);
-        // Render overlay when a live non-deleted note exists in `noteMetadataMap` OR was just freshly bound locally.
+        // Render overlay when a live non-deleted note exists in `noteMetadataMap`, was just freshly bound locally,
+        // or before the first metadata snapshot has arrived so bound shapes never appear blank on initial load.
         // Never mutate `cell.value` here so freshly created/cloned/expanded nodes preserve their `aexusNoteId`
         // while awaiting the async `nodesCreated` -> `syncNoteMetadataOverlays` IPC round-trip!
         if (meta && meta.isDeleted) continue;
-        if (!meta && !isPending) continue;
+        if (!meta && !isPending && this._hasMetadataSnapshot) continue;
 
-        var badge = createBadgeDataUri(meta, this.heatmapMode, isDark);
+        var attrTitle = (cell.value && mxUtils.isNode(cell.value))
+          ? String(cell.value.getAttribute('aexusNoteTitle') || cell.value.getAttribute('aexusLinkedNoteTitle') || '').trim()
+          : '';
+        var rawPlainTitle = getCellEffectivePlainTitle(graph, cell);
+        var resolvedLinkedTitle = String((meta && meta.title) || attrTitle || '').trim();
+        if (!rawPlainTitle && resolvedLinkedTitle) {
+          cellsNeedingLabelRepaint.push(cell);
+        }
+
+        var geo = model.getGeometry(cell);
+        var geoW = (geo && geo.width) ? geo.width : 0;
+        var geoH = (geo && geo.height) ? geo.height : 0;
+        var styleStr = String(cell.style || '');
+        var isTextShape = /(?:^|;)text(?:;|$)|shape=text/i.test(styleStr);
+        var isCompact = isTextShape || (geoW > 0 && geoW < 56) || (geoH > 0 && geoH < 36);
+
+        var badge = createBadgeDataUri(meta, this.heatmapMode, isDark, {
+          cellTitle: rawPlainTitle || resolvedLinkedTitle,
+          fallbackTitle: attrTitle,
+          isCompact: isCompact
+        });
         var tooltipParts = [];
         if (meta) {
           tooltipParts.push(meta.title || L('无标题笔记', 'Untitled Note'));
@@ -2344,12 +2419,28 @@ window.ICON_SERVICE_PATH = null;
         }
         tooltipParts.push(L('点击图标或双击形状打开笔记（⌥点击分屏预览）', 'Click badge or double-click shape to open note (⌥-click for split preview)'));
 
+        var offset;
+        if (badge.isHeatmap) {
+          var hx = -Math.round(badge.width / 2) - 6;
+          var hy = 11;
+          if (geoH > 0 && geoH < 24) {
+            hy = Math.max(8, Math.round(geoH / 2));
+          }
+          offset = new mxPoint(hx, hy);
+        } else if (isCompact) {
+          var ox = geoW > 0 ? -Math.min(8, Math.max(5, Math.round(geoW * 0.22))) : -8;
+          var oy = geoH > 0 ? Math.min(8, Math.max(5, Math.round(geoH * 0.28))) : 8;
+          offset = new mxPoint(ox, oy);
+        } else {
+          offset = new mxPoint(-12, 12);
+        }
+
         var overlay = new mxCellOverlay(
           new mxImage(badge.url, badge.width, badge.height),
           tooltipParts.join(' · '),
           mxConstants.ALIGN_RIGHT,
           mxConstants.ALIGN_TOP,
-          new mxPoint(-Math.round(badge.width / 2) - 8, -13),
+          offset,
           'pointer'
         );
         overlay._isAexusNoteOverlay = true;
@@ -2382,6 +2473,13 @@ window.ICON_SERVICE_PATH = null;
 
         graph.addCellOverlay(cell, overlay);
       }
+
+      if (cellsNeedingLabelRepaint.length > 0 && graph.view) {
+        for (var rIdx = 0; rIdx < cellsNeedingLabelRepaint.length; rIdx++) {
+          graph.view.invalidate(cellsNeedingLabelRepaint[rIdx], false, false);
+        }
+        graph.view.validate();
+      }
     },
 
     // -----------------------------------------------------------------------
@@ -2396,7 +2494,7 @@ window.ICON_SERVICE_PATH = null;
       return found;
     },
 
-    _isCountableXmlVertexElement: function (mxCellEl, hasBoundNote) {
+    _isCountableXmlVertexElement: function (mxCellEl, hasBoundNote, layerIds) {
       if (!mxCellEl || mxCellEl.getAttribute('vertex') !== '1') return false;
       var id = mxCellEl.getAttribute('id');
       if (id === '0' || id === '1' || id === '__figure_title__' || mxCellEl.getAttribute('parent') === '0') {
@@ -2413,7 +2511,10 @@ window.ICON_SERVICE_PATH = null;
         return false;
       }
       if (hasBoundNote) return true;
-      if (isTextCaptionCellStyle(style)) return false;
+      if (isTextCaptionCellStyle(style)) {
+        var parentId = mxCellEl.getAttribute('parent') || '';
+        return !parentId || parentId === '1' || Boolean(layerIds && layerIds[parentId]);
+      }
       return true;
     },
 
@@ -2439,7 +2540,18 @@ window.ICON_SERVICE_PATH = null;
 
           var cellNoteMap = {}; // cellId -> noteId
           var parentTextFallback = {}; // parentCellId -> { y, x, text }
+          var layerIds = { '1': true };
           var allElements = rootEl.getElementsByTagName('*');
+
+          for (var l = 0; l < allElements.length; l++) {
+            var lel = allElements[l];
+            if (lel.nodeName === 'mxCell' && lel.getAttribute('parent') === '0') {
+              var lid = lel.getAttribute('id');
+              if (lid && lid !== '0') {
+                layerIds[lid] = true;
+              }
+            }
+          }
 
           // Pre-scan child text captions sorted by (y, x) ascending for container=1 fallback titles
           for (var t = 0; t < allElements.length; t++) {
@@ -2472,7 +2584,7 @@ window.ICON_SERVICE_PATH = null;
               if (innerCell && innerCell.getAttribute('vertex') === '1') {
                 var nid = el.getAttribute('aexusNoteId');
                 var hasNid = Boolean(nid && nid.trim().length > 0);
-                if (this._isCountableXmlVertexElement(innerCell, hasNid)) {
+                if (this._isCountableXmlVertexElement(innerCell, hasNid, layerIds)) {
                   totalVertices++;
                 }
                 if (hasNid && cellId) {
@@ -2498,7 +2610,7 @@ window.ICON_SERVICE_PATH = null;
                 continue;
               }
               if (el.getAttribute('vertex') === '1') {
-                if (this._isCountableXmlVertexElement(el, false)) {
+                if (this._isCountableXmlVertexElement(el, false, layerIds)) {
                   totalVertices++;
                 }
               } else if (el.getAttribute('edge') === '1') {

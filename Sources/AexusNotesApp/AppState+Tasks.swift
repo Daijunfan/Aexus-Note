@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 @MainActor
 extension AppState {
@@ -176,9 +175,7 @@ extension AppState {
             if activeSidebarTab == .attachments
                 || activeSidebarTab == .graph
                 || activeSidebarTab == .drawio
-                || activeSidebarTab == .study
-                || activeSidebarTab == .workspace
-                || activeSidebarTab == .mindmap {
+                || activeSidebarTab == .workspace {
                 activeSidebarTab = .explorer
             }
             selectedNoteId = task.noteId

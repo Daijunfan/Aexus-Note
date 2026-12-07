@@ -687,19 +687,6 @@ public struct MindMapFormatInspectorPanel: View {
                     }
                 }
 
-                if let exId = node.linkedStudyExcerptId {
-                    Rectangle().fill(MindMapStudioPalette.hairline).frame(height: 0.5).padding(.vertical, 2)
-                    sectionTitle(L10n.t("精读文献溯源", "Reader Source"))
-                    let pageLabel = node.sourcePageIndex.map { L10n.t("定位至原文第 \($0 + 1) 页", "Jump to Source Page \($0 + 1)") } ?? L10n.t("定位至精读摘录", "Jump to Reader Excerpt")
-                    inspectorActionCardButton(
-                        key: "jump_study",
-                        title: pageLabel,
-                        systemImage: "book.pages"
-                    ) {
-                        store.onNavigateToStudyExcerpt?(node.linkedStudyDocumentId ?? doc?.linkedStudyDocId, exId, node.sourcePageIndex)
-                    }
-                }
-
                 if let d = doc {
                     inspectorActionCardButton(
                         key: "copy_uri",

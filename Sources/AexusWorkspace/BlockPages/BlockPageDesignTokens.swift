@@ -70,7 +70,7 @@ internal extension SlashCommandCategory {
         case .basic: return L10n.t("基础", "Basic")
         case .layout: return L10n.t("分栏", "Columns")
         case .database: return L10n.t("数据库", "Database")
-        case .embeds: return L10n.t("精读与导图", "Study & Map")
+        case .embeds: return L10n.t("链接与嵌入", "Links & Embeds")
         case .advanced: return L10n.t("高级", "Advanced")
         }
     }
@@ -96,7 +96,6 @@ internal extension PageBlockType {
         case .subpageLink: return L10n.t("子页面链接", "Sub-page Link")
         case .syncedBlock: return L10n.t("同步块", "Synced Block")
         case .inlineDatabase: return L10n.t("内嵌数据库", "Inline Database")
-        case .studyExcerptEmbed: return L10n.t("精读摘录", "Study Excerpt")
         case .mindMapEmbed: return L10n.t("思维导图", "Mind Map Embed")
         case .tableOfContents: return L10n.t("页面目录", "Table of Contents")
         case .bookmark: return L10n.t("网页书签", "Web Bookmark")
@@ -122,8 +121,7 @@ internal extension PageBlockType {
         case .subpageLink: return L10n.t("新建或关联嵌套子页面", "Create or link a nested child page")
         case .syncedBlock: return L10n.t("在多个页面间实时镜像同步内容", "Mirror blocks live across multiple pages")
         case .inlineDatabase: return L10n.t("嵌入多视图表格 / 看板 / 时间线数据库", "Embed a multi-view Table / Board / Timeline database")
-        case .studyExcerptEmbed: return L10n.t("引用 MarginNote 精读摘录卡片", "Reference a MarginNote PDF/EPUB excerpt card")
-        case .mindMapEmbed: return L10n.t("嵌入 XMind 思维导图引用卡片", "Embed an XMind workbook reference card")
+        case .mindMapEmbed: return L10n.t("嵌入思维导图引用卡片", "Embed a mind map reference card")
         case .tableOfContents: return L10n.t("根据页面标题自动生成实时目录", "Live auto-generated outline of page headings")
         case .bookmark: return L10n.t("带标题与链接的网页书签卡片", "Rich link card with title and URL")
         }

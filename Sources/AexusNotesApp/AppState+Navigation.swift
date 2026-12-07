@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 @MainActor
 extension AppState {
@@ -73,18 +72,21 @@ extension AppState {
         if activeSidebarTab == .attachments
             || activeSidebarTab == .graph
             || activeSidebarTab == .drawio
-            || activeSidebarTab == .study
-            || activeSidebarTab == .workspace
-            || activeSidebarTab == .mindmap {
+            || activeSidebarTab == .workspace {
             activeSidebarTab = .explorer
         }
         lastPagesCenterMode = .noteEditor
         if sidebarStore.centerMode != .noteEditor {
             sidebarStore.centerMode = .noteEditor
         }
+        let previousSelectedId = selectedNoteId
         selectedNoteId = id
         if selectedNoteIds != [id] {
             selectedNoteIds = [id]
+        }
+        syncEditorStatsFromActiveNote()
+        if previousSelectedId == id {
+            refreshActiveNoteContext(forTargetNoteId: id)
         }
     }
 
@@ -159,11 +161,6 @@ extension AppState {
             markNoteCatalogMutation()
             welcomeId = try? SampleDataSeeder.seedShowcaseWorkspaceIfNeeded(repository: repository)
         }
-        studyStore.bootstrapIfNeeded()
-        if studyStore.documents.isEmpty {
-            _ = studyStore.createSampleStudyDocument()
-        }
-        mindMapStore.bootstrapIfNeeded()
         drawioStore.bootstrapIfNeeded()
         blockWorkspaceStore.bootstrapIfNeeded()
         reloadAll()
@@ -245,8 +242,6 @@ extension AppState {
             isFocusMode = false
         }
         drawioStore.bootstrapIfNeeded()
-        UserDefaults.standard.set(VisualCanvasSubMode.diagram.rawValue, forKey: Self.padPreferredSubModeStorageKey)
-        sidebarStore.visualCanvasSubMode = .diagram
         sidebarStore.activeSidebarTab = .drawio
         sidebarStore.centerMode = .drawioStudio
         drawioStore.focusAndSelectCell(
@@ -637,16 +632,6 @@ extension AppState {
         switch kind {
         case .note:
             navigateToNote(id: id)
-        case .studyDocument:
-            openStudyStudio(documentId: id)
-        case .studyExcerpt:
-            openStudyStudio(excerptId: id)
-        case .studyFlashcard:
-            studyStore.bootstrapIfNeeded()
-            guard let card = studyStore.allFlashcards.first(where: { $0.id == id }) else { return }
-            openStudyStudio(documentId: card.documentId)
-            studyStore.beginReview(allDocuments: card.documentId == nil)
-            studyStore.linkedFlashcardId = id
         case .blockPage:
             openBlockWorkspace(pageId: id)
         case .workspaceDatabase:
@@ -672,7 +657,7 @@ extension AppState {
     public func handleOpenURL(_ url: URL) {
         let entityURI = AexusEntityURI.parse(url.absoluteString)
         let supportedFile = url.isFileURL
-            && ["pdf", "epub", "xmind", "opml", "drawio"].contains(url.pathExtension.lowercased())
+            && url.pathExtension.lowercased() == "drawio"
         let supportedURL = entityURI != nil || (url.scheme?.lowercased() == "aexus-notes"
             && ["drawio", "note", "new", "quick-note"].contains(url.host?.lowercased() ?? ""))
         guard supportedFile || supportedURL else { return }
@@ -684,33 +669,6 @@ extension AppState {
         }
         if url.isFileURL {
             let ext = url.pathExtension.lowercased()
-            if ext == "pdf" || ext == "epub" {
-                studyStore.bootstrapIfNeeded()
-                if let imported = try? studyStore.importDocument(from: url, copyToLibrary: true) {
-                    openStudyStudio(documentId: imported.id)
-                    WindowManager.shared.bringMainWindowToFront()
-                    showToast(L10n.t("已将“\(imported.title)”导入超级阅读器", "Imported \"\(imported.title)\" into Super Reader"), icon: "book.pages")
-                }
-                return
-            }
-            if ext == "xmind" || ext == "opml" {
-                mindMapStore.bootstrapIfNeeded()
-                let baseName = url.deletingPathExtension().lastPathComponent
-                if let data = try? Data(contentsOf: url) {
-                    let parsed: MindMapDocument? = (ext == "xmind")
-                        ? MindMapInteropCodec.importXmindData(data, fallbackTitle: baseName)
-                        : MindMapInteropCodec.importOPML(String(data: data, encoding: .utf8) ?? "", fallbackTitle: baseName)
-                    if let parsed,
-                       let repo = mindMapStore.repository,
-                       let saved = try? repo.saveDocument(parsed) {
-                        mindMapStore.reloadDocuments()
-                        openMindMapStudio(documentId: saved.id)
-                        WindowManager.shared.bringMainWindowToFront()
-                        showToast(L10n.t("已导入思维导图“\(saved.title)”", "Imported Mind Map \"\(saved.title)\""), icon: "arrow.triangle.branch")
-                    }
-                }
-                return
-            }
             if ext == "drawio" {
                 let isDark = preferredColorScheme == .dark
                 if let imported = drawioStore.importDrawioFile(
@@ -787,7 +745,11 @@ extension AppState {
                 for id in overlayIds { retireDurableNativeNoteOverlay(noteId: id) }
             }
             reloadAll()
-            showToast(L10n.t("已恢复版本（\(version.createdAt.formatted(date: .abbreviated, time: .shortened))）", "Restored version from \(version.createdAt.formatted(date: .abbreviated, time: .shortened))"), icon: "clock.arrow.circlepath")
+            let formattedDate = version.createdAt.formatted(
+                Date.FormatStyle(date: .abbreviated, time: .shortened)
+                    .locale(AexusLocalization.shared.effectiveLocale)
+            )
+            showToast(L10n.t("已恢复版本（\(formattedDate)）", "Restored version from \(formattedDate)"), icon: "clock.arrow.circlepath")
         } catch {
             let overlayIds = Set(liveDraftDocuments.keys)
                 .union(liveDraftMetadata.keys)

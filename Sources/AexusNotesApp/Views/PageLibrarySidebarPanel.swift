@@ -13,6 +13,7 @@ struct PageLibrarySidebarPanel: View {
     @ObservedObject private var l10n = AexusLocalization.shared
 
     @State private var expanded: Set<ItemID> = []
+    @State private var suppressSelfExpandForItem: ItemID?
     @State private var focused: ItemID?
     @State private var renaming: ItemID?
     @State private var showsTrash = false
@@ -58,6 +59,9 @@ struct PageLibrarySidebarPanel: View {
         let icon: String
         let depth: Int
         let hasChildren: Bool
+        var displayTitle: String {
+            LaTeXDisplayFormatter.formatForDisplay(title)
+        }
         var destination: PageTreeDestination {
             switch id {
             case .folder(let id): .folder(id)
@@ -148,9 +152,12 @@ struct PageLibrarySidebarPanel: View {
                     showsTrash = false
                 }
                 reveal(reference)
-            } else if !showsTrash, sidebar.centerMode == .blockWorkspace, workspace.activeSurface == .home,
-                      appState.pageLibraryFolderId == nil {
-                focused = nil
+            } else {
+                suppressSelfExpandForItem = nil
+                if !showsTrash, sidebar.centerMode == .blockWorkspace, workspace.activeSurface == .home,
+                   appState.pageLibraryFolderId == nil {
+                    focused = nil
+                }
             }
         }
         .onChange(of: appState.pageLibraryFolderId) { _, folderId in
@@ -275,10 +282,12 @@ struct PageLibrarySidebarPanel: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 14 * min(1.25, z), weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
                         .frame(width: iconBox, height: iconBox)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .tint(AppleNotesTheme.secondaryText)
                 .fixedSize()
                 .workspacePointingHand()
                 .help(L10n.t("页面选项", "Page Options"))
@@ -460,8 +469,10 @@ struct PageLibrarySidebarPanel: View {
         let selected = row.id == selectedItem
         let z = zoom
         let rowHeight = round(30 * min(1.3, max(0.86, z)))
+        let rowMinHeight = rowHeight + 1
         let chevronW = round(16 * min(1.2, max(0.88, z)))
         let indentStep = round(14 * min(1.2, max(0.88, z)))
+        let leadingIndent = CGFloat(min(row.depth, 8)) * indentStep + 3
         let isFolderRow: Bool = {
             if case .folder = row.id { return true }
             return false
@@ -470,69 +481,94 @@ struct PageLibrarySidebarPanel: View {
         let isInsideTargeted = (dropPlacement == .inside)
 
         let rowBody = PageLibraryHoverRowContainer(isSelected: selected, showsQuickAdd: !showsTrash && renaming != row.id) { isHovered in
-            HStack(spacing: 3) {
-                if row.hasChildren {
-                    Button {
-                        commitActiveRenameIfNeeded()
-                        toggle(row.id)
-                        treeFocused = true
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9 * min(1.25, z), weight: .bold))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                            .rotationEffect(.degrees(expanded.contains(row.id) ? 90 : 0))
-                            .frame(width: chevronW, height: rowHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .workspacePointingHand()
-                    .accessibilityLabel(expanded.contains(row.id) ? L10n.t("折叠 \(row.title)", "Collapse \(row.title)") : L10n.t("展开 \(row.title)", "Expand \(row.title)"))
-                } else {
-                    Color.clear.frame(width: chevronW, height: 1)
-                }
+            let hasTrailingAccessory = isInsideTargeted
+                || (!showsTrash && renaming != row.id && (isHovered || selected))
+                || (showsTrash && !isFolderRow)
+            HStack(spacing: 0) {
                 if renaming == row.id {
-                    HStack(spacing: 8) {
-                        rowIcon(row)
-                        AexusStyledInlineRenameField(
-                            initialText: row.title,
-                            placeholder: isFolderRow ? L10n.t("文件夹名称", "Folder Name") : L10n.t("名称", "Name"),
-                            fontSize: 13.5 * z,
-                            fontWeight: .medium,
-                            accentColor: sidebar.accentColor,
-                            fillColor: AppleNotesTheme.editorBackground,
-                            height: max(20, rowHeight - 6),
-                            onCommit: { newName, restoreTreeFocus in
-                                commitRename(row, newTitle: newName, restoreTreeFocus: restoreTreeFocus)
-                            },
-                            onCancel: { restoreTreeFocus in
-                                cancelRename(restoreTreeFocus: restoreTreeFocus)
+                    HStack(spacing: 3) {
+                        if row.hasChildren {
+                            Button {
+                                commitActiveRenameIfNeeded()
+                                toggle(row.id)
+                                treeFocused = true
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9 * min(1.25, z), weight: .bold))
+                                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                                    .rotationEffect(.degrees(expanded.contains(row.id) ? 90 : 0))
+                                    .frame(width: chevronW, height: rowHeight)
+                                    .contentShape(Rectangle())
                             }
-                        )
-                        .id(row.id)
+                            .buttonStyle(.plain)
+                            .workspacePointingHand()
+                            .accessibilityLabel(expanded.contains(row.id) ? L10n.t("折叠 \(row.displayTitle)", "Collapse \(row.displayTitle)") : L10n.t("展开 \(row.displayTitle)", "Expand \(row.displayTitle)"))
+                        } else {
+                            Color.clear.frame(width: chevronW, height: 1)
+                        }
+                        HStack(spacing: 8) {
+                            rowIcon(row)
+                            AexusStyledInlineRenameField(
+                                initialText: row.title,
+                                placeholder: isFolderRow ? L10n.t("文件夹名称", "Folder Name") : L10n.t("名称", "Name"),
+                                fontSize: 13.5 * z,
+                                fontWeight: .medium,
+                                accentColor: sidebar.accentColor,
+                                fillColor: AppleNotesTheme.editorBackground,
+                                height: max(20, rowHeight - 6),
+                                onCommit: { newName, restoreTreeFocus in
+                                    commitRename(row, newTitle: newName, restoreTreeFocus: restoreTreeFocus)
+                                },
+                                onCancel: { restoreTreeFocus in
+                                    cancelRename(restoreTreeFocus: restoreTreeFocus)
+                                }
+                            )
+                            .id(row.id)
+                        }
+                        .frame(height: rowHeight)
                     }
-                    .frame(height: rowHeight)
+                    .padding(.leading, leadingIndent)
+                    .padding(.trailing, 5)
                 } else {
+                    if row.hasChildren {
+                        Button {
+                            commitActiveRenameIfNeeded()
+                            toggle(row.id)
+                            treeFocused = true
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9 * min(1.25, z), weight: .bold))
+                                .foregroundStyle(AppleNotesTheme.secondaryText)
+                                .rotationEffect(.degrees(expanded.contains(row.id) ? 90 : 0))
+                                .frame(width: chevronW, height: rowMinHeight)
+                                .padding(.leading, leadingIndent)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .workspacePointingHand()
+                        .accessibilityLabel(expanded.contains(row.id) ? L10n.t("折叠 \(row.displayTitle)", "Collapse \(row.displayTitle)") : L10n.t("展开 \(row.displayTitle)", "Expand \(row.displayTitle)"))
+                    }
                     Button {
                         select(row)
                     } label: {
                         HStack(spacing: 8) {
                             rowIcon(row)
-                            Text(row.title)
+                            Text(row.displayTitle)
                                 .font(AppleNotesTheme.sidebarRowFont(scale: z, weight: selected ? .semibold : .regular))
                                 .lineLimit(1)
                             Spacer(minLength: 0)
                         }
-                        .frame(height: rowHeight)
+                        .padding(.leading, row.hasChildren ? 3 : (leadingIndent + chevronW + 3))
+                        .padding(.trailing, hasTrailingAccessory ? 4 : 5)
+                        .frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.99, cornerRadius: 5, showHoverBackground: false))
                     .workspacePointingHand()
                     .accessibilityAddTraits(selected ? .isSelected : [])
-                    .help(isFolderRow
-                          ? (row.hasChildren
-                             ? L10n.t("\(row.title)（点击展开/折叠）", "\(row.title) (Click to expand/collapse)")
-                             : row.title)
-                          : row.title)
+                    .help(row.hasChildren
+                          ? L10n.t("\(row.displayTitle)（点击展开/折叠）", "\(row.displayTitle) (Click to expand/collapse)")
+                          : row.displayTitle)
                 }
                 if isInsideTargeted {
                     Text(isFolderRow ? L10n.t("移入文件夹", "Move into folder") : L10n.t("放入子页", "Nest as subpage"))
@@ -542,11 +578,13 @@ struct PageLibrarySidebarPanel: View {
                         .padding(.vertical, 2)
                         .background(sidebar.accentColor.opacity(0.16), in: Capsule())
                         .fixedSize()
+                        .padding(.trailing, 5)
                 } else if !showsTrash, renaming != row.id, (isHovered || selected) {
                     HStack(spacing: 2) {
                         rowMoreMenuButton(for: row, z: z)
                         quickAddSubpageMenu(for: row, rowHeight: rowHeight, z: z)
                     }
+                    .padding(.trailing, 5)
                     .transition(.opacity)
                 }
                 if showsTrash, case .page(let reference) = row.id {
@@ -559,14 +597,13 @@ struct PageLibrarySidebarPanel: View {
                     }
                     .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 5, showHoverBackground: true))
                     .workspacePointingHand()
-                    .help(L10n.t("恢复 \(row.title)", "Restore \(row.title)"))
-                    .accessibilityLabel(L10n.t("恢复 \(row.title)", "Restore \(row.title)"))
+                    .help(L10n.t("恢复 \(row.displayTitle)", "Restore \(row.displayTitle)"))
+                    .accessibilityLabel(L10n.t("恢复 \(row.displayTitle)", "Restore \(row.displayTitle)"))
+                    .padding(.trailing, 5)
                 }
             }
             .foregroundStyle(selected ? sidebar.accessibleAccentColor : AppleNotesTheme.primaryText)
-            .padding(.leading, CGFloat(min(row.depth, 8)) * indentStep + 3)
-            .padding(.trailing, 5)
-            .frame(minHeight: rowHeight + 1)
+            .frame(minHeight: rowMinHeight)
             .background {
                 RoundedRectangle(cornerRadius: 6, style: .continuous).fill(
                     isInsideTargeted ? sidebar.accentColor.opacity(0.18) :
@@ -642,7 +679,7 @@ struct PageLibrarySidebarPanel: View {
     private func dragPreview(for row: Row, z: CGFloat) -> some View {
         HStack(spacing: 6) {
             rowIcon(row)
-            Text(row.title)
+            Text(row.displayTitle)
                 .font(AppleNotesTheme.sidebarRowFont(scale: min(1.05, z), weight: .medium))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
@@ -671,10 +708,11 @@ struct PageLibrarySidebarPanel: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .tint(AppleNotesTheme.secondaryText)
         .fixedSize()
         .workspacePointingHand()
         .help(L10n.t("更多操作（重命名、添加子页、复制、移动、删除）", "More actions (Rename, Add subpage, Duplicate, Move, Delete)"))
-        .accessibilityLabel(L10n.t("\(row.title) 更多操作", "More actions for \(row.title)"))
+        .accessibilityLabel(L10n.t("\(row.displayTitle) 更多操作", "More actions for \(row.displayTitle)"))
     }
 
     @ViewBuilder
@@ -714,10 +752,11 @@ struct PageLibrarySidebarPanel: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .tint(AppleNotesTheme.secondaryText)
         .fixedSize()
         .workspacePointingHand()
-        .help(L10n.t("在“\(row.title)”下新建子页面", "Create subpage under \"\(row.title)\""))
-        .accessibilityLabel(L10n.t("在 \(row.title) 下新建子页面", "Create subpage under \(row.title)"))
+        .help(L10n.t("在“\(row.displayTitle)”下新建子页面", "Create subpage under \"\(row.displayTitle)\""))
+        .accessibilityLabel(L10n.t("在 \(row.displayTitle) 下新建子页面", "Create subpage under \(row.displayTitle)"))
     }
 
     @ViewBuilder
@@ -844,9 +883,13 @@ struct PageLibrarySidebarPanel: View {
     }
 
     private func moveDestinationTitle(_ entry: PageTreeEntry, titleCounts: [String: Int] = [:]) -> String {
-        let title = entry.title.isEmpty ? L10n.t("无标题页面", "Untitled Page") : entry.title
+        let title = entry.title.isEmpty
+            ? L10n.t("无标题页面", "Untitled Page")
+            : LaTeXDisplayFormatter.formatForDisplay(entry.title)
         guard titleCounts[title, default: 0] > 1 else { return title }
-        let ancestors = appState.pageBreadcrumbs(for: entry.reference).dropLast().map(\.title)
+        let ancestors = appState.pageBreadcrumbs(for: entry.reference).dropLast().map {
+            LaTeXDisplayFormatter.formatForDisplay($0.title)
+        }
         let location = ancestors.isEmpty ? L10n.t("顶层", "Top Level") : ancestors.joined(separator: " / ")
         return "\(title) · \(location)"
     }
@@ -915,7 +958,7 @@ struct PageLibrarySidebarPanel: View {
         }
     }
 
-    private func select(_ row: Row) {
+    private func select(_ row: Row, toggleChildren: Bool = true) {
         commitActiveRenameIfNeeded()
         if let keyWindow = NSApp.keyWindow, keyWindow.firstResponder is NSTextView {
             keyWindow.makeFirstResponder(nil)
@@ -930,11 +973,25 @@ struct PageLibrarySidebarPanel: View {
         }
         switch row.id {
         case .folder(let id):
-            if row.hasChildren {
-                toggle(row.id)
-            }
+            SidebarTreeDisclosureEngine.applyRowSelection(
+                itemId: row.id,
+                hasChildren: row.hasChildren,
+                willChangeOpenSelection: false,
+                toggleChildren: toggleChildren,
+                expanded: &expanded,
+                suppressedSelfExpand: &suppressSelfExpandForItem
+            )
             appState.pageTreeCreationDestination = .folder(id)
         case .page(let reference):
+            let willChangeOpenReference = (openReference != reference)
+            SidebarTreeDisclosureEngine.applyRowSelection(
+                itemId: row.id,
+                hasChildren: row.hasChildren,
+                willChangeOpenSelection: willChangeOpenReference,
+                toggleChildren: toggleChildren,
+                expanded: &expanded,
+                suppressedSelfExpand: &suppressSelfExpandForItem
+            )
             if let page = appState.pageTreeEntry(for: reference) {
                 appState.pageTreeCreationDestination = page.parent.map(PageTreeDestination.page) ?? .folder(page.folderId)
             }
@@ -1005,7 +1062,7 @@ struct PageLibrarySidebarPanel: View {
                 treeFocused = true
                 appState.pageTreeCreationDestination = .folder(folderId)
             case .page:
-                select(nextRow)
+                select(nextRow, toggleChildren: false)
             }
         } else {
             focused = nil
@@ -1018,18 +1075,35 @@ struct PageLibrarySidebarPanel: View {
     }
 
     private func reveal(_ reference: PageTreeReference?) {
-        guard !showsTrash, let reference, let entry = appState.pageTreeEntry(for: reference), !entry.isDeleted else { return }
-        focused = .page(reference)
-        if !expanded.contains(.page(reference)), appState.pageTreeEntries.contains(where: { $0.parent == reference && !$0.isDeleted }) {
-            expanded.insert(.page(reference))
+        guard !showsTrash, let reference, let entry = appState.pageTreeEntry(for: reference), !entry.isDeleted else {
+            suppressSelfExpandForItem = nil
+            return
         }
+        focused = .page(reference)
         appState.pageTreeCreationDestination = entry.parent.map(PageTreeDestination.page) ?? .folder(entry.folderId)
+
+        let hasChildren = appState.pageTreeEntries.contains(where: { $0.parent == reference && !$0.isDeleted })
+        var ancestorIds: [ItemID] = []
+        var visitedPages: Set<PageTreeReference> = [reference]
         var page = entry.parent
-        while let id = page {
-            expanded.insert(.page(id))
+        while let id = page, visitedPages.insert(id).inserted {
+            ancestorIds.append(.page(id))
             page = appState.pageTreeEntry(for: id)?.parent
         }
-        expandFolderAncestors(startingAt: entry.folderId)
+        let folders = sidebar.snapshot.foldersById
+        var folder: UUID? = entry.folderId
+        var visitedFolders: Set<UUID> = []
+        while let current = folder, visitedFolders.insert(current).inserted {
+            ancestorIds.append(.folder(current))
+            folder = folders[current]?.parentId
+        }
+        SidebarTreeDisclosureEngine.applyReveal(
+            itemId: .page(reference),
+            hasChildren: hasChildren,
+            ancestorIds: ancestorIds,
+            expanded: &expanded,
+            suppressedSelfExpand: &suppressSelfExpandForItem
+        )
     }
 
     private func revealFolder(_ id: UUID) {
@@ -1130,7 +1204,7 @@ struct PageLibrarySidebarPanel: View {
     }
 
     private func toggle(_ id: ItemID) {
-        if expanded.contains(id) { expanded.remove(id) } else { expanded.insert(id) }
+        SidebarTreeDisclosureEngine.toggleExplicitly(id, expanded: &expanded)
     }
 
     private func moveFocus(_ offset: Int, rows: [Row]) {

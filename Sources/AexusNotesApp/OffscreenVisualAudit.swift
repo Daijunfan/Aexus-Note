@@ -8,7 +8,6 @@ import WebKit
 import AexusCore
 import AexusEditor
 import AexusGraph
-import AexusStudy
 import AexusWorkspace
 
 /// 100% invisible off-screen visual QA renderer (`.prohibited` activation policy, zero visible windows,
@@ -28,6 +27,14 @@ enum OffscreenVisualAudit {
         }
         if ProcessInfo.processInfo.environment["AEXUS_AUDIT_SUITE"] == "folder_qa" {
             runFolderAndInlineRenameQA(outputDirectory: outputDirectory)
+            return
+        }
+        if ProcessInfo.processInfo.environment["AEXUS_AUDIT_SUITE"] == "pm_review" {
+            OffscreenPMReviewAudit.run(outputDirectory: outputDirectory)
+            return
+        }
+        if ProcessInfo.processInfo.environment["AEXUS_AUDIT_SUITE"] == "map_qa" {
+            runMapQA(outputDirectory: outputDirectory)
             return
         }
 
@@ -99,7 +106,6 @@ enum OffscreenVisualAudit {
             appState.selectedNoteId = n1.id
             appState.selectedNoteIds = [n1.id]
         }
-        appState.mindMapStore.bootstrapIfNeeded()
 
         appState.toastItem = nil
         pumpRunLoop(seconds: 0.20)
@@ -115,7 +121,7 @@ enum OffscreenVisualAudit {
             to: outURL.appendingPathComponent("audit_01_notes_\(sizeTag(primarySize)).png")
         )
 
-        // 2. Unified Pad — Note Topology View (Primary + Narrow)
+        // 2. Standalone Map — Note Topology View (Primary + Narrow)
         OffscreenAuditFixtureReplay.openTopology(appState)
         appState.sidebarStore.isSidebarPanelExpanded = true
         pumpRunLoop(seconds: 0.25)
@@ -132,43 +138,11 @@ enum OffscreenVisualAudit {
             to: outURL.appendingPathComponent("audit_03_graph_narrow_\(sizeTag(narrowSize)).png")
         )
 
-        // 3. Visual Canvas Studio — MindMap Mode across requested AEXUS_AUDIT_SIZES + Outliner / Gantt
-        OffscreenAuditFixtureReplay.openMindMap(appState)
+        // 3. Pad — Node Flow + Live Bidirectional DSL Drawer (1220x780 & Narrow)
+        OffscreenAuditFixtureReplay.openDrawio(appState)
         appState.sidebarStore.isSidebarPanelExpanded = true
-        appState.sidebarStore.isVisualCanvasDSLPaneVisible = false
-        appState.mindMapStore.activeSubMode = .map
-        pumpRunLoop(seconds: 0.20)
-        for sz in auditSizes {
-            captureRetina(
-                view: MainWorkspaceView(appState: appState),
-                size: sz,
-                isDark: false,
-                to: outURL.appendingPathComponent("audit_04_visual_canvas_mindmap_\(sizeTag(sz)).png")
-            )
-        }
-
-        appState.mindMapStore.activeSubMode = .gantt
-        pumpRunLoop(seconds: 0.15)
-        captureRetina(
-            view: MainWorkspaceView(appState: appState),
-            size: primarySize,
-            isDark: false,
-            to: outURL.appendingPathComponent("audit_04b_mindmap_gantt_\(sizeTag(primarySize)).png")
-        )
-
-        appState.mindMapStore.activeSubMode = .outliner
-        pumpRunLoop(seconds: 0.15)
-        captureRetina(
-            view: MainWorkspaceView(appState: appState),
-            size: primarySize,
-            isDark: false,
-            to: outURL.appendingPathComponent("audit_06_mindmap_outliner_\(sizeTag(primarySize)).png")
-        )
-        appState.mindMapStore.activeSubMode = .map
-
-        // 4. Visual Canvas Studio — Live Bidirectional DSL Drawer (1220x780 & Narrow)
         appState.sidebarStore.isVisualCanvasDSLPaneVisible = true
-        pumpRunLoop(seconds: 0.20)
+        pumpRunLoop(seconds: 0.45)
         captureRetina(
             view: MainWorkspaceView(appState: appState),
             size: CGSize(width: 1220, height: 780),
@@ -351,7 +325,7 @@ enum OffscreenVisualAudit {
             to: outURL.appendingPathComponent("audit_17_settings_default_620x540.png")
         )
 
-        OffscreenAuditFixtureReplay.finish(expectedSceneCount: 22 + auditSizes.count)
+        OffscreenAuditFixtureReplay.finish(expectedSceneCount: 20)
         print("OFFSCREEN_VISUAL_AUDIT_DONE: \(outURL.path)")
     }
 
@@ -663,19 +637,8 @@ enum OffscreenVisualAudit {
         )
         appState.dismissGlobalSearch()
 
-        // 2. MarginNote Study Studio (Decluttered Immersive Split Reader)
+        // 2. Block Workspace & Multi-View Databases
         appState.settings.appearance = .light
-        appState.openStudyStudio()
-        appState.toastItem = nil
-        pumpRunLoop(seconds: 0.35)
-        captureRetina(
-            view: MainWorkspaceView(appState: appState),
-            size: windowSize,
-            isDark: false,
-            to: outURL.appendingPathComponent("commercial_03_study_studio_light.png")
-        )
-
-        // 3. Block Workspace & Multi-View Databases
         appState.openBlockWorkspace()
         appState.toastItem = nil
         pumpRunLoop(seconds: 0.35)
@@ -686,18 +649,18 @@ enum OffscreenVisualAudit {
             to: outURL.appendingPathComponent("commercial_04_block_workspace_light.png")
         )
 
-        // 4. Visual Canvas — MindMap Mode
-        appState.openMindMapStudio()
+        // 3. Standalone Map — Note Topology
+        appState.openNoteTopologyStudio()
         appState.toastItem = nil
         pumpRunLoop(seconds: 0.35)
         captureRetina(
             view: MainWorkspaceView(appState: appState),
             size: windowSize,
             isDark: false,
-            to: outURL.appendingPathComponent("commercial_05_visual_canvas_mindmap_light.png")
+            to: outURL.appendingPathComponent("commercial_05_map_topology_light.png")
         )
 
-        // 5. Visual Canvas — Draw.io Clean Architecture Canvas (Split Hidden by Default)
+        // 4. Pad — Draw.io Node Flow Canvas (Split Hidden by Default)
         appState.openDrawioStudio()
         appState.toastItem = nil
         pumpRunLoop(seconds: 1.2)
@@ -1168,7 +1131,7 @@ enum OffscreenVisualAudit {
 
         setLang(.zhHans)
 
-        // 1. Seed realistic bilingual folders, notes, links, MindMap, and Super Reader multi-format library
+        // 1. Seed realistic bilingual folders, notes, links, and Pad / Map assets
         let archFolder = appState.createFolder(name: "系统架构与产品", parentId: nil)
         let researchFolder = appState.createFolder(name: "AI & Systems", parentId: nil)
 
@@ -1181,9 +1144,9 @@ enum OffscreenVisualAudit {
                     RichParagraph(style: .body, runs: [TextRun(text: "在 Pad 节点流图中双击任意已绑定形状，即可无感跳转至本笔记；点击顶部返回栏或按下 ⌘[，可立即回到原流图并高亮定位来源形状。")]),
                     RichParagraph(style: .subheading, runs: [TextRun(text: "2. 关键延迟与吞吐指标")]),
                     RichParagraph(style: .bulletList, runs: [TextRun(text: "本地 FTS5 检索引擎平均耗时 < 1.5 ms")]),
-                    RichParagraph(style: .bulletList, runs: [TextRun(text: "阅读器 150 张导图卡片布局 < 1.0 ms（120fps 视口裁剪）")]),
-                    RichParagraph(style: .checklist, runs: [TextRun(text: "完成中英文实时切换与多格式超级阅读器验收")], isChecked: false),
-                    RichParagraph(style: .checklist, runs: [TextRun(text: "移除阅读器复习/大纲干扰，聚焦阅读与思维导图")], isChecked: true)
+                    RichParagraph(style: .bulletList, runs: [TextRun(text: "节点拓扑 150 个节点实时力导布局 < 1.0 ms（120fps 视口裁剪）")]),
+                    RichParagraph(style: .checklist, runs: [TextRun(text: "完成中英文实时切换与 Pad 节点流图验收")], isChecked: false),
+                    RichParagraph(style: .checklist, runs: [TextRun(text: "将笔记拓扑抽离为独立 Map 左侧栏入口")], isChecked: true)
                 ])
             ])
             appState.updateNoteDocument(noteId: gatewayNote.id, document: doc)
@@ -1199,7 +1162,7 @@ enum OffscreenVisualAudit {
 
         let cacheNote = appState.createNewNote(inFolder: researchFolder?.id, isQuickNote: false)
         if let cacheNote {
-            appState.updateNoteDocument(noteId: cacheNote.id, document: .fromPlainText("LRU Document Render Cache\nBackground Task.detached parsing for PDF, EPUB, Web HTML, Markdown, DOCX & Images."))
+            appState.updateNoteDocument(noteId: cacheNote.id, document: .fromPlainText("LRU Attachment & Preview Cache\nBackground Task.detached parsing for PDF, Markdown, DOCX & Images."))
             appState.flushPendingSaves(flushDrawioCanvas: false)
         }
 
@@ -1211,7 +1174,7 @@ enum OffscreenVisualAudit {
 
         let designNote = appState.createNewNote(inFolder: archFolder?.id, isQuickNote: false)
         if let designNote {
-            appState.updateNoteDocument(noteId: designNote.id, document: .fromPlainText("Unified Pad 交互设计指南\n整合思维导图、节点流图与笔记拓扑三大视觉空间。"))
+            appState.updateNoteDocument(noteId: designNote.id, document: .fromPlainText("Pad & Map 交互设计指南\n左侧保持 Notes、Pad（节点流图）与 Map（笔记拓扑）三大核心空间。"))
             appState.flushPendingSaves(flushDrawioCanvas: false)
         }
 
@@ -1222,205 +1185,43 @@ enum OffscreenVisualAudit {
             appState.connectNotesSilently(sourceId: consensusNote.id, targetId: telemetryNote.id)
             appState.connectNotesSilently(sourceId: cacheNote.id, targetId: telemetryNote.id)
             appState.connectNotesSilently(sourceId: designNote.id, targetId: cacheNote.id)
+            appState.flushPendingSaves(flushDrawioCanvas: false)
             appState.selectedNoteId = gatewayNote.id
             appState.selectedNoteIds = [gatewayNote.id]
         }
 
-        appState.mindMapStore.bootstrapIfNeeded()
-        appState.studyStore.bootstrapIfNeeded()
         appState.drawioStore.bootstrapIfNeeded()
-
-        // Seed multi-format Super Reader documents (PDF already seeded + Web HTML + Markdown + Swift Code + PNG Image)
-        let pdfDocId = appState.studyStore.documents.first(where: { $0.format == .pdf })?.id
-        let webHTMLSource = """
-        <!DOCTYPE html>
-        <html lang="zh-CN">
-        <head>
-          <meta charset="utf-8"/>
-          <title>现代边缘计算与本地优先知识引擎架构</title>
-          <meta name="author" content="Aexus Research"/>
-          <meta property="og:site_name" content="Systems Architecture Review"/>
-        </head>
-        <body>
-          <article>
-            <h1>现代边缘计算与本地优先知识引擎架构</h1>
-            <p>本地优先（Local-First）知识工具通过 SQLite WAL、后台异步文档解析与 GPU 视口裁剪画布，让阅读器与视觉思维工具同时具备离线隐私安全性与 120fps 顺滑手感。</p>
-            <h2>核心设计原则</h2>
-            <ul>
-              <li><strong>零阻塞解析</strong>：PDF、EPUB、网页 HTML、Markdown、DOCX 与图片全部在后台线程异步解码并进入 LRU 缓存。</li>
-              <li><strong>聚焦阅读与思维导图</strong>：去除低频复习与大纲抽屉干扰，只保留沉浸式阅读与一键摘录导图两大核心能力。</li>
-              <li><strong>统一 Pad 视觉画布</strong>：将思维导图、节点流图与笔记拓扑收敛到同一入口，减少认知切换成本。</li>
-            </ul>
-            <blockquote>好的阅读工具应当像纸与铅笔一样安静：当你的注意力留在文字与思想结构上时，界面本身就会自然隐退。</blockquote>
-            <h2>多格式离线快照</h2>
-            <p>导入网页 URL 或本地 HTML 时，内置 Readability 引擎会剥离导航栏与广告噪音，同时保留原始排版切换能力，支持直接划词生成思维导图卡片。</p>
-          </article>
-        </body>
-        </html>
-        """
-        var webDoc: StudyDocument?
-        var webParseMs: Double = 0
-        var webImportDone = false
-        Task { @MainActor in
-            let t0 = CFAbsoluteTimeGetCurrent()
-            webDoc = try? await appState.studyStore.importRawHTML(
-                html: webHTMLSource,
-                title: "本地优先知识引擎架构",
-                sourceURL: "https://systems.aexus.dev/articles/local-first-engine"
-            )
-            if let wd = webDoc {
-                _ = try? await StudyDocumentContentCache.shared.load(
-                    documentId: wd.id,
-                    fileURL: wd.fileURL,
-                    formatKind: .web,
-                    fallbackTitle: wd.title,
-                    sourceURL: wd.sourceURL
-                )
-            }
-            webParseMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-            webImportDone = true
-        }
-        let webDeadline = Date().addingTimeInterval(6.0)
-        while !webImportDone && Date() < webDeadline {
-            pumpRunLoop(seconds: 0.04)
-        }
-        if let webDoc {
-            let rootEx = appState.studyStore.createFreeExcerptCard(
-                parentId: nil,
-                title: "本地优先知识引擎",
-                openInspector: false
-            )
-            if let rootEx {
-                appState.studyStore.updateExcerptInline(id: rootEx.id, title: "本地优先知识引擎", comment: "阅读器 + 思维导图双核心架构总览")
-                appState.studyStore.changeExcerptColor(id: rootEx.id, colorHex: "#007AFF")
-
-                if let c1 = appState.studyStore.createFreeExcerptCard(
-                    parentId: rootEx.id,
-                    title: "零阻塞异步解析",
-                    openInspector: false
-                ) {
-                    appState.studyStore.updateExcerptInline(id: c1.id, title: "零阻塞异步解析", comment: "Task.detached + Actor LRU 缓存")
-                    appState.studyStore.changeExcerptColor(id: c1.id, colorHex: "#34C759")
-                }
-                if let c2 = appState.studyStore.createFreeExcerptCard(
-                    parentId: rootEx.id,
-                    title: "Readability 离线网页",
-                    openInspector: false
-                ) {
-                    appState.studyStore.updateExcerptInline(id: c2.id, title: "Readability 离线网页", comment: "剥离广告噪音，支持划词摘录")
-                    appState.studyStore.changeExcerptColor(id: c2.id, colorHex: "#FF9500")
-                }
-            }
-            _ = webDoc
-        }
-
-        // Import local Markdown, Swift code, and PNG image into Super Reader library
-        let mdFileURL = tempRoot.appendingPathComponent("SuperReader_Spec.md")
-        try? """
-        # Super Reader Multi-Format Specification
-
-        Clean editorial typography with **zero Review/Outline clutter**.
-
-        ## Supported Formats
-
-        | Format | Engine | Selection -> Mind Map |
-        | --- | --- | --- |
-        | PDF | Native PDFKit | Highlight & Area Crop |
-        | Web / HTML | WKWebView + Readability | Direct Excerpt Card |
-        | EPUB / MD / DOCX / TXT | Background Async Parser | Full-Text Search & Highlight |
-        | Images | GPU Pinch/Pan Reader | Region Crop & Caption |
-
-        ```swift
-        let layout = StudyBoardLayoutEngine.computeLayout(nodes: excerpts)
-        ```
-        """.write(to: mdFileURL, atomically: true, encoding: .utf8)
-        let mdDoc = try? appState.studyStore.importDocument(from: mdFileURL)
-
-        let swiftFileURL = tempRoot.appendingPathComponent("LayoutEngine.swift")
-        try? "public enum FastLayout { static func compute() -> Int { 120 } }\n".write(to: swiftFileURL, atomically: true, encoding: .utf8)
-        let swiftDoc = try? appState.studyStore.importDocument(from: swiftFileURL)
-
-        let pngFileURL = tempRoot.appendingPathComponent("SystemDiagram.png")
-        let sampleImg = NSImage(size: NSSize(width: 320, height: 200), flipped: false) { rect in
-            NSColor(srgbRed: 0.14, green: 0.44, blue: 0.88, alpha: 1.0).setFill()
-            rect.fill()
-            return true
-        }
-        if let tiff = sampleImg.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]) {
-            try? png.write(to: pngFileURL)
-        }
-        let imgDoc = try? appState.studyStore.importDocument(from: pngFileURL)
-
-        let readerMultiFormatImportsPassed = (pdfDocId != nil)
-            && (webDoc?.format == .web)
-            && (mdDoc?.format == .markdown)
-            && (swiftDoc?.format == .plainText)
-            && (imgDoc?.format == .image)
 
         let size1440 = CGSize(width: 1440, height: 900)
         let sizeCompact = CGSize(width: 960, height: 640)
 
         // ------------------------------------------------------------------
-        // Interactive Check 1: Live ZH <-> EN Switch & 3-Button Rail & 3 Pad Sub-Modes
+        // Interactive Check 1: Live ZH <-> EN Switch & 3-Button Rail (Notes / Pad / Map)
         // ------------------------------------------------------------------
         setLang(.zhHans)
-        let zhMindMapTitle = VisualCanvasMode.mindMap.displayName
-        let zhNodeFlowTitle = VisualCanvasMode.diagram.displayName
-        let zhTopologyTitle = VisualCanvasMode.topology.displayName
-        let zhReaderRead = StudyStudioLayoutMode.readerOnly.displayName
+        let zhNodeFlowTitle = SidebarActivityTab.drawio.title
+        let zhTopologyTitle = SidebarActivityTab.graph.title
 
         setLang(.en)
-        let enMindMapTitle = VisualCanvasMode.mindMap.displayName
-        let enNodeFlowTitle = VisualCanvasMode.diagram.displayName
-        let enTopologyTitle = VisualCanvasMode.topology.displayName
-        let enReaderRead = StudyStudioLayoutMode.readerOnly.displayName
+        let enNodeFlowTitle = SidebarActivityTab.drawio.title
+        let enTopologyTitle = SidebarActivityTab.graph.title
 
-        let liveLanguageSwitchPassed = (zhMindMapTitle == "思维导图" && enMindMapTitle == "Mind Map")
-            && (zhNodeFlowTitle == "节点流图" && enNodeFlowTitle == "Node Flow")
+        let liveLanguageSwitchPassed = (zhNodeFlowTitle == "节点流图" && enNodeFlowTitle == "Node Flow")
             && (zhTopologyTitle == "笔记拓扑" && enTopologyTitle == "Note Topology")
-            && (zhReaderRead == "阅读" && enReaderRead == "Read")
 
-        let padThreeSubModesPassed = (VisualCanvasMode.allCases == [.mindMap, .diagram, .topology])
+        let railThreePillarsPassed = (ActivityRailView.primaryTabs == [.explorer, .drawio, .graph])
 
-        // Measure tab switch latency across Notes -> Reader -> Pad(MindMap) -> Pad(NodeFlow) -> Pad(Topology) -> Notes
+        // Measure tab switch latency across Notes -> Pad(NodeFlow) -> Map(Topology) -> Notes
         func measureMs(_ block: () -> Void) -> Double {
             let t0 = CFAbsoluteTimeGetCurrent()
             block()
             return (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
         }
-        let tabLatencyNotesToReader = measureMs { appState.openStudyStudio() }
-        let tabLatencyReaderToPadMindMap = measureMs { appState.openMindMapStudio() }
-        let tabLatencyPadMindMapToNodeFlow = measureMs { appState.openDrawioStudio() }
-        let tabLatencyPadNodeFlowToTopology = measureMs { appState.openNoteTopologyStudio() }
-        let tabLatencyTopologyToNotes = measureMs {
+        let tabLatencyNotesToPad = measureMs { appState.openDrawioStudio() }
+        let tabLatencyPadToMap = measureMs { appState.openNoteTopologyStudio() }
+        let tabLatencyMapToNotes = measureMs {
             if let gatewayNote { appState.navigateToNote(id: gatewayNote.id) }
         }
-
-        // Measure 150-card Reader MindMap layout performance
-        var perfNodes: [StudyTreeNodeInput] = []
-        perfNodes.reserveCapacity(150)
-        let perfColors = ["#FFD60A", "#34C759", "#007AFF", "#AF52DE", "#FF9500"]
-        var perfRoots: [UUID] = []
-        for r in 0..<3 {
-            let rid = UUID()
-            perfRoots.append(rid)
-            perfNodes.append(StudyTreeNodeInput(id: rid, parentId: nil, title: "Root \(r + 1)", quoteText: "Core insight", commentText: "", pageIndex: r, colorHex: perfColors[r], tags: [], sortOrder: r, isCollapsed: false))
-        }
-        var perfL1: [UUID] = []
-        for i in 0..<27 {
-            let id = UUID()
-            perfL1.append(id)
-            perfNodes.append(StudyTreeNodeInput(id: id, parentId: perfRoots[i % 3], title: "Branch \(i + 1)", quoteText: "Excerpt", commentText: "", pageIndex: i % 8, colorHex: perfColors[i % 5], tags: [], sortOrder: i, isCollapsed: false))
-        }
-        for j in 0..<120 {
-            perfNodes.append(StudyTreeNodeInput(id: UUID(), parentId: perfL1[j % 27], title: "Leaf \(j + 1)", quoteText: "Supporting evidence", commentText: "", pageIndex: j % 15, colorHex: perfColors[j % 5], tags: [], sortOrder: j, isCollapsed: false))
-        }
-        _ = StudyBoardLayoutEngine.computeLayout(nodes: perfNodes)
-        let mmT0 = CFAbsoluteTimeGetCurrent()
-        for _ in 0..<10 { _ = StudyBoardLayoutEngine.computeLayout(nodes: perfNodes) }
-        let mindMap150LayoutAvgMs = ((CFAbsoluteTimeGetCurrent() - mmT0) / 10.0) * 1000.0
 
         // ------------------------------------------------------------------
         // Shot 01: Notes (ZH Light, EN Light, ZH Dark) — 3-Button Left Rail!
@@ -1452,115 +1253,7 @@ enum OffscreenVisualAudit {
         saveCopyIfMirror("01_notes_zh_dark.png")
 
         // ------------------------------------------------------------------
-        // Shot 02: Super Reader Split with Mind Map (ZH Light, EN Light, ZH Dark)
-        // ------------------------------------------------------------------
-        appState.settings.appearance = .light
-        appState.openStudyStudio()
-        if let pdfDocId {
-            appState.studyStore.selectDocument(pdfDocId)
-        }
-        appState.studyStore.layoutMode = .split
-        appState.studyStore.splitLeftRatio = 0.50
-        appState.studyStore.isInspectorVisible = false
-        appState.toastItem = nil
-
-        setLang(.zhHans)
-        appState.settings.appearance = .light
-        pumpRunLoop(seconds: 0.50)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("02_reader_split_zh_light.png"))
-        saveCopyIfMirror("02_reader_split_zh_light.png")
-
-        setLang(.en)
-        appState.settings.appearance = .light
-        pumpRunLoop(seconds: 0.40)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("02_reader_split_en_light.png"))
-        saveCopyIfMirror("02_reader_split_en_light.png")
-
-        setLang(.zhHans)
-        appState.settings.appearance = .dark
-        pumpRunLoop(seconds: 0.45)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: true, to: outURL.appendingPathComponent("02_reader_split_zh_dark.png"))
-        saveCopyIfMirror("02_reader_split_zh_dark.png")
-
-        // ------------------------------------------------------------------
-        // Shot 03: Super Reader Web/HTML (ZH) & Multi-Format + Web Import Sheet (EN)
-        // ------------------------------------------------------------------
-        appState.settings.appearance = .light
-        setLang(.zhHans)
-        if let webDoc {
-            appState.studyStore.selectDocument(webDoc.id)
-        }
-        appState.studyStore.layoutMode = .split
-        appState.studyStore.splitLeftRatio = 0.54
-        appState.toastItem = nil
-        captureRetinaWithWebViewWarmup(
-            view: MainWorkspaceView(appState: appState),
-            size: size1440,
-            isDark: false,
-            warmupSeconds: 1.4,
-            to: outURL.appendingPathComponent("03_reader_web_html_zh.png")
-        )
-        saveCopyIfMirror("03_reader_web_html_zh.png")
-
-        setLang(.en)
-        if let mdDoc {
-            appState.studyStore.selectDocument(mdDoc.id)
-        }
-        appState.studyStore.layoutMode = .split
-        appState.toastItem = nil
-        let webImportShowcase = StudyWebImportAuditOverlayView(appState: appState)
-        captureRetinaWithWebViewWarmup(
-            view: webImportShowcase,
-            size: size1440,
-            isDark: false,
-            warmupSeconds: 1.2,
-            to: outURL.appendingPathComponent("03_reader_formats_en.png")
-        )
-        saveCopyIfMirror("03_reader_formats_en.png")
-
-        // ------------------------------------------------------------------
-        // Shot 04: Reader Mind Map Aesthetic Focus (`.boardOnly`)
-        // ------------------------------------------------------------------
-        setLang(.zhHans)
-        if let pdfDocId {
-            appState.studyStore.selectDocument(pdfDocId)
-        }
-        appState.studyStore.showMindMapOnly()
-        appState.toastItem = nil
-        pumpRunLoop(seconds: 0.40)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("04_reader_mindmap_focus.png"))
-        saveCopyIfMirror("04_reader_mindmap_focus.png")
-        appState.studyStore.layoutMode = .split
-
-        // ------------------------------------------------------------------
-        // Shot 05: Pad -> Mind Map (`思维导图` / `Mind Map`) with 3 sub-buttons visible!
-        // ------------------------------------------------------------------
-        appState.openMindMapStudio()
-        appState.sidebarStore.isSidebarPanelExpanded = true
-        appState.sidebarStore.isVisualCanvasDSLPaneVisible = false
-        appState.mindMapStore.activeSubMode = .map
-        appState.toastItem = nil
-
-        setLang(.zhHans)
-        appState.settings.appearance = .light
-        pumpRunLoop(seconds: 0.35)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("05_pad_mindmap_zh.png"))
-        saveCopyIfMirror("05_pad_mindmap_zh.png")
-
-        setLang(.en)
-        pumpRunLoop(seconds: 0.30)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("05_pad_mindmap_en.png"))
-        saveCopyIfMirror("05_pad_mindmap_en.png")
-
-        setLang(.zhHans)
-        appState.settings.appearance = .dark
-        pumpRunLoop(seconds: 0.35)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: true, to: outURL.appendingPathComponent("05b_pad_mindmap_dark.png"))
-        saveCopyIfMirror("05b_pad_mindmap_dark.png")
-        appState.settings.appearance = .light
-
-        // ------------------------------------------------------------------
-        // Shot 07: Pad -> Note Topology (`笔记拓扑` / `Note Topology`) merged inside Pad!
+        // Shot 07: Standalone Map (`笔记拓扑` / `Note Topology`)
         // ------------------------------------------------------------------
         appState.openNoteTopologyStudio()
         appState.sidebarStore.isSidebarPanelExpanded = true
@@ -1569,19 +1262,19 @@ enum OffscreenVisualAudit {
         setLang(.zhHans)
         appState.settings.appearance = .light
         pumpRunLoop(seconds: 0.50)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("07_pad_topology_zh.png"))
-        saveCopyIfMirror("07_pad_topology_zh.png")
+        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("07_map_topology_zh.png"))
+        saveCopyIfMirror("07_map_topology_zh.png")
 
         setLang(.en)
         pumpRunLoop(seconds: 0.35)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("07_pad_topology_en.png"))
-        saveCopyIfMirror("07_pad_topology_en.png")
+        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: false, to: outURL.appendingPathComponent("07_map_topology_en.png"))
+        saveCopyIfMirror("07_map_topology_en.png")
 
         setLang(.zhHans)
         appState.settings.appearance = .dark
         pumpRunLoop(seconds: 0.45)
-        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: true, to: outURL.appendingPathComponent("07b_pad_topology_dark.png"))
-        saveCopyIfMirror("07b_pad_topology_dark.png")
+        captureRetina(view: MainWorkspaceView(appState: appState), size: size1440, isDark: true, to: outURL.appendingPathComponent("07b_map_topology_dark.png"))
+        saveCopyIfMirror("07b_map_topology_dark.png")
         appState.settings.appearance = .light
 
         // ------------------------------------------------------------------
@@ -1862,28 +1555,11 @@ enum OffscreenVisualAudit {
         saveCopyIfMirror("09_settings_language_en.png")
 
         // ------------------------------------------------------------------
-        // Shot 10: Compact 960x640 Responsive Check (Pad + Reader)
+        // Shot 10: Compact 960x640 Responsive Check (Pad + Map)
         // ------------------------------------------------------------------
         setLang(.zhHans)
         appState.settings.appearance = .light
-        appState.openMindMapStudio()
-        appState.sidebarStore.isSidebarPanelExpanded = true
-        appState.toastItem = nil
-        pumpRunLoop(seconds: 0.30)
-        captureRetina(
-            view: MainWorkspaceView(appState: appState),
-            size: sizeCompact,
-            isDark: false,
-            to: outURL.appendingPathComponent("10_compact_960x640_pad_and_reader.png")
-        )
-        saveCopyIfMirror("10_compact_960x640_pad_and_reader.png")
-
-        setLang(.en)
-        appState.openStudyStudio()
-        if let pdfDocId {
-            appState.studyStore.selectDocument(pdfDocId)
-        }
-        appState.studyStore.layoutMode = .split
+        appState.openDrawioStudio()
         appState.sidebarStore.isSidebarPanelExpanded = true
         appState.toastItem = nil
         pumpRunLoop(seconds: 0.35)
@@ -1891,25 +1567,33 @@ enum OffscreenVisualAudit {
             view: MainWorkspaceView(appState: appState),
             size: sizeCompact,
             isDark: false,
-            to: outURL.appendingPathComponent("10b_compact_960x640_reader.png")
+            to: outURL.appendingPathComponent("10_compact_960x640_pad.png")
         )
-        saveCopyIfMirror("10b_compact_960x640_reader.png")
+        saveCopyIfMirror("10_compact_960x640_pad.png")
+
+        setLang(.en)
+        appState.openNoteTopologyStudio()
+        appState.sidebarStore.isSidebarPanelExpanded = true
+        appState.toastItem = nil
+        pumpRunLoop(seconds: 0.35)
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: sizeCompact,
+            isDark: false,
+            to: outURL.appendingPathComponent("10b_compact_960x640_map.png")
+        )
+        saveCopyIfMirror("10b_compact_960x640_map.png")
 
         // Write structured interactive verification & perf JSON report
         let report: [String: Any] = [
             "liveLanguageSwitchPassed": liveLanguageSwitchPassed,
-            "padThreeSubModesPassed": padThreeSubModesPassed,
-            "readerMultiFormatImportsPassed": readerMultiFormatImportsPassed,
+            "railThreePillarsPassed": railThreePillarsPassed,
             "nodeFlowBindDoubleClickJumpPassed": nodeFlowBindDoubleClickJumpPassed,
             "nodeFlowBackReturnReselectPassed": nodeFlowBackReturnReselectPassed,
             "metrics": [
-                "mindMap150CardsLayoutAvgMs": round(mindMap150LayoutAvgMs * 1000) / 1000,
-                "webHtmlAsyncImportAndParseMs": round(webParseMs * 100) / 100,
-                "tabSwitchNotesToReaderMs": round(tabLatencyNotesToReader * 100) / 100,
-                "tabSwitchReaderToPadMindMapMs": round(tabLatencyReaderToPadMindMap * 100) / 100,
-                "tabSwitchPadMindMapToNodeFlowMs": round(tabLatencyPadMindMapToNodeFlow * 100) / 100,
-                "tabSwitchPadNodeFlowToTopologyMs": round(tabLatencyPadNodeFlowToTopology * 100) / 100,
-                "tabSwitchTopologyToNotesMs": round(tabLatencyTopologyToNotes * 100) / 100
+                "tabSwitchNotesToPadMs": round(tabLatencyNotesToPad * 100) / 100,
+                "tabSwitchPadToMapMs": round(tabLatencyPadToMap * 100) / 100,
+                "tabSwitchMapToNotesMs": round(tabLatencyMapToNotes * 100) / 100
             ]
         ]
         if let jsonData = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
@@ -1924,7 +1608,7 @@ enum OffscreenVisualAudit {
         print("OFFSCREEN_VISUAL_AUDIT_DONE: \(outURL.path)")
     }
 
-    private static func captureRetinaWithWebViewWarmup<V: View>(
+    static func captureRetinaWithWebViewWarmup<V: View>(
         view: V,
         size: CGSize,
         isDark: Bool,
@@ -1999,7 +1683,7 @@ enum OffscreenVisualAudit {
         return parsed.isEmpty ? fallback : parsed
     }
 
-    private static func pumpRunLoop(seconds: TimeInterval) {
+    static func pumpRunLoop(seconds: TimeInterval) {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
@@ -2280,16 +1964,16 @@ enum OffscreenVisualAudit {
         pumpRunLoop(seconds: 0.25)
         snap(host, "qa_09_trash_view_light", cropSidebar: false)
 
-        // 10. Pad (VisualCanvas) & Reader (Study) views clean render check
-        appState.openMindMapStudio()
+        // 10. Pad (Node Flow) & Map (Note Topology) views clean render check
+        appState.openDrawioStudio()
         appState.sidebarStore.isSidebarPanelExpanded = true
-        pumpRunLoop(seconds: 0.25)
-        snap(host, "qa_10_pad_mindmap_light", cropSidebar: false)
+        pumpRunLoop(seconds: 0.35)
+        snap(host, "qa_10_pad_nodeflow_light", cropSidebar: false)
 
-        appState.openStudyStudio()
+        appState.openNoteTopologyStudio()
         appState.sidebarStore.isSidebarPanelExpanded = true
         pumpRunLoop(seconds: 0.25)
-        snap(host, "qa_11_reader_study_light", cropSidebar: false)
+        snap(host, "qa_11_map_topology_light", cropSidebar: false)
 
         // Tear down light window before mounting dark window so only one sidebar consumes pendingFolderRenameId
         win.contentView = nil
@@ -2327,6 +2011,176 @@ enum OffscreenVisualAudit {
             Foundation.exit(1)
         }
     }
+
+    private static func runMapQA(outputDirectory: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let outURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aexus-map-qa-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let dbURL = tempRoot.appendingPathComponent("map_qa.sqlite")
+        let appState = AppState(databaseURL: dbURL, attachmentsBaseURL: tempRoot)
+        appState.settings.zoomScale = 1.0
+        appState.sidebarStore.zoomScale = 1.0
+        appState.sidebarStore.isOnboardingPresented = false
+
+        // Seed 1 existing Notes-page note
+        let existingNote = appState.createNewNote(inFolder: nil, isQuickNote: false)
+        if let existingNote {
+            appState.updateNoteDocument(
+                noteId: existingNote.id,
+                document: .fromPlainText("认证服务设计文档\n使用 JWT + Refresh Token 双令牌机制。")
+            )
+        }
+        appState.flushPendingSaves()
+        pumpRunLoop(seconds: 0.15)
+
+        let size = CGSize(width: 1440, height: 900)
+
+        // 1. Notes baseline for sidebar visual comparison
+        appState.selectSidebarTab(.explorer)
+        pumpRunLoop(seconds: 0.15)
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("01_notes_baseline.png")
+        )
+
+        // 2. Switch to Map tab -> clean VS Code-style sidebar + starter map
+        appState.selectSidebarTab(.graph)
+        pumpRunLoop(seconds: 0.25)
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("02_map_initial.png")
+        )
+
+        // 3. Create VS Code folders, subfolder, new Map, 4 nodes (all 4 binding modes), and edges
+        let mapStore = appState.topologyMapStore
+        let archFolder = mapStore.createFolder(name: "系统架构", parentId: nil)
+        let backendFolder = mapStore.createFolder(name: "后端模块", parentId: archFolder?.id)
+        _ = mapStore.createMap(title: "微服务拓扑", folderId: backendFolder?.id)
+
+        let nGateway = mapStore.addNode(title: "API 网关", at: CGPoint(x: 150, y: 240), colorHex: "#007AFF", binding: .unbound)
+        let nAuth = mapStore.addNode(
+            title: "认证服务",
+            at: CGPoint(x: 440, y: 150),
+            colorHex: "#34C759",
+            binding: existingNote.map { .existingNote($0.id) } ?? .unbound
+        )
+        let nOrder = mapStore.addNode(
+            title: "订单服务",
+            at: CGPoint(x: 440, y: 330),
+            colorHex: "#FF9500",
+            binding: .newNotesPageNote
+        )
+        let nDecoupled = mapStore.addNode(
+            title: "独立设计草稿",
+            at: CGPoint(x: 730, y: 240),
+            colorHex: "#AF52DE",
+            binding: .newDecoupledMapNote
+        )
+
+        if let g = nGateway, let a = nAuth, let o = nOrder, let d = nDecoupled {
+            _ = mapStore.connectNodes(sourceId: g.id, targetId: a.id, label: "JWT 校验")
+            _ = mapStore.connectNodes(sourceId: g.id, targetId: o.id, label: "REST")
+            _ = mapStore.connectNodes(sourceId: o.id, targetId: d.id, label: "备忘")
+            mapStore.selectedNodeId = d.id
+        }
+        appState.toastItem = nil
+        pumpRunLoop(seconds: 0.25)
+
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("03_map_folders_and_nodes.png")
+        )
+
+        // 4. Open Decoupled Map-Owned Note in split NoteEditorView & edit it
+        if let d = nDecoupled, case .detachedMapNote(let detachedId) = d.noteBinding {
+            mapStore.updateDetachedNoteDocument(
+                id: detachedId,
+                document: .fromPlainText("独立设计草稿\n这是一篇完全由 Map 管理的独立笔记，不会出现在 Notes 页面中！\n- 支持完整富文本编辑\n- 与 Notes 页面彻底解耦")
+            )
+            mapStore.flushPendingDetachedNoteSaves()
+            mapStore.openBoundNote(forNode: d.id)
+        }
+        pumpRunLoop(seconds: 0.25)
+
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("04_map_decoupled_note_split.png")
+        )
+
+        // 5. Export code & render a new map from minimal hand-written code (no coordinates)
+        let exported = mapStore.exportActiveMapCode()
+        print("EXPORTED_TOPOLOGY_CODE:\n\(exported)\n---END---")
+
+        mapStore.closeNotePane()
+        let renderResult = mapStore.createMapFromCode("""
+        map "代码渲染示例"
+        A["用户端"] -> B["负载均衡"] : "HTTPS"
+        B -> C["业务集群"] : "gRPC"
+        B -> D["静态资源"]
+        C -> E["主数据库"] : "读写"
+        """, folderId: archFolder?.id)
+        if case .failure(let err) = renderResult {
+            fputs("CODE_RENDER_FAILED: \(err)\n", stderr)
+            Foundation.exit(1)
+        }
+        appState.toastItem = nil
+        pumpRunLoop(seconds: 0.25)
+
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("05_map_code_rendered.png")
+        )
+
+        // 6. Dark mode check
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: true,
+            to: outURL.appendingPathComponent("06_map_dark_mode.png")
+        )
+
+        // 7. Verify decoupling in Notes page: "订单服务" MUST exist, "独立设计草稿" MUST NOT exist
+        appState.flushPendingSaves()
+        let notesTitles = appState.activeNoteSummaries.map(\.title)
+        let hasOrderNote = notesTitles.contains(where: { $0.contains("订单服务") })
+        let hasDecoupledLeak = notesTitles.contains(where: { $0.contains("独立设计草稿") })
+        print("NOTES_TITLES: \(notesTitles)")
+        print("DECOUPLED_CHECK: hasOrderNote=\(hasOrderNote), hasDecoupledLeak=\(hasDecoupledLeak)")
+        if !hasOrderNote || hasDecoupledLeak {
+            fputs("DECOUPLED_ASSERTION_FAILED\n", stderr)
+            Foundation.exit(1)
+        }
+
+        appState.selectSidebarTab(.explorer)
+        pumpRunLoop(seconds: 0.20)
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("07_notes_decoupled_check.png")
+        )
+
+        print("MAP_QA_PASSED")
+        Foundation.exit(0)
+    }
 }
 
 private struct InPageTaskInspectorAuditView: View {
@@ -2362,42 +2216,6 @@ private struct InPageTaskInspectorAuditView: View {
                     .strokeBorder(border, lineWidth: 0.85)
             )
             .shadow(color: Color.black.opacity(0.18), radius: 22, x: 0, y: 10)
-        }
-    }
-}
-
-private struct StudyWebImportAuditOverlayView: View {
-    @ObservedObject var appState: AppState
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let surface = WorkspaceDesignTokens.cardBackground(colorScheme)
-        let border = WorkspaceDesignTokens.border(colorScheme)
-
-        ZStack {
-            MainWorkspaceView(appState: appState)
-                .allowsHitTesting(false)
-
-            Color.black.opacity(0.22)
-
-            StudyWebImportSheet(
-                accentColor: Color(hex: appState.settings.accentColorHex),
-                onImportURL: { _, _ in },
-                onImportRawHTML: { _, _, _ in },
-                onImportLocalHTMLFile: { _ in },
-                onClose: {}
-            )
-            .frame(width: 520)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(surface)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(border, lineWidth: 0.9)
-            )
-            .shadow(color: Color.black.opacity(0.24), radius: 28, x: 0, y: 12)
         }
     }
 }

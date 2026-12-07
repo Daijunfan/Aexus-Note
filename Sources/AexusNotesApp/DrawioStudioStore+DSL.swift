@@ -130,7 +130,7 @@ extension DrawioStudioStore {
                 diagramId: created.id,
                 xmlContent: xml,
                 svgPreview: svg,
-                nodeCount: flatNodes.count,
+                nodeCount: max(created.nodeCount, flatNodes.count + diagramDoc.groups.count),
                 edgeCount: diagramDoc.edges.count,
                 pageCount: max(1, diagramDoc.pages.count),
                 bindings: []

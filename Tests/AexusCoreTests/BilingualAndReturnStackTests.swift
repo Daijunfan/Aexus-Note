@@ -31,7 +31,6 @@ final class BilingualAndReturnStackTests: XCTestCase {
         XCTAssertEqual(L10n.effectiveLanguageCode, "zh-Hans")
         XCTAssertEqual(L10n.t("思维导图", "Mind Map"), "思维导图")
         XCTAssertEqual(CrossLinkEntityKind.drawioDiagram.displayName, "节点流图")
-        XCTAssertEqual(StudyDocumentFormat.web.displayName, "网页")
 
         // Switch to English live (zero restart)
         L10n.setLanguage(.en)
@@ -40,7 +39,6 @@ final class BilingualAndReturnStackTests: XCTestCase {
         XCTAssertEqual(L10n.effectiveLanguageCode, "en")
         XCTAssertEqual(L10n.t("思维导图", "Mind Map"), "Mind Map")
         XCTAssertEqual(CrossLinkEntityKind.drawioDiagram.displayName, "Node Flow")
-        XCTAssertEqual(StudyDocumentFormat.web.displayName, "Web")
 
         // Verify background thread-safe reads without actor hop
         let bgResults = await withTaskGroup(of: String.self, returning: [String].self) { group in
@@ -92,68 +90,7 @@ final class BilingualAndReturnStackTests: XCTestCase {
         XCTAssertEqual(roundTripped.language, .en)
     }
 
-    // MARK: - 2. Super Reader Multi-Format Classification & SQLite Persistence
-
-    func testSuperReaderAllDocumentFormatsClassificationAndPersistence() throws {
-        // URL / extension classification across all 8 formats
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/paper.pdf")), .pdf)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/book.epub")), .epub)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/page.html")), .html)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/saved.webarchive")), .html)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(string: "https://developer.apple.com/swift/")!), .web)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/spec.md")), .markdown)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/code.swift")), .plainText)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/report.docx")), .richText)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/memo.rtf")), .richText)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/diagram.png")), .image)
-        XCTAssertEqual(StudyDocumentFormat.from(url: URL(fileURLWithPath: "/tmp/photo.heic")), .image)
-
-        // MIME type classification
-        XCTAssertEqual(StudyDocumentFormat.from(mimeType: "application/pdf"), .pdf)
-        XCTAssertEqual(StudyDocumentFormat.from(mimeType: "application/epub+zip"), .epub)
-        XCTAssertEqual(StudyDocumentFormat.from(mimeType: "text/html; charset=utf-8"), .html)
-        XCTAssertEqual(StudyDocumentFormat.from(mimeType: "text/markdown"), .markdown)
-        XCTAssertEqual(StudyDocumentFormat.from(mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"), .richText)
-        XCTAssertEqual(StudyDocumentFormat.from(mimeType: "application/json"), .plainText)
-        XCTAssertEqual(StudyDocumentFormat.from(mimeType: "image/webp"), .image)
-
-        // Legacy storage string `"text"` decodes to `.plainText`
-        XCTAssertEqual(StudyDocumentFormat.fromStorageString("text"), .plainText)
-        XCTAssertEqual(StudyDocumentFormat.text, .plainText)
-
-        // SQLite persistence of `sourceURL` & `fileExtension`
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aexus-superreader-core-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let dbURL = tempDir.appendingPathComponent("study.sqlite")
-        let db = try DatabaseManager(databaseURL: dbURL)
-        let repo = StudyRepository(database: db)
-
-        let created = try repo.createDocument(
-            title: "Swift Concurrency Article",
-            filePath: tempDir.appendingPathComponent("article.html").path,
-            format: .web,
-            pageCount: 1,
-            sourceURL: "https://swift.org/documentation/concurrency/",
-            fileExtension: "html"
-        )
-        XCTAssertEqual(created.format, .web)
-        XCTAssertEqual(created.sourceURL, "https://swift.org/documentation/concurrency/")
-        XCTAssertEqual(created.sourceDomain, "swift.org")
-        XCTAssertEqual(created.resolvedFileExtension, "html")
-
-        // Reopen DB from disk to confirm schema persistence
-        let reopened = try DatabaseManager(databaseURL: dbURL)
-        let reloadedRepo = StudyRepository(database: reopened)
-        let fetched = try XCTUnwrap(try reloadedRepo.fetchDocument(id: created.id))
-        XCTAssertEqual(fetched.format, .web)
-        XCTAssertEqual(fetched.sourceURL, "https://swift.org/documentation/concurrency/")
-        XCTAssertEqual(fetched.fileExtension, "html")
-    }
-
-    // MARK: - 3. Node Flow -> Note Multi-Hop Return Stack
+    // MARK: - 2. Node Flow -> Note Multi-Hop Return Stack
 
     func testNavigationReturnStackMultiHopAndDirectDiagramReturn() {
         var stack = NavigationReturnStack(maxEntries: 16)

@@ -770,6 +770,7 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
     private var pendingMetadataOverlays: [DrawioNoteOverlayMetadata]?
     private var pendingCanvasInserts: [PendingCanvasInsert] = []
     private var pendingFocusOnActivate: (cellId: String, pageId: String?, haloDurationMs: Int)?
+    private var scheduledViewportRefitTask: Task<Void, Never>?
     private var cachedStudioPreferences: DrawioStudioPreferences?
     private var lastPushedDarkMode: Bool?
     private var currentLoadedLanguageCode: String?
@@ -882,6 +883,8 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         view.tearDownWindowFocusObservers()
         let wasCurrent = self.webView === view
         if wasCurrent {
+            scheduledViewportRefitTask?.cancel()
+            scheduledViewportRefitTask = nil
             snapshotLifecycleID = UUID()
             detachedSnapshotIsPersisted = snapshotPersisted
             self.isEngineReady = false
@@ -1017,6 +1020,16 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                     self.isEngineReady = false
                 }
             }
+        }
+    }
+
+    /// Gently re-fits and centers the canvas after split-pane or inline-DSL layout transitions settle.
+    public func scheduleViewportRefit(delayMs: Int = 140) {
+        scheduledViewportRefitTask?.cancel()
+        scheduledViewportRefitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(max(40, delayMs)))
+            guard !Task.isCancelled, let self, self.isEngineReady, self.liveCanvasHasNodes else { return }
+            self.performCommand("fitWindow")
         }
     }
 

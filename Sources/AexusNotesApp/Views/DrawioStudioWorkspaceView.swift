@@ -130,6 +130,11 @@ public struct DrawioStudioWorkspaceView: View {
         .onChange(of: isDarkAppearance) { _, nextDark in
             canvasController.pushPreferences(darkMode: nextDark)
         }
+        .onChange(of: drawioStore.isSplitStudioVisible) { _, _ in
+            if isWorkspaceActive {
+                canvasController.scheduleViewportRefit(delayMs: 140)
+            }
+        }
         .onDisappear {
             canvasController.flushSnapshotNow()
         }
@@ -279,7 +284,8 @@ public struct DrawioStudioWorkspaceView: View {
         }
         // Floating Freeform Bottom Glass Pills (Creation Dock + Zoom/Page Control) directly over infinite canvas
         .overlay(alignment: .bottom) {
-            HStack(alignment: .center, spacing: 8) {
+            let ultraNarrow = canvasPaneWidth < 420
+            HStack(alignment: .center, spacing: ultraNarrow ? 4 : 8) {
                 if canvasController.isWalkthroughActive {
                     walkthroughFloatingHUD
                 } else {
@@ -288,14 +294,15 @@ public struct DrawioStudioWorkspaceView: View {
                         drawioStore: drawioStore,
                         accentColor: diagramAccentColor,
                         isDarkAppearance: isDarkAppearance,
-                        isCompact: canvasPaneWidth < 790
+                        isCompact: canvasPaneWidth < 790,
+                        availableWidth: canvasPaneWidth
                     )
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: ultraNarrow ? 4 : 8)
                 zoomAndPageControls(canvasPaneWidth: canvasPaneWidth)
-                    .fixedSize()
+                    .fixedSize(horizontal: true, vertical: true)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, ultraNarrow ? 8 : 14)
             .padding(.bottom, 12)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L10n.t("节点流图画布工具", "Node Flow canvas tools"))
@@ -358,19 +365,23 @@ public struct DrawioStudioWorkspaceView: View {
     }
 
     private func zoomAndPageControls(canvasPaneWidth: CGFloat) -> some View {
+        let ultraNarrow = canvasPaneWidth < 420
         let compact = canvasPaneWidth < 620
         let showsZoomButtons = canvasPaneWidth >= 480
-        let showsPageName = !compact || canvasController.pages.count > 1
+        let showsPageSwitcher = !ultraNarrow || canvasController.pages.count > 1
+        let showsPageName = !ultraNarrow && (!compact || canvasController.pages.count > 1)
         let pageNameWidth: CGFloat = compact ? (showsZoomButtons ? 72 : 44) : 88
 
         return AexusFloatingGlassBar(
-            cornerRadius: 14,
-            horizontalPadding: 8,
-            verticalPadding: 8
+            cornerRadius: 15,
+            horizontalPadding: ultraNarrow ? 6 : 8,
+            verticalPadding: 5
         ) {
-            HStack(spacing: 5) {
-                pageSwitcherMenu(compact: compact, nameWidth: showsPageName ? pageNameWidth : nil)
-                if !compact {
+            HStack(spacing: ultraNarrow ? 3 : 5) {
+                if showsPageSwitcher {
+                    pageSwitcherMenu(compact: compact, nameWidth: showsPageName ? pageNameWidth : nil)
+                }
+                if !compact && showsPageSwitcher {
                     Rectangle()
                         .fill(AexusTokens.hairline)
                         .frame(width: 1, height: 14)
@@ -380,6 +391,7 @@ public struct DrawioStudioWorkspaceView: View {
                 if showsZoomButtons { zoomInButton }
                 fitScreenButton
             }
+            .frame(height: 32)
         }
     }
 
@@ -445,8 +457,9 @@ public struct DrawioStudioWorkspaceView: View {
             .frame(height: 22)
         }
         .menuStyle(.borderlessButton)
+        .tint(AexusTokens.primaryInk)
         .frame(maxWidth: nameWidth.map { $0 + (compact ? 24 : 40) })
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .aexusPointingHand()
         .accessibilityLabel(L10n.t("当前画布页 \(currentDisplayName)", "Current page \(currentDisplayName)"))
         .help(L10n.t("切换或管理画布页面 · \(currentDisplayName)", "Switch or manage pages · \(currentDisplayName)"))
@@ -494,6 +507,7 @@ public struct DrawioStudioWorkspaceView: View {
                 .frame(height: 22)
         }
         .menuStyle(.borderlessButton)
+        .tint(AexusTokens.primaryInk)
         .fixedSize()
         .aexusPointingHand()
         .help(L10n.t("调整缩放比例或适应屏幕", "Zoom level & fit to screen"))
@@ -580,8 +594,9 @@ public struct DrawioStudioWorkspaceView: View {
 
                 if let noteId = effectiveSplitNoteId,
                    let note = appState.referenceNoteSummary(for: noteId), !note.isDeleted {
+                    let formattedNoteTitle = LaTeXDisplayFormatter.formatForDisplay(note.title)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(note.title.isEmpty ? L10n.t("无标题节点笔记", "Untitled Node Note") : note.title)
+                        Text(formattedNoteTitle.isEmpty ? L10n.t("无标题节点笔记", "Untitled Node Note") : formattedNoteTitle)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(AexusTokens.primaryInk)
                             .lineLimit(1)
@@ -889,8 +904,8 @@ public struct DrawioTemplateGallerySheet: View {
     }
 
     private let columns = [
-        GridItem(.flexible(minimum: 230), spacing: 12),
-        GridItem(.flexible(minimum: 230), spacing: 12)
+        GridItem(.flexible(minimum: 290), spacing: 12),
+        GridItem(.flexible(minimum: 290), spacing: 12)
     ]
 
     private func localizedTitle(for tpl: DrawioBuiltInTemplate) -> String {
@@ -965,17 +980,20 @@ public struct DrawioTemplateGallerySheet: View {
                                 Text(localizedTitle(for: tpl))
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(AexusTokens.primaryInk)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Text(localizedSubtitle(for: tpl))
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(AexusTokens.secondaryInk)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
                         }
                         .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(isHovered ? AexusTokens.hoverFill : AexusTokens.subtleControlFill.opacity(0.65))
@@ -1008,7 +1026,7 @@ public struct DrawioTemplateGallerySheet: View {
             }
         }
         .padding(22)
-        .frame(width: 600)
+        .frame(width: 700)
     }
 }
 
@@ -1024,6 +1042,7 @@ public struct InlineDrawioDiagramBlockView: View {
 
     @ObservedObject private var l10n = AexusLocalization.shared
     @State private var isCardHovered: Bool = false
+    @State private var isDiagramPickerPresented: Bool = false
 
     public init(
         drawioStore: DrawioStudioStore,
@@ -1065,12 +1084,8 @@ public struct InlineDrawioDiagramBlockView: View {
                     .foregroundStyle(resolved != nil ? accent : AexusTokens.secondaryInk)
 
                 if !drawioStore.diagrams.isEmpty, let onUpdateBlock {
-                    Menu {
-                        ForEach(drawioStore.diagrams) { item in
-                            Button(item.title) {
-                                onUpdateBlock(item.id, item.title)
-                            }
-                        }
+                    Button {
+                        isDiagramPickerPresented.toggle()
                     } label: {
                         HStack(spacing: 4) {
                             Text(resolved?.title ?? (caption ?? L10n.t("节点流图已删除（点击重新选择）", "Node Flow deleted (click to reselect)")))
@@ -1082,11 +1097,47 @@ public struct InlineDrawioDiagramBlockView: View {
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(AexusTokens.tertiaryInk)
                         }
+                        .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
                     .layoutPriority(1)
                     .aexusPointingHand()
+                    .popover(isPresented: $isDiagramPickerPresented, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(drawioStore.diagrams) { item in
+                                let isCurrent = item.id == diagramId
+                                Button {
+                                    onUpdateBlock(item.id, item.title)
+                                    isDiagramPickerPresented = false
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: item.icon.isEmpty ? "flowchart" : item.icon)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(Color(hex: item.accentHex.isEmpty ? "#0284C7" : item.accentHex))
+                                            .frame(width: 16)
+                                        Text(item.title.isEmpty ? L10n.t("未命名节点流图", "Untitled Node Flow") : item.title)
+                                            .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
+                                            .foregroundStyle(AexusTokens.primaryInk)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 8)
+                                        if isCurrent {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10.5, weight: .bold))
+                                                .foregroundStyle(accent)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5.5)
+                                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .aexusInteractiveHover(cornerRadius: 6, isSelected: isCurrent, accentColor: accent)
+                                .aexusPointingHand()
+                            }
+                        }
+                        .padding(6)
+                        .frame(minWidth: 200, maxWidth: 280)
+                    }
                 } else {
                     Text(resolved?.title ?? (caption ?? L10n.t("节点流图不可用", "Node Flow unavailable")))
                         .font(.system(size: 13, weight: .semibold))

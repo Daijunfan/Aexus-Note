@@ -71,9 +71,6 @@ def resolve_seat_owner(rel_path: str) -> str:
     } or rel_path.startswith("Sources/AexusNotesApp/Views/Drawio/"):
         return "M3"
 
-    if rel_path.startswith("Sources/AexusStudy/"):
-        return "M4"
-
     if (
         rel_path.startswith("Sources/AexusGraph/MindMapStudio/")
         or rel_path.startswith("Sources/AexusGraph/Xmind")
@@ -347,7 +344,7 @@ def render_markdown_report(issues: List[AuditIssue], scanned_files: int) -> str:
         "| :--- | :---: | :---: | :---: | :---: | :---: |",
     ]
 
-    seat_order = ["Manager", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "Shared/Other"]
+    seat_order = ["Manager", "M1", "M2", "M3", "M5", "M6", "M7", "M8", "M9", "M10", "Shared/Other"]
     for seat in seat_order:
         seat_items = by_seat.get(seat, [])
         if not seat_items and seat == "Shared/Other":

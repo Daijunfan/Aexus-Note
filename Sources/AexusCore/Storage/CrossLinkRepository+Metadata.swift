@@ -3,16 +3,10 @@ import Foundation
 extension CrossLinkRepository {
     struct ScalarMetadataRows {
         typealias NoteRow = (title: String, snippet: String, isLocked: Bool, isDeleted: Bool)
-        typealias StudyDocumentRow = (title: String, format: String, pageCount: Int)
-        typealias StudyExcerptRow = (cardTitle: String, quoteText: String, pageIndex: Int)
-        typealias StudyFlashcardRow = (front: String, deck: String)
         typealias BlockPageRow = (title: String, icon: String, isDeleted: Bool)
         typealias TitleIconRow = (title: String, icon: String)
 
         var notes: [UUID: NoteRow] = [:]
-        var studyDocuments: [UUID: StudyDocumentRow] = [:]
-        var studyExcerpts: [UUID: StudyExcerptRow] = [:]
-        var studyFlashcards: [UUID: StudyFlashcardRow] = [:]
         var blockPages: [UUID: BlockPageRow] = [:]
         var workspaceDatabases: [UUID: TitleIconRow] = [:]
         var workspaceItems: [UUID: String] = [:]
@@ -33,21 +27,6 @@ extension CrossLinkRepository {
             columns: "title, snippet, is_locked, is_deleted", columnCount: 4,
             table: "notes", ids: idsByKind[.note] ?? [], on: conn,
             map: { ($0.string(0), $0.string(1), $0.bool(2), $0.bool(3)) }
-        )
-        rows.studyDocuments = try queryByPrimaryKeys(
-            columns: "title, format, page_count", columnCount: 3,
-            table: "study_documents", ids: idsByKind[.studyDocument] ?? [], on: conn,
-            map: { ($0.string(0), $0.string(1), $0.int(2)) }
-        )
-        rows.studyExcerpts = try queryByPrimaryKeys(
-            columns: "card_title, quote_text, page_index", columnCount: 3,
-            table: "study_excerpts", ids: idsByKind[.studyExcerpt] ?? [], on: conn,
-            map: { ($0.string(0), $0.string(1), $0.int(2)) }
-        )
-        rows.studyFlashcards = try queryByPrimaryKeys(
-            columns: "front, deck_name", columnCount: 2,
-            table: "study_flashcards", ids: idsByKind[.studyFlashcard] ?? [], on: conn,
-            map: { ($0.string(0), $0.string(1)) }
         )
         rows.blockPages = try queryByPrimaryKeys(
             columns: "title, icon, is_deleted", columnCount: 3,

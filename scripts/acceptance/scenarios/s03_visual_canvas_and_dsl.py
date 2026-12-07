@@ -237,8 +237,8 @@ def t2_f09_04(ctx: TestContext) -> str:
     feature="F09",
     surface="Offscreen+Repo",
     readiness=READINESS_M3,
-    title="MindMap <-> Diagram mode toggle preserves Draw.io WebView & header stability",
-    description="Verify VisualCanvasStudioView & DrawioCanvasWebView retain state cleanly across mode switches.",
+    title="Pad Node Flow preserves warm-mounted Draw.io WebView & header stability",
+    description="Verify VisualCanvasStudioView & DrawioCanvasWebView retain warm-mounted state cleanly across DSL/tab toggles.",
     module=MOD,
 )
 def t2_f09_05(ctx: TestContext) -> str:
@@ -247,10 +247,10 @@ def t2_f09_05(ctx: TestContext) -> str:
     if not contracts["visual_canvas_live_dsl_present"] or not contracts["visual_canvas_single_header"]:
         raise TestFailure("VisualCanvasStudioView missing M3 single header / AexusCanvasDSL coordination")
     src = ctx.read_source("Sources/AexusNotesApp/Views/VisualCanvas/VisualCanvasStudioView.swift")
-    if "mindmap" not in src.lower() or "drawio" not in src.lower():
-        raise TestFailure("VisualCanvasStudioView missing MindMap/Drawio mode coordination")
+    if "DrawioStudioWorkspaceView(" not in src or "hasMountedWorkspace" not in src or "MindMapStudioWorkspaceView(" in src:
+        raise TestFailure("VisualCanvasStudioView missing warm-mounted Draw.io Node Flow coordination")
     offscreen = ctx.require_offscreen_audit("standard")
-    return f"Visual Canvas MindMap<->Diagram toggle stability verified (offscreen_pngs={offscreen['png_count']})"
+    return f"Pad Node Flow warm-mounted WebView & header stability verified (offscreen_pngs={offscreen['png_count']})"
 
 
 # ---------------------------------------------------------------------------

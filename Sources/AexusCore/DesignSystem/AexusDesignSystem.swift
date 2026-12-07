@@ -380,6 +380,62 @@ public enum SidebarDeletionSelection {
     }
 }
 
+// MARK: - Sidebar Tree Disclosure State Machine
+
+/// Pure state machine for sidebar tree expand/collapse disclosure and external reveal semantics.
+public enum SidebarTreeDisclosureEngine {
+    /// Toggles `id` in `expanded` without affecting any reveal suppression state (used by explicit chevron clicks).
+    public static func toggleExplicitly<ItemID: Hashable>(
+        _ id: ItemID,
+        expanded: inout Set<ItemID>
+    ) {
+        if expanded.contains(id) {
+            expanded.remove(id)
+        } else {
+            expanded.insert(id)
+        }
+    }
+
+    /// Applies a whole-row click/selection on `itemId`.
+    /// When `toggleChildren && hasChildren`, toggles `itemId` in `expanded` and arms a one-shot
+    /// self-expand suppression if the click will trigger an `openReference` change (`reveal`).
+    public static func applyRowSelection<ItemID: Hashable>(
+        itemId: ItemID,
+        hasChildren: Bool,
+        willChangeOpenSelection: Bool,
+        toggleChildren: Bool = true,
+        expanded: inout Set<ItemID>,
+        suppressedSelfExpand: inout ItemID?
+    ) {
+        if toggleChildren && hasChildren {
+            toggleExplicitly(itemId, expanded: &expanded)
+            suppressedSelfExpand = willChangeOpenSelection ? itemId : nil
+        } else {
+            suppressedSelfExpand = nil
+        }
+    }
+
+    /// Reveals `itemId` in the sidebar tree by always expanding every ancestor in `ancestorIds`.
+    /// Auto-expands `itemId` itself when `hasChildren` unless suppressed by a preceding sidebar row click.
+    /// Always consumes/clears `suppressedSelfExpand` as a one-shot guard.
+    public static func applyReveal<ItemID: Hashable>(
+        itemId: ItemID,
+        hasChildren: Bool,
+        ancestorIds: [ItemID],
+        expanded: inout Set<ItemID>,
+        suppressedSelfExpand: inout ItemID?
+    ) {
+        for ancestorId in ancestorIds {
+            expanded.insert(ancestorId)
+        }
+        let shouldExpandSelf = (suppressedSelfExpand != itemId)
+        suppressedSelfExpand = nil
+        if shouldExpandSelf && hasChildren {
+            expanded.insert(itemId)
+        }
+    }
+}
+
 // MARK: - Lock-Protected SF Symbol Validation Cache
 
 /// O(1) process-wide cache for validating SF Symbol names so SwiftUI list/sidebar rows

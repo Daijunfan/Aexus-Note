@@ -46,7 +46,7 @@ public struct NoteDetailView: View {
 
                     if note.isLocked && !appState.isNoteUnlocked(note.id) {
                         LockedNoteGateView(
-                            noteTitle: note.title.isEmpty ? L10n.t("已锁定笔记", "Locked Note") : note.title,
+                            noteTitle: note.title.isEmpty ? L10n.t("已锁定笔记", "Locked Note") : LaTeXDisplayFormatter.formatForDisplay(note.title),
                             passwordHint: appState.passwordHint,
                             biometricsEnabled: appState.settings.useBiometricsForLockedNotes,
                             accentColor: sidebarStore.accentColor,
@@ -73,11 +73,8 @@ public struct NoteDetailView: View {
                             }
                         )
 
-                        let related = appState.activeCrossLinks.filter {
-                            [.mindMap, .mindMapNode, .studyExcerpt].contains($0.counterpart.kind)
-                        }
-                        if !appState.activeDrawioBacklinks.isEmpty || !related.isEmpty {
-                            relatedDocumentsStrip(diagrams: appState.activeDrawioBacklinks, references: related)
+                        if !appState.activeDrawioBacklinks.isEmpty {
+                            relatedDocumentsStrip(diagrams: appState.activeDrawioBacklinks)
                         }
 
                         NoteEditorView(
@@ -239,7 +236,7 @@ public struct NoteDetailView: View {
             if hopsSinceDiagram > 0, case .note(_, let prevTitle) = immediateTarget {
                 let cleanPrev = prevTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? L10n.t("上一篇笔记", "Previous Note")
-                    : prevTitle
+                    : LaTeXDisplayFormatter.formatForDisplay(prevTitle)
                 Button {
                     appState.navigateBack()
                 } label: {
@@ -305,7 +302,7 @@ public struct NoteDetailView: View {
         return settings
     }
 
-    private func relatedDocumentsStrip(diagrams: [DrawioNoteBacklink], references: [ResolvedCrossLinkSummary]) -> some View {
+    private func relatedDocumentsStrip(diagrams: [DrawioNoteBacklink]) -> some View {
         let row = HStack(spacing: 8) {
             Image(systemName: "link")
                 .font(.system(size: 11, weight: .semibold))
@@ -327,20 +324,9 @@ public struct NoteDetailView: View {
                     )
                 }
             }
-            ForEach(references) { item in
-                let isStudy = item.counterpart.kind == .studyExcerpt
-                relatedDocumentButton(
-                    title: item.title,
-                    icon: isStudy ? "book.pages" : "arrow.triangle.branch",
-                    tint: sidebarStore.accessibleAccentColor,
-                    help: isStudy
-                        ? L10n.t("打开阅读器来源", "Open Reader Source")
-                        : L10n.t("打开思维导图主题", "Open Mind Map Topic")
-                ) { appState.openCrossLink(item) }
-            }
         }
         return Group {
-            if diagrams.count + references.count == 1 {
+            if diagrams.count == 1 {
                 row
             } else {
                 ViewThatFits(in: .horizontal) {

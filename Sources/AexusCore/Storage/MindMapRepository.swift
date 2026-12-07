@@ -1,6 +1,6 @@
 import Foundation
 
-/// Thread-safe SQLite repository managing standalone XMind `MindMapDocument` workbooks in Schema v6 (`mindmap_documents`).
+/// Thread-safe SQLite repository managing standalone `MindMapDocument` workbooks in Schema v7 (`mindmap_documents`).
 /// Completely decoupled from `notes` so mind-map brainstorming never pollutes the Note library.
 public final class MindMapRepository: @unchecked Sendable {
     public static let studioPreferencesMetadataKey = "mindmap.studio_preferences.v1"
@@ -56,7 +56,7 @@ public final class MindMapRepository: @unchecked Sendable {
                 root_node_id TEXT NOT NULL,
                 nodes_json TEXT NOT NULL DEFAULT '[]',
                 annotations_json TEXT NOT NULL DEFAULT '{}',
-                linked_study_doc_id TEXT REFERENCES study_documents(id) ON DELETE SET NULL,
+                linked_study_doc_id TEXT,
                 linked_note_id TEXT REFERENCES notes(id) ON DELETE SET NULL,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
                 node_count INTEGER NOT NULL DEFAULT 1,
@@ -310,8 +310,12 @@ public final class MindMapRepository: @unchecked Sendable {
                 if !exists { normalized.folderId = nil }
             }
             if let studyDocId = normalized.linkedStudyDocId {
-                let exists = try Self.rowExists(table: "study_documents", id: studyDocId, on: conn)
-                if !exists { normalized.linkedStudyDocId = nil }
+                if try Self.tableExists("study_documents", on: conn) {
+                    let exists = try Self.rowExists(table: "study_documents", id: studyDocId, on: conn)
+                    if !exists { normalized.linkedStudyDocId = nil }
+                } else {
+                    normalized.linkedStudyDocId = nil
+                }
             }
             if let noteId = normalized.linkedNoteId {
                 let exists = try Self.rowExists(table: "notes", id: noteId, on: conn)
@@ -548,6 +552,13 @@ public final class MindMapRepository: @unchecked Sendable {
                 params: [.uuid(UUID()), .uuid(doc.id), .text(topicId.uuidString), .uuid(noteId), .date(Date())]
             )
         }
+    }
+
+    private static func tableExists(_ table: String, on conn: DatabaseConnection) throws -> Bool {
+        try conn.scalarInt(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?;",
+            params: [.text(table)]
+        ) > 0
     }
 
     private static func rowExists(table: String, id: UUID, on conn: DatabaseConnection) throws -> Bool {

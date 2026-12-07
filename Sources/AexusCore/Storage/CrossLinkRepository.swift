@@ -16,8 +16,7 @@ public enum CrossLinkRepositoryError: Error, LocalizedError, Sendable {
 }
 
 /// Thread-safe SQLite repository powering bidirectional provenance & cross-links across
-/// Notes, Study Studio (Documents / Excerpts / Flashcards), Block Workspace (Pages / Databases / Items),
-/// MindMap Studio (Workbooks / Nodes), and Draw.io Diagrams (`entity_cross_links` in Schema v6).
+/// Notes, Block Workspace (Pages / Databases / Items), MindMap, and Draw.io Diagrams (`entity_cross_links` in Schema v6).
 public final class CrossLinkRepository: @unchecked Sendable {
     public let database: DatabaseManager
 
@@ -169,11 +168,11 @@ public final class CrossLinkRepository: @unchecked Sendable {
             ) {
                 return existing
             }
-            if let byPrimaryKey = try conn.queryOne(
+            if let byPrimaryKey = (try conn.queryOne(
                 "SELECT \(Self.selectColumns) FROM entity_cross_links WHERE UPPER(id) = UPPER(?);",
                 params: [.uuid(candidate.id)],
-                map: Self.mapRow
-            ) {
+                map: Self.mapRowOrNil
+            )) ?? nil {
                 return byPrimaryKey
             }
             try Self.insert(candidate, on: conn)
@@ -264,8 +263,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
                     .text(kind.rawValue), .uuid(id), .text(cleanSub),
                     .text(kind.rawValue), .uuid(id), .text(cleanSub)
                 ],
-                map: Self.mapRow
-            )
+                map: Self.mapRowOrNil
+            ).compactMap { $0 }
         }
         return try conn.query(
             """
@@ -282,8 +281,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
                 .text(kind.rawValue), .uuid(id),
                 .text(kind.rawValue), .uuid(id)
             ],
-            map: Self.mapRow
-        )
+            map: Self.mapRowOrNil
+        ).compactMap { $0 }
     }
 
     /// String-ID convenience overload for `links(for:id:subId:)`.
@@ -318,7 +317,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
                 params.append(.text(relationType))
             }
             sql += " ORDER BY created_at DESC, id ASC;"
-            return try conn.query(sql, params: params, map: Self.mapRow)
+            return try conn.query(sql, params: params, map: Self.mapRowOrNil).compactMap { $0 }
         }
     }
 
@@ -345,7 +344,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
                 params.append(.text(relationType))
             }
             sql += " ORDER BY created_at DESC, id ASC;"
-            return try conn.query(sql, params: params, map: Self.mapRow)
+            return try conn.query(sql, params: params, map: Self.mapRowOrNil).compactMap { $0 }
         }
     }
 
@@ -354,8 +353,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
         try database.read { conn in
             try conn.query(
                 "SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;",
-                map: Self.mapRow
-            )
+                map: Self.mapRowOrNil
+            ).compactMap { $0 }
         }
     }
 
@@ -372,8 +371,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
             } else {
                 candidates = try conn.query(
                     "SELECT \(Self.selectColumns) FROM entity_cross_links ORDER BY created_at DESC, id ASC;",
-                    map: Self.mapRow
-                )
+                    map: Self.mapRowOrNil
+                ).compactMap { $0 }
             }
             var cache: [CrossLinkEndpoint: CrossLinkEndpoint?] = [:]
             var maps: [UUID: MindMapDocument?] = [:]
@@ -546,8 +545,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
                       AND source_sub_id = ? AND relation_type = ?;
                     """,
                     params: [.text(sourceKind.rawValue), .uuid(sourceId), .text(cleanSourceSub), .text(cleanRel)],
-                    map: Self.mapRow
-                )
+                    map: Self.mapRowOrNil
+                ).compactMap { $0 }
             } else {
                 existing = try conn.query(
                     """
@@ -557,8 +556,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
                       AND source_sub_id IS NULL AND relation_type = ?;
                     """,
                     params: [.text(sourceKind.rawValue), .uuid(sourceId), .text(cleanRel)],
-                    map: Self.mapRow
-                )
+                    map: Self.mapRowOrNil
+                ).compactMap { $0 }
             }
 
             let existingByTarget = Dictionary(
@@ -694,9 +693,26 @@ public final class CrossLinkRepository: @unchecked Sendable {
         try deleteLinksForEntity(kind: kind, id: id, subId: subId)
     }
 
-    /// Scans all persisted cross-links and deletes any link whose primary table-backed source or target entity
-    /// has been permanently deleted (e.g. purged notes, deleted study documents/excerpts/flashcards, deleted block pages,
-    /// deleted mind maps, deleted workspace databases/items, or deleted Draw.io diagrams).
+    /// Returns raw row IDs of persisted `entity_cross_links` whose `source_kind` or `target_kind`
+    /// is no longer a supported `CrossLinkEntityKind` (for example legacy `study*` rows from pre-v7 schemas).
+    public func fetchUnsupportedKindLinkIDs() throws -> [String] {
+        try database.read { conn in
+            let rows: [(id: String, sourceKind: String, targetKind: String)] = try conn.query(
+                "SELECT id, source_kind, target_kind FROM entity_cross_links ORDER BY created_at DESC, id ASC;"
+            ) { ($0.string(0), $0.string(1), $0.string(2)) }
+            return rows.compactMap { row in
+                if CrossLinkEntityKind.parse(row.sourceKind) == nil || CrossLinkEntityKind.parse(row.targetKind) == nil {
+                    return row.id
+                }
+                return nil
+            }
+        }
+    }
+
+    /// Scans all persisted cross-links and deletes any link whose source/target uses a legacy unsupported
+    /// entity kind (such as removed `study*` kinds) or whose primary table-backed source or target entity
+    /// has been permanently deleted (e.g. purged notes, deleted block pages, deleted mind maps,
+    /// deleted workspace databases/items, or deleted Draw.io diagrams).
     @discardableResult
     public func pruneOrphanedLinks() throws -> Int {
         try database.inTransaction { conn in
@@ -705,11 +721,20 @@ public final class CrossLinkRepository: @unchecked Sendable {
             )
             var totalDeleted = 0
 
+            let rawRows: [(id: String, sourceKind: String, targetKind: String)] = try conn.query(
+                "SELECT id, source_kind, target_kind FROM entity_cross_links;"
+            ) { ($0.string(0), $0.string(1), $0.string(2)) }
+            for row in rawRows {
+                if CrossLinkEntityKind.parse(row.sourceKind) == nil || CrossLinkEntityKind.parse(row.targetKind) == nil {
+                    totalDeleted += try conn.run(
+                        "DELETE FROM entity_cross_links WHERE id = ?;",
+                        params: [.text(row.id)]
+                    )
+                }
+            }
+
             let tableChecks: [(kind: CrossLinkEntityKind, table: String, extraFilter: String)] = [
                 (.note, "notes", ""),
-                (.studyDocument, "study_documents", ""),
-                (.studyExcerpt, "study_excerpts", ""),
-                (.studyFlashcard, "study_flashcards", ""),
                 (.blockPage, "block_pages", ""),
                 (.workspaceDatabase, "workspace_databases", ""),
                 (.workspaceItem, "workspace_items", ""),
@@ -788,7 +813,7 @@ public final class CrossLinkRepository: @unchecked Sendable {
             sql += " AND target_sub_id IS NULL"
         }
         sql += " LIMIT 1;"
-        return try conn.queryOne(sql, params: params, map: mapRow)
+        return (try conn.queryOne(sql, params: params, map: mapRowOrNil)) ?? nil
     }
 
     private static func insert(_ link: EntityCrossLink, on conn: DatabaseConnection) throws {
@@ -814,17 +839,17 @@ public final class CrossLinkRepository: @unchecked Sendable {
         )
     }
 
-    private static func mapRow(_ row: SQLiteRow) throws -> EntityCrossLink {
+    private static func mapRowOrNil(_ row: SQLiteRow) -> EntityCrossLink? {
         let id = CrossLinkIDCodec.resolveUUID(row.string(0))
         let rawSourceKind = row.string(1)
         guard let sourceKind = CrossLinkEntityKind.parse(rawSourceKind) else {
-            throw CrossLinkRepositoryError.invalidEntityKind(rawSourceKind)
+            return nil
         }
         let sourceId = CrossLinkIDCodec.resolveUUID(row.string(2))
         let sourceSubId = row.optionalString(3)
         let rawTargetKind = row.string(4)
         guard let targetKind = CrossLinkEntityKind.parse(rawTargetKind) else {
-            throw CrossLinkRepositoryError.invalidEntityKind(rawTargetKind)
+            return nil
         }
         let targetId = CrossLinkIDCodec.resolveUUID(row.string(5))
         let targetSubId = row.optionalString(6)
@@ -864,33 +889,6 @@ public final class CrossLinkRepository: @unchecked Sendable {
                 return (cleanTitle.isEmpty ? "Untitled Note" : cleanTitle, sub, "doc.text", false)
             }
             return ("Deleted Note", "", "doc.text", false)
-
-        case .studyDocument:
-            if let row = scalarRows.studyDocuments[endpoint.entityId] {
-                return (
-                    row.title.isEmpty ? "Study Document" : row.title,
-                    "\(row.format.uppercased()) · \(row.pageCount)p",
-                    "book.pages",
-                    false
-                )
-            }
-            return ("Study Document", "", "book.pages", false)
-
-        case .studyExcerpt:
-            if let row = scalarRows.studyExcerpts[endpoint.entityId] {
-                let headline = row.cardTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                let fallback = String(row.quoteText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-                let resolvedTitle = !headline.isEmpty ? headline : (!fallback.isEmpty ? fallback : "Study Excerpt")
-                return (resolvedTitle, "P.\(row.pageIndex + 1)", "highlighter", false)
-            }
-            return ("Study Excerpt", "", "highlighter", false)
-
-        case .studyFlashcard:
-            if let row = scalarRows.studyFlashcards[endpoint.entityId] {
-                let cleanFront = String(row.front.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
-                return (cleanFront.isEmpty ? "Flashcard" : cleanFront, row.deck, "rectangle.on.rectangle.angled", false)
-            }
-            return ("Flashcard", "", "rectangle.on.rectangle.angled", false)
 
         case .blockPage:
             if let blockId = endpoint.subId.flatMap(UUID.init(uuidString:)) {

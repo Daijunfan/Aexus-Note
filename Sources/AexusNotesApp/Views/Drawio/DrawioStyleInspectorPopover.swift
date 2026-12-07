@@ -58,11 +58,16 @@ public struct DrawioStyleInspectorPopover: View {
                 Text(selectionSummaryTitle)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(AexusTokens.primaryInk)
-                Spacer()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
                 if !hasSelection {
                     Text(L10n.t("请先选中图形以应用样式", "Select a shape to style"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(AexusTokens.tertiaryInk)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
 
@@ -172,6 +177,8 @@ public struct DrawioStyleInspectorPopover: View {
                                 .font(.system(size: 12, weight: .semibold))
                             Text(L10n.t("横向自动排版 (LR)", "Auto-Layout (LR)"))
                                 .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(AexusTokens.primaryInk)
                         .frame(maxWidth: .infinity)
@@ -193,6 +200,8 @@ public struct DrawioStyleInspectorPopover: View {
                                 .font(.system(size: 12, weight: .semibold))
                             Text(L10n.t("纵向自动排版 (TB)", "Auto-Layout (TB)"))
                                 .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(AexusTokens.primaryInk)
                         .frame(maxWidth: .infinity)
@@ -214,7 +223,7 @@ public struct DrawioStyleInspectorPopover: View {
             }
         }
         .padding(14)
-        .frame(width: 318)
+        .frame(width: 364)
     }
 
     private var selectionSummaryTitle: String {
@@ -244,7 +253,8 @@ public struct DrawioStyleInspectorPopover: View {
                     Image(systemName: "doc.text.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(accentColor)
-                    Text(boundNote.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : boundNote.title)
+                    let formattedBoundTitle = LaTeXDisplayFormatter.formatForDisplay(boundNote.title)
+                    Text(formattedBoundTitle.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : formattedBoundTitle)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(AexusTokens.primaryInk)
                         .lineLimit(1)
@@ -260,6 +270,8 @@ public struct DrawioStyleInspectorPopover: View {
                         Text(L10n.t("打开笔记", "Open"))
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(accentColor)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                     }
@@ -319,7 +331,9 @@ public struct DrawioStyleInspectorPopover: View {
             Text(label)
                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(isSelected ? accentColor : AexusTokens.primaryInk)
-                .padding(.horizontal, 9)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8.5)
                 .padding(.vertical, 4.5)
                 .background(
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
@@ -350,6 +364,8 @@ public struct DrawioStyleInspectorPopover: View {
                     .font(.system(size: 11, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isSelected ? accentColor : AexusTokens.primaryInk)
             .frame(maxWidth: .infinity)
@@ -478,6 +494,8 @@ private struct InspectorToggleChip: View {
                     .font(.system(size: 10.5, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isActive ? accentColor : AexusTokens.primaryInk)
             .padding(.horizontal, 8)

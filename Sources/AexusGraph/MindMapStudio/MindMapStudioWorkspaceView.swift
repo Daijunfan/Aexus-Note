@@ -310,28 +310,7 @@ public struct MindMapStudioWorkspaceView: View {
                 .mindMapPointingHand()
                 .help(d.isFavorite ? L10n.t("取消星标收藏", "Remove from Favorites") : L10n.t("加入星标收藏", "Add to Favorites"))
 
-                if let studyDocId = d.linkedStudyDocId,
-                   let firstExcerptNode = d.nodes.first(where: { $0.linkedStudyExcerptId != nil }),
-                   let excerptId = firstExcerptNode.linkedStudyExcerptId,
-                   let onJumpStudy = store.onNavigateToStudyExcerpt {
-                    Button {
-                        onJumpStudy(studyDocId, excerptId, firstExcerptNode.sourcePageIndex)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "book.pages")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(L10n.t("返回精读", "Back to Reader"))
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .foregroundStyle(accentColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(accentColor.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 12))
-                    .mindMapPointingHand()
-                    .help(L10n.t("跳回关联的精读文献", "Jump back to linked Reader document"))
-                } else if let noteId = d.linkedNoteId, let onJumpNote = store.onNavigateToNote {
+                if let noteId = d.linkedNoteId, let onJumpNote = store.onNavigateToNote {
                     Button {
                         onJumpNote(noteId)
                     } label: {

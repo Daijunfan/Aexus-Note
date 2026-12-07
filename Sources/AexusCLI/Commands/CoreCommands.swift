@@ -15,7 +15,7 @@ enum CoreCommands {
       aexus doctor [--prune-links]
 
     Runs PRAGMA integrity_check, checks WAL mode & schema version, verifies
-    attachment files on disk, and detects broken cross-links.
+    attachment files on disk, and detects broken or legacy unsupported cross-links.
     """
 
     static let folderHelp = """
@@ -46,9 +46,9 @@ enum CoreCommands {
 
     static let searchHelp = """
     USAGE:
-      aexus search <query> [--scope all|notes|attachments|study|workspace|mindmap|drawio] [--folder <id>] [--limit <N>]
+      aexus search <query> [--scope all|notes|attachments|workspace|mindmap|drawio] [--folder <id>] [--limit <N>]
 
-    Search note text, attachment filenames and OCR, Study, Workspace, MindMap, and Draw.io.
+    Search note text, attachment filenames and OCR, Workspace, MindMap, and Draw.io.
     Attachment results include the source note and, when available, the document segment ID.
     """
 
@@ -87,7 +87,6 @@ enum CoreCommands {
         _ = try CLIArgumentParser.parseSubcommandArgs(args)
         let db = try ctx.openDatabase()
         let noteRepo = try ctx.noteRepository()
-        let studyRepo = try ctx.studyRepository()
         let wsRepo = try ctx.workspaceRepository()
         let bpRepo = try ctx.blockPageRepository()
         let mmRepo = try ctx.mindMapRepository()
@@ -101,9 +100,6 @@ enum CoreCommands {
         let tagCount = try noteRepo.fetchAllTags().count
         let attachmentCount = try noteRepo.fetchAllAttachments().count
         let noteLinkCount = try noteRepo.fetchAllLinks().count
-        let studyDocumentCount = try studyRepo.fetchDocumentSummaries().count
-        let studyExcerptCount = try studyRepo.fetchAllExcerpts().count
-        let studyFlashcardCount = try studyRepo.fetchAllFlashcards().count
         let blockPageCount = try bpRepo.fetchPageSummaries(
             includeDeleted: false, includeTemplates: false, includeSyncedSources: false
         ).count
@@ -120,9 +116,6 @@ enum CoreCommands {
             "tags": tagCount,
             "attachments": attachmentCount,
             "noteLinks": noteLinkCount,
-            "studyDocuments": studyDocumentCount,
-            "studyExcerpts": studyExcerptCount,
-            "studyFlashcards": studyFlashcardCount,
             "blockPages": blockPageCount,
             "workspaceDatabases": workspaceDatabaseCount,
             "workspaceItems": workspaceItemCount,
@@ -223,13 +216,11 @@ enum CoreCommands {
     }
 
     private static func findBrokenCrossLinks(db: DatabaseManager, clRepo: CrossLinkRepository) throws -> [String] {
+        var broken = try clRepo.fetchUnsupportedKindLinkIDs()
         let links = try clRepo.fetchAllLinks()
-        guard !links.isEmpty else { return [] }
+        guard !links.isEmpty else { return broken }
 
         let existingNotes = Set((try NoteRepository(database: db).fetchAllNotes(includeDeleted: true)).map(\.id))
-        let existingStudyDocs = Set((try StudyRepository(database: db).fetchAllDocuments()).map(\.id))
-        let existingExcerpts = Set((try StudyRepository(database: db).fetchAllExcerpts()).map(\.id))
-        let existingCards = Set((try StudyRepository(database: db).fetchAllFlashcards()).map(\.id))
         let existingPages = Set((try BlockPageRepository(database: db).fetchAllPages(includeDeleted: true, includeTemplates: true, includeSyncedSources: true)).map(\.id))
         let existingDBs = Set((try WorkspaceRepository(database: db).fetchDatabases()).map(\.id))
         let existingItems = Set((try WorkspaceRepository(database: db).fetchAllItems()).map(\.id))
@@ -241,9 +232,6 @@ enum CoreCommands {
         func exists(_ kind: CrossLinkEntityKind, _ id: UUID) -> Bool {
             switch kind {
             case .note: return existingNotes.contains(id)
-            case .studyDocument: return existingStudyDocs.contains(id)
-            case .studyExcerpt: return existingExcerpts.contains(id)
-            case .studyFlashcard: return existingCards.contains(id)
             case .blockPage: return existingPages.contains(id)
             case .workspaceDatabase: return existingDBs.contains(id)
             case .workspaceItem: return existingItems.contains(id)
@@ -253,7 +241,6 @@ enum CoreCommands {
             }
         }
 
-        var broken: [String] = []
         for link in links {
             if !exists(link.sourceKind, link.sourceId) || !exists(link.targetKind, link.targetId) {
                 broken.append(link.id.uuidString)
@@ -445,12 +432,12 @@ enum CoreCommands {
     static func runSearch(args: [String], ctx: CLIContext) throws {
         let parsed = try CLIArgumentParser.parseSubcommandArgs(args, valueOptions: ["scope", "folder", "limit"])
         guard let query = parsed.positionals.first, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw CLIError.usage("Usage: aexus search <query> [--scope all|notes|attachments|study|workspace|mindmap|drawio] [--folder <id>] [--limit <N>]")
+            throw CLIError.usage("Usage: aexus search <query> [--scope all|notes|attachments|workspace|mindmap|drawio] [--folder <id>] [--limit <N>]")
         }
         let scope = (parsed.values["scope"] ?? "all").lowercased()
-        let allowedScopes = Set(["all", "notes", "attachments", "study", "workspace", "mindmap", "drawio"])
+        let allowedScopes = Set(["all", "notes", "attachments", "workspace", "mindmap", "drawio"])
         guard allowedScopes.contains(scope) else {
-            throw CLIError.usage("Invalid --scope '\(scope)'. Expected: all, notes, attachments, study, workspace, mindmap, drawio.")
+            throw CLIError.usage("Invalid --scope '\(scope)'. Expected: all, notes, attachments, workspace, mindmap, drawio.")
         }
         let folderId = try parsed.values["folder"].map { try CLIContext.parseUUID($0, label: "folder") }
         let limit = parsed.values["limit"].flatMap(Int.init) ?? 50
@@ -497,28 +484,6 @@ enum CoreCommands {
                     attachmentId: file.id,
                     noteId: file.noteId,
                     segmentId: segmentId
-                ))
-            }
-        }
-
-        if scope == "all" || scope == "study" {
-            let studyRepo = try ctx.studyRepository()
-            for doc in try studyRepo.fetchAllDocuments() where doc.title.lowercased().contains(qLower) || doc.filePath.lowercased().contains(qLower) {
-                hits.append(SearchHit(
-                    scope: "studyDoc",
-                    id: doc.id.uuidString,
-                    title: doc.title,
-                    snippet: "\(doc.format.badgeLabel) · \(doc.pageCount)p",
-                    uri: AexusEntityURI(kind: .studyDocument, entityId: doc.id, title: doc.title).urlString
-                ))
-            }
-            for ex in try studyRepo.searchExcerpts(query: query) {
-                hits.append(SearchHit(
-                    scope: "studyExcerpt",
-                    id: ex.id.uuidString,
-                    title: ex.displayTitle,
-                    snippet: ex.quoteText.isEmpty ? ex.commentText : ex.quoteText,
-                    uri: AexusEntityURI(kind: .studyExcerpt, entityId: ex.id, pageIndex: ex.pageIndex, title: ex.displayTitle).urlString
                 ))
             }
         }
@@ -708,9 +673,6 @@ enum CoreCommands {
                 "notes": manifest.notes.count,
                 "attachments": manifest.attachments.count,
                 "versions": manifest.versions.count,
-                "studyDocuments": manifest.studyDocuments?.count ?? 0,
-                "studyExcerpts": manifest.studyExcerpts?.count ?? 0,
-                "studyFlashcards": manifest.studyFlashcards?.count ?? 0,
                 "blockPages": manifest.blockPages?.count ?? 0,
                 "workspaceDatabases": manifest.workspaceDatabases?.count ?? 0,
                 "workspaceItems": manifest.workspaceItems?.count ?? 0,

@@ -164,7 +164,7 @@ public final class DatabaseV2Controller: ObservableObject {
                 defaultPriority: .low,
                 defaultTags: [L10n.t("研究", "research")],
                 defaultSubtasks: [
-                    L10n.t("在阅读器中批注核心论点", "Highlight key claims in Study Studio"),
+                    L10n.t("在笔记中批注核心论点", "Highlight key claims in notes"),
                     L10n.t("整理结构化摘要", "Synthesize summary")
                 ],
                 dueDateOffsetDays: 5,

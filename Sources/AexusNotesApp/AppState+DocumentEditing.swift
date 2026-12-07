@@ -131,8 +131,10 @@ extension AppState {
         if sidebarStore.selectedNoteId == noteId {
             editorStatsStore.update(
                 wordCount: metrics.wordCount, characterCount: metrics.characterCount,
-                tags: metrics.tags, backlinksCount: activeBacklinks.count,
-                outgoingLinksCount: activeOutgoingLinks.count, updatedAt: now,
+                tags: metrics.tags,
+                backlinksCount: isInspectorVisible ? activeBacklinks.count : editorStatsStore.backlinksCount,
+                outgoingLinksCount: isInspectorVisible ? activeOutgoingLinks.count : editorStatsStore.outgoingLinksCount,
+                updatedAt: now,
                 createdAt: base.createdAt
             )
         }
@@ -281,7 +283,6 @@ extension AppState {
         do {
             return try performNativeWriteBarrier(allowingPendingNoteIDs: []) {
                 blockWorkspaceStore.flushPendingPageSaves()
-                mindMapStore.commitInlineEditing()
                 if flushDrawioCanvas && drawioStore.isBootstrapped {
                     drawioStore.canvasController.flushSnapshotNow()
                 }

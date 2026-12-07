@@ -211,7 +211,7 @@ public struct BlockWorkspaceStudioView: View {
                             breadcrumbSlash
                             Menu {
                                 ForEach(crumbs.dropLast()) { item in
-                                    Button(item.title) { navigate(from: item.destination) }
+                                    Button(LaTeXDisplayFormatter.formatForDisplay(item.title)) { navigate(from: item.destination) }
                                 }
                             } label: {
                                 Image(systemName: "ellipsis")
@@ -262,14 +262,15 @@ public struct BlockWorkspaceStudioView: View {
     }
 
     private func breadcrumbButton(_ item: BlockWorkspaceBreadcrumb, isCurrent: Bool) -> some View {
-        Button {
+        let displayTitle = LaTeXDisplayFormatter.formatForDisplay(item.title)
+        return Button {
             navigate(from: item.destination)
         } label: {
             HStack(spacing: 5) {
                 if BlockPageIconBadge.hasExplicitHeroIcon(item.icon) {
                     BlockPageIconBadge(icon: item.icon, size: 14, accentColor: BlockEditorTheme.notionSecondaryInk(colorScheme))
                 }
-                Text(item.title)
+                Text(displayTitle)
                     .font(.system(size: 13, weight: isCurrent ? .medium : .regular))
                     .foregroundStyle(isCurrent ? BlockEditorTheme.notionInk(colorScheme) : BlockEditorTheme.notionSecondaryInk(colorScheme))
                     .lineLimit(1)
@@ -280,7 +281,7 @@ public struct BlockWorkspaceStudioView: View {
         }
         .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.98, cornerRadius: 4, showHoverBackground: !isCurrent))
         .aexusPointingHand(!isCurrent)
-        .help(item.title)
+        .help(displayTitle)
         .disabled(isCurrent)
     }
 
@@ -356,7 +357,7 @@ public struct BlockWorkspaceStudioView: View {
                         .background(accentColor.opacity(0.11), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .help(L10n.t("查看并一键跳转与此页面双向关联的笔记、精读文献或思维导图", "View and jump to notes, study documents, or mind maps linked to this page"))
+                    .help(L10n.t("查看并一键跳转与此页面双向关联的笔记、数据库或节点流图", "View and jump to notes, databases, or Node Flow diagrams linked to this page"))
                     .popover(isPresented: $isBacklinksPopoverPresented, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(L10n.t("关联实体 (\(backlinks.count))", "Connected Entities (\(backlinks.count))"))
@@ -376,7 +377,7 @@ public struct BlockWorkspaceStudioView: View {
                                             .foregroundStyle(accentColor)
                                             .frame(width: 18)
                                         VStack(alignment: .leading, spacing: 1) {
-                                            Text(entry.title)
+                                            Text(LaTeXDisplayFormatter.formatForDisplay(entry.title))
                                                 .font(.system(size: 12.5, weight: .medium))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
@@ -473,20 +474,6 @@ public struct BlockWorkspaceStudioView: View {
                             store.syncOrExportPageToNote(page)
                         } label: {
                             Label(L10n.t("转为传统笔记", "Convert to Note"), systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-
-                    Button {
-                        store.generateMindMap(from: page)
-                    } label: {
-                        Label(L10n.t("生成思维导图", "Generate Mind Map"), systemImage: "arrow.triangle.branch")
-                    }
-
-                    if let onSendStudy = store.onSendPageToStudy {
-                        Button {
-                            onSendStudy(page)
-                        } label: {
-                            Label(L10n.t("推送至 Study 精读中心", "Send to Study Reader"), systemImage: "book.pages")
                         }
                     }
 
@@ -624,9 +611,6 @@ public struct BlockWorkspaceStudioView: View {
                     },
                     onOpenLinkedNote: { noteId in
                         store.onOpenNote?(noteId)
-                    },
-                    onOpenStudyExcerpt: { excerptId, docId, pageIdx in
-                        store.openStudyExcerpt(excerptId: excerptId, documentId: docId, pageIndex: pageIdx)
                     },
                     onOpenMindMap: { mapId in
                         store.onOpenMindMap?(mapId)

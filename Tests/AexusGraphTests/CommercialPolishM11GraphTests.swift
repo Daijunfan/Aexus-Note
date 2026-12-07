@@ -81,7 +81,7 @@ final class CommercialPolishM11GraphTests: XCTestCase {
         # 核心架构演进
         ## 导航瘦身 (5 图标)
         - 笔记 (Files)
-        - 精读 (Study)
+        - 节点流图 (Node Flow)
         ## 视觉画布合并
         - MindMap ⇄ Diagram
         """

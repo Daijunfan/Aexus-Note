@@ -63,8 +63,7 @@ public final class BlockWorkspaceStore: ObservableObject {
     public var onSyncPageToNote: ((UUID, UUID) throws -> Note)?
     public var onOpenMindMap: ((UUID) -> Void)?
     public var onCreateMindMapDocument: ((MindMapDocument) -> Void)?
-    public var onSendPageToStudy: ((BlockPage) -> Void)?
-    public var onOpenStudyExcerpt: ((UUID, UUID?, Int?) -> Void)?
+    public var onOpenDrawioDiagram: ((UUID) -> Void)?
     public var onLibraryChanged: (() -> Void)?
     public var onPageMetadataChanged: ((BlockPage) -> Void)?
     public var onPageLifecycleChanged: (() -> Void)?
@@ -731,24 +730,10 @@ public final class BlockWorkspaceStore: ObservableObject {
             let map = try BlockWorkspaceBridge(pages: pageRepository).generateMindMap(pageId: page.id)
             reloadAll()
             if let onCreateMindMapDocument { onCreateMindMapDocument(map) } else { onOpenMindMap?(map.id) }
-            showToast(L10n.t("已从当前页面生成 XMind 思维导图（\(map.nodeCount) 个节点）", "Generated XMind mind map from page (\(map.nodeCount) nodes)"))
+            showToast(L10n.t("已从当前页面生成思维导图（\(map.nodeCount) 个节点）", "Generated mind map from page (\(map.nodeCount) nodes)"))
         } catch {
             showToast(error.localizedDescription)
         }
-    }
-
-    /// Resolves `documentId` from SQLite `study_excerpts` when absent and dispatches `(documentId, excerptId, pageIndex)` to `AppState`.
-    public func openStudyExcerpt(excerptId: UUID, documentId: UUID?, pageIndex: Int?) {
-        var resolvedDocumentId = documentId
-        var resolvedPageIndex = pageIndex
-        if resolvedDocumentId == nil, let database,
-           let excerpt = try? StudyRepository(database: database).fetchExcerpt(id: excerptId) {
-            resolvedDocumentId = excerpt.documentId
-            if resolvedPageIndex == nil {
-                resolvedPageIndex = excerpt.pageIndex
-            }
-        }
-        onOpenStudyExcerpt?(resolvedDocumentId ?? excerptId, excerptId, resolvedPageIndex)
     }
 
     /// Resolves bidirectional `entity_cross_links` involving `pageId` into human-readable items for the Backlinks popover.
@@ -769,7 +754,6 @@ public final class BlockWorkspaceStore: ObservableObject {
         }
         let notesMap = Dictionary(uniqueKeysWithValues: availableNotes.map { ($0.id, $0.title) })
         let mmRepo = database.map { MindMapRepository(database: $0) }
-        let studyRepo = database.map { StudyRepository(database: $0) }
 
         let resolved: [(link: EntityCrossLink, counterpartKind: CrossLinkEntityKind, counterpartId: UUID, title: String)] = links.map { link in
             let isOutgoing = (link.sourceKind == .blockPage && link.sourceId == pageId)
@@ -786,18 +770,7 @@ public final class BlockWorkspaceStore: ObservableObject {
             case .workspaceDatabase, .workspaceItem:
                 title = workspaceStore.databases.first(where: { $0.id == targetId })?.title ?? L10n.t("关联多视图数据库", "Linked Multi-View Database")
             case .mindMap, .mindMapNode:
-                title = (try? mmRepo?.fetchDocument(id: targetId))?.title ?? L10n.t("关联 XMind 思维导图", "Linked XMind Mind Map")
-            case .studyDocument:
-                title = (try? studyRepo?.fetchDocument(id: targetId))?.title ?? L10n.t("关联 Study 精读文献", "Linked Study Document")
-            case .studyExcerpt, .studyFlashcard:
-                if let excerpt = try? studyRepo?.fetchExcerpt(id: targetId) {
-                    let candidate = excerpt.cardTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let quote = excerpt.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let base = !candidate.isEmpty ? candidate : quote
-                    title = base.isEmpty ? L10n.t("精读摘录卡片 (第 \(excerpt.pageIndex + 1) 页)", "Study Excerpt Card (P.\(excerpt.pageIndex + 1))") : String(base.prefix(42))
-                } else {
-                    title = kind.displayName
-                }
+                title = (try? mmRepo?.fetchDocument(id: targetId))?.title ?? L10n.t("关联思维导图", "Linked Mind Map")
             case .drawioDiagram:
                 title = L10n.t("节点流图", "Node Flow")
             }
@@ -817,12 +790,8 @@ public final class BlockWorkspaceStore: ObservableObject {
             selectDatabase(id)
         case .mindMap, .mindMapNode:
             onOpenMindMap?(id)
-        case .studyDocument:
-            onOpenStudyExcerpt?(id, nil, nil)
-        case .studyExcerpt, .studyFlashcard:
-            openStudyExcerpt(excerptId: id, documentId: nil, pageIndex: nil)
         case .drawioDiagram:
-            break
+            onOpenDrawioDiagram?(id)
         }
     }
 
@@ -929,7 +898,7 @@ public final class BlockWorkspaceStore: ObservableObject {
             blocks: [
                 .callout(
                     L10n.t(
-                        "欢迎使用原生 Notion 级块工作台：支持 `/` 斜杠菜单、2/3 列并排布局、折叠块、跨页同步块以及内嵌 6 视图结构化数据库。",
+                        "欢迎使用原生块级工作台：支持 `/` 斜杠菜单、2/3 列并排布局、折叠块、跨页同步块以及内嵌 6 视图结构化数据库。",
                         "Welcome to your native block workspace: `/` slash commands, 2/3-column layouts, toggles, cross-page synced blocks, and inline 6-view structured databases."
                     ),
                     icon: "✨",
@@ -945,7 +914,7 @@ public final class BlockWorkspaceStore: ObservableObject {
                     PageColumn(widthRatio: 0.5, blocks: [
                         .heading2(L10n.t("跨空间无缝联动", "Seamless Cross-Space Links")),
                         .bulletList(L10n.t("支持与传统 Apple Notes 双向无损互转", "Convert losslessly between Block Pages and Notes")),
-                        .bulletList(L10n.t("一键将结构化页面编译为 XMind 7 布局思维导图", "Compile structured pages into XMind 7-layout mind maps in one click")),
+                        .bulletList(L10n.t("支持与 Pad 节点流图及 Map 笔记拓扑双向关联", "Connect structured pages with Pad Node Flow and Map Note Topology")),
                         .todo(L10n.t("点击右上角「模板库」体验 6 套精品工作流蓝图", "Open Templates in the top right to explore 6 curated workflow blueprints"), isChecked: false)
                     ])
                 ]),
@@ -999,10 +968,6 @@ public final class BlockWorkspaceStore: ObservableObject {
             case .inlineDatabase:
                 if let dbId = entry.block.inlineDatabaseId {
                     targets.append(CrossLinkEndpoint(kind: .workspaceDatabase, id: dbId))
-                }
-            case .studyExcerptEmbed:
-                if let exId = entry.block.embeddedEntityId {
-                    targets.append(CrossLinkEndpoint(kind: .studyExcerpt, id: exId))
                 }
             case .mindMapEmbed:
                 if let mmId = entry.block.embeddedEntityId {

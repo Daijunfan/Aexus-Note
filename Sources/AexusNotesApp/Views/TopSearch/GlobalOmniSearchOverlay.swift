@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import AexusCore
 import AexusWorkspace
-import AexusStudy
 import AexusGraph
 
 // MARK: - Drop-In Host Overlay for MainWorkspaceView ZStack
@@ -66,9 +65,7 @@ public struct GlobalOmniSearchHostOverlay: View {
 private enum OmniQuickCommandAction: String, CaseIterable, Equatable, Sendable {
     case newNote
     case newFolder
-    case openStudyStudio
     case openBlockWorkspace
-    case openMindMapStudio
     case openDrawioStudio
     case openKnowledgeGraph
     case openGallery
@@ -85,9 +82,7 @@ private enum OmniQuickCommandAction: String, CaseIterable, Equatable, Sendable {
         switch self {
         case .newNote: return "square.and.pencil"
         case .newFolder: return "folder.badge.plus"
-        case .openStudyStudio: return "book.pages"
         case .openBlockWorkspace: return "square.grid.2x2"
-        case .openMindMapStudio: return "arrow.triangle.branch"
         case .openDrawioStudio: return "flowchart"
         case .openKnowledgeGraph: return "point.3.connected.trianglepath.dotted"
         case .openGallery: return "square.grid.2x2"
@@ -118,26 +113,12 @@ private enum OmniQuickCommandAction: String, CaseIterable, Equatable, Sendable {
                 "⇧⌘N",
                 ["folder", "create", "新建文件夹", "文件夹"]
             )
-        case .openStudyStudio:
-            return (
-                L10n.t("超级阅读器 (Reader)", "Super Reader (Reader)"),
-                L10n.t("PDF / EPUB / 网页 HTML / Markdown / 文档沉浸阅读与划词导图", "Immersive PDF, EPUB, Web HTML, Markdown & doc reading with Mind Map excerpts"),
-                "⌘6",
-                ["study", "reader", "super reader", "marginnote", "pdf", "epub", "html", "web", "markdown", "rtf", "docx", "超级阅读器", "阅读", "阅读器", "精读", "文献", "摘录"]
-            )
         case .openBlockWorkspace:
             return (
                 L10n.t("多维块空间 (Workspace)", "Block Workspace"),
                 L10n.t("多栏块级页面、同步块与 6 视图结构化数据库", "Multi-column block pages, synced blocks, and 6-view databases"),
                 "⌘7",
                 ["notion", "workspace", "block", "pages", "database", "空间", "块页面", "多维表"]
-            )
-        case .openMindMapStudio:
-            return (
-                L10n.t("Pad · 思维导图", "Pad · Mind Map"),
-                L10n.t("120Hz 原生思维导图、7 大结构、大纲与演说视图", "120Hz native mind map with 7 layouts, outline & presentation view"),
-                "⌘8",
-                ["pad", "xmind", "mindmap", "mind map", "canvas", "思维导图", "脑图", "画板", "画布"]
             )
         case .openDrawioStudio:
             return (
@@ -148,10 +129,10 @@ private enum OmniQuickCommandAction: String, CaseIterable, Equatable, Sendable {
             )
         case .openKnowledgeGraph:
             return (
-                L10n.t("Pad · 笔记拓扑", "Pad · Note Topology"),
+                L10n.t("Map · 笔记拓扑", "Map · Note Topology"),
                 L10n.t("探索全库双链星系与局部笔记拓扑网络", "Explore vault-wide backlink constellations and local note topology"),
                 "⌘4",
-                ["pad", "topology", "note topology", "graph", "knowledge graph", "network", "links", "笔记拓扑", "图谱", "双链"]
+                ["map", "topology", "note topology", "graph", "knowledge graph", "network", "links", "笔记拓扑", "图谱", "双链"]
             )
         case .openGallery:
             return (
@@ -184,7 +165,7 @@ private enum OmniQuickCommandAction: String, CaseIterable, Equatable, Sendable {
         case .openShortcutCheatSheet:
             return (
                 L10n.t("全局快捷键速查表", "Keyboard Shortcuts"),
-                L10n.t("查看全工作台高频键盘快捷键指南", "View keyboard shortcuts across Notes, Reader & Pad"),
+                L10n.t("查看全工作台高频键盘快捷键指南", "View keyboard shortcuts across Notes, Pad & Map"),
                 "⌘/",
                 ["shortcut", "keys", "help", "cheatsheet", "快捷键"]
             )
@@ -225,13 +206,9 @@ private enum OmniSearchResultPayload: Equatable, Sendable {
     case attachment(Attachment)
     case idleNote(NoteRowModel)
     case folder(UUID, icon: String, colorHex: String?)
-    case studyDocument(UUID, formatRaw: String, progressPercent: Int)
-    case studyExcerpt(documentId: UUID, excerptId: UUID, pageIndex: Int, colorHex: String)
     case blockPage(UUID, blockId: UUID?, icon: String)
     case database(UUID, icon: String, colorHex: String)
     case workspaceItem(UUID, icon: String, colorHex: String)
-    case mindMap(UUID, icon: String)
-    case mindMapNode(documentId: UUID, nodeId: UUID, colorHex: String?)
     case drawioDiagram(UUID, icon: String, colorHex: String)
     case drawioNode(diagramId: UUID, pageId: String, cellId: String, noteId: UUID?, colorHex: String)
     case command(OmniQuickCommandAction)
@@ -275,12 +252,9 @@ private struct OmniSearchFolderSnapshot: Sendable {
 private struct OmniSearchSources: Sendable {
     let engine: SearchEngine?
     let sidebar: OmniSearchFolderSnapshot
-    let studies: [StudyDocument]
-    let excerpts: [StudyExcerpt]
     let pages: [BlockPage]
     let databases: [WorkspaceDatabase]
     let items: [WorkspaceItem]
-    let maps: [MindMapDocument]
     let diagrams: [DrawioDiagram]
     let bindings: [DrawioNodeBinding]
     let drawioSearchIndex: CanvasSearch.DrawioIndex
@@ -298,8 +272,8 @@ private struct OmniSearchEvaluation: Sendable {
 // MARK: - Spotlight / Raycast-Grade Global Omni-Search Overlay (`GlobalOmniSearchOverlay`)
 
 /// Centered frosted-glass global search overlay integrating <5ms FTS5 + OCR `<mark>` contextual snippets,
-/// cross-studio live results (Notes, Study PDFs & Excerpts, Block Pages, Multi-View Databases, MindMaps & Topics,
-/// Draw.io Diagrams & Bound Nodes), collapsible filter chips, folder scope switching, and IME-safe keyboard navigation.
+/// cross-studio live results (Notes, Attachments & OCR, Block Pages, Multi-View Databases,
+/// Pad Node Flow Diagrams & Bound Nodes, and Quick Commands), collapsible filter chips, folder scope switching, and IME-safe keyboard navigation.
 ///
 /// Performance guarantee: search evaluation is cached in `@State` (`allRankedHits`, `idleHits`, `categoryCounts`)
 /// and row hover state is isolated inside `Equatable` `OmniSearchResultRowView`, ensuring 0ms SQLite/string work
@@ -327,7 +301,6 @@ public struct GlobalOmniSearchOverlay: View {
     @State private var pendingActivationInNewWindow: Bool?
 
     // Cached search state (never recomputed on hover or arrow-key selection changes)
-    @State private var studyExcerptLoadTask: Task<[StudyExcerpt], Never>?
     @State private var searchSessionID = UUID()
     @State private var allRankedHits: [OmniSearchHitItem] = []
     @State private var idleHits: [OmniSearchHitItem] = []
@@ -525,17 +498,20 @@ public struct GlobalOmniSearchOverlay: View {
         }
         .onDisappear {
             cancelPendingSearch()
-            cancelStudyExcerptLoad()
+            searchSessionID = UUID()
             removeOverlayKeyboardMonitor()
             appState.endGlobalSearchQuery()
         }
         .onChange(of: controller.focusToken) { _, _ in
             if let seed = controller.initialSeedQuery {
                 queryText = seed
-                sidebarStore.searchQuery = seed
+                if !seed.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") {
+                    sidebarStore.searchQuery = seed
+                }
                 controller.initialSeedQuery = nil
             } else if queryText != sidebarStore.searchQuery {
-                queryText = sidebarStore.searchQuery
+                let existing = sidebarStore.searchQuery
+                queryText = existing.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") ? "" : existing
             }
             refreshSearchHits()
             DispatchQueue.main.async {
@@ -544,7 +520,8 @@ public struct GlobalOmniSearchOverlay: View {
         }
         .onChange(of: queryText) { _, newVal in
             selectedIndex = 0
-            if sidebarStore.searchQuery != newVal {
+            let isCommandQuery = newVal.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+            if !isCommandQuery && sidebarStore.searchQuery != newVal {
                 sidebarStore.searchQuery = newVal
             }
             refreshSearchHits()
@@ -584,7 +561,7 @@ public struct GlobalOmniSearchOverlay: View {
                 .foregroundStyle(isActivelySearching ? accessibleAccent : AexusTokens.secondaryInk)
                 .animation(AexusMotion.microHover, value: isActivelySearching)
 
-            TextField(L10n.t("搜索笔记、OCR、阅读器、多维表、Pad 画板，或输入 > 执行命令…", "Search notes, OCR, Reader, Workspace, Pad, or type > for commands…"), text: $queryText)
+            TextField(L10n.t("搜索笔记、OCR、多维表、Pad 节点流图，或输入 > 执行命令…", "Search notes, OCR, Workspace, Pad Node Flow, or type > for commands…"), text: $queryText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16 * zoom, weight: .regular))
                 .foregroundStyle(AexusTokens.primaryInk)
@@ -1054,42 +1031,27 @@ public struct GlobalOmniSearchOverlay: View {
 
     private func bootstrapSearchState() {
         cancelPendingSearch()
-        appState.studyStore.bootstrapIfNeeded()
         appState.blockWorkspaceStore.bootstrapIfNeeded()
-        appState.mindMapStore.bootstrapIfNeeded()
         appState.drawioStore.bootstrapIfNeeded()
 
         if let seed = controller.initialSeedQuery {
             queryText = seed
-            sidebarStore.searchQuery = seed
+            if !seed.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") {
+                sidebarStore.searchQuery = seed
+            }
             controller.initialSeedQuery = nil
         } else {
-            queryText = sidebarStore.searchQuery
+            let existing = sidebarStore.searchQuery
+            queryText = existing.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") ? "" : existing
         }
 
-        beginStudyExcerptLoad()
+        searchSessionID = UUID()
         idleHits = buildIdleDiscoveryItems()
         refreshSearchHits()
         selectedIndex = 0
         DispatchQueue.main.async {
             isQueryFieldFocused = true
         }
-    }
-
-    private func beginStudyExcerptLoad() {
-        cancelStudyExcerptLoad()
-        let repository = appState.studyStore.repository
-        let fallback = appState.studyStore.excerpts
-        studyExcerptLoadTask = Task.detached(priority: .userInitiated) {
-            guard !Task.isCancelled else { return fallback }
-            return (try? repository?.fetchAllExcerpts()) ?? fallback
-        }
-    }
-
-    private func cancelStudyExcerptLoad() {
-        studyExcerptLoadTask?.cancel()
-        studyExcerptLoadTask = nil
-        searchSessionID = UUID()
     }
 
     private var overlayIsPresented: Bool {
@@ -1127,7 +1089,6 @@ public struct GlobalOmniSearchOverlay: View {
         categoryCounts = [:]
         isQueryPending = true
         let sessionID = searchSessionID
-        let excerptLoadTask = studyExcerptLoadTask
         queryTask = Task {
             if !request.query.hasPrefix(">") {
                 do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
@@ -1146,18 +1107,11 @@ public struct GlobalOmniSearchOverlay: View {
                     )
                 }
             } else {
-                let excerpts: [StudyExcerpt]
-                if let excerptLoadTask {
-                    excerpts = await excerptLoadTask.value
-                } else {
-                    excerpts = []
-                }
-                guard !Task.isCancelled, overlayIsPresented, currentSearchRequest == request, searchSessionID == sessionID else { return }
                 let sources = OmniSearchSources(
                     engine: appState.searchEngine, sidebar: OmniSearchFolderSnapshot(sidebarStore.snapshot),
-                    studies: appState.studyStore.documents, excerpts: excerpts, pages: appState.blockWorkspaceStore.pages,
+                    pages: appState.blockWorkspaceStore.pages,
                     databases: appState.workspaceStore.databases, items: appState.workspaceStore.allItems,
-                    maps: appState.mindMapStore.documents, diagrams: appState.drawioStore.diagrams, bindings: appState.drawioStore.allBindings,
+                    diagrams: appState.drawioStore.diagrams, bindings: appState.drawioStore.allBindings,
                     drawioSearchIndex: appState.drawioStore.canvasSearchIndex,
                     readableNotesById: snapshotReadableLinkedNotes(),
                     isFocusMode: appState.isFocusMode, isInspectorVisible: appState.isInspectorVisible
@@ -1267,6 +1221,7 @@ public struct GlobalOmniSearchOverlay: View {
         let cleanHighlightTerms = queryTerms
             .map { $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }
             .filter { !$0.isEmpty }
+        let displayHighlightTerms = Self.expandedHighlightTerms(cleanHighlightTerms)
 
         let filters = request.filters
         let hasNoteOnlyFilter = filters.contains { filter in
@@ -1301,18 +1256,20 @@ public struct GlobalOmniSearchOverlay: View {
             guard !Task.isCancelled else { return nil }
             let folder = foldersById[res.note.folderId]
             let folderName = folder?.name ?? L10n.t("笔记", "Notes")
-            let titleText = res.note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let rawTitle = res.note.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let titleText = rawTitle.isEmpty
                 ? L10n.t("无标题笔记", "Untitled Note")
-                : res.note.title
+                : LaTeXDisplayFormatter.formatForDisplay(rawTitle)
+            let rawSnippet = res.highlightedSnippet.isEmpty ? res.note.snippet : res.highlightedSnippet
             hits.append(
                 OmniSearchHitItem(
                     id: "note-\(res.note.id.uuidString)",
                     category: .notes,
                     title: titleText,
-                    highlightedTitle: res.note.isLocked ? titleText : Self.highlightTerms(in: titleText, terms: cleanHighlightTerms),
+                    highlightedTitle: res.note.isLocked ? titleText : Self.highlightTerms(in: titleText, terms: displayHighlightTerms),
                     highlightedSnippet: res.note.isLocked
                         ? L10n.t("已加锁保护笔记", "Locked Note")
-                        : (res.highlightedSnippet.isEmpty ? res.note.snippet : res.highlightedSnippet),
+                        : Self.formatHighlightedSnippet(rawSnippet, terms: displayHighlightTerms),
                     locationBreadcrumb: L10n.t("笔记 · \(folderName)", "Notes · \(folderName)"),
                     trailingBadge: OmniSearchDateFormatter.relative(res.note.updatedAt),
                     tags: res.note.isLocked ? [] : Array(res.note.tags.prefix(3)),
@@ -1326,7 +1283,9 @@ public struct GlobalOmniSearchOverlay: View {
         for result in attachmentResults {
             guard !Task.isCancelled else { return nil }
             let file = result.attachment
-            let sourceTitle = result.noteTitle.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : result.noteTitle
+            let sourceTitle = result.noteTitle.isEmpty
+                ? L10n.t("无标题笔记", "Untitled Note")
+                : LaTeXDisplayFormatter.formatForDisplay(result.noteTitle)
             hits.append(OmniSearchHitItem(
                 id: "attachment-\(file.id.uuidString)",
                 category: .attachments,
@@ -1379,84 +1338,22 @@ public struct GlobalOmniSearchOverlay: View {
                 }
             }
 
-            // 2A. Study Documents (Super Reader)
-            let studyDocsById = Dictionary(uniqueKeysWithValues: sources.studies.map { ($0.id, $0) })
-            for doc in sources.studies {
-                guard !Task.isCancelled else { return nil }
-                let docTags = doc.metadata.tags
-                guard Self.matchesTags(entityTags: docTags, requiredLowerTags: requiredTagFilters) else { continue }
-                let haystack = "\(doc.title) \(doc.format.rawValue) \(docTags.joined(separator: " "))"
-                if let textScore = Self.matchScore(queryTerms: queryTerms, primary: doc.title, secondary: haystack) {
-                    let pct = Int((doc.clampedProgress * 100.0).rounded())
-                    hits.append(
-                        OmniSearchHitItem(
-                            id: "study-doc-\(doc.id.uuidString)",
-                            category: .study,
-                            title: doc.title,
-                            highlightedTitle: Self.highlightTerms(in: doc.title, terms: cleanHighlightTerms),
-                            highlightedSnippet: Self.highlightTerms(
-                                in: L10n.t(
-                                    "阅读进度 P.\(doc.currentPage + 1)/\(max(1, doc.pageCount)) (\(pct)%) · \(doc.format.rawValue.uppercased()) 文档",
-                                    "Progress P.\(doc.currentPage + 1)/\(max(1, doc.pageCount)) (\(pct)%) · \(doc.format.rawValue.uppercased())"
-                                ),
-                                terms: cleanHighlightTerms
-                            ),
-                            locationBreadcrumb: L10n.t("超级阅读器 · 书架", "Super Reader · Library"),
-                            trailingBadge: doc.format.rawValue.uppercased(),
-                            tags: Array(docTags.prefix(3)),
-                            updatedAt: doc.updatedAt,
-                            score: textScore + 11.0,
-                            payload: .studyDocument(doc.id, formatRaw: doc.format.rawValue, progressPercent: pct)
-                        )
-                    )
-                }
-            }
-
-            // 2B. Study Excerpts (across all documents)
-            if !queryTerms.isEmpty || !requiredTagFilters.isEmpty {
-                for excerpt in sources.excerpts {
-                    guard !Task.isCancelled else { return nil }
-                    guard Self.matchesTags(entityTags: excerpt.tags, requiredLowerTags: requiredTagFilters) else { continue }
-                    let docTitle = studyDocsById[excerpt.documentId]?.title ?? L10n.t("阅读文档", "Reader Document")
-                    let rawTitle = excerpt.cardTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? String(excerpt.quoteText.prefix(48))
-                        : excerpt.cardTitle
-                    let primaryTitle = rawTitle.isEmpty ? L10n.t("阅读摘录卡片", "Reader Excerpt") : rawTitle
-                    let bodyText = [excerpt.quoteText, excerpt.commentText].filter { !$0.isEmpty }.joined(separator: " — ")
-                    if let textScore = Self.matchScore(queryTerms: queryTerms, primary: primaryTitle, secondary: bodyText) {
-                        hits.append(
-                            OmniSearchHitItem(
-                                id: "study-exc-\(excerpt.id.uuidString)",
-                                category: .study,
-                                title: primaryTitle,
-                                highlightedTitle: Self.highlightTerms(in: primaryTitle, terms: cleanHighlightTerms),
-                                highlightedSnippet: Self.contextualHighlightedSnippet(in: bodyText, terms: cleanHighlightTerms),
-                                locationBreadcrumb: L10n.t("摘录卡片 · \(docTitle)", "Excerpt · \(docTitle)"),
-                                trailingBadge: "P.\(excerpt.pageIndex + 1)",
-                                tags: Array(excerpt.tags.prefix(3)),
-                                updatedAt: excerpt.updatedAt,
-                                score: textScore + 9.5,
-                                payload: .studyExcerpt(
-                                    documentId: excerpt.documentId,
-                                    excerptId: excerpt.id,
-                                    pageIndex: excerpt.pageIndex,
-                                    colorHex: excerpt.colorHex
-                                )
-                            )
-                        )
-                    }
-                }
-            }
-
-            // 3A. Notion Block Pages
+            // 2A. Notion Block Pages
             if requiredTagFilters.isEmpty {
-                let pageTitles = Dictionary(uniqueKeysWithValues: sources.pages.map { ($0.id, $0.displayTitle) })
+                let pageTitles = Dictionary(uniqueKeysWithValues: sources.pages.map {
+                    ($0.id, LaTeXDisplayFormatter.formatForDisplay($0.displayTitle))
+                })
                 for page in sources.pages where !page.isDeleted && !page.isTemplate && !page.isSyncedSource {
                     guard !Task.isCancelled else { return nil }
+                    let formattedPageTitle = pageTitles[page.id] ?? LaTeXDisplayFormatter.formatForDisplay(page.displayTitle)
                     var matches = page.searchMatches(terms: cleanHighlightTerms, limit: visibleResultLimit).map {
                         (blockId: $0.blockId, snippet: $0.snippet, location: $0.location)
                     }
-                    let titleScore = Self.matchScore(queryTerms: queryTerms, primary: page.displayTitle, secondary: "")
+                    let titleScore = Self.matchScore(
+                        queryTerms: queryTerms,
+                        primary: page.displayTitle,
+                        secondary: formattedPageTitle == page.displayTitle ? "" : formattedPageTitle
+                    )
                     let parentTitle = page.parentPageId.flatMap { pageTitles[$0] }
                         ?? page.folderId.flatMap { foldersById[$0]?.name }
                     if matches.isEmpty, titleScore != nil {
@@ -1465,13 +1362,14 @@ public struct GlobalOmniSearchOverlay: View {
                     for match in matches {
                         let blockId = match.blockId
                         let context = [parentTitle, match.location].compactMap { $0 }.joined(separator: " · ")
+                        let formattedSnippet = LaTeXDisplayFormatter.formatForDisplay(match.snippet)
                         hits.append(
                             OmniSearchHitItem(
                                 id: "block-page-\(page.id.uuidString)-\(blockId?.uuidString ?? "page")",
                                 category: .workspace,
-                                title: page.displayTitle,
-                                highlightedTitle: Self.highlightTerms(in: page.displayTitle, terms: cleanHighlightTerms),
-                                highlightedSnippet: Self.highlightTerms(in: match.snippet, terms: cleanHighlightTerms),
+                                title: formattedPageTitle,
+                                highlightedTitle: Self.highlightTerms(in: formattedPageTitle, terms: displayHighlightTerms),
+                                highlightedSnippet: Self.highlightTerms(in: formattedSnippet, terms: displayHighlightTerms),
                                 locationBreadcrumb: context.isEmpty ? L10n.t("多维空间 · 块级页面", "Workspace · Block Page") : context,
                                 trailingBadge: blockId == nil ? OmniSearchDateFormatter.relative(page.updatedAt) : L10n.t("内容块", "Block"),
                                 tags: [],
@@ -1554,60 +1452,11 @@ public struct GlobalOmniSearchOverlay: View {
                     }
                 }
 
-                // 4A. Pad · Mind Maps & Topic Nodes
+                // 3. Pad · Node Flow diagrams and bound shapes
                 func canvasScore(_ title: String, _ detail: String) -> Double? {
                     guard !Task.isCancelled else { return nil }
                     return Self.matchScore(queryTerms: queryTerms, primary: title, secondary: detail)
                 }
-                for mm in sources.maps {
-                    guard !Task.isCancelled else { return nil }
-                    let structureName = mm.structure.localizedName
-                    if let docScore = Self.matchScore(queryTerms: queryTerms, primary: mm.title, secondary: "\(mm.structure.displayName) \(structureName)") {
-                        hits.append(
-                            OmniSearchHitItem(
-                                id: "mindmap-\(mm.id.uuidString)",
-                                category: .canvas,
-                                title: mm.title,
-                                highlightedTitle: Self.highlightTerms(in: mm.title, terms: cleanHighlightTerms),
-                                highlightedSnippet: L10n.t(
-                                    "\(mm.nodes.count) 个主题节点 · \(structureName) 布局",
-                                    "\(mm.nodes.count) topics · \(structureName)"
-                                ),
-                                locationBreadcrumb: L10n.t("Pad · 思维导图", "Pad · Mind Map"),
-                                trailingBadge: L10n.t("导图", "Mind Map"),
-                                tags: [],
-                                updatedAt: mm.updatedAt,
-                                score: docScore + 11.0,
-                                payload: .mindMap(mm.id, icon: mm.icon)
-                            )
-                        )
-                    }
-
-                    if !queryTerms.isEmpty {
-                        for match in CanvasSearch.topics(in: mm, score: canvasScore) {
-                            guard !Task.isCancelled else { return nil }
-                            let node = match.topic
-                            let nodeTitle = node.displayTitle
-                            hits.append(
-                                OmniSearchHitItem(
-                                    id: "mm-node-\(mm.id.uuidString)-\(node.id.uuidString)",
-                                    category: .canvas,
-                                    title: nodeTitle,
-                                    highlightedTitle: Self.highlightTerms(in: nodeTitle, terms: cleanHighlightTerms),
-                                    highlightedSnippet: Self.contextualHighlightedSnippet(in: match.snippet, terms: cleanHighlightTerms),
-                                    locationBreadcrumb: match.location,
-                                    trailingBadge: L10n.t("主题", "Topic"),
-                                    tags: Array(node.labels.prefix(2)),
-                                    updatedAt: node.updatedAt,
-                                    score: match.score + 8.8,
-                                    payload: .mindMapNode(documentId: mm.id, nodeId: node.id, colorHex: node.colorHex)
-                                )
-                            )
-                        }
-                    }
-                }
-
-                // 4B. Pad · Node Flow diagrams and bound shapes
                 let bindingsByDiagram = Dictionary(grouping: sources.bindings, by: \.diagramId)
                 for diagram in sources.diagrams {
                     guard !Task.isCancelled else { return nil }
@@ -1638,15 +1487,23 @@ public struct GlobalOmniSearchOverlay: View {
                             guard !Task.isCancelled else { return nil }
                             let noteID = boundNotes[shape.pageId]?[shape.cellId] ?? shape.noteId
                             let readableNote = noteID.flatMap { sources.readableNotesById[$0] }
-                            guard let match = shape.match(noteTitle: readableNote?.title, noteSnippet: readableNote?.snippet,
-                                                          score: canvasScore) else { continue }
+                            let formattedNoteTitle = readableNote.map { LaTeXDisplayFormatter.formatForDisplay($0.title) }
+                            let formattedNoteSnippet = readableNote.map { LaTeXDisplayFormatter.formatForDisplay($0.snippet) }
+                            let rawMatch = shape.match(noteTitle: readableNote?.title, noteSnippet: readableNote?.snippet,
+                                                       score: canvasScore)
+                            let hasFormattedDiff = formattedNoteTitle != readableNote?.title || formattedNoteSnippet != readableNote?.snippet
+                            guard let match = rawMatch ?? (hasFormattedDiff
+                                ? shape.match(noteTitle: formattedNoteTitle, noteSnippet: formattedNoteSnippet, score: canvasScore)
+                                : nil) else { continue }
+                            let displayMatchTitle = LaTeXDisplayFormatter.formatForDisplay(match.title)
+                            let displayMatchSnippet = LaTeXDisplayFormatter.formatForDisplay(match.snippet)
                             hits.append(
                                 OmniSearchHitItem(
                                     id: shape.uri(diagramID: diagram.id).urlString,
                                     category: .canvas,
-                                    title: match.title,
-                                    highlightedTitle: Self.highlightTerms(in: match.title, terms: cleanHighlightTerms),
-                                    highlightedSnippet: Self.contextualHighlightedSnippet(in: match.snippet, terms: cleanHighlightTerms),
+                                    title: displayMatchTitle,
+                                    highlightedTitle: Self.highlightTerms(in: displayMatchTitle, terms: displayHighlightTerms),
+                                    highlightedSnippet: Self.contextualHighlightedSnippet(in: displayMatchSnippet, terms: displayHighlightTerms),
                                     locationBreadcrumb: "\(shape.pageName) · \(diagram.title)",
                                     trailingBadge: L10n.t("节点", "Shape"),
                                     tags: [],
@@ -1722,7 +1579,10 @@ public struct GlobalOmniSearchOverlay: View {
         let candidateNotes = Array((snap.pinnedNotes.prefix(3) + snap.displayedNotes.prefix(5)).prefix(6))
         var seenNoteIds = Set<UUID>()
         for row in candidateNotes where seenNoteIds.insert(row.id).inserted && !row.isDeleted {
-            let t = row.title.isEmpty ? L10n.t("无标题笔记", "Untitled Note") : row.title
+            let t = row.title.isEmpty
+                ? L10n.t("无标题笔记", "Untitled Note")
+                : LaTeXDisplayFormatter.formatForDisplay(row.title)
+            let formattedSnippet = LaTeXDisplayFormatter.formatForDisplay(row.snippet)
             list.append(
                 OmniSearchHitItem(
                     id: "idle-note-\(row.id.uuidString)",
@@ -1731,7 +1591,7 @@ public struct GlobalOmniSearchOverlay: View {
                     highlightedTitle: t,
                     highlightedSnippet: row.isRedactedLocked
                         ? L10n.t("已加锁保护笔记", "Locked Note")
-                        : (row.snippet.isEmpty ? L10n.t("点击打开笔记编辑器", "Click to open in Notes editor") : row.snippet),
+                        : (formattedSnippet.isEmpty ? L10n.t("点击打开笔记编辑器", "Click to open in Notes editor") : formattedSnippet),
                     locationBreadcrumb: L10n.t("笔记 · \(row.folderName)", "Notes · \(row.folderName)"),
                     trailingBadge: row.formattedCompactDate,
                     tags: row.isRedactedLocked ? [] : Array(row.tags.prefix(2)),
@@ -1742,32 +1602,14 @@ public struct GlobalOmniSearchOverlay: View {
             )
         }
 
-        for doc in appState.studyStore.documents.prefix(2) {
-            let pct = Int((doc.clampedProgress * 100.0).rounded())
-            list.append(
-                OmniSearchHitItem(
-                    id: "idle-study-\(doc.id.uuidString)",
-                    category: .study,
-                    title: doc.title,
-                    highlightedTitle: doc.title,
-                    highlightedSnippet: L10n.t("阅读至 P.\(doc.currentPage + 1)/\(max(1, doc.pageCount)) · \(pct)%", "Reading P.\(doc.currentPage + 1)/\(max(1, doc.pageCount)) · \(pct)%"),
-                    locationBreadcrumb: L10n.t("超级阅读器 · \(doc.format.rawValue.uppercased())", "Super Reader · \(doc.format.rawValue.uppercased())"),
-                    trailingBadge: L10n.t("阅读器", "Reader"),
-                    tags: [],
-                    updatedAt: doc.updatedAt,
-                    score: 72,
-                    payload: .studyDocument(doc.id, formatRaw: doc.format.rawValue, progressPercent: pct)
-                )
-            )
-        }
-
         for page in appState.blockWorkspaceStore.pages.lazy.filter({ !$0.isDeleted && !$0.isTemplate }).prefix(2) {
+            let pageTitle = LaTeXDisplayFormatter.formatForDisplay(page.displayTitle)
             list.append(
                 OmniSearchHitItem(
                     id: "idle-page-\(page.id.uuidString)",
                     category: .workspace,
-                    title: page.displayTitle,
-                    highlightedTitle: page.displayTitle,
+                    title: pageTitle,
+                    highlightedTitle: pageTitle,
                     highlightedSnippet: L10n.t("\(page.blocks.count) 个内容块 · 多栏块级文档", "\(page.blocks.count) blocks · Multi-column page"),
                     locationBreadcrumb: L10n.t("多维空间 · 页面", "Workspace · Page"),
                     trailingBadge: L10n.t("空间", "Workspace"),
@@ -1779,25 +1621,7 @@ public struct GlobalOmniSearchOverlay: View {
             )
         }
 
-        for mm in appState.mindMapStore.documents.prefix(2) {
-            list.append(
-                OmniSearchHitItem(
-                    id: "idle-mm-\(mm.id.uuidString)",
-                    category: .canvas,
-                    title: mm.title,
-                    highlightedTitle: mm.title,
-                    highlightedSnippet: L10n.t("\(mm.nodes.count) 个分支主题 · \(mm.structure.localizedName)", "\(mm.nodes.count) topics · \(mm.structure.localizedName)"),
-                    locationBreadcrumb: L10n.t("Pad · 思维导图", "Pad · Mind Map"),
-                    trailingBadge: "⌘8",
-                    tags: [],
-                    updatedAt: mm.updatedAt,
-                    score: 69,
-                    payload: .mindMap(mm.id, icon: mm.icon)
-                )
-            )
-        }
-
-        for diag in appState.drawioStore.diagrams.prefix(2) {
+        for diag in appState.drawioStore.diagrams.prefix(3) {
             list.append(
                 OmniSearchHitItem(
                     id: "idle-drawio-\(diag.id.uuidString)",
@@ -1960,12 +1784,6 @@ public struct GlobalOmniSearchOverlay: View {
             appState.isFocusMode = false
             appState.openPageDestination(.folder(folderId))
 
-        case .studyDocument(let docId, _, _):
-            appState.openStudyStudio(documentId: docId)
-
-        case .studyExcerpt(let docId, let excerptId, let pageIndex, _):
-            appState.openStudyStudio(documentId: docId, excerptId: excerptId, pageIndex: pageIndex)
-
         case .blockPage(let pageId, let blockId, _):
             appState.openBlockWorkspace(pageId: pageId, blockId: blockId)
 
@@ -1974,12 +1792,6 @@ public struct GlobalOmniSearchOverlay: View {
 
         case .workspaceItem(let itemId, _, _):
             appState.navigateToCrossLinkEntity(kind: .workspaceItem, id: itemId)
-
-        case .mindMap(let mapId, _):
-            appState.openMindMapStudio(documentId: mapId)
-
-        case .mindMapNode(let docId, let nodeId, _):
-            appState.openMindMapStudio(documentId: docId, nodeId: nodeId)
 
         case .drawioDiagram(let diagId, _, _):
             appState.openDrawioStudio(diagramId: diagId)
@@ -2004,12 +1816,8 @@ public struct GlobalOmniSearchOverlay: View {
                 }
             case .newFolder:
                 _ = appState.createFolderAndBeginInlineRename()
-            case .openStudyStudio:
-                appState.openStudyStudio()
             case .openBlockWorkspace:
                 appState.openBlockWorkspace()
-            case .openMindMapStudio:
-                appState.openMindMapStudio()
             case .openDrawioStudio:
                 appState.openDrawioStudio()
             case .openKnowledgeGraph:
@@ -2130,6 +1938,36 @@ public struct GlobalOmniSearchOverlay: View {
             }
         }
         return score
+    }
+
+    private nonisolated static func expandedHighlightTerms(_ terms: [String]) -> [String] {
+        guard !terms.isEmpty else { return terms }
+        var result: [String] = []
+        result.reserveCapacity(terms.count * 2)
+        for term in terms {
+            result.append(term)
+            let formatted = LaTeXDisplayFormatter.formatForDisplay(term)
+            if !formatted.isEmpty, formatted.caseInsensitiveCompare(term) != .orderedSame {
+                result.append(formatted)
+            }
+        }
+        return result
+    }
+
+    private nonisolated static func formatHighlightedSnippet(_ rawSnippet: String, terms: [String]) -> String {
+        guard !rawSnippet.isEmpty else { return "" }
+        if !rawSnippet.contains("<mark>") {
+            let formatted = LaTeXDisplayFormatter.formatForDisplay(rawSnippet)
+            return highlightTerms(in: formatted, terms: terms)
+        }
+        let plain = rawSnippet
+            .replacingOccurrences(of: "<mark>", with: "")
+            .replacingOccurrences(of: "</mark>", with: "")
+        let formatted = LaTeXDisplayFormatter.formatForDisplay(plain)
+        if formatted == plain {
+            return rawSnippet
+        }
+        return highlightTerms(in: formatted, terms: terms)
     }
 
     private nonisolated static func contextualHighlightedSnippet(in text: String, terms: [String]) -> String {
@@ -2633,13 +2471,6 @@ private struct OmniSearchResultRowView: View, Equatable {
             let tint = Color.fromHex(colorHex) ?? accentColor
             badgeBox(symbol: icon.isEmpty ? "folder.fill" : icon, tint: tint)
 
-        case .studyDocument:
-            badgeBox(symbol: "book.pages.fill", tint: Color(hex: "#FF9500"))
-
-        case .studyExcerpt(_, _, _, let colorHex):
-            let tint = Color.fromHex(colorHex) ?? Color(hex: "#FFD60A")
-            badgeBox(symbol: "highlighter", tint: tint)
-
         case .blockPage(_, _, let icon):
             let cleanIcon = (icon.isEmpty || icon.count <= 2) ? "doc.richtext.fill" : icon
             badgeBox(symbol: cleanIcon, tint: Color(hex: "#007AFF"))
@@ -2647,13 +2478,6 @@ private struct OmniSearchResultRowView: View, Equatable {
         case .database(_, let icon, let colorHex), .workspaceItem(_, let icon, let colorHex):
             let tint = Color.fromHex(colorHex) ?? Color(hex: "#5856D6")
             badgeBox(symbol: icon.isEmpty ? "tablecells.fill" : icon, tint: tint)
-
-        case .mindMap(_, let icon):
-            badgeBox(symbol: icon.isEmpty ? "arrow.triangle.branch" : icon, tint: Color(hex: "#AF52DE"))
-
-        case .mindMapNode(_, _, let colorHex):
-            let tint = Color.fromHex(colorHex) ?? Color(hex: "#AF52DE")
-            badgeBox(symbol: "point.3.connected.trianglepath.dotted", tint: tint)
 
         case .drawioDiagram(_, let icon, let colorHex):
             let tint = Color.fromHex(colorHex) ?? Color(hex: "#F08705")

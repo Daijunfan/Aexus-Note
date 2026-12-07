@@ -63,11 +63,11 @@ final class CommercialPolishM10CoreTests: XCTestCase {
     // MARK: - 2. QuickSwitcherMatcher Cross-Studio CJK, Acronym & Hashtag Ranking
 
     func testQuickSwitcherCrossStudioCJKAndKeywordRanking() {
-        let studyScore = QuickSwitcherMatcher.score(
-            query: "精读 fsrs",
-            title: "文献精读中心 (Study Studio)",
-            subtitle: "PDF/EPUB 划词与 FSRS 闪卡",
-            keywords: ["study", "marginnote", "fsrs", "精读"]
+        let flowScore = QuickSwitcherMatcher.score(
+            query: "节点流 drawio",
+            title: "节点流中心 (Pad · Node Flow)",
+            subtitle: "Draw.io 画布与节点联动",
+            keywords: ["drawio", "canvas", "nodeflow", "节点流"]
         )
         let canvasScore = QuickSwitcherMatcher.score(
             query: "画布 架构",
@@ -80,10 +80,10 @@ final class CommercialPolishM10CoreTests: XCTestCase {
             title: "Distributed Systems Spec",
             subtitle: "Engineering"
         )
-        XCTAssertNotNil(studyScore)
+        XCTAssertNotNil(flowScore)
         XCTAssertNotNil(canvasScore)
         XCTAssertNotNil(acronymScore)
-        XCTAssertGreaterThan(studyScore ?? 0, 200)
+        XCTAssertGreaterThan(flowScore ?? 0, 200)
         XCTAssertGreaterThan(canvasScore ?? 0, 200)
     }
 

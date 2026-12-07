@@ -2,9 +2,8 @@ import SwiftUI
 import AppKit
 import AexusCore
 import AexusWorkspace
-import AexusStudy
 
-/// Calm 3-pillar Activity Rail for Notes, Reader, and unified Pad (Mind Map + Node Flow + Note Topology).
+/// Calm 3-pillar Activity Rail for Notes, Pad (Node Flow), and Map (Note Topology).
 public struct ActivityRailView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
@@ -15,11 +14,11 @@ public struct ActivityRailView: View {
     @State private var isMoreViewsHovered: Bool = false
     @State private var isMoreViewsPresented = false
 
-    /// Canonical 3 primary destinations: Notes, Reader, Pad.
+    /// Canonical 3 primary destinations: Notes, Pad, Map.
     public static let primaryTabs: [SidebarActivityTab] = [
         .explorer,
-        .study,
-        .mindmap
+        .drawio,
+        .graph
     ]
 
     /// Single source of truth for left Activity Rail width across rail, sidebar, and inspector docking math.
@@ -30,16 +29,16 @@ public struct ActivityRailView: View {
 
     fileprivate enum RailPrimaryEntry: String, CaseIterable, Identifiable {
         case notes
-        case reader
         case pad
+        case map
 
         var id: String { rawValue }
 
         var label: String {
             switch self {
             case .notes: return "Notes"
-            case .reader: return "Reader"
             case .pad: return "Pad"
+            case .map: return "Map"
             }
         }
 
@@ -47,10 +46,10 @@ public struct ActivityRailView: View {
             switch activeTab {
             case .explorer, .workspace:
                 return .notes
-            case .study:
-                return .reader
-            case .mindmap, .drawio, .graph:
+            case .drawio:
                 return .pad
+            case .graph:
+                return .map
             case .tagsAndSmart, .attachments, .trash:
                 return nil
             }
@@ -66,14 +65,6 @@ public struct ActivityRailView: View {
         let tab = sidebarStore.activeSidebarTab
         return sidebarStore.isSidebarPanelExpanded
             && (tab == .tagsAndSmart || tab == .attachments || tab == .trash)
-    }
-
-    private var preferredPadTab: SidebarActivityTab {
-        switch sidebarStore.visualCanvasSubMode {
-        case .mindmap: return .mindmap
-        case .diagram: return .drawio
-        case .topology: return .graph
-        }
     }
 
     public var body: some View {
@@ -97,8 +88,6 @@ public struct ActivityRailView: View {
                     let isEntrySelected = (activeEntry == entry)
                     ActivityRailEntryButton(
                         entry: entry,
-                        activeTab: activeTab,
-                        preferredPadSubMode: sidebarStore.visualCanvasSubMode,
                         isActive: isEntrySelected && isExpanded,
                         isCollapsedSelection: isEntrySelected && !isExpanded,
                         accentColor: accentColor,
@@ -107,43 +96,7 @@ public struct ActivityRailView: View {
                         railWidth: railWidth,
                         selectionNamespace: railSelectionNamespace
                     ) {
-                        handleSelectPrimaryEntry(entry, currentTab: activeTab)
-                    }
-                    .contextMenu {
-                        if entry == .pad {
-                            Button {
-                                withAnimation(AexusMotion.snappySpring) {
-                                    appState.openMindMapStudio()
-                                }
-                            } label: {
-                                Label(
-                                    "\(L10n.t("思维导图", "Mind Map"))  ⌘8",
-                                    systemImage: "arrow.triangle.branch"
-                                )
-                            }
-
-                            Button {
-                                withAnimation(AexusMotion.snappySpring) {
-                                    appState.openDrawioStudio()
-                                }
-                            } label: {
-                                Label(
-                                    "\(L10n.t("节点流图", "Node Flow"))  ⌘5",
-                                    systemImage: "flowchart"
-                                )
-                            }
-
-                            Button {
-                                withAnimation(AexusMotion.snappySpring) {
-                                    appState.openNoteTopologyStudio()
-                                }
-                            } label: {
-                                Label(
-                                    "\(L10n.t("笔记拓扑", "Note Topology"))  ⌘4",
-                                    systemImage: "point.3.connected.trianglepath.dotted"
-                                )
-                            }
-                        }
+                        handleSelectPrimaryEntry(entry)
                     }
                 }
             }
@@ -185,19 +138,15 @@ public struct ActivityRailView: View {
         .background(AexusTokens.railSurface)
     }
 
-    private func handleSelectPrimaryEntry(_ entry: RailPrimaryEntry, currentTab: SidebarActivityTab) {
+    private func handleSelectPrimaryEntry(_ entry: RailPrimaryEntry) {
         withAnimation(AexusMotion.snappySpring) {
             switch entry {
             case .notes:
                 appState.selectSidebarTab(.explorer)
-            case .reader:
-                appState.selectSidebarTab(.study)
             case .pad:
-                if currentTab == .mindmap || currentTab == .drawio || currentTab == .graph {
-                    appState.selectSidebarTab(currentTab)
-                } else {
-                    appState.selectSidebarTab(preferredPadTab)
-                }
+                appState.selectSidebarTab(.drawio)
+            case .map:
+                appState.selectSidebarTab(.graph)
             }
         }
     }
@@ -347,8 +296,6 @@ public struct ActivityRailView: View {
 
 private struct ActivityRailEntryButton: View {
     let entry: ActivityRailView.RailPrimaryEntry
-    let activeTab: SidebarActivityTab
-    let preferredPadSubMode: VisualCanvasSubMode
     let isActive: Bool
     let isCollapsedSelection: Bool
     let accentColor: Color
@@ -364,23 +311,10 @@ private struct ActivityRailEntryButton: View {
         switch entry {
         case .notes:
             return isActive ? "doc.on.doc.fill" : "doc.on.doc"
-        case .reader:
-            return isActive ? "book.pages.fill" : "book.pages"
         case .pad:
-            if activeTab == .drawio {
-                return "flowchart"
-            }
-            if activeTab == .graph {
-                return "point.3.connected.trianglepath.dotted"
-            }
-            if activeTab == .mindmap {
-                return "arrow.triangle.branch"
-            }
-            switch preferredPadSubMode {
-            case .mindmap: return "arrow.triangle.branch"
-            case .diagram: return "flowchart"
-            case .topology: return "point.3.connected.trianglepath.dotted"
-            }
+            return "flowchart"
+        case .map:
+            return "point.3.connected.trianglepath.dotted"
         }
     }
 
@@ -388,13 +322,10 @@ private struct ActivityRailEntryButton: View {
         switch entry {
         case .notes:
             return L10n.t("Notes · 笔记与页面 (⌃1)", "Notes & Pages (⌃1)")
-        case .reader:
-            return L10n.t("Reader · 超级阅读器与思维导图 (⌘6)", "Super Reader & Mind Map (⌘6)")
         case .pad:
-            return L10n.t(
-                "Pad · 思维导图 ⌘8 / 节点流图 ⌘5 / 笔记拓扑 ⌘4（右键快速切换）",
-                "Pad · Mind Map ⌘8 / Node Flow ⌘5 / Note Topology ⌘4 (Right-click)"
-            )
+            return L10n.t("Pad · 节点流图 (⌘5)", "Pad · Node Flow (⌘5)")
+        case .map:
+            return L10n.t("Map · 笔记拓扑 (⌘4)", "Map · Note Topology (⌘4)")
         }
     }
 

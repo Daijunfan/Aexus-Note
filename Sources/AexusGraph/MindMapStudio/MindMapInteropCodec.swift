@@ -94,24 +94,6 @@ public enum MindMapInteropCodec {
             } else if let hyperlink = node.hyperlinkURL {
                 dict["href"] = hyperlink
             }
-            let studyDocumentId = node.linkedStudyDocumentId ?? document.linkedStudyDocId
-            let studySource: AexusEntityURI?
-            if let excerptId = node.linkedStudyExcerptId {
-                studySource = studyDocumentId.map {
-                    AexusEntityURI(kind: .studyDocument, entityId: $0, subId: excerptId.uuidString, pageIndex: node.sourcePageIndex)
-                } ?? AexusEntityURI(kind: .studyExcerpt, entityId: excerptId, pageIndex: node.sourcePageIndex)
-            } else if node.id == document.rootNodeId, let studyDocumentId {
-                studySource = AexusEntityURI(kind: .studyDocument, entityId: studyDocumentId)
-            } else {
-                studySource = nil
-            }
-            if let studySource {
-                if dict["href"] == nil {
-                    dict["href"] = studySource.urlString
-                } else {
-                    dict["extensions"] = [["provider": xmindStudySourceProvider, "content": studySource.urlString]]
-                }
-            }
             if !node.labels.isEmpty {
                 dict["labels"] = node.labels
             }
@@ -283,19 +265,13 @@ public enum MindMapInteropCodec {
 
             let hyperlink = dict["href"] as? String
             let primaryLink = hyperlink.flatMap(AexusEntityURI.parse)
-            let extensionLink = (dict["extensions"] as? [[String: Any]])?
-                .first(where: { $0["provider"] as? String == xmindStudySourceProvider })?["content"] as? String
-            let studySource = extensionLink.flatMap(AexusEntityURI.parse) ?? primaryLink
-            let studyDocumentId = studySource?.kind == .studyDocument ? studySource?.entityId : nil
-            let studyExcerptId = studySource?.kind == .studyExcerpt ? studySource?.entityId
-                : studyDocumentId.flatMap { _ in studySource?.subId.flatMap(UUID.init(uuidString:)) }
 
             nodes.append(MindMapNodeModel(
                 id: id,
                 parentId: isDetached ? nil : parentId,
                 title: rawTitle.isEmpty ? "Topic" : rawTitle,
                 noteText: noteText,
-                sourcePageIndex: studyExcerptId == nil ? nil : studySource?.pageIndex,
+                sourcePageIndex: nil,
                 marker: mappedMarker,
                 labels: labels,
                 hyperlinkURL: primaryLink == nil ? hyperlink : nil,
@@ -304,8 +280,8 @@ public enum MindMapInteropCodec {
                 sortOrder: sortOrder,
                 floatingPosition: floatingPos,
                 linkedNoteId: primaryLink?.kind == .note ? primaryLink?.entityId : nil,
-                linkedStudyDocumentId: studyDocumentId,
-                linkedStudyExcerptId: studyExcerptId,
+                linkedStudyDocumentId: nil,
+                linkedStudyExcerptId: nil,
                 createdAt: now,
                 updatedAt: now
             ))

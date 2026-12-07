@@ -8,7 +8,6 @@ import AexusCore
 public enum OmniSearchCategory: String, CaseIterable, Identifiable, Sendable {
     case all
     case notes
-    case study
     case workspace
     case canvas
     case commands
@@ -20,7 +19,6 @@ public enum OmniSearchCategory: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .all: return L10n.t("全部", "All")
         case .notes: return L10n.t("笔记", "Notes")
-        case .study: return L10n.t("阅读", "Reader")
         case .workspace: return L10n.t("空间", "Workspace")
         case .canvas: return L10n.t("画板", "Pad")
         case .commands: return L10n.t("命令", "Commands")
@@ -32,9 +30,8 @@ public enum OmniSearchCategory: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .all: return "sparkles"
         case .notes: return "doc.text"
-        case .study: return "book.pages"
         case .workspace: return "square.grid.2x2"
-        case .canvas: return "scribble.variable"
+        case .canvas: return "flowchart"
         case .commands: return "command"
         case .attachments: return "paperclip"
         }
@@ -65,9 +62,7 @@ public final class GlobalOmniSearchController: ObservableObject {
         let resolvedApp = appState ?? monitoredAppState
         if let resolvedApp {
             monitoredAppState = resolvedApp
-            resolvedApp.studyStore.bootstrapIfNeeded()
             resolvedApp.blockWorkspaceStore.bootstrapIfNeeded()
-            resolvedApp.mindMapStore.bootstrapIfNeeded()
             resolvedApp.drawioStore.bootstrapIfNeeded()
             if resolvedApp.sidebarStore.isShortcutCheatSheetPresented {
                 resolvedApp.sidebarStore.isShortcutCheatSheetPresented = false
@@ -205,7 +200,7 @@ public final class GlobalOmniSearchController: ObservableObject {
 // MARK: - Top Toolbar Frosted-Glass Omni-Search Pill (`TopToolbarSearchPillView`)
 
 /// Commercial-grade Apple Sequoia frosted-glass search capsule placed in the main window toolbar.
-/// Displays `🔍 搜索笔记、画布与文献… ⌘K` when idle, and surfaces live query + match count + 1-click clear when active.
+/// Displays `🔍 搜索笔记、画板与图谱… ⌘K` when idle, and surfaces live query + match count + 1-click clear when active.
 public struct TopToolbarSearchPillView: View {
     public let appState: AppState
     @ObservedObject private var sidebarStore: SidebarStore
@@ -246,7 +241,8 @@ public struct TopToolbarSearchPillView: View {
     }
 
     private var trimmedActiveQuery: String {
-        sidebarStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = sidebarStore.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix(">") ? "" : trimmed
     }
 
     private var activeFilterCount: Int {
@@ -281,7 +277,7 @@ public struct TopToolbarSearchPillView: View {
             } label: {
                 ViewThatFits(in: .horizontal) {
                     pillLabelContent(
-                        placeholder: L10n.t("搜索笔记、画板与文献…", "Search notes, Pad & Reader…"),
+                        placeholder: L10n.t("搜索笔记、画板与图谱…", "Search notes, Pad & Map…"),
                         accentColor: accentColor,
                         accessibleAccent: accessibleAccent,
                         activeCount: activeCount,
@@ -319,7 +315,7 @@ public struct TopToolbarSearchPillView: View {
             }
             .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.975, cornerRadius: 14))
             .aexusPointingHand()
-            .help(L10n.t("全局搜索笔记、超级阅读器、多维空间与 Pad 画板 (⌘K / ⌘O / ⇧⌘F)", "Search notes, Super Reader, Workspace & Pad (⌘K / ⌘O / ⇧⌘F)"))
+            .help(L10n.t("搜索笔记、画板与图谱 (⌘K / ⌘O / ⇧⌘F)", "Search notes, Pad & Map (⌘K / ⌘O / ⇧⌘F)"))
             .accessibilityLabel(L10n.t("全局搜索", "Global Search"))
 
             if hasActiveSearchState {

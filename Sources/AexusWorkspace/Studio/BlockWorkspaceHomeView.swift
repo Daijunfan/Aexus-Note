@@ -71,8 +71,11 @@ public struct BlockWorkspaceHomeView: View {
                             libraryRow(child.name, icon: child.icon, detail: nil) { openFolder?(child.id) }
                         }
                         ForEach(folder.pages) { page in
-                            libraryRow(page.title.isEmpty ? L10n.t("无标题页面", "Untitled Page") : page.title, icon: page.icon,
-                                       detail: page.kind == .notes ? L10n.t("笔记", "Notes") : L10n.t("Notion 页面", "Notion")) {
+                            let pageTitle = page.title.isEmpty
+                                ? L10n.t("无标题页面", "Untitled Page")
+                                : LaTeXDisplayFormatter.formatForDisplay(page.title)
+                            libraryRow(pageTitle, icon: page.icon,
+                                       detail: page.kind == .notes ? L10n.t("笔记", "Notes") : L10n.t("块页面", "Page")) {
                                 if page.kind == .notes { store.onOpenNote?(page.reference.id) }
                                 else { store.selectPage(page.reference.id) }
                             }
@@ -111,10 +114,27 @@ public struct BlockWorkspaceHomeView: View {
             }
             Toggle(L10n.t("显示页面待办", "Show Page To-dos"), systemImage: "checklist", isOn: $showsTasks)
         } label: {
-            Label(L10n.t("页面工具", "Page Tools"), systemImage: "ellipsis.circle")
-                .font(.system(size: 12, weight: .medium))
+            HStack(spacing: 5) {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 12, weight: .medium))
+                Text(L10n.t("页面工具", "Page Tools"))
+                    .font(.system(size: 12, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(BlockWorkspaceTheme.secondaryText)
+            }
+            .foregroundStyle(BlockWorkspaceTheme.primaryText)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(BlockWorkspaceTheme.secondaryChip(colorScheme), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(BlockWorkspaceTheme.divider(colorScheme), lineWidth: 0.75)
+            )
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .tint(BlockWorkspaceTheme.primaryText)
         .fixedSize()
     }
 
@@ -128,15 +148,27 @@ public struct BlockWorkspaceHomeView: View {
 
     private var recentSection: some View {
         let notes = recentNotes.map {
-            Recent(id: $0.id, title: $0.title, updatedAt: $0.updatedAt, icon: "note.text", kind: .notes)
+            Recent(
+                id: $0.id,
+                title: LaTeXDisplayFormatter.formatForDisplay($0.title),
+                updatedAt: $0.updatedAt,
+                icon: "note.text",
+                kind: .notes
+            )
         }
         let pages = store.recentPages.map {
-            Recent(id: $0.id, title: $0.localizedDisplayTitle, updatedAt: $0.updatedAt, icon: $0.icon, kind: .notion)
+            Recent(
+                id: $0.id,
+                title: LaTeXDisplayFormatter.formatForDisplay($0.localizedDisplayTitle),
+                updatedAt: $0.updatedAt,
+                icon: $0.icon,
+                kind: .notion
+            )
         }
         let recent = (notes + pages).sorted { $0.updatedAt > $1.updatedAt }.prefix(8)
         return section(L10n.t("最近编辑", "Recently Edited")) {
             if recent.isEmpty {
-                Text(L10n.t("新建笔记或 Notion 页面后会显示在这里。", "New Notes or Notion pages will appear here."))
+                Text(L10n.t("新建笔记或块页面后会显示在这里。", "New notes or block pages will appear here."))
                     .font(.system(size: 13))
                     .foregroundStyle(BlockWorkspaceTheme.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -145,7 +177,7 @@ public struct BlockWorkspaceHomeView: View {
                 ForEach(recent) { item in
                     libraryRow(
                         item.title, icon: item.icon,
-                        detail: "\(item.kind == .notes ? L10n.t("笔记", "Notes") : L10n.t("Notion 页面", "Notion")) · \(BlockWorkspaceTimeFormatter.relativeUpdatedString(for: item.updatedAt))"
+                        detail: "\(item.kind == .notes ? L10n.t("笔记", "Notes") : L10n.t("块页面", "Page")) · \(BlockWorkspaceTimeFormatter.relativeUpdatedString(for: item.updatedAt))"
                     ) {
                         if item.kind == .notes { store.onOpenNote?(item.id) }
                         else { store.selectPage(item.id) }
@@ -204,7 +236,7 @@ public struct BlockWorkspaceHomeView: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 BlockWorkspaceIconBadge(icon: icon, size: round(25 * z), glyphSize: 13 * z, cornerRadius: 6)
-                Text(title)
+                Text(LaTeXDisplayFormatter.formatForDisplay(title))
                     .font(.system(size: 13.5 * z, weight: .medium))
                     .foregroundStyle(BlockWorkspaceTheme.primaryText)
                     .lineLimit(1)

@@ -167,20 +167,6 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                     }
                     return nil
                 }
-                if let appState = self?.appState,
-                   appState.sidebarStore.centerMode == .mindmapStudio {
-                    if flags.contains(.shift) {
-                        if appState.mindMapStore.canRedo {
-                            appState.mindMapStore.redo()
-                            return nil
-                        }
-                    } else {
-                        if appState.mindMapStore.canUndo {
-                            appState.mindMapStore.undo()
-                            return nil
-                        }
-                    }
-                }
                 if let appState = self?.appState {
                     let isWorkspaceDatabaseActive: Bool = {
                         if appState.sidebarStore.centerMode == .databaseStudio { return true }
@@ -229,12 +215,6 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                 if let textView = keyWindow.firstResponder as? NSTextView {
                     guard textView.isEditable, !textView.hasMarkedText() else { return event }
                     textView.undoManager?.redo()
-                    return nil
-                }
-                if let appState = self?.appState,
-                   appState.sidebarStore.centerMode == .mindmapStudio,
-                   appState.mindMapStore.canRedo {
-                    appState.mindMapStore.redo()
                     return nil
                 }
                 if let appState = self?.appState {
@@ -949,8 +929,6 @@ private struct AexusMenuCommands: Commands {
                 } else if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
                     guard tv.isEditable && !tv.hasMarkedText() else { return }
                     tv.undoManager?.undo()
-                } else if sidebarStore.centerMode == .mindmapStudio && appState.mindMapStore.canUndo {
-                    appState.mindMapStore.undo()
                 } else if isWorkspaceDatabaseActive && appState.workspaceStore.canUndo {
                     withAnimation(WorkspaceDesignTokens.microSpring) {
                         appState.workspaceStore.undoLastAction()
@@ -970,8 +948,6 @@ private struct AexusMenuCommands: Commands {
                 } else if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
                     guard tv.isEditable && !tv.hasMarkedText() else { return }
                     tv.undoManager?.redo()
-                } else if sidebarStore.centerMode == .mindmapStudio && appState.mindMapStore.canRedo {
-                    appState.mindMapStore.redo()
                 } else if isWorkspaceDatabaseActive && appState.workspaceStore.canRedo {
                     withAnimation(WorkspaceDesignTokens.microSpring) {
                         appState.workspaceStore.redoLastAction()
@@ -1228,9 +1204,7 @@ private struct AexusMenuCommands: Commands {
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .list
                 if sidebarStore.activeSidebarTab == .drawio
-                    || sidebarStore.activeSidebarTab == .study
                     || sidebarStore.activeSidebarTab == .workspace
-                    || sidebarStore.activeSidebarTab == .mindmap
                     || sidebarStore.activeSidebarTab == .graph {
                     sidebarStore.activeSidebarTab = .explorer
                 }
@@ -1245,9 +1219,7 @@ private struct AexusMenuCommands: Commands {
                 sidebarStore.centerMode = .noteEditor
                 sidebarStore.viewMode = .gallery
                 if sidebarStore.activeSidebarTab == .drawio
-                    || sidebarStore.activeSidebarTab == .study
                     || sidebarStore.activeSidebarTab == .workspace
-                    || sidebarStore.activeSidebarTab == .mindmap
                     || sidebarStore.activeSidebarTab == .graph {
                     sidebarStore.activeSidebarTab = .explorer
                 }
@@ -1266,27 +1238,17 @@ private struct AexusMenuCommands: Commands {
 
             Divider()
 
-            Button(L10n.t("超级阅读器 (Reader)", "Super Reader (Reader)")) {
-                appState.openStudyStudio()
-            }
-            .keyboardShortcut("6", modifiers: .command)
-
             Button(L10n.t("页面与数据库", "Pages & Databases")) {
                 appState.openBlockWorkspace()
             }
             .keyboardShortcut("7", modifiers: .command)
-
-            Button(L10n.t("Pad · 思维导图", "Pad · Mind Map")) {
-                appState.openMindMapStudio()
-            }
-            .keyboardShortcut("8", modifiers: .command)
 
             Button(L10n.t("Pad · 节点流图", "Pad · Node Flow")) {
                 appState.openDrawioStudio()
             }
             .keyboardShortcut("5", modifiers: .command)
 
-            Button(L10n.t("Pad · 笔记拓扑", "Pad · Note Topology")) {
+            Button(L10n.t("Map · 笔记拓扑", "Map · Note Topology")) {
                 appState.openNoteTopologyStudio()
             }
             .keyboardShortcut("4", modifiers: .command)
@@ -1333,14 +1295,25 @@ private struct AexusMenuCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.option, .command])
 
+            let isDrawioSplitMode = sidebarStore.centerMode == .drawioStudio
+            let canToggleNoteInspector = sidebarStore.centerMode == .noteEditor
+                && sidebarStore.activeSidebarTab != .trash
+                && sidebarStore.selectedDestination != .recentlyDeleted
+                && (appState.isFocusMode || (sidebarStore.viewMode != .attachments && sidebarStore.viewMode != .graph))
+                && appState.activeNote.map { !$0.isDeleted } == true
             Button(
-                appState.isInspectorVisible
-                    ? L10n.t("隐藏右侧检查器", "Hide Inspector")
-                    : L10n.t("显示右侧检查器", "Show Inspector")
+                isDrawioSplitMode
+                    ? (appState.drawioStore.isSplitStudioVisible
+                        ? L10n.t("隐藏右侧分屏笔记", "Hide Split Note")
+                        : L10n.t("显示右侧分屏笔记", "Show Split Note"))
+                    : (appState.isInspectorVisible
+                        ? L10n.t("隐藏右侧检查器", "Hide Inspector")
+                        : L10n.t("显示右侧检查器", "Show Inspector"))
             ) {
                 appState.toggleInspector()
             }
             .keyboardShortcut("i", modifiers: [.option, .command])
+            .disabled(!(isDrawioSplitMode || canToggleNoteInspector))
 
             Button(
                 appState.isFocusMode

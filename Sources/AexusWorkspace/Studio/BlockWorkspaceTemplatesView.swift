@@ -64,7 +64,7 @@ internal extension BlockWorkspaceStarterBlueprint {
             return BlockWorkspaceStarterBlueprint(
                 id: id,
                 title: "Daily Brief & Action Log",
-                subtitle: "Bring together your top 3 priorities, study excerpts, and quick reflection for a focused day.",
+                subtitle: "Bring together your top 3 priorities, key notes, and quick reflection for a focused day.",
                 category: category,
                 icon: icon,
                 tintHex: tintHex,
@@ -73,10 +73,10 @@ internal extension BlockWorkspaceStarterBlueprint {
                 createsStandaloneDatabase: createsStandaloneDatabase,
                 embedsInlineDatabase: embedsInlineDatabase,
                 previewBlocks: [
-                    .callout("Focus on high-signal work: capture today's key decisions, to-dos, and study references.", icon: "☀️", tone: .orange),
+                    .callout("Focus on high-signal work: capture today's key decisions, to-dos, and linked references.", icon: "☀️", tone: .orange),
                     .heading2("Top 3 Priorities Today"),
                     .todo("Advance the most important architecture or research milestone", isChecked: false),
-                    .todo("Review MarginNote study excerpts and synthesize takeaways", isChecked: false),
+                    .todo("Review linked notes and synthesize takeaways", isChecked: false),
                     .todo("Spend 10 minutes in the evening clearing inbox and planning tomorrow", isChecked: false),
                     .divider(),
                     .columnList(columns: [
@@ -155,7 +155,7 @@ internal extension BlockWorkspaceStarterBlueprint {
                     ]),
                     .toggle("Expand: Reproduction & Follow-up Ideas", isExpanded: true, children: [
                         .todo("Run minimal baseline comparison locally", isChecked: false),
-                        .todo("Send key theorems and notes to Study Reader", isChecked: false)
+                        .todo("Organize key theorems and notes into Node Flow", isChecked: false)
                     ])
                 ],
                 defaultProperties: ["Domain": "AI / Systems", "Venue": "2026", "Reading Status": "Deep Reading"]
@@ -328,7 +328,7 @@ public struct BlockWorkspaceTemplateGallerySheet: View {
         HStack(spacing: 12) {
             BlockWorkspaceIconBadge(icon: "sparkles", tintHex: "#E5A900", size: 28, glyphSize: 14, cornerRadius: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(L10n.t("Notion 页面与多视图数据库模板中心", "Page & Multi-View Database Templates"))
+                Text(L10n.t("块页面与多视图数据库模板中心", "Page & Multi-View Database Templates"))
                     .font(.system(size: 15.5, weight: .bold))
                     .foregroundStyle(BlockWorkspaceTheme.primaryText)
                 Text(L10n.t("精选 6 套科研、工程研发与每日复盘结构化工作流蓝图", "6 curated blueprints for research, engineering, and daily reviews"))

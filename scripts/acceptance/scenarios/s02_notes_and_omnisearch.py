@@ -81,7 +81,7 @@ def t1_f05_02(ctx: TestContext) -> str:
     surface="Offscreen+Repo",
     readiness=READINESS_M2,
     title="OmniSearch Tab / Shift-Tab cycles categories cleanly and Esc dismisses",
-    description="Verify GlobalOmniSearchOverlay category cycling across all 5 studio spaces and Esc dismissal.",
+    description="Verify GlobalOmniSearchOverlay category cycling across Notes, Pad, Map and the remaining studios plus Esc dismissal.",
     module=MOD,
 )
 def t1_f05_03(ctx: TestContext) -> str:
@@ -770,11 +770,11 @@ def t2_f07_05(ctx: TestContext) -> str:
 @register_test(
     test_id="T3-04",
     tier="tier3",
-    feature="F05+F11+F12+F09",
+    feature="F05+F12+F09",
     surface="Offscreen+Repo",
     readiness=READINESS_M2,
-    title="OmniSearch '>' command routing across Study, Workspace, MindMap, Diagram & Notes",
-    description="Verify GlobalOmniSearchOverlay '>' commands route to all 5 workspaces cleanly.",
+    title="OmniSearch '>' command routing across Notes, Pad, Map, Workspace & MindMap",
+    description="Verify GlobalOmniSearchOverlay '>' commands route to Notes, Pad, Map and the remaining studios cleanly.",
     module=MOD,
 )
 def t3_04(ctx: TestContext) -> str:
@@ -783,7 +783,7 @@ def t3_04(ctx: TestContext) -> str:
     if not contracts["omnisearch_command_mode_present"]:
         raise TestFailure("GlobalOmniSearchOverlay missing '>' command mode prefix handling")
     omni_src = ctx.read_source("Sources/AexusNotesApp/Views/TopSearch/GlobalOmniSearchOverlay.swift")
-    for kw in ("study", "workspace"):
+    for kw in ("workspace", "drawio", "pad"):
         if kw not in omni_src.lower():
             raise TestFailure(f"GlobalOmniSearchOverlay missing '>' studio target {kw!r}")
     return "OmniSearch '>' command routing across all studios verified"

@@ -8,10 +8,6 @@ import AexusCore
 public enum ModuleEmptyStateKind: String, CaseIterable, Identifiable, Sendable {
     case notes
     case emptyFolder
-    case studyShelf
-    case studyBoard
-    case studyCaughtUp
-    case mindMap
     case diagram
     case workspaceDatabase
     case searchNoResults
@@ -24,10 +20,6 @@ public enum ModuleEmptyStateKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .notes: return "note.text"
         case .emptyFolder: return "folder.badge.plus"
-        case .studyShelf: return "book.pages"
-        case .studyBoard: return "rectangle.on.rectangle.angled"
-        case .studyCaughtUp: return "checkmark.seal.fill"
-        case .mindMap: return "arrow.triangle.branch"
         case .diagram: return "flowchart"
         case .workspaceDatabase: return "square.grid.2x2"
         case .searchNoResults: return "magnifyingglass"
@@ -40,10 +32,6 @@ public enum ModuleEmptyStateKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .notes: return L10n.t("选择或新建一篇笔记", "Select or Create a Note")
         case .emptyFolder: return L10n.t("此文件夹暂无笔记", "No Notes in This Folder")
-        case .studyShelf: return L10n.t("开启超级阅读器", "Open Super Reader")
-        case .studyBoard: return L10n.t("尚无阅读摘录卡片", "No Excerpts Yet")
-        case .studyCaughtUp: return L10n.t("阅读进度已全部完成", "All Caught Up")
-        case .mindMap: return L10n.t("开启 Pad · 思维导图", "Start a Mind Map")
         case .diagram: return L10n.t("创建 Pad · 节点流图", "Create a Node Flow")
         case .workspaceDatabase: return L10n.t("构建多维结构化空间", "Build Your Block Workspace")
         case .searchNoResults: return L10n.t("未找到匹配内容", "No Matching Results")
@@ -63,26 +51,6 @@ public enum ModuleEmptyStateKind: String, CaseIterable, Identifiable, Sendable {
             return L10n.t(
                 "在此文件夹下创建第一篇笔记，或从模板快速生成结构化文档。",
                 "Create your first note here, or start from a structured template."
-            )
-        case .studyShelf:
-            return L10n.t(
-                "导入 PDF、EPUB、网页 HTML、Markdown、RTF/DOCX 或图片，沉浸阅读并划词生成思维导图摘录。",
-                "Import PDF, EPUB, Web HTML, Markdown, RTF/DOCX, or images for distraction-free reading and Mind Map excerpts."
-            )
-        case .studyBoard:
-            return L10n.t(
-                "在阅读区划选重点文字或框选图表区域，摘录卡片将自动汇聚至思维导图并支持一键回跳原文。",
-                "Highlight key passages or snip figures while reading to build your Mind Map with one-click jump-back to source."
-            )
-        case .studyCaughtUp:
-            return L10n.t(
-                "当前文献已整理完毕，可继续导入新文档或回到导图梳理知识脉络。",
-                "Your reading queue is complete. Import a new document or refine your Mind Map."
-            )
-        case .mindMap:
-            return L10n.t(
-                "120Hz 原生矢量画板，支持 Tab / Return 极速延展分支、7 大结构与大纲演说视图。",
-                "120Hz native vector canvas with Tab / Return rapid branching, 7 layouts, and outline presentation mode."
             )
         case .diagram:
             return L10n.t(
@@ -115,9 +83,6 @@ public enum ModuleEmptyStateKind: String, CaseIterable, Identifiable, Sendable {
     public var defaultAccentHex: String? {
         switch self {
         case .notes, .emptyFolder: return nil
-        case .studyShelf, .studyBoard: return "#E5A900"
-        case .studyCaughtUp: return "#34C759"
-        case .mindMap: return "#AF52DE"
         case .diagram: return "#F08705"
         case .workspaceDatabase: return "#007AFF"
         case .searchNoResults: return nil
@@ -132,25 +97,6 @@ public enum ModuleEmptyStateKind: String, CaseIterable, Identifiable, Sendable {
             return [
                 ModuleEmptyStateTip(icon: "function", text: L10n.t("输入算式加 = 自动求值", "End math with = to evaluate"), shortcut: "="),
                 ModuleEmptyStateTip(icon: "link", text: L10n.t("双链关联任意笔记", "Link any note with wikilinks"), shortcut: "[[")
-            ]
-        case .studyShelf:
-            return [
-                ModuleEmptyStateTip(icon: "arrow.down.doc", text: L10n.t("支持拖拽 PDF / EPUB / 网页 / 文档入库", "Drop PDF, EPUB, Web HTML, MD & docs"), shortcut: nil),
-                ModuleEmptyStateTip(icon: "arrow.triangle.branch", text: L10n.t("划词摘录直连思维导图", "Highlights sync to Mind Map"), shortcut: "⌘6")
-            ]
-        case .studyBoard:
-            return [
-                ModuleEmptyStateTip(icon: "highlighter", text: L10n.t("底部胶囊切换划词 / 框选 / 手写", "Use capsule to highlight, snip, or ink"), shortcut: nil),
-                ModuleEmptyStateTip(icon: "arrow.up.backward.circle", text: L10n.t("点击卡片页码秒回原文", "Click page badge to jump back to source"), shortcut: nil)
-            ]
-        case .studyCaughtUp:
-            return [
-                ModuleEmptyStateTip(icon: "arrow.triangle.branch", text: L10n.t("整理导图脉络", "Organize Mind Map excerpts"), shortcut: "⌘8")
-            ]
-        case .mindMap:
-            return [
-                ModuleEmptyStateTip(icon: "plus.rectangle.on.rectangle", text: L10n.t("新建子主题", "Add child topic"), shortcut: "Tab"),
-                ModuleEmptyStateTip(icon: "return", text: L10n.t("新建同级主题", "Add sibling topic"), shortcut: "↩")
             ]
         case .diagram:
             return [
@@ -228,7 +174,7 @@ public struct ModuleEmptyStateAction {
 // MARK: - Commercial Apple-Native Empty State Card (`ModuleEmptyStateView`)
 
 /// Universal Sequoia Light Paper & Dark Aqua empty-state presentation component.
-/// Eliminates bare single-line gray placeholders across Notes, Study, MindMap, Diagram,
+/// Eliminates bare single-line gray placeholders across Notes, Pad (Node Flow), Map (Topology),
 /// Workspace Database, Search, Attachments, and Trash with luminous icon halos, concise value guidance,
 /// discovery hints, and spring-loaded primary/secondary CTAs.
 public struct ModuleEmptyStateView: View {

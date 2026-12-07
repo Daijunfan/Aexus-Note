@@ -573,7 +573,7 @@ public enum MindMapBuiltInTemplate: String, CaseIterable, Hashable, Sendable, Id
             doc.addChildTopic(to: w.id, title: "Plugin Marketplace Ecosystem")
 
             let o = doc.addChildTopic(to: rootId, title: "Opportunities", colorHex: "#3B82F6", marker: .idea, labels: ["External"], preferredSide: .left)
-            let o1 = doc.addChildTopic(to: o.id, title: "Integrated Study + Notion + Visual Canvas Hub", marker: .priority1)
+            let o1 = doc.addChildTopic(to: o.id, title: "Integrated Notes + Pages + Pad + Map Hub", marker: .priority1)
             doc.addChildTopic(to: o.id, title: "On-Device AI Synthesis Workflows")
 
             let t = doc.addChildTopic(to: rootId, title: "Threats", colorHex: "#EF4444", marker: .flag, labels: ["External"], preferredSide: .left)
@@ -586,16 +586,16 @@ public enum MindMapBuiltInTemplate: String, CaseIterable, Hashable, Sendable, Id
         case .quarterlyOKR:
             doc.annotations.showMiniMap = false
             let o1 = doc.addChildTopic(to: rootId, title: L10n.t("O1：打造无缝知识融合体验", "O1: Deliver Seamless Knowledge Convergence"), colorHex: "#E5A900", marker: .priority1)
-            var kr1 = doc.addChildTopic(to: o1.id, title: L10n.t("KR1：超级阅读器全格式流畅渲染", "KR1: Super Reader Multi-Format Smooth Rendering"), marker: .task75, labels: [L10n.t("阅读", "Reader")])
+            var kr1 = doc.addChildTopic(to: o1.id, title: L10n.t("KR1：富文本笔记与离线检索体验", "KR1: Rich Notes & Instant FTS5 Search"), marker: .task75, labels: [L10n.t("笔记", "Notes")])
             var kr2 = doc.addChildTopic(to: o1.id, title: L10n.t("KR2：多栏块页面与结构化数据库", "KR2: Multi-Column Block Pages & Database V2"), marker: .task50, labels: [L10n.t("页面", "Pages")])
-            var kr3 = doc.addChildTopic(to: o1.id, title: L10n.t("KR3：一体化画板（导图 / 流图 / 拓扑）", "KR3: Unified Pad (Mind Map · Node Flow · Topology)"), marker: .task100, labels: [L10n.t("画板", "Pad")])
+            var kr3 = doc.addChildTopic(to: o1.id, title: L10n.t("KR3：画板节点流图与笔记拓扑映射", "KR3: Pad Node Flow & Map Note Topology"), marker: .task100, labels: [L10n.t("画板", "Pad")])
 
             let o2 = doc.addChildTopic(to: rootId, title: L10n.t("O2：零回退质量与开放互操作", "O2: Zero-Regression Quality & Interop"), colorHex: "#007AFF", marker: .priority2)
             var kr4 = doc.addChildTopic(to: o2.id, title: L10n.t("KR1：100% 无损本地 SQLite 存储", "KR1: 100% Lossless Local SQLite Storage"), marker: .task100, labels: ["SQLite"])
             var kr5 = doc.addChildTopic(to: o2.id, title: L10n.t("KR2：完整 .xmind / .drawio / Markdown 互通", "KR2: Full .xmind / .drawio / Markdown Round-Trip"), marker: .task75, labels: [L10n.t("互通", "Interop")])
 
             if let idx = doc.indexOfNode(id: kr1.id) {
-                kr1.taskInfo = MindMapNodeTaskInfo(startDate: today, endDate: cal.date(byAdding: .day, value: 5, to: today), progress: 75, assignee: L10n.t("阅读团队", "Reader Team"))
+                kr1.taskInfo = MindMapNodeTaskInfo(startDate: today, endDate: cal.date(byAdding: .day, value: 5, to: today), progress: 75, assignee: L10n.t("笔记团队", "Notes Team"))
                 doc.nodes[idx] = kr1
             }
             if let idx = doc.indexOfNode(id: kr2.id) {
@@ -618,10 +618,10 @@ public enum MindMapBuiltInTemplate: String, CaseIterable, Hashable, Sendable, Id
 
         case .fiveWOneH:
             let branches: [(String, String, MindMapBranchSide, [String])] = [
-                ("Why (Purpose)", "#EF4444", .right, ["Eliminate app-switching friction", "Keep reading, thinking & notes in one vault"]),
-                ("What (Scope)", "#F97316", .right, ["Super Reader (PDF / EPUB / Web)", "Block Pages & Databases", "Unified Pad (Mind Map · Node Flow · Note Topology)"]),
+                ("Why (Purpose)", "#EF4444", .right, ["Eliminate app-switching friction", "Keep writing, diagramming & mapping in one vault"]),
+                ("What (Scope)", "#F97316", .right, ["Rich Notes & FTS5 Search", "Block Pages & Databases", "Pad (Node Flow) & Map (Note Topology)"]),
                 ("Who (Users)", "#10B981", .right, ["Researchers & Students", "Engineers & Architects", "Product Strategists"]),
-                ("When (Cadence)", "#3B82F6", .left, ["Daily capture & FSRS review", "Weekly synthesis & planning"]),
+                ("When (Cadence)", "#3B82F6", .left, ["Daily capture & quick notes", "Weekly synthesis & planning"]),
                 ("Where (Surface)", "#8B5CF6", .left, ["macOS 14+ Native Desktop", "Offline SQLite WAL Storage"]),
                 ("How (Execution)", "#06B6D4", .left, ["Zero external dependencies", "EntityCrossLink bidirectional graph"])
             ]
@@ -634,8 +634,8 @@ public enum MindMapBuiltInTemplate: String, CaseIterable, Hashable, Sendable, Id
 
         case .productRoadmap:
             let phases: [(String, Int, Int, Int, [String])] = [
-                ("Phase 1 · Architecture", 0, 3, 100, ["Schema v6 & CrossLink Engine", "Unified 5-Icon Activity Rail"]),
-                ("Phase 2 · Core Engines", 3, 8, 75, ["PDFKit Reader & FSRS v5", "Visual Canvas MindMap & Diagram"]),
+                ("Phase 1 · Architecture", 0, 3, 100, ["Schema v7 & CrossLink Engine", "Streamlined Activity Rail (Notes · Pad · Map)"]),
+                ("Phase 2 · Core Engines", 3, 8, 75, ["Rich Notes & Block Databases", "Pad Node Flow & Map Topology"]),
                 ("Phase 3 · Deep Polish", 8, 12, 25, ["120Hz Canvas & Spring Motion", "Full .xmind / .drawio / MD Export"]),
                 ("Phase 4 · Release Gate", 12, 14, 0, ["Stress Benchmarks & Zero Regression", "Signed macOS App Delivery"])
             ]
@@ -657,15 +657,15 @@ public enum MindMapBuiltInTemplate: String, CaseIterable, Hashable, Sendable, Id
 
         case .systemArchitecture:
             let app = doc.addChildTopic(to: rootId, title: "AexusNotesApp Shell", colorHex: "#0284C7", labels: ["UI Shell"])
-            doc.addChildTopic(to: app.id, title: "ActivityRailView (⌘5 / ⌘6 / ⌘7 / ⌘8)")
+            doc.addChildTopic(to: app.id, title: "ActivityRailView (Notes · Pad · Map)")
             doc.addChildTopic(to: app.id, title: "Top OmniSearch & QuickSwitcher")
 
             let engines = doc.addChildTopic(to: rootId, title: "Domain Studio Engines", colorHex: "#2D6A4F", labels: ["Modules"])
-            doc.addChildTopic(to: engines.id, title: "AexusStudy (Reader + FSRS)")
+            doc.addChildTopic(to: engines.id, title: "AexusEditor (Rich Text + Math + LaTeX)")
             doc.addChildTopic(to: engines.id, title: "AexusWorkspace (Blocks + DB V2)")
-            doc.addChildTopic(to: engines.id, title: "Pad (Mind Map · Node Flow · Note Topology)")
+            doc.addChildTopic(to: engines.id, title: "Pad (Node Flow) & Map (Note Topology)")
 
-            let core = doc.addChildTopic(to: rootId, title: "AexusCore Persistence", colorHex: "#7C3AED", labels: ["SQLite v6"])
+            let core = doc.addChildTopic(to: rootId, title: "AexusCore Persistence", colorHex: "#7C3AED", labels: ["SQLite v7"])
             doc.addChildTopic(to: core.id, title: "WAL + FTS5 Serial Queue")
             doc.addChildTopic(to: core.id, title: "EntityCrossLink Bidirectional Bus")
 
@@ -688,8 +688,8 @@ public enum MindMapBuiltInTemplate: String, CaseIterable, Hashable, Sendable, Id
             doc.addChildTopic(to: thesis.id, title: "Spatial organization boosts recall by linking visual anchors to source pages")
 
             let method = doc.addChildTopic(to: rootId, title: "Methodology & Architecture", colorHex: "#3D7A5A", marker: .idea)
-            doc.addChildTopic(to: method.id, title: "Normalized [0,1] PDF rect excerpts")
-            doc.addChildTopic(to: method.id, title: "FSRS v5 memory stability scheduling")
+            doc.addChildTopic(to: method.id, title: "Structured bidirectional wiki links & backlinks")
+            doc.addChildTopic(to: method.id, title: "Local-first SQLite WAL + FTS5 full-text indexing")
 
             let synthesis = doc.addChildTopic(to: rootId, title: "Critical Synthesis & Next Steps", colorHex: "#4A6FA5", marker: .question)
             doc.addChildTopic(to: synthesis.id, title: "Verify retention gains across multi-paper review decks")
@@ -699,9 +699,9 @@ public enum MindMapBuiltInTemplate: String, CaseIterable, Hashable, Sendable, Id
             let agenda = doc.addChildTopic(to: rootId, title: "1. Agenda & Context", marker: .flag)
             doc.addChildTopic(to: agenda.id, title: "Review Q4 architecture convergence milestones")
             let decisions = doc.addChildTopic(to: rootId, title: "2. Key Decisions", marker: .check)
-            doc.addChildTopic(to: decisions.id, title: "Unify Mind Map, Node Flow & Note Topology into Pad")
+            doc.addChildTopic(to: decisions.id, title: "Focus workspace around Notes, Pad (Node Flow) & Map (Topology)")
             let actions = doc.addChildTopic(to: rootId, title: "3. Action Items", marker: .priority1)
-            doc.addChildTopic(to: actions.id, title: "Ship ⌘6 Study, ⌘7 Workspace, ⌘5/⌘8 Visual Canvas", marker: .task75)
+            doc.addChildTopic(to: actions.id, title: "Ship Notes, Pad Node Flow, Map Topology & Block Pages", marker: .task75)
             doc.addChildTopic(to: actions.id, title: "Complete 120Hz spring animation polish", marker: .task50)
         }
 

@@ -124,7 +124,7 @@ def t1_f01_04(ctx: TestContext) -> str:
     feature="F01",
     surface="CLI+SQLite",
     readiness=READINESS_M5,
-    title="Cross-studio CLI mutations (Canvas, Workspace, Study, CrossLink) commit cleanly in WAL",
+    title="Cross-studio CLI mutations (Canvas, Workspace, CrossLink) commit cleanly in WAL",
     description="Create Canvas, BlockPage, and CrossLink via CLI and verify all tables + AppState sync coordinator.",
     module=MOD,
 )
@@ -528,12 +528,12 @@ def t1_f13_01(ctx: TestContext) -> str:
     feature="F13",
     surface="Offscreen+CLI",
     readiness=READINESS_M5,
-    title="All 5 studio inspectors render consistent Connected Entities / Backlinks UI",
+    title="Studio inspectors render consistent Connected Entities / Backlinks UI",
     description="Verify Connected Entities / entity_cross_links inspector integration across studios + CLI cross-link.",
     module=MOD,
 )
 def t1_f13_02(ctx: TestContext) -> str:
-    ctx.check_milestone(READINESS_M5, "Symmetrical cross-link inspectors in all 5 studios")
+    ctx.check_milestone(READINESS_M5, "Symmetrical cross-link inspectors across studios")
     contracts = ctx.source_contracts()
     if not contracts["crosslink_inspector_ui_all_studios"]:
         raise TestFailure(
@@ -871,38 +871,6 @@ def t3_05(ctx: TestContext) -> str:
         raise TestFailure(f"Rename did not propagate to CrossLink: {links!r}")
     ws.assert_real_db_untouched()
     return "Note rename propagated across Draw.io CrossLinks"
-
-
-@register_test(
-    test_id="T3-06",
-    tier="tier3",
-    feature="F13+F11+F07",
-    surface="CLI+SQLite",
-    readiness=READINESS_M5,
-    title="Study Excerpt <-> Note bidirectional cross-link & resolution",
-    description="Create Study excerpt + linked Note via CLI, verify bidirectional link resolution.",
-    module=MOD,
-)
-def t3_06(ctx: TestContext) -> str:
-    ctx.check_milestone(READINESS_M5)
-    iso_cli, ws = ctx.fresh_cli_workspace("t3_06")
-    pdf = ctx.create_minimal_pdf(ctx.run_dir / f"t3_06_{uuid.uuid4().hex[:6]}.pdf", "Study Link Paper", ["Page 1 Excerpt Source"])
-    doc_id = extract_uuid_from_data(iso_cli.assert_ok(iso_cli.run(["study", "import", str(pdf)]), "import pdf"))
-    exc_id = extract_uuid_from_data(
-        iso_cli.assert_ok(iso_cli.run(["study", "excerpt-add", doc_id, "--page", "0", "--quote", "Excerpt Source"]), "add excerpt")
-    )
-    note_id = extract_uuid_from_data(
-        iso_cli.assert_ok(iso_cli.run(["note", "create", "--title", "Excerpt Synthesis Note", "--body", "Linked"]), "note")
-    )
-    iso_cli.assert_ok(
-        iso_cli.run(["link", "add", "--from", f"aexus://studyExcerpt/{exc_id}", "--to", f"aexus://note/{note_id}", "--relation", "excerptSource"]),
-        "link",
-    )
-    rev = iso_cli.assert_ok(iso_cli.run(["link", "list", "--kind", "note", "--id", note_id]), "reverse link list")
-    if exc_id not in str(rev):
-        raise TestFailure(f"Bidirectional link missing excerpt {exc_id}: {rev!r}")
-    ws.assert_real_db_untouched()
-    return "Study Excerpt <-> Note bidirectional cross-link verified"
 
 
 @register_test(

@@ -141,10 +141,11 @@ public struct NodeFlowSelectionBindingPill: View {
     }
 
     private func boundContent(note: AexusCore.NoteSummary) -> some View {
-        let title = appState.liveNoteTitle(for: note.id) ?? note.title
-        let noteTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let rawTitle = appState.liveNoteTitle(for: note.id) ?? note.title
+        let formattedTitle = LaTeXDisplayFormatter.formatForDisplay(rawTitle)
+        let noteTitle = formattedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? L10n.t("无标题笔记", "Untitled Note")
-            : title
+            : formattedTitle
 
         return HStack(spacing: 5) {
             // Bound Note Identity
@@ -341,8 +342,12 @@ public struct NodeFlowNotePickerView: View {
         guard !q.isEmpty else { return all }
         return all.filter { note in
             let folderName = appState.foldersById[note.folderId]?.name.lowercased() ?? ""
+            let formattedTitle = LaTeXDisplayFormatter.formatForDisplay(note.title).lowercased()
+            let formattedSnippet = LaTeXDisplayFormatter.formatForDisplay(note.snippet).lowercased()
             return note.title.lowercased().contains(q)
+                || formattedTitle.contains(q)
                 || note.snippet.lowercased().contains(q)
+                || formattedSnippet.contains(q)
                 || folderName.contains(q)
                 || note.tags.contains(where: { $0.lowercased().contains(q) })
         }
@@ -497,9 +502,10 @@ public struct NodeFlowNotePickerView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 3) {
                         ForEach(filteredNotes) { note in
-                            let displayTitle = note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            let formattedTitle = LaTeXDisplayFormatter.formatForDisplay(note.title)
+                            let displayTitle = formattedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 ? L10n.t("无标题笔记", "Untitled Note")
-                                : note.title
+                                : formattedTitle
                             let folder = appState.foldersById[note.folderId]
                             let isCurrentlyBound = (note.id == currentBoundNoteId)
 
@@ -527,7 +533,7 @@ public struct NodeFlowNotePickerView: View {
                                             }
                                         }
                                         if !note.snippet.isEmpty {
-                                            Text(note.snippet)
+                                            Text(LaTeXDisplayFormatter.formatForDisplay(note.snippet))
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(AexusTokens.secondaryInk)
                                                 .lineLimit(1)

@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 @MainActor
 extension AppState {
@@ -17,15 +16,23 @@ extension AppState {
         toggleSidebarPanel()
     }
 
+    public var isNoteInspectorAvailableForCurrentView: Bool {
+        guard sidebarStore.centerMode == .noteEditor else { return false }
+        guard sidebarStore.activeSidebarTab != .trash,
+              sidebarStore.selectedDestination != .recentlyDeleted else { return false }
+        guard isFocusMode || (sidebarStore.viewMode != .attachments && sidebarStore.viewMode != .graph) else { return false }
+        if let id = sidebarStore.selectedNoteId, noteSummary(for: id)?.isDeleted == true {
+            return false
+        }
+        return sidebarStore.selectedNoteId != nil
+    }
+
     public func toggleInspector() {
         if sidebarStore.centerMode == .drawioStudio {
             drawioStore.isSplitStudioVisible.toggle()
             return
         }
-        if sidebarStore.centerMode == .mindmapStudio {
-            mindMapStore.isFormatInspectorVisible.toggle()
-            return
-        }
+        guard isNoteInspectorAvailableForCurrentView || isInspectorVisible else { return }
         isInspectorVisible.toggle()
         if isInspectorVisible {
             refreshActiveNoteContext()
@@ -33,7 +40,23 @@ extension AppState {
     }
 
     public func toggleFocusMode() {
-        isFocusMode.toggle()
+        if isFocusMode {
+            exitFocusMode(restoreInspector: isNoteInspectorAvailableForCurrentView)
+        } else {
+            inspectorVisibleBeforeFocusMode = isInspectorVisible
+            isInspectorVisible = false
+            isFocusMode = true
+        }
+    }
+
+    func exitFocusMode(restoreInspector: Bool) {
+        guard isFocusMode else { return }
+        isFocusMode = false
+        if restoreInspector && inspectorVisibleBeforeFocusMode {
+            isInspectorVisible = true
+            refreshActiveNoteContext()
+        }
+        inspectorVisibleBeforeFocusMode = false
     }
 
     public func toggleFloatOnTop() {
@@ -151,14 +174,6 @@ extension AppState {
             drawio.performCommand("zoomIn")
             return
         }
-        if sidebarStore.centerMode == .studyStudio {
-            studyStore.zoomIn()
-            return
-        }
-        if sidebarStore.centerMode == .mindmapStudio {
-            mindMapStore.zoomBy(factor: 1.15)
-            return
-        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(
                 name: .aexusDiagramZoomCommand,
@@ -200,14 +215,6 @@ extension AppState {
             drawio.performCommand("zoomOut")
             return
         }
-        if sidebarStore.centerMode == .studyStudio {
-            studyStore.zoomOut()
-            return
-        }
-        if sidebarStore.centerMode == .mindmapStudio {
-            mindMapStore.zoomBy(factor: 1.0 / 1.15)
-            return
-        }
         if shouldRouteZoomToDiagramCanvas {
             NotificationCenter.default.post(
                 name: .aexusDiagramZoomCommand,
@@ -244,14 +251,6 @@ extension AppState {
         }
         if let drawio = AexusDrawioWKWebView.focusedController {
             drawio.performCommand("resetZoom")
-            return
-        }
-        if sidebarStore.centerMode == .studyStudio {
-            studyStore.resetZoom()
-            return
-        }
-        if sidebarStore.centerMode == .mindmapStudio {
-            mindMapStore.resetZoom()
             return
         }
         if shouldRouteZoomToDiagramCanvas {

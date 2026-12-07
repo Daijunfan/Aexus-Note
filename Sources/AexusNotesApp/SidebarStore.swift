@@ -421,47 +421,12 @@ public struct SidebarSnapshot: Equatable, Sendable {
 
 // MARK: - SidebarStore (Decoupled Sidebar Observable State)
 
-/// Sub-mode inside the unified Pad studio (`.mindmap` Mind Map, `.diagram` Node Flow, `.topology` Note Topology).
-public enum VisualCanvasSubMode: String, CaseIterable, Identifiable, Sendable {
-    case mindmap
-    case diagram
-    case topology
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .mindmap: return L10n.t("思维导图", "Mind Map")
-        case .diagram: return L10n.t("节点流图", "Node Flow")
-        case .topology: return L10n.t("笔记拓扑", "Note Topology")
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .mindmap: return "arrow.triangle.branch"
-        case .diagram: return "flowchart"
-        case .topology: return "point.3.connected.trianglepath.dotted"
-        }
-    }
-
-    public var shortcutHint: String {
-        switch self {
-        case .mindmap: return "⌘8"
-        case .diagram: return "⌘5"
-        case .topology: return "⌘4"
-        }
-    }
-}
-
 /// Active center workspace mode controlling which primary studio occupies the main canvas.
 public enum WorkspaceCenterMode: String, Hashable, Sendable {
     case noteEditor
     case databaseStudio
     case drawioStudio
-    case studyStudio
     case blockWorkspace
-    case mindmapStudio
     case topologyStudio
 }
 
@@ -472,7 +437,6 @@ public final class SidebarStore: ObservableObject {
     @Published public var snapshot: SidebarSnapshot = .empty
     @Published public var activeSidebarTab: SidebarActivityTab = .explorer
     @Published public var centerMode: WorkspaceCenterMode = .noteEditor
-    @Published public var visualCanvasSubMode: VisualCanvasSubMode = .mindmap
     @Published public var isSidebarPanelExpanded: Bool = true
     @Published public var explorerScope: ExplorerScope = .tree
     @Published public var isSplitNotesListVisible: Bool = false

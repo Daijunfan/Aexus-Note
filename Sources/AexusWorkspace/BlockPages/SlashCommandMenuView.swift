@@ -190,24 +190,6 @@ public struct SlashCommandAction: Identifiable, Equatable, Sendable {
                 blockType: .subpageLink
             ),
             SlashCommandAction(
-                id: "studyExcerptEmbed",
-                title: L10n.t("MarginNote 精读摘录", "MarginNote Study Excerpt"),
-                subtitle: PageBlockType.studyExcerptEmbed.localizedSubtitle,
-                systemImage: PageBlockType.studyExcerptEmbed.systemImage,
-                category: .embeds,
-                aliases: PageBlockType.studyExcerptEmbed.slashAliases,
-                blockType: .studyExcerptEmbed
-            ),
-            SlashCommandAction(
-                id: "mindMapEmbed",
-                title: L10n.t("XMind 思维导图", "XMind Mind Map"),
-                subtitle: PageBlockType.mindMapEmbed.localizedSubtitle,
-                systemImage: PageBlockType.mindMapEmbed.systemImage,
-                category: .embeds,
-                aliases: PageBlockType.mindMapEmbed.slashAliases,
-                blockType: .mindMapEmbed
-            ),
-            SlashCommandAction(
                 id: "bookmark",
                 title: PageBlockType.bookmark.localizedDisplayName,
                 subtitle: PageBlockType.bookmark.localizedSubtitle,

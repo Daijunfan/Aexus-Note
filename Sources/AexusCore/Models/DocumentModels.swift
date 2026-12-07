@@ -577,6 +577,19 @@ public enum DocumentSegment: Codable, Identifiable, Hashable, Sendable {
 
 /// Versioned structured representation of a note's body.
 public struct NoteDocument: Codable, Hashable, Sendable {
+    /// First non-empty trimmed line across segments, or empty string if none.
+    public var extractedTitle: String {
+        for segment in segments {
+            for rawLine in segment.plainText.split(separator: "\n", omittingEmptySubsequences: true) {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return ""
+    }
+
     public var referencedAttachmentIds: [UUID] {
         segments.compactMap(\.referencedAttachmentId)
     }

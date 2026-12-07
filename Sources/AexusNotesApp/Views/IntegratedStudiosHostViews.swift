@@ -1,57 +1,8 @@
 import SwiftUI
 import AexusCore
-import AexusStudy
 import AexusWorkspace
 
-// MARK: - Study Studio and Block Workspace
-
-public struct StudySidebarHostView: View {
-    public var appState: AppState
-    @ObservedObject private var sidebarStore: SidebarStore
-
-    public init(appState: AppState) {
-        self.appState = appState
-        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
-    }
-
-    public var body: some View {
-        StudySidebarPanel(
-            store: appState.studyStore,
-            accentColor: sidebarStore.accentColor,
-            accentHex: sidebarStore.snapshot.accentHex,
-            uiZoomScale: sidebarStore.uiZoomScale
-        ) {
-            if sidebarStore.centerMode != .studyStudio {
-                sidebarStore.centerMode = .studyStudio
-            }
-        }
-        .onAppear {
-            appState.studyStore.bootstrapIfNeeded()
-        }
-    }
-}
-
-public struct StudyStudioHostView: View {
-    public var appState: AppState
-    @ObservedObject private var sidebarStore: SidebarStore
-
-    public init(appState: AppState) {
-        self.appState = appState
-        self._sidebarStore = ObservedObject(wrappedValue: appState.sidebarStore)
-    }
-
-    public var body: some View {
-        StudyStudioWorkspaceView(
-            store: appState.studyStore,
-            accentColor: appState.accentColor,
-            accentHex: sidebarStore.snapshot.accentHex,
-            uiZoomScale: sidebarStore.uiZoomScale
-        )
-        .onAppear {
-            appState.studyStore.bootstrapIfNeeded()
-        }
-    }
-}
+// MARK: - Block Workspace Host
 
 public struct BlockWorkspaceStudioHostView: View {
     @ObservedObject public var appState: AppState

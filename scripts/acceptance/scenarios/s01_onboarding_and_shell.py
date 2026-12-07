@@ -277,17 +277,17 @@ def t1_f14_01(ctx: TestContext) -> str:
     feature="F14",
     surface="Offscreen+CLI",
     readiness=READINESS_BASELINE,
-    title="All 5 Activity Rail studios & OffscreenVisualAudit headless PNG contract",
-    description="Verify ActivityRailView 5-studio coverage, OffscreenVisualAudit .prohibited headless renderer, and PNG pixel variance if debug binary available.",
+    title="3-pillar Activity Rail (Notes/Pad/Map) & OffscreenVisualAudit headless PNG contract",
+    description="Verify ActivityRailView Notes/Pad/Map coverage, OffscreenVisualAudit .prohibited headless renderer, and PNG pixel variance if debug binary available.",
     module=MOD,
 )
 def t1_f14_02(ctx: TestContext) -> str:
     ctx.check_milestone(READINESS_BASELINE)
     contract = ctx.offscreen.verify_offscreen_audit_contract()
     rail_src = ctx.read_source("Sources/AexusNotesApp/Views/ActivityRailView.swift")
-    for token in ("explorer", "study", "workspace", "graph"):
+    for token in ("explorer", "drawio", "graph"):
         if token not in rail_src:
-            raise TestFailure(f"ActivityRailView.swift missing expected studio case {token!r}")
+            raise TestFailure(f"ActivityRailView.swift missing expected pillar tab {token!r}")
 
     audit = ctx.run_static_ui_audit()
     offscreen = ctx.require_offscreen_audit("standard")
@@ -334,10 +334,6 @@ def t1_f14_03(ctx: TestContext) -> str:
 def t1_f14_04(ctx: TestContext) -> str:
     ctx.check_milestone(READINESS_M4, "Responsive splits and ViewThatFits across studios")
     contracts = ctx.source_contracts()
-    if not contracts["study_responsive_controls"]:
-        raise TestFailure(
-            "Sources/AexusStudy sub-pane views (Board/Outline/Flashcards/Reader) missing current adaptive/floating controls"
-        )
     if not contracts["block_workspace_view_that_fits"]:
         raise TestFailure("BlockWorkspaceStudioView.swift missing ViewThatFits responsive trailing toolbar")
     res = ctx.require_offscreen_audit("standard")

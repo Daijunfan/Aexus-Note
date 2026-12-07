@@ -7,7 +7,6 @@ import AexusCore
 import AexusEditor
 import AexusGraph
 import AexusWorkspace
-import AexusStudy
 
 @MainActor
 extension AppState {
@@ -44,8 +43,6 @@ extension AppState {
                 isFocusMode = false
             }
             drawioStore.bootstrapIfNeeded()
-            UserDefaults.standard.set(VisualCanvasSubMode.diagram.rawValue, forKey: Self.padPreferredSubModeStorageKey)
-            sidebarStore.visualCanvasSubMode = .diagram
             sidebarStore.activeSidebarTab = .drawio
             sidebarStore.centerMode = .drawioStudio
             sidebarStore.isSidebarPanelExpanded = true
@@ -164,7 +161,7 @@ extension AppState {
                 if allLinks.contains(where: { $0.sourceNoteId == sourceId && $0.targetNoteId == targetId }) {
                     return
                 }
-                let readableTitle = liveNoteTitle(for: targetId) ?? targetNote.title
+                let readableTitle = LaTeXDisplayFormatter.formatForDisplay(liveNoteTitle(for: targetId) ?? targetNote.title)
                 let targetTitle = readableTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? L10n.t("未命名笔记", "Untitled Note")
                     : readableTitle

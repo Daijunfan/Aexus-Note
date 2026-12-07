@@ -22,8 +22,6 @@ internal struct BlockItemRowView: View {
     @State private var isCalloutIconPickerOpen: Bool = false
     @State private var isCopiedCodeFeedback: Bool = false
     @State private var isEditingEquationSource: Bool = false
-    @State private var studySourceDraft = ""
-    @State private var studySourceError: String?
     @State private var cachedSyncedRefs: [SyncedBlockReference] = []
 
     private var zoomScale: CGFloat {
@@ -422,9 +420,6 @@ internal struct BlockItemRowView: View {
 
         case .inlineDatabase:
             inlineDatabaseBlockView
-
-        case .studyExcerptEmbed:
-            studyExcerptEmbedView
 
         case .mindMapEmbed:
             mindMapEmbedView
@@ -1276,99 +1271,7 @@ internal struct BlockItemRowView: View {
         .padding(.vertical, 4)
     }
 
-    // MARK: - Study Excerpt, MindMap, TOC & Bookmark Cards
-
-    private var studyExcerptEmbedView: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "book.pages.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(wsHex: "#E5A900"))
-                Text(L10n.t("MarginNote 精读摘录", "MarginNote Study Excerpt"))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                if let pageIdx = block.embeddedPageIndex {
-                    Text(L10n.t("· 第 \(pageIdx + 1) 页", "· Page \(pageIdx + 1)"))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color(wsHex: "#E5A900"))
-                }
-                Spacer()
-                if let excerptId = block.embeddedEntityId, let onJump = callbacks.onOpenStudyExcerpt {
-                    Button {
-                        onJump(excerptId, block.embeddedDocumentId, block.embeddedPageIndex)
-                    } label: {
-                        Label(L10n.t("在阅读器中定位", "Locate in Reader"), systemImage: "arrow.up.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(callbacks.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if block.embeddedEntityId == nil, !callbacks.isReadOnly, callbacks.repository != nil {
-                HStack(spacing: 8) {
-                    TextField(L10n.t("粘贴精读来源链接", "Paste study excerpt link"), text: $studySourceDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(bindStudySource)
-                        .onChange(of: studySourceDraft) { _, _ in studySourceError = nil }
-                    Button(L10n.t("绑定来源", "Bind Source"), action: bindStudySource)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(callbacks.accentColor)
-                        .disabled(studySourceDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .aexusPointingHand()
-                }
-                .font(.system(size: 12))
-                if let studySourceError {
-                    Text(studySourceError).font(.system(size: 11)).foregroundStyle(.red)
-                }
-            }
-
-            if block.embeddedEntityId != nil || !block.text.isEmpty {
-                editableTextRow(
-                    placeholder: L10n.t("来自 PDF / EPUB 的精读摘录…", "Excerpt quote from PDF / EPUB…"),
-                    font: .system(size: baseBodySize - 0.5, weight: .regular, design: .serif)
-                )
-            }
-
-            if let comment = block.metadata["comment"], !comment.isEmpty {
-                Text(comment)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(BlockEditorTheme.blockBackground(for: .yellow, scheme: colorScheme))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(Color(wsHex: "#E5A900").opacity(0.32), lineWidth: 0.8)
-        )
-        .padding(.vertical, 2)
-    }
-
-    private func bindStudySource() {
-        let input = studySourceDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let source = AexusEntityURI.parse(input), source.kind == .studyExcerpt else {
-            studySourceError = L10n.t("请粘贴有效的精读摘录链接", "Please paste a valid study excerpt link")
-            return
-        }
-        guard let repository = callbacks.repository,
-              let excerpt = try? BlockWorkspaceBridge(pages: repository).studyExcerptBlock(excerptId: source.entityId) else {
-            studySourceError = L10n.t("找不到该精读摘录", "Could not find this study excerpt")
-            return
-        }
-        callbacks.onMutateBlock(block.id) { current in
-            current.embeddedEntityId = excerpt.embeddedEntityId
-            current.embeddedDocumentId = excerpt.embeddedDocumentId
-            current.embeddedPageIndex = excerpt.embeddedPageIndex
-            if current.text.isEmpty && current.richRuns.isEmpty { current.text = excerpt.text }
-            if current.metadata["comment"] == nil { current.metadata["comment"] = excerpt.metadata["comment"] }
-        }
-        studySourceDraft = ""
-        studySourceError = nil
-    }
+    // MARK: - MindMap, TOC & Bookmark Cards
 
     private var mindMapEmbedView: some View {
         HStack(spacing: 10) {
@@ -1386,7 +1289,7 @@ internal struct BlockItemRowView: View {
                     placeholder: L10n.t("思维导图标题…", "Mind map title…"),
                     font: .system(size: baseBodySize - 0.5, weight: .semibold)
                 )
-                Text(block.metadata["summary"] ?? L10n.t("XMind 结构化思维导图引用", "XMind Structured Mind Map Reference"))
+                Text(block.metadata["summary"] ?? L10n.t("结构化思维导图引用", "Structured Mind Map Reference"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
