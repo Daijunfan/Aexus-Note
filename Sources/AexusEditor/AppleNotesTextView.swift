@@ -2273,6 +2273,9 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             shouldRegisterUndo = true
         }
 
+        if !isDragging {
+            SmartColorPaletteStore.shared.recordUsage(hex: hex, for: .textColor)
+        }
         let didMutate = applyTextColorToSelection(hex, registerUndo: shouldRegisterUndo)
         if isDragging && didMutate {
             isCoalescingColorPanelDrag = true
@@ -2555,48 +2558,60 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         var customItems: [NSMenuItem] = []
 
-        // 1. Text Color Submenu
-        let textColorTitle = L10n.t("文字颜色", "Text Color")
-        let textColorItem = NSMenuItem(title: textColorTitle, action: nil, keyEquivalent: "")
-        let textColorSubmenu = NSMenu(title: textColorTitle)
-        let defaultColorItem = makeActionItem(L10n.t("默认（重置）", "Default (Reset)"), #selector(ctxClearTextColor))
-        defaultColorItem.state = (activeHex == nil) ? .on : .off
-        textColorSubmenu.addItem(defaultColorItem)
-        textColorSubmenu.addItem(NSMenuItem.separator())
-
-        let activePresetId = activeHex.flatMap { TextColorPreset.preset(matchingHex: $0)?.id }
-        for preset in TextColorPreset.colorPresets {
-            let item = makeActionItem(preset.localizedName, #selector(ctxApplyPresetTextColor(_:)))
-            item.representedObject = preset.lightHex
-            item.image = Self.makeColorSwatchImage(hex: preset.swatchHex)
-            if activePresetId == preset.id {
-                item.state = .on
+        // 1. Inline 1-Click Formatting Bar (B / I / U / S / </> / Tx)
+        let activeFormats = currentActiveInlineFormatActions()
+        let formatItem = NSMenuItem()
+        formatItem.view = AexusInlineFormatMenuView(activeActions: activeFormats, width: 296) { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .bold: self.applyCommand(.bold)
+            case .italic: self.applyCommand(.italic)
+            case .underline: self.applyCommand(.underline)
+            case .strikethrough: self.applyCommand(.strikethrough)
+            case .inlineCode: self.applyCommand(.inlineCode)
+            case .clearFormatting: self.applyCommand(.clearFormatting)
             }
-            textColorSubmenu.addItem(item)
         }
+        customItems.append(formatItem)
 
-        textColorSubmenu.addItem(NSMenuItem.separator())
-        textColorSubmenu.addItem(makeActionItem(L10n.t("自定义颜色…", "Custom Color…"), #selector(ctxOpenCustomColorPanel)))
-        textColorItem.submenu = textColorSubmenu
+        // 2. Inline Horizontal Text Color Swatch Strip (Reset + Pinned + Frecency + Drag Reorder + Universal Rainbow Wheel)
+        let textColorItem = NSMenuItem()
+        textColorItem.view = AexusInlineColorStripMenuView(
+            title: L10n.t("文字颜色", "Text Color"),
+            kind: .textColor,
+            activeHex: activeHex,
+            width: 296,
+            onPickColor: { [weak self] hex in
+                self?.applyCommand(.setTextColor(hex))
+            },
+            onOpenUniversalPicker: { [weak self] in
+                self?.applyCommand(.showCustomColorPanel)
+            }
+        )
         customItems.append(textColorItem)
 
-        // 2. Highlight Submenu
-        let highlightTitle = L10n.t("高亮", "Highlight")
-        let highlightItem = NSMenuItem(title: highlightTitle, action: nil, keyEquivalent: "")
-        let highlightSubmenu = NSMenu(title: highlightTitle)
-        for color in HighlightColor.allCases {
-            let item = makeActionItem(color.localizedDisplayName, #selector(ctxApplyHighlight(_:)))
-            item.representedObject = color.rawValue
-            item.image = Self.makeColorSwatchImage(color: color.nsColor)
-            if activeHighlight == color {
-                item.state = .on
+        // 3. Inline Horizontal Highlight Swatch Strip
+        let activeHighlightHex: String? = activeHighlight.flatMap { Self.highlightHex(for: $0) }
+        let highlightItem = NSMenuItem()
+        highlightItem.view = AexusInlineColorStripMenuView(
+            title: L10n.t("高亮", "Highlight"),
+            kind: .highlight,
+            activeHex: activeHighlightHex,
+            width: 296,
+            onPickColor: { [weak self] hex in
+                guard let self else { return }
+                if let hex {
+                    self.applyCommand(.highlight(Self.closestHighlightColor(forHex: hex)))
+                } else {
+                    self.applyCommand(.highlight(nil))
+                }
+            },
+            onOpenUniversalPicker: { [weak self] in
+                self?.applyCommand(.showCustomColorPanel)
             }
-            highlightSubmenu.addItem(item)
-        }
-        highlightSubmenu.addItem(NSMenuItem.separator())
-        highlightSubmenu.addItem(makeActionItem(L10n.t("移除高亮", "Remove Highlight"), #selector(ctxRemoveHighlight)))
-        highlightItem.submenu = highlightSubmenu
+        )
         customItems.append(highlightItem)
+        customItems.append(NSMenuItem.separator())
 
         // 3. Top-level contextual action when on or near a checklist line
         if let checklistIdx {
@@ -2708,6 +2723,55 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             }
         }
         return nil
+    }
+
+    private func currentActiveInlineFormatActions() -> Set<InlineTextFormatAction> {
+        var result: Set<InlineTextFormatAction> = []
+        let attrs: [NSAttributedString.Key: Any]
+        let sel = selectedRange()
+        if let storage = textStorage, storage.length > 0 {
+            let idx = min(max(0, sel.location), storage.length - 1)
+            attrs = storage.attributes(at: idx, effectiveRange: nil)
+        } else {
+            attrs = typingAttributes
+        }
+        if let font = attrs[.font] as? NSFont {
+            let traits = NSFontManager.shared.traits(of: font)
+            if traits.contains(.boldFontMask) { result.insert(.bold) }
+            if traits.contains(.italicFontMask) { result.insert(.italic) }
+            if font.isFixedPitch { result.insert(.inlineCode) }
+        }
+        if let u = attrs[.underlineStyle] as? Int, u != 0 { result.insert(.underline) }
+        if let s = attrs[.strikethroughStyle] as? Int, s != 0 { result.insert(.strikethrough) }
+        return result
+    }
+
+    private static func highlightHex(for color: HighlightColor) -> String {
+        switch color {
+        case .purple: return "#E9D5FF"
+        case .pink: return "#FBCFE8"
+        case .orange: return "#FED7AA"
+        case .mint: return "#BBF7D0"
+        case .blue: return "#BFDBFE"
+        }
+    }
+
+    private static func closestHighlightColor(forHex hex: String) -> HighlightColor {
+        let target = AexusInlineColorStripMenuView.nsColor(fromHex: hex).usingColorSpace(.sRGB) ?? .orange
+        var best: HighlightColor = .orange
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for candidate in HighlightColor.allCases {
+            let c = AexusInlineColorStripMenuView.nsColor(fromHex: highlightHex(for: candidate)).usingColorSpace(.sRGB) ?? .yellow
+            let dr = target.redComponent - c.redComponent
+            let dg = target.greenComponent - c.greenComponent
+            let db = target.blueComponent - c.blueComponent
+            let dist = dr * dr + dg * dg + db * db
+            if dist < bestDist {
+                bestDist = dist
+                best = candidate
+            }
+        }
+        return best
     }
 
     private func makeActionItem(_ title: String, _ selector: Selector) -> NSMenuItem {

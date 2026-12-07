@@ -99,6 +99,7 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
     public var isStrikethrough: Bool
     public var isInlineCode: Bool
     public var highlight: HighlightColor?
+    public var highlightHex: String?
     public var textColorHex: String?
     public var fontSizeDelta: CGFloat
     public var link: InlineLink?
@@ -115,6 +116,7 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
         isStrikethrough: Bool = false,
         isInlineCode: Bool = false,
         highlight: HighlightColor? = nil,
+        highlightHex: String? = nil,
         textColorHex: String? = nil,
         fontSizeDelta: CGFloat = 0,
         link: InlineLink? = nil,
@@ -130,6 +132,7 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
         self.isStrikethrough = isStrikethrough
         self.isInlineCode = isInlineCode
         self.highlight = highlight
+        self.highlightHex = highlightHex
         self.textColorHex = textColorHex
         self.fontSizeDelta = fontSizeDelta
         self.link = link
@@ -140,7 +143,7 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, text, isBold, isItalic, isUnderline, isStrikethrough, isInlineCode
-        case highlight, textColorHex, fontSizeDelta, link, tagName, mathResult, latexExpression
+        case highlight, highlightHex, textColorHex, fontSizeDelta, link, tagName, mathResult, latexExpression
     }
 
     public init(from decoder: Decoder) throws {
@@ -153,6 +156,7 @@ public struct TextRun: Codable, Identifiable, Hashable, Sendable {
         self.isStrikethrough = try c.decodeIfPresent(Bool.self, forKey: .isStrikethrough) ?? false
         self.isInlineCode = try c.decodeIfPresent(Bool.self, forKey: .isInlineCode) ?? false
         self.highlight = try c.decodeIfPresent(HighlightColor.self, forKey: .highlight)
+        self.highlightHex = try c.decodeIfPresent(String.self, forKey: .highlightHex)
         self.textColorHex = try c.decodeIfPresent(String.self, forKey: .textColorHex)
         self.fontSizeDelta = try c.decodeIfPresent(CGFloat.self, forKey: .fontSizeDelta) ?? 0
         self.link = try c.decodeIfPresent(InlineLink.self, forKey: .link)

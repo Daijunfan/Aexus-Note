@@ -406,6 +406,25 @@ public struct BlockWorkspaceStudioView: View {
                 // (Secondary actions live cleanly in ⋯ just like native Notion!)
 
                 // Favorite Star Toggle
+                // Page Lock Toggle (Notion-style lock against accidental edits)
+                let isPageLocked = page.properties["isLocked"] == "1"
+                Button {
+                    withAnimation(AexusMotion.snappySpring) {
+                        var updated = page
+                        updated.properties["isLocked"] = isPageLocked ? "0" : "1"
+                        store.updatePageInMemoryAndScheduleSave(updated, immediate: true)
+                    }
+                } label: {
+                    Image(systemName: isPageLocked ? "lock.fill" : "lock.open")
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(isPageLocked ? Color(wsHex: "#E5A900") : BlockEditorTheme.notionInk(colorScheme).opacity(0.68))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 4, showHoverBackground: true))
+                .aexusPointingHand()
+                .help(isPageLocked ? L10n.t("解锁页面以编辑", "Unlock page to edit") : L10n.t("锁定页面（防止误改）", "Lock page (read-only)"))
+
+                // Favorite Star Toggle
                 Button {
                     withAnimation(AexusMotion.snappySpring) {
                         store.toggleFavorite(pageId: page.id)
@@ -595,6 +614,7 @@ public struct BlockWorkspaceStudioView: View {
                     availableNotes: availableNotes,
                     accentColor: accentColor,
                     uiZoomScale: uiZoomScale,
+                    isReadOnly: pageBinding.wrappedValue.properties["isLocked"] == "1",
                     onOpenSubpage: { subpageId in
                         store.selectPage(subpageId)
                     },

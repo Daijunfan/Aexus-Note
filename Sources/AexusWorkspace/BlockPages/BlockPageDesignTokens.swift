@@ -99,6 +99,7 @@ internal extension PageBlockType {
         case .mindMapEmbed: return L10n.t("思维导图", "Mind Map Embed")
         case .tableOfContents: return L10n.t("页面目录", "Table of Contents")
         case .bookmark: return L10n.t("网页书签", "Web Bookmark")
+        case .simpleTable: return L10n.t("简易表格", "Table")
         }
     }
 
@@ -124,6 +125,7 @@ internal extension PageBlockType {
         case .mindMapEmbed: return L10n.t("嵌入思维导图引用卡片", "Embed a mind map reference card")
         case .tableOfContents: return L10n.t("根据页面标题自动生成实时目录", "Live auto-generated outline of page headings")
         case .bookmark: return L10n.t("带标题与链接的网页书签卡片", "Rich link card with title and URL")
+        case .simpleTable: return L10n.t("可编辑的行列表格（支持表头）", "Editable simple table with header row")
         }
     }
 }

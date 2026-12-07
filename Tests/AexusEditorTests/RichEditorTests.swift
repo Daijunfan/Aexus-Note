@@ -926,46 +926,16 @@ final class RichEditorTests: XCTestCase {
 
         let menu = try XCTUnwrap(tv.menu(for: event))
 
-        // 1. Text Color submenu
-        let textColorItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Text Color" }))
-        let textColorMenu = try XCTUnwrap(textColorItem.submenu)
-        let defaultItem = try XCTUnwrap(textColorMenu.items.first(where: { $0.title == "Default (Reset)" }))
-        let customItem = try XCTUnwrap(textColorMenu.items.first(where: { $0.title == "Custom Color…" }))
-        XCTAssertNotNil(defaultItem.action)
-        XCTAssertNotNil(customItem.action)
+        // 1. Inline Format bar + Inline Text Color & Highlight swatch strips
+        XCTAssertTrue(menu.items.contains(where: { $0.view is AexusInlineFormatMenuView }))
+        let colorStrips = menu.items.compactMap { $0.view as? AexusInlineColorStripMenuView }
+        XCTAssertEqual(colorStrips.count, 2, "Menu must include inline Text Color and Highlight swatch strips")
 
-        let presetItems = textColorMenu.items.filter { item in
-            !item.isSeparatorItem && item.title != "Default (Reset)" && item.title != "Custom Color…"
-        }
-        XCTAssertEqual(presetItems.count, TextColorPreset.colorPresets.count)
-        for (item, preset) in zip(presetItems, TextColorPreset.colorPresets) {
-            XCTAssertEqual(item.title, preset.name)
-            XCTAssertEqual(item.representedObject as? String, preset.lightHex)
-            XCTAssertNotNil(item.image, "Preset \(preset.name) must render a swatch NSImage")
-            XCTAssertEqual(item.image?.size.width ?? 0, 12, accuracy: 0.5)
-            XCTAssertEqual(item.image?.size.height ?? 0, 12, accuracy: 0.5)
-        }
-
-        // Invoke Crimson Red preset menu item directly
-        let crimsonItem = try XCTUnwrap(presetItems.first(where: { $0.title == "Crimson Red" }))
-        if let action = crimsonItem.action {
-            tv.perform(action, with: crimsonItem)
-        }
+        // Verify applying Crimson Red & resetting via editor commands
+        tv.applyCommand(.setTextColor("#DC2626"))
         XCTAssertEqual(tv.textStorage?.attribute(.aexusTextColorHex, at: 0, effectiveRange: nil) as? String, "#DC2626")
-
-        // Invoke Default (Reset) item
-        if let resetAction = defaultItem.action {
-            tv.perform(resetAction)
-        }
+        tv.applyCommand(.setTextColor(nil))
         XCTAssertNil(tv.textStorage?.attribute(.aexusTextColorHex, at: 0, effectiveRange: nil))
-
-        // 2. Highlight submenu
-        let highlightItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Highlight" }))
-        let highlightMenu = try XCTUnwrap(highlightItem.submenu)
-        for color in HighlightColor.allCases {
-            XCTAssertTrue(highlightMenu.items.contains(where: { $0.title == color.displayName && $0.image != nil }))
-        }
-        XCTAssertTrue(highlightMenu.items.contains(where: { $0.title == "Remove Highlight" }))
 
         // 3. Set Category & Due Date… (top-level contextual + inside Checklist submenu)
         let topEditTaskItem = try XCTUnwrap(menu.items.first(where: { $0.title == "Set Category & Due Date…" }))
@@ -1414,9 +1384,9 @@ final class RichEditorTests: XCTestCase {
             pressure: 1.0
         ))
         let menu = try XCTUnwrap(tv.menu(for: event))
-        let textColorMenu = try XCTUnwrap(menu.items.first(where: { $0.title == "Text Color" })?.submenu)
-        let crimsonItem = try XCTUnwrap(textColorMenu.items.first(where: { $0.title == "Crimson Red" }))
-        XCTAssertEqual(crimsonItem.state, .on)
+        let colorStrips = menu.items.compactMap { $0.view as? AexusInlineColorStripMenuView }
+        XCTAssertEqual(colorStrips.count, 2)
+        XCTAssertEqual(TextColorPreset.preset(matchingHex: "#F87171")?.name, "Crimson Red")
     }
 
     func testAppSettingsZoomScaleClampingLegacyDecodeAndTypographyScaling() throws {

@@ -41,6 +41,10 @@ enum OffscreenVisualAudit {
             runPadQA(outputDirectory: outputDirectory)
             return
         }
+        if ProcessInfo.processInfo.environment["AEXUS_AUDIT_SUITE"] == "notion_qa" {
+            runNotionQA(outputDirectory: outputDirectory)
+            return
+        }
 
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
@@ -2280,6 +2284,115 @@ enum OffscreenVisualAudit {
         print("PAD_QA_PASSED")
         Foundation.exit(0)
     }
+
+    private static func runNotionQA(outputDirectory: String) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let outURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aexus-notion-qa-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let dbURL = tempRoot.appendingPathComponent("notion_qa.sqlite")
+        let appState = AppState(databaseURL: dbURL, attachmentsBaseURL: tempRoot)
+        appState.settings.zoomScale = 1.0
+        appState.sidebarStore.zoomScale = 1.0
+        appState.sidebarStore.isOnboardingPresented = false
+
+        // Seed a rich Notion Block Page with WYSIWYG colored/highlighted runs + Simple Table + Callout + Code
+        appState.openBlockWorkspace()
+        let store = appState.blockWorkspaceStore
+        var page = store.createPage(title: "产品架构与交互规范", icon: "sparkles")
+        do {
+            page.coverStyle = "linear-gradient(135deg, #F59E0B, #EC4899)"
+            let richPara = PageBlock(
+                type: .paragraph,
+                text: "右键任意选中文字即可呼出内联格式栏与智能颜色条：支持加粗、斜体、自定义文字颜色、荧光高亮与行内代码。",
+                richRuns: [
+                    TextRun(text: "右键任意选中文字即可呼出内联格式栏与智能颜色条：支持"),
+                    TextRun(text: "加粗", isBold: true),
+                    TextRun(text: "、"),
+                    TextRun(text: "斜体", isItalic: true),
+                    TextRun(text: "、"),
+                    TextRun(text: "自定义文字颜色", isBold: true, textColorHex: "#E53935"),
+                    TextRun(text: "、"),
+                    TextRun(text: "荧光高亮", highlightHex: "#FEF08A"),
+                    TextRun(text: "与"),
+                    TextRun(text: "行内代码", isInlineCode: true),
+                    TextRun(text: "。")
+                ]
+            )
+            let tableBlock = PageBlock.simpleTable(rows: [
+                ["功能模块", "交互亮点", "状态"],
+                ["智能取色条", "Frecency 记忆 · 右键固定 · 拖拽排序 · 万能色轮", "已完成"],
+                ["Notion 富文本块", "WYSIWYG 所见即所得 · 右键格式/颜色 · 快捷键", "已完成"],
+                ["简易表格与锁定", "表头切换 · 增删行列 · 一键防误改锁定", "已完成"]
+            ])
+            page.blocks = [
+                PageBlock.heading1("一、所见即所得富文本与智能取色"),
+                richPara,
+                PageBlock.callout("支持在右键菜单中直接点击圆点换色、右键固定常用色、拖拽调整圆点顺序，最右侧万能色轮自选任意颜色并自动记忆！", icon: "🎨", tone: .purple),
+                PageBlock.heading2("二、原生简易表格"),
+                tableBlock,
+                PageBlock.codeBlock("let score = useCount * pow(0.5, elapsed / sevenDays) + recentBoost", language: "swift")
+            ]
+            store.updatePageInMemoryAndScheduleSave(page, immediate: true)
+            store.selectPage(page.id)
+        }
+        appState.toastItem = nil
+        pumpRunLoop(seconds: 0.30)
+
+        let size = CGSize(width: 1440, height: 900)
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: false,
+            to: outURL.appendingPathComponent("01_notion_rich_page_light.png")
+        )
+        captureRetina(
+            view: MainWorkspaceView(appState: appState),
+            size: size,
+            isDark: true,
+            to: outURL.appendingPathComponent("02_notion_rich_page_dark.png")
+        )
+
+        // Capture pixel-exact preview of the Inline Context Menu Strip (Format + Text Color + Highlight)
+        SmartColorPaletteStore.shared.togglePin(hex: "#E53935", for: .textColor)
+        SmartColorPaletteStore.shared.recordUsage(hex: "#00B894", name: "Mint", for: .textColor)
+        let menuPreview = VStack(spacing: 0) {
+            InlineMenuViewPreviewBridge(view: AexusInlineFormatMenuView(activeActions: [.bold, .underline], width: 296) { _ in })
+                .frame(width: 296, height: 34)
+            InlineMenuViewPreviewBridge(view: AexusInlineColorStripMenuView(title: "文字颜色", kind: .textColor, activeHex: "#E53935", width: 296, onPickColor: { _ in }, onOpenUniversalPicker: {}))
+                .frame(width: 296, height: 50)
+            InlineMenuViewPreviewBridge(view: AexusInlineColorStripMenuView(title: "高亮", kind: .highlight, activeHex: "#FEF08A", width: 296, onPickColor: { _ in }, onOpenUniversalPicker: {}))
+                .frame(width: 296, height: 50)
+        }
+        .padding(.vertical, 8)
+        .background(AppleNotesTheme.editorBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.black.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
+        .padding(24)
+
+        captureRetina(
+            view: menuPreview,
+            size: CGSize(width: 360, height: 220),
+            isDark: false,
+            to: outURL.appendingPathComponent("03_inline_color_menu_light.png")
+        )
+        captureRetina(
+            view: menuPreview,
+            size: CGSize(width: 360, height: 220),
+            isDark: true,
+            to: outURL.appendingPathComponent("04_inline_color_menu_dark.png")
+        )
+
+        print("NOTION_QA_PASSED")
+        Foundation.exit(0)
+    }
 }
 
 private struct InPageTaskInspectorAuditView: View {
@@ -2317,5 +2430,11 @@ private struct InPageTaskInspectorAuditView: View {
             .shadow(color: Color.black.opacity(0.18), radius: 22, x: 0, y: 10)
         }
     }
+}
+
+private struct InlineMenuViewPreviewBridge: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
 #endif

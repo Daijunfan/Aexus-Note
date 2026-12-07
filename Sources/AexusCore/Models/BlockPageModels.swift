@@ -325,6 +325,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
     case mindMapEmbed
     case tableOfContents
     case bookmark
+    case simpleTable
 
     public var id: String { rawValue }
 
@@ -370,6 +371,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .mindMapEmbed: return "Mind Map Embed"
         case .tableOfContents: return "Table of Contents"
         case .bookmark: return "Web Bookmark"
+        case .simpleTable: return "Table"
         }
     }
 
@@ -395,6 +397,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .mindMapEmbed: return "Embed an XMind workbook reference card"
         case .tableOfContents: return "Live auto-generated outline of page headings"
         case .bookmark: return "Rich link card with title and URL"
+        case .simpleTable: return "Editable simple table with header row"
         }
     }
 
@@ -420,6 +423,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .mindMapEmbed: return "arrow.triangle.branch"
         case .tableOfContents: return "list.bullet.indent"
         case .bookmark: return "link"
+        case .simpleTable: return "tablecells"
         }
     }
 
@@ -442,7 +446,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
 
     public var slashCategory: SlashCommandCategory {
         switch self {
-        case .paragraph, .heading1, .heading2, .heading3, .todo, .bulletList, .numberedList, .toggle, .quote, .callout, .divider:
+        case .paragraph, .heading1, .heading2, .heading3, .todo, .bulletList, .numberedList, .toggle, .quote, .callout, .divider, .simpleTable:
             return .basic
         case .columnList:
             return .layout
@@ -477,6 +481,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .mindMapEmbed: return ["mindmap", "xmind", "map", "思维导图", "导图"]
         case .tableOfContents: return ["toc", "outline", "contents", "目录", "大纲"]
         case .bookmark: return ["bookmark", "url", "link", "书签", "链接"]
+        case .simpleTable: return ["table", "grid", "rows", "columns", "表格", "简易表格"]
         }
     }
 
@@ -507,7 +512,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         switch self {
         case .paragraph, .heading1, .heading2, .heading3, .todo, .bulletList, .numberedList, .toggle, .callout, .quote, .codeBlock, .equation:
             return true
-        case .divider, .columnList, .subpageLink, .syncedBlock, .inlineDatabase, .mindMapEmbed, .tableOfContents, .bookmark:
+        case .divider, .columnList, .subpageLink, .syncedBlock, .inlineDatabase, .mindMapEmbed, .tableOfContents, .bookmark, .simpleTable:
             return false
         }
     }
@@ -621,6 +626,43 @@ public struct PageBlock: Identifiable, Codable, Hashable, Sendable {
         self.embeddedPageIndex = embeddedPageIndex
         self.bookmarkURL = bookmarkURL
         self.metadata = metadata
+    }
+
+    // MARK: - Simple Table Storage (Stored in metadata for 100% Schema Compatibility)
+
+    public var tableRows: [[String]] {
+        get {
+            guard let json = metadata["tableRowsJSON"],
+                  let data = json.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([[String]].self, from: data),
+                  !decoded.isEmpty else {
+                return [
+                    [L10n.t("列 1", "Column 1"), L10n.t("列 2", "Column 2"), L10n.t("列 3", "Column 3")],
+                    ["", "", ""],
+                    ["", "", ""]
+                ]
+            }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                metadata["tableRowsJSON"] = String(decoding: data, as: UTF8.self)
+            }
+        }
+    }
+
+    public var tableHasHeaderRow: Bool {
+        get { metadata["tableHasHeaderRow"] != "0" }
+        set { metadata["tableHasHeaderRow"] = newValue ? "1" : "0" }
+    }
+
+    public static func simpleTable(rows: [[String]]? = nil) -> PageBlock {
+        var block = PageBlock(type: .simpleTable)
+        if let rows {
+            block.tableRows = rows
+        }
+        block.tableHasHeaderRow = true
+        return block
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1045,6 +1087,15 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
             case .bookmark:
                 let url = block.bookmarkURL ?? content
                 out.append("\(prefixPad)[\(content.isEmpty ? url : content)](\(url))")
+            case .simpleTable:
+                let rows = block.tableRows
+                if let header = rows.first, !header.isEmpty {
+                    out.append("\(prefixPad)| " + header.joined(separator: " | ") + " |")
+                    out.append("\(prefixPad)| " + header.map { _ in "---" }.joined(separator: " | ") + " |")
+                    for row in rows.dropFirst() {
+                        out.append("\(prefixPad)| " + row.joined(separator: " | ") + " |")
+                    }
+                }
             }
 
             if block.type != .toggle && block.type != .syncedBlock && !block.children.isEmpty {
@@ -1236,6 +1287,16 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
                                 descriptionText: block.metadata["description"]
                             )
                         )
+                    }
+                case .simpleTable:
+                    let rows = block.tableRows
+                    if !rows.isEmpty {
+                        flushParagraphs()
+                        let colCount = max(1, rows.map(\.count).max() ?? 1)
+                        let normalized = rows.map { row -> [String] in
+                            row.count >= colCount ? Array(row.prefix(colCount)) : row + Array(repeating: "", count: colCount - row.count)
+                        }
+                        segments.append(.table(id: block.id, data: TableData(rows: normalized, hasHeaderRow: block.tableHasHeaderRow)))
                     }
                 case .subpageLink, .mindMapEmbed:
                     currentParagraphs.append(

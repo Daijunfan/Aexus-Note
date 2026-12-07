@@ -429,58 +429,268 @@ internal struct BlockItemRowView: View {
 
         case .bookmark:
             bookmarkBlockView
+
+        case .simpleTable:
+            simpleTableBlockView
         }
     }
 
-    // MARK: - Shared Text Editing Primitive (Slash Trigger + Markdown Prefix Auto-Convert + Enter Next Block)
+    // MARK: - Native Notion Simple Table Block
+
+    private var simpleTableBlockView: some View {
+        let rows = block.tableRows
+        let hasHeader = block.tableHasHeaderRow
+        let colCount = max(1, rows.first?.count ?? 3)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<colCount, id: \.self) { cIdx in
+                            let cellValue = cIdx < row.count ? row[cIdx] : ""
+                            let cellBinding = Binding<String>(
+                                get: { cellValue },
+                                set: { next in
+                                    callbacks.onMutateBlock(block.id) { b in
+                                        var updated = b.tableRows
+                                        if rIdx < updated.count {
+                                            while updated[rIdx].count <= cIdx {
+                                                updated[rIdx].append("")
+                                            }
+                                            updated[rIdx][cIdx] = next
+                                            b.tableRows = updated
+                                        }
+                                    }
+                                }
+                            )
+
+                            TextField(
+                                (rIdx == 0 && hasHeader) ? L10n.t("表头", "Header") : "",
+                                text: cellBinding,
+                                axis: .vertical
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(
+                                size: max(12.5, baseBodySize - 1.5),
+                                weight: (rIdx == 0 && hasHeader) ? .semibold : .regular,
+                                design: callbacks.fontDesign
+                            ))
+                            .foregroundStyle(BlockEditorTheme.notionInk(colorScheme))
+                            .disabled(callbacks.isReadOnly)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                (rIdx == 0 && hasHeader)
+                                    ? BlockEditorTheme.hoverFill(colorScheme)
+                                    : Color.clear
+                            )
+                            .overlay(alignment: .trailing) {
+                                if cIdx < colCount - 1 {
+                                    Rectangle()
+                                        .fill(BlockEditorTheme.subtleBorder(colorScheme))
+                                        .frame(width: 0.75)
+                                }
+                            }
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if rIdx < rows.count - 1 {
+                            Rectangle()
+                                .fill(BlockEditorTheme.subtleBorder(colorScheme))
+                                .frame(height: 0.75)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.85)
+            )
+
+            if !callbacks.isReadOnly && isHovered {
+                HStack(spacing: 8) {
+                    Button {
+                        callbacks.onMutateBlock(block.id) { b in
+                            var updated = b.tableRows
+                            updated.append(Array(repeating: "", count: colCount))
+                            b.tableRows = updated
+                        }
+                    } label: {
+                        Label(L10n.t("添加行", "Add Row"), systemImage: "plus")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .aexusPointingHand()
+
+                    Button {
+                        callbacks.onMutateBlock(block.id) { b in
+                            var updated = b.tableRows
+                            for i in updated.indices {
+                                updated[i].append(i == 0 && b.tableHasHeaderRow ? L10n.t("列 \(colCount + 1)", "Col \(colCount + 1)") : "")
+                            }
+                            b.tableRows = updated
+                        }
+                    } label: {
+                        Label(L10n.t("添加列", "Add Column"), systemImage: "plus")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .aexusPointingHand()
+
+                    Button {
+                        callbacks.onMutateBlock(block.id) { b in
+                            b.tableHasHeaderRow.toggle()
+                        }
+                    } label: {
+                        Label(
+                            hasHeader ? L10n.t("表头已开启", "Header On") : L10n.t("无表头", "No Header"),
+                            systemImage: "rectangle.topthird.inset.filled"
+                        )
+                        .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(hasHeader ? callbacks.accentColor : .secondary)
+                    .aexusPointingHand()
+
+                    if rows.count > 1 {
+                        Button {
+                            callbacks.onMutateBlock(block.id) { b in
+                                var updated = b.tableRows
+                                if updated.count > 1 {
+                                    updated.removeLast()
+                                    b.tableRows = updated
+                                }
+                            }
+                        } label: {
+                            Text(L10n.t("删末行", "Del Row"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .aexusPointingHand()
+                    }
+                }
+                .padding(.horizontal, 4)
+                .transition(.opacity)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - Shared WYSIWYG Rich Text Primitive (Inline Format + Smart Color Context Menu + Slash Trigger + Markdown)
 
     private func editableTextRow(placeholder: String, font: Font, isStrikethrough: Bool = false) -> some View {
-        let source = block.inlineMarkdownText
-        let binding = Binding<String>(
-            get: { source },
-            set: { newValue in
-                handleTextMutation(newValue)
+        let resolvedSize: CGFloat = {
+            switch block.type {
+            case .heading1: return round(30 * zoomScale)
+            case .heading2: return round(22 * zoomScale)
+            case .heading3: return round(17.5 * zoomScale)
+            case .callout: return max(12, baseBodySize - 0.5)
+            default: return baseBodySize
+            }
+        }()
+        let resolvedWeight: NSFont.Weight = {
+            switch block.type {
+            case .heading1, .heading2: return .bold
+            case .heading3: return .semibold
+            default: return .regular
+            }
+        }()
+        let defaultNSColor: NSColor = {
+            if isStrikethrough {
+                return NSColor.secondaryLabelColor
+            }
+            if block.textColorTone == .default {
+                return NSColor.labelColor
+            }
+            return AexusInlineColorStripMenuView.nsColor(fromHex: block.textColorTone.swatchHex)
+        }()
+
+        return BlockRichTextView(
+            blockId: block.id,
+            text: block.text,
+            richRuns: block.richRuns,
+            placeholder: placeholder,
+            fontSize: resolvedSize,
+            fontWeight: resolvedWeight,
+            fontDesign: callbacks.fontDesign,
+            defaultTextColor: defaultNSColor,
+            isStrikethrough: isStrikethrough,
+            isReadOnly: callbacks.isReadOnly,
+            shouldFocus: focusedBlockId == block.id,
+            onCommitRuns: { plain, runs in
+                handleRichTextMutation(plainText: plain, runs: runs)
+            },
+            onReturn: {
+                handleReturnKey()
+            },
+            onBackspaceWhenEmpty: {
+                if block.type != .paragraph {
+                    callbacks.onMutateBlock(block.id) { $0.type = .paragraph }
+                } else {
+                    callbacks.onDeleteBlock(block.id)
+                }
+            },
+            onIndentDelta: { delta in
+                callbacks.onMutateBlock(block.id) { b in
+                    b.indentLevel = max(0, min(6, b.indentLevel + delta))
+                }
+            },
+            onFocusChanged: { focused in
+                if focused && focusedBlockId != block.id {
+                    focusedBlockId = block.id
+                }
             }
         )
+    }
 
-        let textColor = isStrikethrough
-            ? Color.secondary
-            : BlockEditorTheme.blockTextForeground(for: block.textColorTone, scheme: colorScheme)
-        let preview = isTextFieldFocused ? nil : inlineMarkdownPreview(source: source)
-
-        return ZStack(alignment: .topLeading) {
-            TextField("", text: binding, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(font)
-                .lineSpacing(5 * zoomScale)
-                .strikethrough(isStrikethrough, color: BlockEditorTheme.notionSecondaryInk(colorScheme))
-                .foregroundStyle(preview == nil ? textColor : .clear)
-                .opacity(preview == nil ? 1 : 0.01)
-                .focused($isTextFieldFocused)
-                .accessibilityLabel(placeholder)
-                .accessibilityValue(preview.map { String($0.characters) } ?? source)
-                .disabled(callbacks.isReadOnly)
-                .onSubmit {
-                    handleReturnKey()
+    private func handleRichTextMutation(plainText: String, runs: [TextRun]) {
+        // 1. Auto-transform Notion Markdown prefixes ("# ", "## ", "### ", "[] ", "- ", "1. ", ">> ", "> ", "---", "```lang ")
+        if block.type == .paragraph,
+           let matched = BlockTreeEngine.detectMarkdownPrefix(in: plainText) {
+            let inferredLang: String? = {
+                guard matched.newType == .codeBlock, plainText.hasPrefix("```") else { return nil }
+                let rawLang = String(plainText.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return rawLang.isEmpty ? nil : BlockCodeLanguage.normalize(rawLang)
+            }()
+            callbacks.onMutateBlock(block.id) { target in
+                target.type = matched.newType
+                target.isChecked = matched.isChecked
+                target.text = matched.remainingText
+                target.richRuns = matched.remainingText.isEmpty ? [] : [TextRun(text: matched.remainingText)]
+                if let inferredLang {
+                    target.codeLanguage = inferredLang
                 }
-
-            if let preview {
-                Text(preview)
-                    .font(font)
-                    .lineSpacing(5 * zoomScale)
-                    .strikethrough(isStrikethrough, color: BlockEditorTheme.notionSecondaryInk(colorScheme))
-                    .foregroundStyle(textColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            } else if source.isEmpty && !placeholder.isEmpty {
-                Text(placeholder)
-                    .font(font)
-                    .foregroundStyle(BlockEditorTheme.notionBodyPlaceholderInk(colorScheme))
-                    .lineLimit(1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
             }
+            callbacks.onCloseSlashMenu()
+            if matched.newType == .divider {
+                let next = PageBlock.paragraph("")
+                callbacks.onInsertAfter(block.id, next)
+                callbacks.onRequestFocus(next.id)
+            }
+            return
+        }
+
+        // 2. Slash command menu trigger ("/" or "/query")
+        if let slashRange = extractSlashQuery(from: plainText) {
+            callbacks.onMutateBlock(block.id) {
+                $0.text = plainText
+                $0.richRuns = runs
+            }
+            callbacks.onOpenSlashMenu(block.id, slashRange)
+            return
+        } else if activeSlashAnchorId == block.id {
+            callbacks.onCloseSlashMenu()
+        }
+
+        // 3. Persist both plainText and richRuns (preserving all inline formatting & custom colors!)
+        callbacks.onMutateBlock(block.id) {
+            $0.text = plainText
+            $0.richRuns = runs
         }
     }
 

@@ -110,6 +110,16 @@ public struct SlashCommandAction: Identifiable, Equatable, Sendable {
                 blockType: .numberedList
             ),
             SlashCommandAction(
+                id: "simpleTable",
+                title: PageBlockType.simpleTable.localizedDisplayName,
+                subtitle: PageBlockType.simpleTable.localizedSubtitle,
+                systemImage: PageBlockType.simpleTable.systemImage,
+                badge: nil,
+                category: .basic,
+                aliases: PageBlockType.simpleTable.slashAliases,
+                blockType: .simpleTable
+            ),
+            SlashCommandAction(
                 id: "toggle",
                 title: PageBlockType.toggle.localizedDisplayName,
                 subtitle: PageBlockType.toggle.localizedSubtitle,

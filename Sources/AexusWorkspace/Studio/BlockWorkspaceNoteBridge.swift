@@ -177,6 +177,15 @@ public enum BlockWorkspaceNoteBridge {
                 case .bookmark:
                     let url = block.bookmarkURL ?? text
                     lines.append("\(pad)[\(text.isEmpty ? url : text)](\(url))")
+                case .simpleTable:
+                    let rows = block.tableRows
+                    if let header = rows.first, !header.isEmpty {
+                        lines.append("\(pad)| " + header.joined(separator: " | ") + " |")
+                        lines.append("\(pad)| " + header.map { _ in "---" }.joined(separator: " | ") + " |")
+                        for row in rows.dropFirst() {
+                            lines.append("\(pad)| " + row.joined(separator: " | ") + " |")
+                        }
+                    }
                 }
 
                 if block.type != .toggle && block.type != .syncedBlock && !block.children.isEmpty {
