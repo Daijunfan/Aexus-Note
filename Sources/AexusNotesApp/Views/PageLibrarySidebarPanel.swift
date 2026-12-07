@@ -262,7 +262,7 @@ struct PageLibrarySidebarPanel: View {
         let dropPlacement = activeDrop?.rowId == row.id ? activeDrop?.placement : nil, isInsideTargeted = (dropPlacement == .inside)
 
         let rowBody = PageLibraryHoverRowContainer(isSelected: selected, showsQuickAdd: !showsTrash && renaming != row.id) { isHovered in
-            let hasTrailing = isInsideTargeted || (!showsTrash && renaming != row.id && (isHovered || selected)) || (showsTrash && !isFolderRow)
+            let hasTrailing = (!showsTrash && renaming != row.id && !isInsideTargeted && (isHovered || selected)) || (showsTrash && !isFolderRow)
             HStack(spacing: 0) {
                 if renaming == row.id {
                     HStack(spacing: 3) {
@@ -294,11 +294,7 @@ struct PageLibrarySidebarPanel: View {
                     .workspacePointingHand().accessibilityAddTraits(selected ? .isSelected : [])
                     .help(row.hasChildren ? L10n.t("\(row.displayTitle)（点击展开/折叠）", "\(row.displayTitle) (Click to expand/collapse)") : row.displayTitle)
                 }
-                if isInsideTargeted {
-                    Text(isFolderRow ? L10n.t("移入文件夹", "Move into folder") : L10n.t("放入子页", "Nest as subpage"))
-                        .font(.system(size: 10 * min(1.15, z), weight: .semibold)).foregroundStyle(sidebar.accessibleAccentColor)
-                        .padding(.horizontal, 6).padding(.vertical, 2).background(sidebar.accentColor.opacity(0.16), in: Capsule()).fixedSize().padding(.trailing, 5)
-                } else if !showsTrash, renaming != row.id, (isHovered || selected) {
+                if !isInsideTargeted, !showsTrash, renaming != row.id, (isHovered || selected) {
                     HStack(spacing: 2) { rowMoreMenuButton(for: row, z: z); quickAddSubpageMenu(for: row, z: z) }.padding(.trailing, 5).transition(.opacity)
                 }
                 if showsTrash, case .page(let ref) = row.id {
