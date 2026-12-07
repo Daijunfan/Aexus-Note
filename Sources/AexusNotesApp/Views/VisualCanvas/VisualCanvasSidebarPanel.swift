@@ -5,24 +5,11 @@ import AexusCore
 import AexusGraph
 import AexusWorkspace
 
-// MARK: - Pad (Node Flow) Sidebar Row Model
+// MARK: - Unified VS Code-Style Pad Sidebar Panel (`VisualCanvasSidebarPanel`)
 
-private struct NodeFlowSidebarItem: Identifiable, Equatable {
-    let id: UUID
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    let badgeHex: String
-    let isStarred: Bool
-    let updatedAt: Date
-    let diagram: DrawioDiagram
-}
-
-// MARK: - Pad (Node Flow) Sidebar Panel (`VisualCanvasSidebarPanel`)
-
-/// Dedicated left sidebar for **Pad**, housing ONLY **Node Flow** (`节点流图`, powered by Draw.io):
-/// quick import `.drawio/.xml`, `+ New` menu (blank / templates / compile active note), live search,
-/// Starred & Node Flow diagram rows with star, inline rename, duplicate, and delete.
+/// Minimalist VS Code-style Explorer sidebar for **Pad** (`画板`), 100% visually and ergonomically unified
+/// with Notes (`PageLibrarySidebarPanel`) and Map (`NoteTopologySidebarPanel`):
+/// dedicated folder & diagram tree, inline rename, drag-and-drop reparenting, and zero visual clutter.
 public struct VisualCanvasSidebarPanel: View {
     public let appState: AppState
 
@@ -31,12 +18,27 @@ public struct VisualCanvasSidebarPanel: View {
     @ObservedObject private var l10n = AexusLocalization.shared
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var searchText: String = ""
-    @State private var cachedItems: [NodeFlowSidebarItem] = []
-    @State private var renamingDiagramId: UUID? = nil
+    private enum TreeItemID: Hashable {
+        case folder(UUID)
+        case diagram(UUID)
+    }
+
+    private struct TreeRow: Identifiable {
+        let id: TreeItemID
+        let title: String
+        let depth: Int
+        let hasChildren: Bool
+        let isFolder: Bool
+    }
+
+    @State private var expandedFolders: Set<UUID> = []
+    @State private var focusedFolderId: UUID? = nil
+    @State private var renamingItem: TreeItemID? = nil
     @State private var renameDraft: String = ""
-    @State private var isNewMenuHovered: Bool = false
-    @State private var isImportButtonHovered: Bool = false
+    @State private var isRootBottomDropTargeted: Bool = false
+    @State private var targetedFolderId: UUID? = nil
+    @State private var hoveredRowId: TreeItemID? = nil
+    @FocusState private var isRenameFieldFocused: Bool
 
     public init(appState: AppState) {
         self.appState = appState
@@ -52,163 +54,160 @@ public struct VisualCanvasSidebarPanel: View {
         }
     }
 
-    private var z: CGFloat {
+    private var zoom: CGFloat {
         min(1.22, max(0.92, sidebarStore.uiZoomScale))
     }
 
-    private func rebuildCachedItems() {
-        cachedItems = drawioStore.diagrams.map { diag in
-            let subtitle = L10n.t(
-                "\(diag.nodeCount) 节点 · \(diag.edgeCount) 连线",
-                "\(diag.nodeCount) \(diag.nodeCount == 1 ? "node" : "nodes") · \(diag.edgeCount) \(diag.edgeCount == 1 ? "edge" : "edges")"
-            )
-            return NodeFlowSidebarItem(
-                id: diag.id,
-                title: diag.title.isEmpty ? L10n.t("未命名节点流图", "Untitled Node Flow") : diag.title,
-                subtitle: subtitle,
-                systemImage: diag.icon.isEmpty ? "flowchart" : diag.icon,
-                badgeHex: diag.accentHex.isEmpty ? "#0284C7" : diag.accentHex,
-                isStarred: diag.isPinned,
-                updatedAt: diag.updatedAt,
-                diagram: diag
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.updatedAt != rhs.updatedAt {
-                return lhs.updatedAt > rhs.updatedAt
+    private var projectedRows: [TreeRow] {
+        var rows: [TreeRow] = []
+
+        func appendLevel(parentId: UUID?, depth: Int) {
+            let childFolders = drawioStore.padFolders.filter { $0.parentId == parentId }
+            let childDiagrams = drawioStore.diagrams.filter { $0.padFolderId == parentId }
+
+            for folder in childFolders {
+                let hasKids = drawioStore.padFolders.contains(where: { $0.parentId == folder.id })
+                    || drawioStore.diagrams.contains(where: { $0.padFolderId == folder.id })
+                rows.append(TreeRow(
+                    id: .folder(folder.id),
+                    title: folder.name,
+                    depth: depth,
+                    hasChildren: hasKids,
+                    isFolder: true
+                ))
+                if expandedFolders.contains(folder.id) {
+                    appendLevel(parentId: folder.id, depth: depth + 1)
+                }
             }
-            return lhs.title < rhs.title
+
+            for diag in childDiagrams {
+                let cleanTitle = diag.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                rows.append(TreeRow(
+                    id: .diagram(diag.id),
+                    title: cleanTitle.isEmpty ? L10n.t("未命名画板", "Untitled Pad") : cleanTitle,
+                    depth: depth,
+                    hasChildren: false,
+                    isFolder: false
+                ))
+            }
         }
-    }
 
-    private var filteredItems: [NodeFlowSidebarItem] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return cachedItems }
-        return cachedItems.filter { item in
-            item.title.lowercased().contains(q) || item.subtitle.lowercased().contains(q)
-        }
-    }
-
-    private var starredItems: [NodeFlowSidebarItem] {
-        filteredItems.filter(\.isStarred)
-    }
-
-    private var regularItems: [NodeFlowSidebarItem] {
-        filteredItems.filter { !$0.isStarred }
+        appendLevel(parentId: nil, depth: 0)
+        return rows
     }
 
     public var body: some View {
         let _ = l10n.language
+        let z = zoom
 
         VStack(spacing: 0) {
-            panelHeader
-            HairlineDivider(axis: .horizontal)
+            header
 
-            searchFilterField
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
-
-            HairlineDivider(axis: .horizontal)
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if filteredItems.isEmpty {
-                        emptyLibraryCard
-                    } else {
-                        if !starredItems.isEmpty {
-                            diagramSection(title: L10n.t("已加星标", "Starred"), items: starredItems)
-                        }
-                        if !regularItems.isEmpty {
-                            diagramSection(
-                                title: starredItems.isEmpty ? nil : L10n.t("节点流图", "Node Flows"),
-                                items: regularItems
-                            )
-                        }
-                    }
+            HStack(spacing: 8) {
+                createActionButton(
+                    icon: "plus",
+                    title: L10n.t("新建画板", "New Pad"),
+                    tooltip: L10n.t("新建空白画板 (⌘5)", "New Blank Pad (⌘5)")
+                ) {
+                    createNewPad(in: focusedFolderId)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 12)
+
+                createActionButton(
+                    icon: "square.grid.2x2",
+                    title: L10n.t("模板", "Templates"),
+                    tooltip: L10n.t("从精选模板新建画板", "Create Pad from Templates")
+                ) {
+                    appState.openDrawioStudio()
+                    drawioStore.isTemplateGalleryPresented = true
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, round(11 * min(1.2, z)))
+
+            HairlineDivider(axis: .horizontal)
+
+            let rows = projectedRows
+            if rows.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t("从一张空白画板开始", "Start with a blank pad"))
+                        .font(.system(size: 13 * z, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.primaryText)
+                    Text(L10n.t("新建画板或文件夹来组织流程图与架构图。", "Create a pad or folder to organize diagrams."))
+                        .font(.system(size: 12 * z))
+                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                Spacer(minLength: 0)
+            } else {
+                treeView(rows: rows)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppleNotesTheme.sidebarBackground)
         .onAppear {
             drawioStore.bootstrapIfNeeded()
-            rebuildCachedItems()
+            drawioStore.reloadPadFolders()
+            expandAncestorsOfActiveDiagram()
         }
-        .onChange(of: drawioStore.diagrams) { _, _ in
-            rebuildCachedItems()
-        }
-        .onChange(of: colorScheme) { _, _ in
-            rebuildCachedItems()
-        }
-        .onChange(of: l10n.language) { _, _ in
-            rebuildCachedItems()
+        .onChange(of: drawioStore.activeDiagramId) { _, _ in
+            expandAncestorsOfActiveDiagram()
         }
     }
 
-    // MARK: - Header & Creation Menu
+    // MARK: - Unified Header (Exact Match to Notes & Map)
 
-    private var panelHeader: some View {
-        let accent = sidebarStore.accessibleAccentColor
+    private var header: some View {
+        let z = zoom
+        let iconBox = round(26 * min(1.2, max(0.9, z)))
 
         return HStack(spacing: 6) {
-            Image(systemName: "flowchart")
-                .font(.system(size: 13.5 * z, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 16)
-
             Text(L10n.t("画板", "Pad"))
                 .font(AppleNotesTheme.panelHeaderFont(scale: z))
                 .foregroundStyle(AppleNotesTheme.primaryText)
                 .lineLimit(1)
-                .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            // Direct Import `.drawio / .xml` button
+            Button {
+                createNewFolder(in: focusedFolderId)
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 13.5 * min(1.25, z), weight: .medium))
+                    .frame(width: iconBox, height: iconBox)
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand()
+            .help(L10n.t("新建文件夹", "New Folder"))
+            .accessibilityLabel(L10n.t("新建文件夹", "New Folder"))
+
             Button {
                 appState.openDrawioStudio()
                 drawioStore.importDrawioFilesFromDisk(isDark: isDarkAppearance)
             } label: {
                 Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: 12.5 * z, weight: .medium))
-                    .foregroundStyle(isImportButtonHovered ? AppleNotesTheme.primaryText : AppleNotesTheme.secondaryText)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        isImportButtonHovered ? AppleNotesTheme.hoverSurface : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    )
+                    .font(.system(size: 13 * min(1.25, z), weight: .medium))
+                    .frame(width: iconBox, height: iconBox)
             }
-            .buttonStyle(.plain)
-            .onHover { isImportButtonHovered = $0 }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6, showHoverBackground: true))
             .aexusPointingHand()
-            .help(L10n.t("导入节点流图 (.drawio / .xml)…", "Import Node Flow (.drawio / .xml)…"))
+            .help(L10n.t("导入画板 (.drawio / .xml)…", "Import Pad (.drawio / .xml)…"))
+            .accessibilityLabel(L10n.t("导入画板", "Import Pad"))
 
-            // `+ 新建` Menu (Node Flow only)
             Menu {
-                Button {
-                    _ = drawioStore.createBlankDiagram(
-                        title: L10n.t("未命名节点流图", "Untitled Node Flow"),
-                        folderId: appState.resolvedCreationFolderId(),
-                        isDark: isDarkAppearance
-                    )
-                    appState.openDrawioStudio()
-                } label: {
-                    Label(L10n.t("新建空白节点流图 (⌘5)", "New Blank Node Flow (⌘5)"), systemImage: "flowchart")
-                }
-
-                Menu(L10n.t("从精选模板新建", "From Templates")) {
+                Menu(L10n.t("从精选模板新建", "New from Template")) {
                     ForEach(DrawioBuiltInTemplate.allCases.filter { $0 != .blankCanvas }) { tpl in
                         Button {
-                            _ = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: isDarkAppearance)
+                            if let created = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: isDarkAppearance),
+                               let fid = focusedFolderId {
+                                drawioStore.moveDiagram(id: created.id, toPadFolder: fid)
+                            }
                             appState.openDrawioStudio()
                         } label: {
                             Label(tpl.title, systemImage: tpl.icon)
                         }
                     }
                 }
-
                 if let activeNote = appState.activeNote, !activeNote.isDeleted, !appState.isNoteRedactedLocked(activeNote) {
                     let noteTitle = activeNote.title.isEmpty ? L10n.t("当前笔记", "Current Note") : activeNote.title
                     Divider()
@@ -217,294 +216,410 @@ public struct VisualCanvasSidebarPanel: View {
                         appState.openDrawioStudio()
                     } label: {
                         Label(
-                            L10n.t("将「\(noteTitle)」转为节点流图", "Convert \"\(noteTitle)\" to Node Flow"),
+                            L10n.t("将「\(noteTitle)」转为画板", "Convert \"\(noteTitle)\" to Pad"),
                             systemImage: "wand.and.stars"
                         )
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(L10n.t("新建", "New"))
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(accent)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14 * min(1.25, z), weight: .semibold))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                    .frame(width: iconBox, height: iconBox)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .tint(accent)
-            .padding(.horizontal, 9.5)
-            .padding(.vertical, 4.5)
-            .background(
-                isNewMenuHovered ? accent.opacity(0.24) : accent.opacity(0.15),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(accent.opacity(isNewMenuHovered ? 0.34 : 0.22), lineWidth: 0.75)
-            )
+            .tint(AppleNotesTheme.secondaryText)
             .fixedSize()
-            .onHover { isNewMenuHovered = $0 }
             .aexusPointingHand()
-            .help(L10n.t("新建节点流图或从模板创建", "Create a Node Flow or start from a template"))
+            .help(L10n.t("画板选项", "Pad Options"))
+            .accessibilityLabel(L10n.t("画板选项", "Pad Options"))
         }
-        .padding(.horizontal, 12)
-        .frame(height: 42)
-    }
-
-    private var searchFilterField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(AppleNotesTheme.tertiaryText)
-
-            TextField(L10n.t("搜索节点流图…", "Search Node Flow…"), text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5 * z))
-
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppleNotesTheme.tertiaryText)
-                }
-                .buttonStyle(.plain)
-                .aexusPointingHand()
-                .help(L10n.t("清空搜索词", "Clear search"))
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    // MARK: - Diagram Sections & Rows
-
-    private func diagramSection(title: String?, items: [NodeFlowSidebarItem]) -> some View {
-        LazyVStack(alignment: .leading, spacing: 4) {
-            if let title {
-                Text(title)
-                    .font(.system(size: 11 * z, weight: .bold))
-                    .foregroundStyle(AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 6)
-            }
-
-            ForEach(items) { item in
-                NodeFlowSidebarRowView(
-                    item: item,
-                    isSelected: isDiagramActive(item.id),
-                    isRenaming: renamingDiagramId == item.id,
-                    renameDraft: $renameDraft,
-                    uiZoomScale: z,
-                    onOpen: { appState.openDrawioStudio(diagramId: item.id) },
-                    onToggleStar: { drawioStore.togglePinDiagram(id: item.id) },
-                    onBeginRename: {
-                        renameDraft = item.title
-                        renamingDiagramId = item.id
-                    },
-                    onCommitRename: { newTitle in
-                        renameDraft = newTitle
-                        commitRowRename(diagramId: item.id)
-                    },
-                    onCancelRename: {
-                        if renamingDiagramId == item.id {
-                            renamingDiagramId = nil
-                        }
-                    },
-                    onDuplicate: {
-                        appState.openDrawioStudio()
-                        drawioStore.duplicateDiagram(id: item.id, isDark: isDarkAppearance)
-                    },
-                    onDelete: {
-                        drawioStore.deleteDiagram(id: item.id, isDark: isDarkAppearance)
-                    }
-                )
-            }
+        .foregroundStyle(AppleNotesTheme.secondaryText)
+        .padding(.horizontal, 14)
+        .padding(.vertical, round(10 * min(1.2, max(0.88, z))))
+        .dropDestination(for: String.self) { items, _ in
+            guard let payload = items.first else { return false }
+            return handleDrop(payload: payload, targetFolderId: nil)
         }
     }
 
-    private func isDiagramActive(_ id: UUID) -> Bool {
-        let inDiagramMode = (sidebarStore.centerMode == .drawioStudio)
-            || (sidebarStore.centerMode != .topologyStudio && sidebarStore.activeSidebarTab == .drawio)
-        return inDiagramMode && (drawioStore.activeDiagram?.id == id)
-    }
-
-    private var emptyLibraryCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(
-                searchText.isEmpty
-                    ? L10n.t("暂无节点流图", "No Node Flows yet")
-                    : L10n.t("没有匹配的节点流图", "No matching Node Flows")
-            )
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(AppleNotesTheme.secondaryText)
-
-            if !searchText.isEmpty {
-                Button(L10n.t("清除搜索", "Clear Search")) { searchText = "" }
-                    .buttonStyle(.link)
-            } else {
-                Button {
-                    _ = drawioStore.createBlankDiagram(
-                        title: L10n.t("未命名节点流图", "Untitled Node Flow"),
-                        folderId: appState.resolvedCreationFolderId(),
-                        isDark: isDarkAppearance
-                    )
-                    appState.openDrawioStudio()
-                } label: {
-                    Label(L10n.t("新建节点流图", "New Node Flow"), systemImage: "plus")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .aexusPointingHand()
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-    }
-
-    private func commitRowRename(diagramId: UUID) {
-        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        renamingDiagramId = nil
-        guard !trimmed.isEmpty else { return }
-        drawioStore.renameDiagram(id: diagramId, newTitle: trimmed)
-    }
-}
-
-// MARK: - Isolated Leaf Row View (Zero Sidebar-Wide Hover Invalidation)
-
-private struct NodeFlowSidebarRowView: View {
-    let item: NodeFlowSidebarItem
-    let isSelected: Bool
-    let isRenaming: Bool
-    @Binding var renameDraft: String
-    let uiZoomScale: CGFloat
-    let onOpen: () -> Void
-    let onToggleStar: () -> Void
-    let onBeginRename: () -> Void
-    let onCommitRename: (String) -> Void
-    let onCancelRename: () -> Void
-    let onDuplicate: () -> Void
-    let onDelete: () -> Void
-
-    @State private var isHovered: Bool = false
-
-    var body: some View {
-        let z = uiZoomScale
-        let itemTint = Color(hex: item.badgeHex)
-
-        HStack(spacing: 9) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                    .fill(isSelected ? itemTint.opacity(0.18) : itemTint.opacity(0.11))
-                    .frame(width: 26, height: 26)
-                Image(systemName: item.systemImage)
-                    .font(.system(size: 12.5 * z, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(itemTint)
-            }
-
-            if isRenaming {
-                AexusStyledInlineRenameField(
-                    initialText: renameDraft.isEmpty ? item.title : renameDraft,
-                    placeholder: L10n.t("流图标题", "Title"),
-                    fontSize: 13 * z,
-                    fontWeight: .medium,
-                    accentColor: itemTint,
-                    fillColor: AppleNotesTheme.editorBackground,
-                    height: 22,
-                    onCommit: { newTitle, _ in
-                        onCommitRename(newTitle)
-                    },
-                    onCancel: { _ in
-                        onCancelRename()
-                    }
-                )
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(item.title)
-                            .font(.system(size: 13 * z, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(AppleNotesTheme.primaryText)
-                            .lineLimit(1)
-
-                        if item.isStarred {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(Color.orange)
-                        }
-                    }
-
-                    Text(item.subtitle)
-                        .font(.system(size: 11.5 * z))
-                        .foregroundStyle(AppleNotesTheme.primaryText.opacity(0.76))
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            if isHovered && !isRenaming {
-                quickIconButton(
-                    icon: item.isStarred ? "star.fill" : "star",
-                    tint: item.isStarred ? .orange : AppleNotesTheme.secondaryText,
-                    tooltip: item.isStarred ? L10n.t("取消星标", "Unstar") : L10n.t("添加星标", "Star"),
-                    action: onToggleStar
-                )
-                .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, 8.5)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .fill(
-                    isSelected
-                        ? AppleNotesTheme.sidebarSelectedFill(accent: itemTint)
-                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .strokeBorder(
-                    isSelected ? AppleNotesTheme.sidebarSelectedBorder(accent: itemTint) : Color.clear,
-                    lineWidth: 0.85
-                )
-        )
-        .animation(AexusMotion.microHover, value: isHovered)
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
-        .aexusPointingHand()
-        .onTapGesture {
-            guard !isRenaming else { return }
-            onOpen()
-        }
-        .contextMenu {
-            Button(item.isStarred ? L10n.t("取消星标置顶", "Remove Star") : L10n.t("星标置顶", "Star & Pin")) { onToggleStar() }
-            Button(L10n.t("重命名…", "Rename…")) { onBeginRename() }
-            Button(L10n.t("复制副本", "Duplicate")) { onDuplicate() }
-            Divider()
-            Button(L10n.t("删除节点流图", "Delete"), role: .destructive) { onDelete() }
-        }
-    }
-
-    private func quickIconButton(
+    private func createActionButton(
         icon: String,
-        tint: Color,
+        title: String,
         tooltip: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(tint)
-                .frame(width: 21, height: 21)
-                .background(AppleNotesTheme.secondarySurface.opacity(0.85), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        let z = zoom
+        return Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5 * min(1.25, z), weight: .semibold))
+                    .foregroundStyle(sidebarStore.accessibleAccentColor)
+                Text(title)
+                    .font(.system(size: 12 * z, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+            }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
+            .frame(height: round(32 * min(1.25, max(0.88, z))))
+            .foregroundStyle(AppleNotesTheme.primaryText)
+            .background(AppleNotesTheme.primaryText.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(AppleNotesTheme.hairlineDivider)
+            }
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7, showHoverBackground: true))
         .aexusPointingHand()
         .help(tooltip)
+    }
+
+    // MARK: - Unified VS Code Folder & File Tree
+
+    private func treeView(rows: [TreeRow]) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                ForEach(rows) { row in
+                    treeRowView(row)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+
+            // Bottom empty root drop zone (identical to Notes & Map)
+            ZStack(alignment: .top) {
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: 120)
+
+                if isRootBottomDropTargeted {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.to.line")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(L10n.t("拖放到此处移至顶层", "Drop here to move to top level"))
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(sidebarStore.accessibleAccentColor)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(sidebarStore.accentColor.opacity(0.12))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(sidebarStore.accentColor.opacity(0.65), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                commitRename()
+                focusedFolderId = nil
+            }
+            .contextMenu {
+                Button(L10n.t("新建画板", "New Pad"), systemImage: "flowchart") {
+                    createNewPad(in: nil)
+                }
+                Button(L10n.t("新建文件夹", "New Folder"), systemImage: "folder.badge.plus") {
+                    createNewFolder(in: nil)
+                }
+            }
+            .dropDestination(for: String.self) { items, _ in
+                isRootBottomDropTargeted = false
+                guard let payload = items.first else { return false }
+                return handleDrop(payload: payload, targetFolderId: nil)
+            } isTargeted: { targeted in
+                isRootBottomDropTargeted = targeted
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func treeRowView(_ row: TreeRow) -> some View {
+        let z = zoom
+        let isSelected: Bool = {
+            switch row.id {
+            case .folder(let fid):
+                return focusedFolderId == fid
+            case .diagram(let did):
+                return focusedFolderId == nil && drawioStore.activeDiagramId == did
+            }
+        }()
+        let isHovered = hoveredRowId == row.id
+        let isRenaming = renamingItem == row.id
+        let isDropTarget: Bool = {
+            if case .folder(let fid) = row.id {
+                return targetedFolderId == fid
+            }
+            return false
+        }()
+
+        HStack(spacing: 5) {
+            if row.isFolder, case .folder(let fid) = row.id {
+                let isExpanded = expandedFolders.contains(fid)
+                Button {
+                    withAnimation(AexusMotion.snappySpring) {
+                        if isExpanded {
+                            expandedFolders.remove(fid)
+                        } else {
+                            expandedFolders.insert(fid)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.tertiaryText)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 14, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .aexusPointingHand()
+
+                Image(systemName: isExpanded ? "folder.fill" : "folder")
+                    .font(.system(size: 12.5 * z, weight: .medium))
+                    .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText)
+                    .frame(width: 16)
+            } else {
+                Spacer()
+                    .frame(width: 14)
+
+                Image(systemName: "flowchart")
+                    .font(.system(size: 12 * z, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText)
+                    .frame(width: 16)
+            }
+
+            if isRenaming {
+                TextField("", text: $renameDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5 * z, weight: .medium))
+                    .focused($isRenameFieldFocused)
+                    .onSubmit { commitRename() }
+                    .onExitCommand { cancelRename() }
+            } else {
+                Text(row.title)
+                    .font(.system(size: 12.5 * z, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.primaryText.opacity(0.92))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 4)
+        }
+        .padding(.leading, CGFloat(row.depth) * 14 + 6)
+        .padding(.trailing, 8)
+        .frame(height: round(28 * z))
+        .background(
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .fill(
+                    isDropTarget
+                        ? sidebarStore.accentColor.opacity(0.18)
+                        : (isSelected
+                            ? AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor)
+                            : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .strokeBorder(isDropTarget ? sidebarStore.accentColor.opacity(0.7) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                hoveredRowId = row.id
+            } else if hoveredRowId == row.id {
+                hoveredRowId = nil
+            }
+        }
+        .aexusPointingHand()
+        .onTapGesture(count: 2) {
+            beginRename(item: row.id, currentTitle: row.title)
+        }
+        .onTapGesture(count: 1) {
+            if renamingItem != nil && renamingItem != row.id {
+                commitRename()
+            }
+            switch row.id {
+            case .folder(let fid):
+                focusedFolderId = fid
+                withAnimation(AexusMotion.snappySpring) {
+                    if expandedFolders.contains(fid) {
+                        expandedFolders.remove(fid)
+                    } else {
+                        expandedFolders.insert(fid)
+                    }
+                }
+            case .diagram(let did):
+                focusedFolderId = nil
+                drawioStore.selectDiagram(id: did, isDark: isDarkAppearance)
+                appState.openDrawioStudio(diagramId: did)
+            }
+        }
+        .draggable(dragPayload(for: row.id))
+        .dropDestination(for: String.self) { items, _ in
+            targetedFolderId = nil
+            guard let payload = items.first else { return false }
+            switch row.id {
+            case .folder(let fid):
+                expandedFolders.insert(fid)
+                return handleDrop(payload: payload, targetFolderId: fid)
+            case .diagram(let did):
+                let parentFolder = drawioStore.diagrams.first(where: { $0.id == did })?.padFolderId
+                return handleDrop(payload: payload, targetFolderId: parentFolder)
+            }
+        } isTargeted: { targeted in
+            if case .folder(let fid) = row.id {
+                targetedFolderId = targeted ? fid : (targetedFolderId == fid ? nil : targetedFolderId)
+            }
+        }
+        .contextMenu {
+            rowContextMenu(for: row)
+        }
+    }
+
+    @ViewBuilder
+    private func rowContextMenu(for row: TreeRow) -> some View {
+        switch row.id {
+        case .folder(let fid):
+            Button(L10n.t("在此文件夹新建画板", "New Pad Here"), systemImage: "plus") {
+                expandedFolders.insert(fid)
+                createNewPad(in: fid)
+            }
+            Button(L10n.t("新建子文件夹", "New Subfolder"), systemImage: "folder.badge.plus") {
+                expandedFolders.insert(fid)
+                createNewFolder(in: fid)
+            }
+            Divider()
+            Button(L10n.t("重命名", "Rename"), systemImage: "pencil") {
+                beginRename(item: row.id, currentTitle: row.title)
+            }
+            if drawioStore.padFolders.first(where: { $0.id == fid })?.parentId != nil {
+                Button(L10n.t("移至顶层", "Move to Top Level"), systemImage: "arrow.up.to.line") {
+                    drawioStore.movePadFolder(id: fid, toParent: nil)
+                }
+            }
+            Divider()
+            Button(L10n.t("删除文件夹", "Delete Folder"), systemImage: "trash", role: .destructive) {
+                if focusedFolderId == fid { focusedFolderId = nil }
+                drawioStore.deletePadFolder(id: fid)
+            }
+
+        case .diagram(let did):
+            Button(L10n.t("重命名", "Rename"), systemImage: "pencil") {
+                beginRename(item: row.id, currentTitle: row.title)
+            }
+            Button(L10n.t("创建副本", "Duplicate"), systemImage: "plus.square.on.square") {
+                drawioStore.duplicateDiagram(id: did, isDark: isDarkAppearance)
+            }
+            if drawioStore.diagrams.first(where: { $0.id == did })?.padFolderId != nil {
+                Button(L10n.t("移至顶层", "Move to Top Level"), systemImage: "arrow.up.to.line") {
+                    drawioStore.moveDiagram(id: did, toPadFolder: nil)
+                }
+            }
+            Divider()
+            Button(L10n.t("删除画板", "Delete Pad"), systemImage: "trash", role: .destructive) {
+                drawioStore.deleteDiagram(id: did, isDark: isDarkAppearance)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    private func createNewFolder(in parentId: UUID?) {
+        commitRename()
+        if let parentId {
+            expandedFolders.insert(parentId)
+        }
+        if let created = drawioStore.createPadFolder(name: L10n.t("新建文件夹", "New Folder"), parentId: parentId) {
+            focusedFolderId = created.id
+            expandedFolders.insert(created.id)
+            beginRename(item: .folder(created.id), currentTitle: created.name)
+        }
+    }
+
+    private func createNewPad(in folderId: UUID?) {
+        commitRename()
+        if let folderId {
+            expandedFolders.insert(folderId)
+        }
+        if let created = drawioStore.createBlankDiagram(
+            title: L10n.t("未命名画板", "Untitled Pad"),
+            folderId: nil,
+            isDark: isDarkAppearance
+        ) {
+            if let folderId {
+                drawioStore.moveDiagram(id: created.id, toPadFolder: folderId)
+            }
+            focusedFolderId = nil
+            appState.openDrawioStudio(diagramId: created.id)
+            beginRename(item: .diagram(created.id), currentTitle: created.title)
+        }
+    }
+
+    private func beginRename(item: TreeItemID, currentTitle: String) {
+        renamingItem = item
+        renameDraft = currentTitle
+        DispatchQueue.main.async {
+            isRenameFieldFocused = true
+        }
+    }
+
+    private func commitRename() {
+        guard let item = renamingItem else { return }
+        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingItem = nil
+        isRenameFieldFocused = false
+        guard !trimmed.isEmpty else { return }
+        switch item {
+        case .folder(let fid):
+            drawioStore.renamePadFolder(id: fid, name: trimmed)
+        case .diagram(let did):
+            drawioStore.renameDiagram(id: did, newTitle: trimmed)
+        }
+    }
+
+    private func cancelRename() {
+        renamingItem = nil
+        isRenameFieldFocused = false
+    }
+
+    private func dragPayload(for item: TreeItemID) -> String {
+        switch item {
+        case .folder(let id): return "pad-folder:\(id.uuidString)"
+        case .diagram(let id): return "pad-diagram:\(id.uuidString)"
+        }
+    }
+
+    private func handleDrop(payload: String, targetFolderId: UUID?) -> Bool {
+        if payload.hasPrefix("pad-diagram:"),
+           let id = UUID(uuidString: String(payload.dropFirst("pad-diagram:".count))) {
+            drawioStore.moveDiagram(id: id, toPadFolder: targetFolderId)
+            return true
+        }
+        if payload.hasPrefix("pad-folder:"),
+           let id = UUID(uuidString: String(payload.dropFirst("pad-folder:".count))) {
+            guard id != targetFolderId else { return false }
+            drawioStore.movePadFolder(id: id, toParent: targetFolderId)
+            return true
+        }
+        return false
+    }
+
+    private func expandAncestorsOfActiveDiagram() {
+        guard let active = drawioStore.activeDiagram else { return }
+        var cursor = active.padFolderId
+        var guardCount = 0
+        while let fid = cursor, guardCount < 32 {
+            expandedFolders.insert(fid)
+            cursor = drawioStore.padFolders.first(where: { $0.id == fid })?.parentId
+            guardCount += 1
+        }
     }
 }

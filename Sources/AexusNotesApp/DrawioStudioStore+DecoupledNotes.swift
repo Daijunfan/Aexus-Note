@@ -232,4 +232,64 @@ extension DrawioStudioStore {
             isSplitStudioVisible = true
         }
     }
+
+    // MARK: - Dedicated Pad Sidebar Folders CRUD
+
+    public func reloadPadFolders() {
+        padFolders = (try? repository?.fetchAllPadFolders()) ?? []
+    }
+
+    @discardableResult
+    public func createPadFolder(name: String, parentId: UUID? = nil) -> DrawioFolder? {
+        guard let repository else { return nil }
+        do {
+            let folder = try repository.createPadFolder(name: name, parentId: parentId)
+            padFolders = try repository.fetchAllPadFolders()
+            return folder
+        } catch {
+            appState?.showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+            return nil
+        }
+    }
+
+    public func renamePadFolder(id: UUID, name: String) {
+        guard let repository else { return }
+        do {
+            try repository.renamePadFolder(id: id, name: name)
+            padFolders = try repository.fetchAllPadFolders()
+        } catch {
+            appState?.showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func movePadFolder(id: UUID, toParent parentId: UUID?) {
+        guard let repository else { return }
+        do {
+            try repository.movePadFolder(id: id, toParent: parentId)
+            padFolders = try repository.fetchAllPadFolders()
+        } catch {
+            appState?.showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func deletePadFolder(id: UUID) {
+        guard let repository else { return }
+        do {
+            try repository.deletePadFolder(id: id)
+            padFolders = try repository.fetchAllPadFolders()
+            reloadDiagramsAndBindings()
+        } catch {
+            appState?.showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
+
+    public func moveDiagram(id: UUID, toPadFolder padFolderId: UUID?) {
+        guard let repository else { return }
+        do {
+            try repository.moveDiagram(id: id, toPadFolder: padFolderId)
+            reloadDiagramsAndBindings()
+        } catch {
+            appState?.showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true)
+        }
+    }
 }

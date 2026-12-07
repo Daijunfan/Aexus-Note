@@ -17,6 +17,7 @@ public final class DrawioStudioStore: ObservableObject {
     public weak var appState: AppState?
 
     @Published public private(set) var diagrams: [DrawioDiagram] = []
+    @Published public var padFolders: [DrawioFolder] = []
     @Published public var activeDiagramId: UUID? = nil
     @Published public private(set) var activeDiagramBindings: [DrawioNodeBinding] = []
     @Published public private(set) var allBindings: [DrawioNodeBinding] = []
@@ -533,6 +534,7 @@ public final class DrawioStudioStore: ObservableObject {
 
     public func reloadDiagramsAndBindings() {
         guard let repository else { return }
+        reloadPadFolders()
         if var fetchedDiagrams = try? repository.fetchAllDiagrams() {
             for idx in fetchedDiagrams.indices {
                 if let counts = DrawioRepository.countXMLVerticesAndEdges(in: fetchedDiagrams[idx].xmlContent),

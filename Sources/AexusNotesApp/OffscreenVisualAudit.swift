@@ -2222,9 +2222,12 @@ enum OffscreenVisualAudit {
         let drawioStore = appState.drawioStore
         drawioStore.bootstrapIfNeeded()
 
-        // Create a diagram from template WITHOUT spamming Notes
-        if let tpl = DrawioBuiltInTemplate.allCases.first(where: { $0 != .blankCanvas }) {
-            _ = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: false)
+        // Create Pad folders + diagram from template WITHOUT spamming Notes
+        let padRootFolder = drawioStore.createPadFolder(name: "架构画板", parentId: nil)
+        let padSubFolder = drawioStore.createPadFolder(name: "核心服务", parentId: padRootFolder?.id)
+        if let tpl = DrawioBuiltInTemplate.allCases.first(where: { $0 != .blankCanvas }),
+           let createdDiag = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: false) {
+            drawioStore.moveDiagram(id: createdDiag.id, toPadFolder: padSubFolder?.id)
         }
         appState.toastItem = nil
         pumpRunLoop(seconds: 0.45)

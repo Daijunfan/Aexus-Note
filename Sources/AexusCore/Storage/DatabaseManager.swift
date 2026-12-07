@@ -606,7 +606,24 @@ public final class DatabaseManager: @unchecked Sendable {
 
         CREATE INDEX IF NOT EXISTS idx_drawio_detached_notes_diagram
             ON drawio_detached_notes(diagram_id);
+
+        CREATE TABLE IF NOT EXISTS drawio_folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            parent_id TEXT REFERENCES drawio_folders(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_drawio_folders_parent
+            ON drawio_folders(parent_id, sort_order ASC);
         """)
+
+        let drawioCols: [String] = try conn.query("PRAGMA table_info(drawio_diagrams);") { $0.string(1) }
+        if !drawioCols.isEmpty && !drawioCols.contains("pad_folder_id") {
+            try conn.execute("ALTER TABLE drawio_diagrams ADD COLUMN pad_folder_id TEXT REFERENCES drawio_folders(id) ON DELETE SET NULL;")
+        }
     }
 
     private static func migrateToV7(on conn: DatabaseConnection) throws {

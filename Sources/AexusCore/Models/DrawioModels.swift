@@ -8,10 +8,38 @@ import SwiftUI
 
 // MARK: - Draw.io Native Diagram & Node-Note Organic Fusion Models
 
+/// Dedicated VS Code-style folder in the Pad sidebar, completely independent from Notes & Map folders.
+public struct DrawioFolder: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: UUID
+    public var name: String
+    public var parentId: UUID?
+    public var sortOrder: Int
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        parentId: UUID? = nil,
+        sortOrder: Int = 0,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.parentId = parentId
+        self.sortOrder = sortOrder
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
 /// Persisted Draw.io multi-page diagram board stored in SQLite (`drawio_diagrams`).
 public struct DrawioDiagram: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var folderId: UUID?
+    /// Dedicated Pad sidebar folder (`drawio_folders`), completely decoupled from Notes `folders`.
+    public var padFolderId: UUID?
     public var title: String
     /// Full uncompressed `<mxfile>...</mxfile>` XML across all diagram pages.
     public var xmlContent: String
@@ -34,6 +62,7 @@ public struct DrawioDiagram: Codable, Identifiable, Hashable, Sendable {
     public init(
         id: UUID = UUID(),
         folderId: UUID? = nil,
+        padFolderId: UUID? = nil,
         title: String = "Untitled Diagram",
         xmlContent: String = DrawioDiagram.blankXML(title: "Page-1"),
         svgPreview: String? = nil,
@@ -51,6 +80,7 @@ public struct DrawioDiagram: Codable, Identifiable, Hashable, Sendable {
     ) {
         self.id = id
         self.folderId = folderId
+        self.padFolderId = padFolderId
         self.title = title
         self.xmlContent = xmlContent
         self.svgPreview = svgPreview

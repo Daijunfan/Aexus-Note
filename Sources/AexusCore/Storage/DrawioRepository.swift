@@ -63,7 +63,7 @@ public final class DrawioRepository: @unchecked Sendable {
                 """
                 SELECT id, folder_id, title, xml_content, svg_preview, icon, accent_hex,
                        is_pinned, auto_bind_new_nodes, sync_edges_to_links,
-                       node_count, edge_count, page_count, sort_order, created_at, updated_at
+                       node_count, edge_count, page_count, sort_order, created_at, updated_at, pad_folder_id
                 FROM drawio_diagrams
                 ORDER BY is_pinned DESC, sort_order ASC, updated_at DESC;
                 """,
@@ -83,7 +83,7 @@ public final class DrawioRepository: @unchecked Sendable {
             """
             SELECT id, folder_id, title, xml_content, svg_preview, icon, accent_hex,
                    is_pinned, auto_bind_new_nodes, sync_edges_to_links,
-                   node_count, edge_count, page_count, sort_order, created_at, updated_at
+                   node_count, edge_count, page_count, sort_order, created_at, updated_at, pad_folder_id
             FROM drawio_diagrams
             WHERE id = ?;
             """,
@@ -846,8 +846,8 @@ public final class DrawioRepository: @unchecked Sendable {
             INSERT INTO drawio_diagrams (
                 id, folder_id, title, xml_content, svg_preview, icon, accent_hex,
                 is_pinned, auto_bind_new_nodes, sync_edges_to_links,
-                node_count, edge_count, page_count, sort_order, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                node_count, edge_count, page_count, sort_order, created_at, updated_at, pad_folder_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 folder_id = excluded.folder_id,
                 title = excluded.title,
@@ -862,7 +862,8 @@ public final class DrawioRepository: @unchecked Sendable {
                 edge_count = excluded.edge_count,
                 page_count = excluded.page_count,
                 sort_order = excluded.sort_order,
-                updated_at = excluded.updated_at;
+                updated_at = excluded.updated_at,
+                pad_folder_id = excluded.pad_folder_id;
             """,
             params: [
                 .uuid(d.id),
@@ -880,7 +881,8 @@ public final class DrawioRepository: @unchecked Sendable {
                 .int(Int64(max(1, d.pageCount))),
                 .int(Int64(d.sortOrder)),
                 .date(d.createdAt),
-                .date(d.updatedAt)
+                .date(d.updatedAt),
+                .optionalUUID(d.padFolderId)
             ]
         )
     }
@@ -913,6 +915,7 @@ public final class DrawioRepository: @unchecked Sendable {
         DrawioDiagram(
             id: try row.uuid(0),
             folderId: row.optionalUUID(1),
+            padFolderId: row.optionalUUID(16),
             title: row.string(2),
             xmlContent: row.string(3),
             svgPreview: row.optionalString(4),
@@ -1060,5 +1063,130 @@ public final class DrawioRepository: @unchecked Sendable {
             createdAt: row.date(4),
             updatedAt: row.date(5)
         )
+    }
+
+    // MARK: - Dedicated Pad Sidebar Folders (`drawio_folders`)
+
+    public func fetchAllPadFolders() throws -> [DrawioFolder] {
+        try database.read { conn in
+            try conn.query(
+                """
+                SELECT id, name, parent_id, sort_order, created_at, updated_at
+                FROM drawio_folders
+                ORDER BY sort_order ASC, created_at ASC;
+                """
+            ) { row in
+                DrawioFolder(
+                    id: try row.uuid(0),
+                    name: row.string(1),
+                    parentId: row.optionalUUID(2),
+                    sortOrder: row.int(3),
+                    createdAt: row.date(4),
+                    updatedAt: row.date(5)
+                )
+            }
+        }
+    }
+
+    @discardableResult
+    public func createPadFolder(name: String, parentId: UUID? = nil) throws -> DrawioFolder {
+        let now = Date()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.isEmpty ? L10n.t("新建文件夹", "New Folder") : trimmed
+        return try database.inTransaction { conn in
+            let nextOrder = try conn.scalarInt(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM drawio_folders WHERE parent_id IS ?;",
+                params: [.optionalUUID(parentId)]
+            )
+            let folder = DrawioFolder(
+                id: UUID(),
+                name: resolvedName,
+                parentId: parentId,
+                sortOrder: nextOrder,
+                createdAt: now,
+                updatedAt: now
+            )
+            try conn.run(
+                """
+                INSERT INTO drawio_folders (id, name, parent_id, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                params: [
+                    .uuid(folder.id),
+                    .text(folder.name),
+                    .optionalUUID(folder.parentId),
+                    .int(Int64(folder.sortOrder)),
+                    .date(folder.createdAt),
+                    .date(folder.updatedAt)
+                ]
+            )
+            return folder
+        }
+    }
+
+    public func renamePadFolder(id: UUID, name: String) throws {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        try database.perform { conn in
+            try conn.run(
+                "UPDATE drawio_folders SET name = ?, updated_at = ? WHERE id = ?;",
+                params: [.text(trimmed), .date(Date()), .uuid(id)]
+            )
+        }
+    }
+
+    public func movePadFolder(id: UUID, toParent parentId: UUID?) throws {
+        guard id != parentId else { return }
+        try database.inTransaction { conn in
+            var cursor = parentId
+            while let current = cursor {
+                if current == id { return }
+                cursor = try conn.queryOne(
+                    "SELECT parent_id FROM drawio_folders WHERE id = ?;",
+                    params: [.uuid(current)]
+                ) { $0.optionalUUID(0) } ?? nil
+            }
+            try conn.run(
+                "UPDATE drawio_folders SET parent_id = ?, updated_at = ? WHERE id = ?;",
+                params: [.optionalUUID(parentId), .date(Date()), .uuid(id)]
+            )
+        }
+    }
+
+    public func deletePadFolder(id: UUID) throws {
+        try database.inTransaction { conn in
+            let parentId: UUID? = try conn.queryOne(
+                "SELECT parent_id FROM drawio_folders WHERE id = ?;",
+                params: [.uuid(id)]
+            ) { $0.optionalUUID(0) } ?? nil
+
+            var allIds: [UUID] = [id]
+            var queue: [UUID] = [id]
+            while !queue.isEmpty {
+                let current = queue.removeFirst()
+                let children: [UUID] = try conn.query(
+                    "SELECT id FROM drawio_folders WHERE parent_id = ?;",
+                    params: [.uuid(current)]
+                ) { try $0.uuid(0) }
+                allIds.append(contentsOf: children)
+                queue.append(contentsOf: children)
+            }
+            for fid in allIds {
+                try conn.run(
+                    "UPDATE drawio_diagrams SET pad_folder_id = ?, updated_at = ? WHERE pad_folder_id = ?;",
+                    params: [.optionalUUID(parentId), .date(Date()), .uuid(fid)]
+                )
+            }
+            try conn.run("DELETE FROM drawio_folders WHERE id = ?;", params: [.uuid(id)])
+        }
+    }
+
+    public func moveDiagram(id: UUID, toPadFolder padFolderId: UUID?) throws {
+        try database.perform { conn in
+            try conn.run(
+                "UPDATE drawio_diagrams SET pad_folder_id = ?, updated_at = ? WHERE id = ?;",
+                params: [.optionalUUID(padFolderId), .date(Date()), .uuid(id)]
+            )
+        }
     }
 }
