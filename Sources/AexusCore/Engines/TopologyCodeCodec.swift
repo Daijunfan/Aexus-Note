@@ -125,11 +125,20 @@ public enum TopologyCodeCodec {
                 for edge in map.edges {
                     guard let src = codeById[edge.sourceNodeId],
                           let dst = codeById[edge.targetNodeId] else { continue }
+                    let connector: String
+                    switch (edge.style, edge.arrowStyle) {
+                    case (.solid, .directed): connector = "->"
+                    case (.solid, .bidirectional): connector = "<->"
+                    case (.solid, .undirected): connector = "--"
+                    case (.dashed, .directed): connector = "-.->"
+                    case (.dashed, .bidirectional): connector = "<-.->"
+                    case (.dashed, .undirected): connector = "-.-"
+                    }
                     let trimmedLabel = edge.label.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmedLabel.isEmpty {
-                        lines.append("\(src) -> \(dst)")
+                        lines.append("\(src) \(connector) \(dst)")
                     } else {
-                        lines.append("\(src) -> \(dst) : \"\(escape(trimmedLabel))\"")
+                        lines.append("\(src) \(connector) \(dst) : \"\(escape(trimmedLabel))\"")
                     }
                 }
             }
@@ -165,6 +174,8 @@ public enum TopologyCodeCodec {
             var sourceCode: String
             var targetCode: String
             var label: String
+            var style: TopologyEdgeStyle = .solid
+            var arrowStyle: TopologyEdgeArrowStyle = .directed
         }
 
         var nodeOrder: [String] = []
@@ -234,8 +245,21 @@ public enum TopologyCodeCodec {
                 continue
             }
 
-            // 3. Edge: <src> -> <dst> [: "label"]  (or -->)
-            if let arrowRange = trimmed.range(of: "-->") ?? trimmed.range(of: "->") {
+            // 3. Edge: <src> (-> | --> | <-> | -- | -.-> | <-.-> | -.-) <dst> [: "label"]
+            let connectors: [(token: String, style: TopologyEdgeStyle, arrow: TopologyEdgeArrowStyle)] = [
+                ("<-.->", .dashed, .bidirectional),
+                ("-.->", .dashed, .directed),
+                ("-.-", .dashed, .undirected),
+                ("<->", .solid, .bidirectional),
+                ("-->", .solid, .directed),
+                ("->", .solid, .directed),
+                ("--", .solid, .undirected)
+            ]
+            if let matched = connectors.compactMap({ item -> (Range<String.Index>, TopologyEdgeStyle, TopologyEdgeArrowStyle)? in
+                guard let r = trimmed.range(of: item.token) else { return nil }
+                return (r, item.style, item.arrow)
+            }).first {
+                let (arrowRange, edgeStyle, edgeArrow) = matched
                 let leftRaw = String(trimmed[..<arrowRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                 let rightAndLabel = String(trimmed[arrowRange.upperBound...]).trimmingCharacters(in: .whitespaces)
 
@@ -250,7 +274,13 @@ public enum TopologyCodeCodec {
                 }
                 ensureNode(code: srcCode, inlineTitle: srcTitle)
                 ensureNode(code: dstCode, inlineTitle: dstTitle)
-                edges.append(ParsedEdgeDraft(sourceCode: srcCode, targetCode: dstCode, label: edgeLabel))
+                edges.append(ParsedEdgeDraft(
+                    sourceCode: srcCode,
+                    targetCode: dstCode,
+                    label: edgeLabel,
+                    style: edgeStyle,
+                    arrowStyle: edgeArrow
+                ))
                 continue
             }
 
@@ -338,7 +368,9 @@ public enum TopologyCodeCodec {
                     id: UUID(),
                     sourceNodeId: srcId,
                     targetNodeId: dstId,
-                    label: edgeDraft.label
+                    label: edgeDraft.label,
+                    style: edgeDraft.style,
+                    arrowStyle: edgeDraft.arrowStyle
                 ))
             }
         }

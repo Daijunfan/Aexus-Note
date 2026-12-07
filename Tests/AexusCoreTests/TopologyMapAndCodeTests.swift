@@ -449,4 +449,149 @@ final class TopologyMapAndCodeTests: XCTestCase {
 
         XCTAssertEqual(error.diagnostics.map(\.line), [2, 3, 4])
     }
+
+    // MARK: - TopologyEdge: Codable & Backward Compatibility
+
+    func testTopologyEdgeCodableRoundTripAllStylesArrowsAndColorHex() throws {
+        let srcId = UUID()
+        let dstId = UUID()
+        let samples: [TopologyEdge] = [
+            TopologyEdge(sourceNodeId: srcId, targetNodeId: dstId, label: "solid-dir", style: .solid, arrowStyle: .directed, colorHex: "#007AFF"),
+            TopologyEdge(sourceNodeId: srcId, targetNodeId: dstId, label: "solid-bi", style: .solid, arrowStyle: .bidirectional, colorHex: "#34C759"),
+            TopologyEdge(sourceNodeId: srcId, targetNodeId: dstId, label: "solid-undir", style: .solid, arrowStyle: .undirected, colorHex: nil),
+            TopologyEdge(sourceNodeId: srcId, targetNodeId: dstId, label: "dashed-dir", style: .dashed, arrowStyle: .directed, colorHex: "#FF9500"),
+            TopologyEdge(sourceNodeId: srcId, targetNodeId: dstId, label: "dashed-bi", style: .dashed, arrowStyle: .bidirectional, colorHex: "#AF52DE"),
+            TopologyEdge(sourceNodeId: srcId, targetNodeId: dstId, label: "", style: .dashed, arrowStyle: .undirected, colorHex: "#FF2D55")
+        ]
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        for original in samples {
+            let data = try encoder.encode(original)
+            let decoded = try decoder.decode(TopologyEdge.self, from: data)
+            XCTAssertEqual(decoded, original)
+            XCTAssertEqual(decoded.style, original.style)
+            XCTAssertEqual(decoded.arrowStyle, original.arrowStyle)
+            XCTAssertEqual(decoded.colorHex, original.colorHex)
+            XCTAssertEqual(decoded.label, original.label)
+        }
+    }
+
+    func testTopologyEdgeLegacyJSONDecodingDefaultsMissingFields() throws {
+        let edgeId = UUID()
+        let srcId = UUID()
+        let dstId = UUID()
+
+        let legacyJSONWithLabel = """
+        {
+            "id": "\(edgeId.uuidString)",
+            "sourceNodeId": "\(srcId.uuidString)",
+            "targetNodeId": "\(dstId.uuidString)",
+            "label": "legacy-link"
+        }
+        """
+        let decodedWithLabel = try JSONDecoder().decode(TopologyEdge.self, from: Data(legacyJSONWithLabel.utf8))
+        XCTAssertEqual(decodedWithLabel.id, edgeId)
+        XCTAssertEqual(decodedWithLabel.sourceNodeId, srcId)
+        XCTAssertEqual(decodedWithLabel.targetNodeId, dstId)
+        XCTAssertEqual(decodedWithLabel.label, "legacy-link")
+        XCTAssertEqual(decodedWithLabel.style, .solid)
+        XCTAssertEqual(decodedWithLabel.arrowStyle, .directed)
+        XCTAssertNil(decodedWithLabel.colorHex)
+
+        // Also verify omitting `label` defaults to empty string
+        let legacyJSONMinimal = """
+        {
+            "id": "\(edgeId.uuidString)",
+            "sourceNodeId": "\(srcId.uuidString)",
+            "targetNodeId": "\(dstId.uuidString)"
+        }
+        """
+        let decodedMinimal = try JSONDecoder().decode(TopologyEdge.self, from: Data(legacyJSONMinimal.utf8))
+        XCTAssertEqual(decodedMinimal.label, "")
+        XCTAssertEqual(decodedMinimal.style, .solid)
+        XCTAssertEqual(decodedMinimal.arrowStyle, .directed)
+        XCTAssertNil(decodedMinimal.colorHex)
+    }
+
+    // MARK: - TopologyCodeCodec: All 6 Connector Forms
+
+    func testCodecRoundTripAllSixConnectorFormsWithAndWithoutLabels() throws {
+        let cases: [(token: String, style: TopologyEdgeStyle, arrowStyle: TopologyEdgeArrowStyle)] = [
+            ("->", .solid, .directed),
+            ("<->", .solid, .bidirectional),
+            ("--", .solid, .undirected),
+            ("-.->", .dashed, .directed),
+            ("<-.->", .dashed, .bidirectional),
+            ("-.-", .dashed, .undirected)
+        ]
+
+        // Create pairs of nodes for labeled and unlabeled variants of each connector form
+        var nodes: [TopologyNode] = []
+        var edges: [TopologyEdge] = []
+
+        for (index, item) in cases.enumerated() {
+            let srcL = TopologyNode(code: "s\(index)l", title: "SrcL\(index)", x: Double(index * 200), y: 100)
+            let dstL = TopologyNode(code: "d\(index)l", title: "DstL\(index)", x: Double(index * 200 + 100), y: 100)
+            let srcU = TopologyNode(code: "s\(index)u", title: "SrcU\(index)", x: Double(index * 200), y: 260)
+            let dstU = TopologyNode(code: "d\(index)u", title: "DstU\(index)", x: Double(index * 200 + 100), y: 260)
+            nodes.append(contentsOf: [srcL, dstL, srcU, dstU])
+
+            edges.append(TopologyEdge(
+                sourceNodeId: srcL.id,
+                targetNodeId: dstL.id,
+                label: "lbl-\(index)",
+                style: item.style,
+                arrowStyle: item.arrowStyle
+            ))
+            edges.append(TopologyEdge(
+                sourceNodeId: srcU.id,
+                targetNodeId: dstU.id,
+                label: "",
+                style: item.style,
+                arrowStyle: item.arrowStyle
+            ))
+        }
+
+        let map = TopologyMapDocument(title: "All Connectors", nodes: nodes, edges: edges)
+        let exported = TopologyCodeCodec.exportCode(map: map)
+        let exportedLines = Set(exported.components(separatedBy: .newlines))
+
+        for (index, item) in cases.enumerated() {
+            XCTAssertTrue(
+                exportedLines.contains("s\(index)l \(item.token) d\(index)l : \"lbl-\(index)\""),
+                "Missing expected labeled connector line for \(item.token) in:\n\(exported)"
+            )
+            XCTAssertTrue(
+                exportedLines.contains("s\(index)u \(item.token) d\(index)u"),
+                "Missing expected unlabeled connector line for \(item.token) in:\n\(exported)"
+            )
+        }
+
+        let parsedResult = TopologyCodeCodec.parseCode(exported)
+        guard case .success(let parsed) = parsedResult else {
+            XCTFail("Expected parseCode to succeed for all 6 connectors, got \(parsedResult)")
+            return
+        }
+
+        XCTAssertEqual(parsed.edges.count, cases.count * 2)
+        let idByCode = Dictionary(uniqueKeysWithValues: parsed.nodes.map { ($0.code, $0.id) })
+
+        for (index, item) in cases.enumerated() {
+            let sL = try XCTUnwrap(idByCode["s\(index)l"])
+            let dL = try XCTUnwrap(idByCode["d\(index)l"])
+            let labeledEdge = try XCTUnwrap(parsed.edges.first(where: { $0.sourceNodeId == sL && $0.targetNodeId == dL }))
+            XCTAssertEqual(labeledEdge.label, "lbl-\(index)")
+            XCTAssertEqual(labeledEdge.style, item.style)
+            XCTAssertEqual(labeledEdge.arrowStyle, item.arrowStyle)
+
+            let sU = try XCTUnwrap(idByCode["s\(index)u"])
+            let dU = try XCTUnwrap(idByCode["d\(index)u"])
+            let unlabeledEdge = try XCTUnwrap(parsed.edges.first(where: { $0.sourceNodeId == sU && $0.targetNodeId == dU }))
+            XCTAssertEqual(unlabeledEdge.label, "")
+            XCTAssertEqual(unlabeledEdge.style, item.style)
+            XCTAssertEqual(unlabeledEdge.arrowStyle, item.arrowStyle)
+        }
+    }
 }

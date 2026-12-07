@@ -128,23 +128,58 @@ public struct TopologyNode: Identifiable, Codable, Equatable, Hashable, Sendable
     }
 }
 
-/// Directed connection between two nodes in a Topology Map.
+public enum TopologyEdgeStyle: String, Codable, CaseIterable, Hashable, Sendable {
+    case solid
+    case dashed
+}
+
+public enum TopologyEdgeArrowStyle: String, Codable, CaseIterable, Hashable, Sendable {
+    case directed
+    case bidirectional
+    case undirected
+}
+
+/// Connection between two nodes in a Topology Map.
 public struct TopologyEdge: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let id: UUID
     public var sourceNodeId: UUID
     public var targetNodeId: UUID
     public var label: String
+    public var style: TopologyEdgeStyle
+    public var arrowStyle: TopologyEdgeArrowStyle
+    public var colorHex: String?
 
     public init(
         id: UUID = UUID(),
         sourceNodeId: UUID,
         targetNodeId: UUID,
-        label: String = ""
+        label: String = "",
+        style: TopologyEdgeStyle = .solid,
+        arrowStyle: TopologyEdgeArrowStyle = .directed,
+        colorHex: String? = nil
     ) {
         self.id = id
         self.sourceNodeId = sourceNodeId
         self.targetNodeId = targetNodeId
         self.label = label
+        self.style = style
+        self.arrowStyle = arrowStyle
+        self.colorHex = colorHex
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceNodeId, targetNodeId, label, style, arrowStyle, colorHex
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.sourceNodeId = try c.decode(UUID.self, forKey: .sourceNodeId)
+        self.targetNodeId = try c.decode(UUID.self, forKey: .targetNodeId)
+        self.label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        self.style = try c.decodeIfPresent(TopologyEdgeStyle.self, forKey: .style) ?? .solid
+        self.arrowStyle = try c.decodeIfPresent(TopologyEdgeArrowStyle.self, forKey: .arrowStyle) ?? .directed
+        self.colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex)
     }
 }
 

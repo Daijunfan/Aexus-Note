@@ -407,6 +407,36 @@ public final class TopologyMapStore: ObservableObject {
         persistActiveMap(map)
     }
 
+    public func reverseEdge(edgeId: UUID) {
+        guard var map = activeMap,
+              let idx = map.edges.firstIndex(where: { $0.id == edgeId }) else { return }
+        let oldSrc = map.edges[idx].sourceNodeId
+        map.edges[idx].sourceNodeId = map.edges[idx].targetNodeId
+        map.edges[idx].targetNodeId = oldSrc
+        persistActiveMap(map)
+    }
+
+    public func updateEdgeStyle(edgeId: UUID, style: TopologyEdgeStyle) {
+        guard var map = activeMap,
+              let idx = map.edges.firstIndex(where: { $0.id == edgeId }) else { return }
+        map.edges[idx].style = style
+        persistActiveMap(map)
+    }
+
+    public func updateEdgeArrowStyle(edgeId: UUID, arrowStyle: TopologyEdgeArrowStyle) {
+        guard var map = activeMap,
+              let idx = map.edges.firstIndex(where: { $0.id == edgeId }) else { return }
+        map.edges[idx].arrowStyle = arrowStyle
+        persistActiveMap(map)
+    }
+
+    public func updateEdgeColor(edgeId: UUID, colorHex: String?) {
+        guard var map = activeMap,
+              let idx = map.edges.firstIndex(where: { $0.id == edgeId }) else { return }
+        map.edges[idx].colorHex = colorHex
+        persistActiveMap(map)
+    }
+
     public func deleteEdge(edgeId: UUID) {
         guard var map = activeMap else { return }
         map.edges.removeAll { $0.id == edgeId }
@@ -511,7 +541,9 @@ public final class TopologyMapStore: ObservableObject {
             return cached
         }
         if let loaded = try? repository.fetchDetachedNote(id: id) {
-            detachedNotesCache[id] = loaded
+            Task { @MainActor [weak self] in
+                self?.detachedNotesCache[id] = loaded
+            }
             return loaded
         }
         return nil
@@ -667,15 +699,15 @@ public final class TopologyMapStore: ObservableObject {
     }
 
     private func persistActiveMap(_ map: TopologyMapDocument) {
-        if let idx = maps.firstIndex(where: { $0.id == map.id }) {
-            maps[idx] = map
-        }
         do {
             let saved = try repository.saveMap(map)
             if let idx = maps.firstIndex(where: { $0.id == saved.id }) {
                 maps[idx] = saved
             }
         } catch {
+            if let idx = maps.firstIndex(where: { $0.id == map.id }) {
+                maps[idx] = map
+            }
             showError(error)
         }
     }

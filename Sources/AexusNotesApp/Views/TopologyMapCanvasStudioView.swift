@@ -6,15 +6,17 @@ import AexusCore
 import AexusEditor
 import AexusWorkspace
 
-// MARK: - Topology Map Canvas Studio View
+// MARK: - High-Performance 120Hz Topology Map Canvas Studio
 
-/// Clean, minimalist interactive Map workspace:
-/// - Pan/zoom infinite canvas with double-click node creation and direct handle-to-handle edge connection.
-/// - 4-mode note binding per node: Unbound, Existing Notes-page Note, New Notes-page Note, or Completely Decoupled Map-Owned Note.
-/// - Integrated right-hand split rich NoteEditorView for both Notes-page notes and decoupled Map-owned notes.
-/// - Bidirectional Topology Code Export & Render Studio.
+/// Lean, zero-bloat interactive Map workspace:
+/// - **120Hz silky-smooth drag & pan**: local `@State` drag delta (zero `@Published` store writes during drag) + single-path batched dot grid.
+/// - **Single sleek connector dot** (zero 4-handle clutter): drag to any node to connect, or drop on empty canvas to spawn a connected node.
+/// - **Full-curve Bezier edge hit-testing & rich edge editing**: click anywhere on a line to select, double-click anywhere on a line to edit label, reverse direction, toggle arrow/dashed style, recolor, or delete.
+/// - **4-mode Note Binding** including completely decoupled Map-owned Notes.
+/// - **Bidirectional Topology Code Export & Render Studio**.
 public struct TopologyMapCanvasStudioView: View {
-    @ObservedObject public var appState: AppState
+    /// Non-observed reference — avoids invalidating the canvas on unrelated `AppState` `@Published` mutations!
+    public let appState: AppState
     @ObservedObject public var mapStore: TopologyMapStore
     @ObservedObject private var sidebarStore: SidebarStore
     @ObservedObject private var l10n = AexusLocalization.shared
@@ -22,33 +24,38 @@ public struct TopologyMapCanvasStudioView: View {
     private let previewCommandController: EditorCommandController?
     private let onPreviewNoteChanged: ((UUID?) -> Void)?
 
-    // Viewport state
+    // Viewport state (local @State -> zero store churn!)
     @State private var panOffset: CGSize = .zero
     @State private var zoomScale: CGFloat = 1.0
     @State private var basePanOffset: CGSize? = nil
     @State private var baseZoomScale: CGFloat? = nil
     @State private var canvasViewportSize: CGSize = CGSize(width: 900, height: 640)
 
-    // Node drag & direct connection drag state
+    // 120Hz Local Node Drag State (never mutates mapStore.maps until drag ends!)
     @State private var draggingNodeId: UUID? = nil
-    @State private var dragStartWorldPos: CGPoint? = nil
+    @State private var liveNodeDragDelta: CGSize = .zero
+
+    // Single-Handle Direct Connection Drag State
     @State private var connectingFromNodeId: UUID? = nil
-    @State private var connectionDragStartWorld: CGPoint = .zero
     @State private var connectionCursorWorld: CGPoint = .zero
     @State private var hoveredConnectionTargetId: UUID? = nil
 
-    // Inline editing & popovers
+    // Inline Editing & Popovers
     @State private var editingNodeTitleId: UUID? = nil
     @State private var nodeTitleDraft: String = ""
-    @State private var editingEdgeLabelDraft: String = ""
+    @State private var editingEdgeLabelId: UUID? = nil
+    @State private var edgeLabelDraft: String = ""
+    @State private var edgeLabelDirty: Bool = false
     @State private var isCreateNodePopoverPresented: Bool = false
     @State private var isBindPopoverPresented: Bool = false
     @State private var isColorPopoverPresented: Bool = false
+    @State private var isEdgeColorPopoverPresented: Bool = false
     @State private var hoveredNodeId: UUID? = nil
     @FocusState private var isNodeTitleFieldFocused: Bool
+    @FocusState private var isEdgeLabelFieldFocused: Bool
 
     private let nodeCardWidth: CGFloat = 176
-    private let nodeCardMinHeight: CGFloat = 56
+    private let nodeCardMinHeight: CGFloat = 52
 
     private static let colorPalette: [(name: String, hex: String)] = [
         ("Blue", "#007AFF"),
@@ -94,10 +101,8 @@ public struct TopologyMapCanvasStudioView: View {
                             previewCommandController: previewCommandController
                         )
                         .frame(minWidth: 340, idealWidth: 430, maxWidth: 520)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
                     }
                 }
-                .animation(AexusMotion.panelSpring, value: mapStore.openNoteNodeId)
             } else {
                 emptyMapState
             }
@@ -109,15 +114,25 @@ public struct TopologyMapCanvasStudioView: View {
         }
         .onChange(of: mapStore.activeMapId) { _, _ in
             editingNodeTitleId = nil
+            editingEdgeLabelId = nil
             DispatchQueue.main.async {
                 fitCanvasToContent()
             }
         }
-        .onChange(of: mapStore.selectedEdgeId) { _, newEdgeId in
+        .onChange(of: mapStore.selectedEdgeId) { oldEdgeId, newEdgeId in
+            if edgeLabelDirty, let oldEdgeId,
+               let oldEdge = mapStore.activeMap?.edges.first(where: { $0.id == oldEdgeId }) {
+                let trimmed = edgeLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed != oldEdge.label {
+                    mapStore.updateEdgeLabel(edgeId: oldEdgeId, label: trimmed)
+                }
+            }
+            edgeLabelDirty = false
             if let newEdgeId, let edge = mapStore.activeMap?.edges.first(where: { $0.id == newEdgeId }) {
-                editingEdgeLabelDraft = edge.label
+                edgeLabelDraft = edge.label
             } else {
-                editingEdgeLabelDraft = ""
+                editingEdgeLabelId = nil
+                edgeLabelDraft = ""
             }
         }
         .onChange(of: mapStore.openNoteNodeId) { _, _ in
@@ -188,8 +203,9 @@ public struct TopologyMapCanvasStudioView: View {
                         accentColor: accent
                     ) { title, binding, colorHex in
                         let center = viewportCenterWorldPoint()
-                        let jitterX = Double((mapStore.activeMap?.nodes.count ?? 0) % 4) * 24
-                        let jitterY = Double(((mapStore.activeMap?.nodes.count ?? 0) / 4) % 3) * 20
+                        let count = mapStore.activeMap?.nodes.count ?? 0
+                        let jitterX = Double(count % 4) * 24
+                        let jitterY = Double((count / 4) % 3) * 20
                         _ = mapStore.addNode(
                             title: title,
                             at: CGPoint(x: center.x + jitterX, y: center.y + jitterY),
@@ -208,10 +224,8 @@ public struct TopologyMapCanvasStudioView: View {
                     systemImage: "rectangle.3.group",
                     tooltip: L10n.t("自动整理布局", "Auto Layout")
                 ) {
-                    withAnimation(AexusMotion.snappySpring) {
-                        mapStore.autoLayoutActiveMap()
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    mapStore.autoLayoutActiveMap()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                         fitCanvasToContent()
                     }
                 }
@@ -220,9 +234,7 @@ public struct TopologyMapCanvasStudioView: View {
                     systemImage: "arrow.up.left.and.down.right.magnifyingglass",
                     tooltip: L10n.t("适应画布", "Fit to View")
                 ) {
-                    withAnimation(AexusMotion.snappySpring) {
-                        fitCanvasToContent()
-                    }
+                    fitCanvasToContent()
                 }
 
                 Button {
@@ -253,8 +265,6 @@ public struct TopologyMapCanvasStudioView: View {
         .background(AppleNotesTheme.editorBackground)
     }
 
-    // MARK: - Empty State (No Map Exists)
-
     private var emptyMapState: some View {
         VStack(spacing: 14) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -279,23 +289,42 @@ public struct TopologyMapCanvasStudioView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Interactive Canvas Area
+    // MARK: - 120Hz Interactive Canvas Area
+
+    private func effectiveWorldPos(for node: TopologyNode) -> CGPoint {
+        if draggingNodeId == node.id {
+            return CGPoint(
+                x: node.x + Double(liveNodeDragDelta.width / max(0.01, zoomScale)),
+                y: node.y + Double(liveNodeDragDelta.height / max(0.01, zoomScale))
+            )
+        }
+        return CGPoint(x: node.x, y: node.y)
+    }
 
     private func canvasArea(map: TopologyMapDocument) -> some View {
-        GeometryReader { geo in
+        let nodesById = Dictionary(uniqueKeysWithValues: map.nodes.map { ($0.id, $0) })
+
+        return GeometryReader { geo in
             let size = geo.size
             ZStack {
-                // 1. Dot Grid & Directed Edges Canvas Layer
+                // 1. Batched Dot Grid + Directed Bezier Edges Layer (120Hz zero-allocation!)
                 Canvas { context, canvasSize in
-                    drawDotGrid(context: &context, size: canvasSize)
-                    drawEdges(context: &context, map: map)
-                    drawLiveConnectionPreview(context: &context, map: map)
+                    drawBatchedDotGrid(context: &context, size: canvasSize)
+                    drawEdges(context: &context, map: map, nodesById: nodesById)
+                    drawLiveConnectionPreview(context: &context, nodesById: nodesById)
                 }
                 .contentShape(Rectangle())
                 .gesture(
                     SpatialTapGesture(count: 2)
                         .onEnded { value in
-                            commitNodeTitleRename()
+                            commitInlineEdits()
+                            // Double-click ANYWHERE on an edge -> edit its label inline!
+                            if let hitEdge = hitTestEdge(atScreenPoint: value.location, map: map, nodesById: nodesById) {
+                                mapStore.selectedEdgeId = hitEdge.id
+                                beginEdgeLabelRename(edge: hitEdge)
+                                return
+                            }
+                            // Double-click empty canvas -> create a new node right there!
                             let world = screenToWorld(value.location)
                             if let created = mapStore.addNode(
                                 title: L10n.t("新节点", "New Node"),
@@ -307,15 +336,20 @@ public struct TopologyMapCanvasStudioView: View {
                         }
                 )
                 .simultaneousGesture(
-                    TapGesture(count: 1)
-                        .onEnded {
-                            commitNodeTitleRename()
+                    SpatialTapGesture(count: 1)
+                        .onEnded { value in
+                            commitInlineEdits()
+                            // Single-click ANYWHERE along an edge curve -> select edge!
+                            if let hitEdge = hitTestEdge(atScreenPoint: value.location, map: map, nodesById: nodesById) {
+                                mapStore.selectedEdgeId = hitEdge.id
+                                return
+                            }
                             mapStore.selectedNodeId = nil
                             mapStore.selectedEdgeId = nil
                         }
                 )
                 .gesture(
-                    DragGesture(minimumDistance: 4)
+                    DragGesture(minimumDistance: 3)
                         .onChanged { value in
                             if basePanOffset == nil {
                                 basePanOffset = panOffset
@@ -344,31 +378,33 @@ public struct TopologyMapCanvasStudioView: View {
                         }
                 )
 
-                // 2. Interactive Edge Hit Targets & Labels
+                // 2. Edge Labels (Only rendered for labeled edges or edge currently being renamed inline!)
                 ForEach(map.edges) { edge in
-                    if let src = map.nodes.first(where: { $0.id == edge.sourceNodeId }),
-                       let dst = map.nodes.first(where: { $0.id == edge.targetNodeId }) {
-                        edgeMidpointInteractivePill(edge: edge, source: src, target: dst)
+                    let hasLabel = !edge.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    if (hasLabel || editingEdgeLabelId == edge.id),
+                       let src = nodesById[edge.sourceNodeId],
+                       let dst = nodesById[edge.targetNodeId] {
+                        edgeLabelView(edge: edge, source: src, target: dst)
                     }
                 }
 
-                // 3. Interactive Node Cards
+                // 3. Lightweight Interactive Node Cards
                 ForEach(map.nodes) { node in
                     nodeCardView(node: node, map: map)
                 }
 
                 // 4. Empty Canvas Hint
                 if map.nodes.isEmpty {
-                    VStack(spacing: 8) {
-                        Text(L10n.t("双击画布创建节点，或点击右上角「新建节点」", "Double-click canvas to add a node, or click \"New Node\""))
+                    VStack(spacing: 6) {
+                        Text(L10n.t("双击画布新建节点 · 点击节点右侧圆点拖拽连线", "Double-click canvas to add a node · Drag the right handle to connect"))
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(AppleNotesTheme.secondaryText)
-                        Text(L10n.t("悬停节点边缘圆点并拖拽到另一节点即可连线", "Hover a node and drag any edge handle to another node to connect"))
+                        Text(L10n.t("单击连线选中并修改样式 · 双击连线编辑标签", "Click any line to style or reverse · Double-click a line to label it"))
                             .font(.system(size: 12))
                             .foregroundStyle(AppleNotesTheme.tertiaryText)
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 11)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .allowsHitTesting(false)
                 }
@@ -379,17 +415,13 @@ public struct TopologyMapCanvasStudioView: View {
                     if let selectedNode = mapStore.selectedNode {
                         selectedNodeActionBar(node: selectedNode)
                             .padding(.bottom, 16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else if let selectedEdge = mapStore.selectedEdge {
                         selectedEdgeActionBar(edge: selectedEdge)
                             .padding(.bottom, 16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .animation(AexusMotion.snappySpring, value: mapStore.selectedNodeId)
-                .animation(AexusMotion.snappySpring, value: mapStore.selectedEdgeId)
 
-                // 6. Subtle Zoom Controls (Top-Left when split pane is open, Bottom-Left otherwise so it never crowds action bar)
+                // 6. Subtle Zoom Controls
                 VStack {
                     if mapStore.openNoteNodeId == nil {
                         Spacer()
@@ -406,6 +438,20 @@ public struct TopologyMapCanvasStudioView: View {
                 }
             }
             .clipped()
+            .focusable()
+            .focusEffectDisabled()
+            .onKeyPress(.delete) {
+                guard editingNodeTitleId == nil && editingEdgeLabelId == nil else { return .ignored }
+                if let nodeId = mapStore.selectedNodeId {
+                    mapStore.deleteNode(nodeId: nodeId)
+                    return .handled
+                }
+                if let edgeId = mapStore.selectedEdgeId {
+                    mapStore.deleteEdge(edgeId: edgeId)
+                    return .handled
+                }
+                return .ignored
+            }
             .onAppear {
                 canvasViewportSize = size
             }
@@ -415,7 +461,7 @@ public struct TopologyMapCanvasStudioView: View {
         }
     }
 
-    // MARK: - Canvas Coordinate Conversion
+    // MARK: - Coordinate Helpers
 
     private func worldToScreen(_ point: CGPoint) -> CGPoint {
         CGPoint(
@@ -462,302 +508,344 @@ public struct TopologyMapCanvasStudioView: View {
         )
     }
 
-    // MARK: - Canvas Drawing (Grid & Directed Bezier Arrows)
+    // MARK: - 120Hz Batched Dot Grid & Bezier Curve Geometry
 
-    private func drawDotGrid(context: inout GraphicsContext, size: CGSize) {
-        let spacing = max(16, 28 * zoomScale)
+    private func drawBatchedDotGrid(context: inout GraphicsContext, size: CGSize) {
+        let spacing = max(20, 28 * zoomScale)
         let offsetX = panOffset.width.truncatingRemainder(dividingBy: spacing)
         let offsetY = panOffset.height.truncatingRemainder(dividingBy: spacing)
-        let dotColor = Color.primary.opacity(0.09)
+        let startX = offsetX < 0 ? offsetX + spacing : offsetX
+        let startY = offsetY < 0 ? offsetY + spacing : offsetY
 
-        var x = offsetX < 0 ? offsetX + spacing : offsetX
+        // Single batched Path instead of 2,500 individual context.fill calls!
+        var gridPath = Path()
+        var x = startX
         while x < size.width {
-            var y = offsetY < 0 ? offsetY + spacing : offsetY
+            var y = startY
             while y < size.height {
-                let rect = CGRect(x: x - 1, y: y - 1, width: 2, height: 2)
-                context.fill(Path(ellipseIn: rect), with: .color(dotColor))
+                gridPath.addRect(CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
                 y += spacing
             }
             x += spacing
         }
+        context.fill(gridPath, with: .color(Color.primary.opacity(0.095)))
     }
 
-    private func drawEdges(context: inout GraphicsContext, map: TopologyMapDocument) {
-        let accent = sidebarStore.accessibleAccentColor
-        for edge in map.edges {
-            guard let src = map.nodes.first(where: { $0.id == edge.sourceNodeId }),
-                  let dst = map.nodes.first(where: { $0.id == edge.targetNodeId }) else { continue }
-            let isSelected = mapStore.selectedEdgeId == edge.id
-            let start = worldToScreen(CGPoint(x: src.x, y: src.y))
-            let end = worldToScreen(CGPoint(x: dst.x, y: dst.y))
+    private struct EdgeBezierGeometry {
+        let p1: CGPoint
+        let c1: CGPoint
+        let c2: CGPoint
+        let p2: CGPoint
 
-            let clipped = clipLineToCardBoundaries(from: start, to: end)
-            drawCurvedArrow(
-                context: &context,
-                from: clipped.start,
-                to: clipped.end,
-                color: isSelected ? accent : Color.secondary.opacity(0.55),
-                lineWidth: isSelected ? 2.4 : 1.6,
-                dashed: false
-            )
+        func point(at t: CGFloat) -> CGPoint {
+            let u = 1 - t
+            let tt = t * t
+            let uu = u * u
+            let uuu = uu * u
+            let ttt = tt * t
+            let x = uuu * p1.x + 3 * uu * t * c1.x + 3 * u * tt * c2.x + ttt * p2.x
+            let y = uuu * p1.y + 3 * uu * t * c1.y + 3 * u * tt * c2.y + ttt * p2.y
+            return CGPoint(x: x, y: y)
         }
+
+        var midpoint: CGPoint { point(at: 0.5) }
     }
 
-    private func drawLiveConnectionPreview(context: inout GraphicsContext, map: TopologyMapDocument) {
-        guard connectingFromNodeId != nil else { return }
-        let start = worldToScreen(connectionDragStartWorld)
-        let end = worldToScreen(connectionCursorWorld)
-        drawCurvedArrow(
-            context: &context,
-            from: start,
-            to: end,
-            color: sidebarStore.accessibleAccentColor,
-            lineWidth: 2.2,
-            dashed: true
-        )
-    }
+    private func bezierGeometry(from startCenter: CGPoint, to endCenter: CGPoint, clipEnd: Bool = true) -> EdgeBezierGeometry {
+        let halfW = (nodeCardWidth * zoomScale) / 2.0 + 3
+        let halfH = (nodeCardMinHeight * zoomScale) / 2.0 + 5
+        let dx = endCenter.x - startCenter.x
+        let dy = endCenter.y - startCenter.y
 
-    private func clipLineToCardBoundaries(from start: CGPoint, to end: CGPoint) -> (start: CGPoint, end: CGPoint) {
-        let halfW = (nodeCardWidth * zoomScale) / 2.0 + 4
-        let halfH = (nodeCardMinHeight * zoomScale) / 2.0 + 6
-        let dx = end.x - start.x
-        let dy = end.y - start.y
-        guard abs(dx) > 1 || abs(dy) > 1 else { return (start, end) }
-
-        func edgePoint(center: CGPoint, vx: CGFloat, vy: CGFloat) -> CGPoint {
+        func boundaryPoint(center: CGPoint, vx: CGFloat, vy: CGFloat) -> CGPoint {
+            guard abs(vx) > 0.5 || abs(vy) > 0.5 else { return center }
             let tx = abs(vx) > 0.001 ? halfW / abs(vx) : .greatestFiniteMagnitude
             let ty = abs(vy) > 0.001 ? halfH / abs(vy) : .greatestFiniteMagnitude
             let t = min(tx, ty)
             return CGPoint(x: center.x + vx * t, y: center.y + vy * t)
         }
 
-        let p1 = edgePoint(center: start, vx: dx, vy: dy)
-        let p2 = edgePoint(center: end, vx: -dx, vy: -dy)
-        return (p1, p2)
-    }
+        let p1 = boundaryPoint(center: startCenter, vx: dx, vy: dy)
+        let p2 = clipEnd ? boundaryPoint(center: endCenter, vx: -dx, vy: -dy) : endCenter
+        let dist = hypot(p2.x - p1.x, p2.y - p1.y)
+        let ctrl = min(90 * zoomScale, max(24 * zoomScale, dist * 0.28))
 
-    private func drawCurvedArrow(
-        context: inout GraphicsContext,
-        from p1: CGPoint,
-        to p2: CGPoint,
-        color: Color,
-        lineWidth: CGFloat,
-        dashed: Bool
-    ) {
-        let dx = p2.x - p1.x
-        let dy = p2.y - p1.y
-        let dist = hypot(dx, dy)
-        guard dist > 6 else { return }
-
-        let controlOffset = min(90 * zoomScale, max(28 * zoomScale, dist * 0.28))
         let c1: CGPoint
         let c2: CGPoint
-        if abs(dx) >= abs(dy) {
-            let sign: CGFloat = dx >= 0 ? 1 : -1
-            c1 = CGPoint(x: p1.x + sign * controlOffset, y: p1.y)
-            c2 = CGPoint(x: p2.x - sign * controlOffset, y: p2.y)
+        if abs(p2.x - p1.x) >= abs(p2.y - p1.y) {
+            let sign: CGFloat = (p2.x - p1.x) >= 0 ? 1 : -1
+            c1 = CGPoint(x: p1.x + sign * ctrl, y: p1.y)
+            c2 = CGPoint(x: p2.x - sign * ctrl, y: p2.y)
         } else {
-            let sign: CGFloat = dy >= 0 ? 1 : -1
-            c1 = CGPoint(x: p1.x, y: p1.y + sign * controlOffset)
-            c2 = CGPoint(x: p2.x, y: p2.y - sign * controlOffset)
+            let sign: CGFloat = (p2.y - p1.y) >= 0 ? 1 : -1
+            c1 = CGPoint(x: p1.x, y: p1.y + sign * ctrl)
+            c2 = CGPoint(x: p2.x, y: p2.y - sign * ctrl)
         }
-
-        var path = Path()
-        path.move(to: p1)
-        path.addCurve(to: p2, control1: c1, control2: c2)
-
-        let style = dashed
-            ? StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [6, 4])
-            : StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-        context.stroke(path, with: .color(color), style: style)
-
-        // Arrowhead tangent from c2 -> p2
-        let angle = atan2(p2.y - c2.y, p2.x - c2.x)
-        let arrowLen = max(8, 10 * zoomScale)
-        let arrowAngle: CGFloat = .pi / 6.5
-        let a1 = CGPoint(
-            x: p2.x - arrowLen * cos(angle - arrowAngle),
-            y: p2.y - arrowLen * sin(angle - arrowAngle)
-        )
-        let a2 = CGPoint(
-            x: p2.x - arrowLen * cos(angle + arrowAngle),
-            y: p2.y - arrowLen * sin(angle + arrowAngle)
-        )
-        var arrowPath = Path()
-        arrowPath.move(to: p2)
-        arrowPath.addLine(to: a1)
-        arrowPath.addLine(to: a2)
-        arrowPath.closeSubpath()
-        context.fill(arrowPath, with: .color(color))
+        return EdgeBezierGeometry(p1: p1, c1: c1, c2: c2, p2: p2)
     }
 
-    // MARK: - Edge Midpoint Interactive Pill
+    private func hitTestEdge(atScreenPoint pt: CGPoint, map: TopologyMapDocument, nodesById: [UUID: TopologyNode]) -> TopologyEdge? {
+        let hitThreshold: CGFloat = 13.0
+        var bestEdge: TopologyEdge? = nil
+        var bestDist = hitThreshold
 
-    private func edgeMidpointInteractivePill(edge: TopologyEdge, source: TopologyNode, target: TopologyNode) -> some View {
-        let p1 = worldToScreen(CGPoint(x: source.x, y: source.y))
-        let p2 = worldToScreen(CGPoint(x: target.x, y: target.y))
-        let mid = CGPoint(x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2)
-        let isSelected = mapStore.selectedEdgeId == edge.id
-        let hasLabel = !edge.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-
-        return Button {
-            commitNodeTitleRename()
-            mapStore.selectedEdgeId = edge.id
-            mapStore.selectedNodeId = nil
-        } label: {
-            if hasLabel {
-                Text(edge.label)
-                    .font(.system(size: max(10, 11 * zoomScale), weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(AppleNotesTheme.editorBackground.opacity(0.95), in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.hairlineDivider, lineWidth: isSelected ? 1.2 : 0.75)
-                    )
-            } else {
-                Circle()
-                    .fill(isSelected ? sidebarStore.accessibleAccentColor : Color.clear)
-                    .frame(width: isSelected ? 10 : 18, height: isSelected ? 10 : 18)
-                    .contentShape(Circle())
+        for edge in map.edges {
+            guard let src = nodesById[edge.sourceNodeId],
+                  let dst = nodesById[edge.targetNodeId] else { continue }
+            let g = bezierGeometry(
+                from: worldToScreen(effectiveWorldPos(for: src)),
+                to: worldToScreen(effectiveWorldPos(for: dst))
+            )
+            // Sample 16 segments along the cubic Bezier curve for exact full-curve hit-testing
+            var prev = g.p1
+            for step in 1...16 {
+                let curr = g.point(at: CGFloat(step) / 16.0)
+                let d = distanceFromPoint(pt, toSegmentStart: prev, end: curr)
+                if d < bestDist {
+                    bestDist = d
+                    bestEdge = edge
+                }
+                prev = curr
             }
         }
-        .buttonStyle(.plain)
-        .aexusPointingHand()
-        .position(mid)
+        return bestEdge
     }
 
-    // MARK: - Interactive Node Card View
+    private func distanceFromPoint(_ p: CGPoint, toSegmentStart a: CGPoint, end b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lenSq = dx * dx + dy * dy
+        guard lenSq > 0.001 else { return hypot(p.x - a.x, p.y - a.y) }
+        let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+        let proj = CGPoint(x: a.x + t * dx, y: a.y + t * dy)
+        return hypot(p.x - proj.x, p.y - proj.y)
+    }
+
+    private func drawEdges(context: inout GraphicsContext, map: TopologyMapDocument, nodesById: [UUID: TopologyNode]) {
+        let accent = sidebarStore.accessibleAccentColor
+        for edge in map.edges {
+            guard let src = nodesById[edge.sourceNodeId],
+                  let dst = nodesById[edge.targetNodeId] else { continue }
+            let isSelected = mapStore.selectedEdgeId == edge.id
+            let g = bezierGeometry(
+                from: worldToScreen(effectiveWorldPos(for: src)),
+                to: worldToScreen(effectiveWorldPos(for: dst))
+            )
+            let baseColor: Color = {
+                if isSelected { return accent }
+                if let hex = edge.colorHex, !hex.isEmpty { return Color(hex: hex) }
+                return Color.secondary.opacity(0.58)
+            }()
+
+            drawBezierEdge(
+                context: &context,
+                geometry: g,
+                color: baseColor,
+                lineWidth: isSelected ? 2.5 : 1.7,
+                dashed: edge.style == .dashed,
+                arrowStyle: edge.arrowStyle
+            )
+        }
+    }
+
+    private func drawLiveConnectionPreview(context: inout GraphicsContext, nodesById: [UUID: TopologyNode]) {
+        guard let srcId = connectingFromNodeId, let src = nodesById[srcId] else { return }
+        let start = worldToScreen(effectiveWorldPos(for: src))
+        let end = worldToScreen(connectionCursorWorld)
+        let g = bezierGeometry(from: start, to: end, clipEnd: false)
+        drawBezierEdge(
+            context: &context,
+            geometry: g,
+            color: sidebarStore.accessibleAccentColor,
+            lineWidth: 2.2,
+            dashed: true,
+            arrowStyle: .directed
+        )
+    }
+
+    private func drawBezierEdge(
+        context: inout GraphicsContext,
+        geometry g: EdgeBezierGeometry,
+        color: Color,
+        lineWidth: CGFloat,
+        dashed: Bool,
+        arrowStyle: TopologyEdgeArrowStyle
+    ) {
+        guard hypot(g.p2.x - g.p1.x, g.p2.y - g.p1.y) > 6 else { return }
+        var path = Path()
+        path.move(to: g.p1)
+        path.addCurve(to: g.p2, control1: g.c1, control2: g.c2)
+
+        let stroke = dashed
+            ? StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [6, 4])
+            : StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+        context.stroke(path, with: .color(color), style: stroke)
+
+        if arrowStyle == .directed || arrowStyle == .bidirectional {
+            drawArrowHead(context: &context, tip: g.p2, from: g.c2, color: color)
+        }
+        if arrowStyle == .bidirectional {
+            drawArrowHead(context: &context, tip: g.p1, from: g.c1, color: color)
+        }
+    }
+
+    private func drawArrowHead(context: inout GraphicsContext, tip: CGPoint, from tail: CGPoint, color: Color) {
+        let angle = atan2(tip.y - tail.y, tip.x - tail.x)
+        let len = max(8, 10 * zoomScale)
+        let spread: CGFloat = .pi / 6.5
+        var arrow = Path()
+        arrow.move(to: tip)
+        arrow.addLine(to: CGPoint(x: tip.x - len * cos(angle - spread), y: tip.y - len * sin(angle - spread)))
+        arrow.addLine(to: CGPoint(x: tip.x - len * cos(angle + spread), y: tip.y - len * sin(angle + spread)))
+        arrow.closeSubpath()
+        context.fill(arrow, with: .color(color))
+    }
+
+    // MARK: - Edge Midpoint Label (Click to Select, Double-Click to Edit Inline)
+
+    private func edgeLabelView(edge: TopologyEdge, source: TopologyNode, target: TopologyNode) -> some View {
+        let g = bezierGeometry(
+            from: worldToScreen(effectiveWorldPos(for: source)),
+            to: worldToScreen(effectiveWorldPos(for: target))
+        )
+        let isSelected = mapStore.selectedEdgeId == edge.id
+        let isEditing = editingEdgeLabelId == edge.id
+        let accent = sidebarStore.accessibleAccentColor
+
+        return Group {
+            if isEditing {
+                TextField(L10n.t("输入连线标签…", "Edge label…"), text: $edgeLabelDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: max(11, 11.5 * zoomScale), weight: .medium))
+                    .frame(minWidth: 70, maxWidth: 160)
+                    .focused($isEdgeLabelFieldFocused)
+                    .onSubmit { commitEdgeLabelRename() }
+                    .onExitCommand { cancelEdgeLabelRename() }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(AppleNotesTheme.editorBackground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(accent, lineWidth: 1.4))
+            } else {
+                Text(edge.label)
+                    .font(.system(size: max(10, 11 * zoomScale), weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? accent : AppleNotesTheme.secondaryText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(AppleNotesTheme.editorBackground.opacity(0.96), in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(isSelected ? accent : AppleNotesTheme.hairlineDivider, lineWidth: isSelected ? 1.2 : 0.75)
+                    )
+                    .aexusPointingHand()
+                    .onTapGesture(count: 2) {
+                        mapStore.selectedEdgeId = edge.id
+                        beginEdgeLabelRename(edge: edge)
+                    }
+                    .onTapGesture(count: 1) {
+                        commitInlineEdits()
+                        mapStore.selectedEdgeId = edge.id
+                    }
+            }
+        }
+        .position(g.midpoint)
+    }
+
+    // MARK: - Lean Interactive Node Card (Single Sleek Connector Dot!)
 
     private func nodeCardView(node: TopologyNode, map: TopologyMapDocument) -> some View {
-        let screenPos = worldToScreen(CGPoint(x: node.x, y: node.y))
+        let screenPos = worldToScreen(effectiveWorldPos(for: node))
         let isSelected = mapStore.selectedNodeId == node.id
         let isTargetHovered = hoveredConnectionTargetId == node.id
         let isHovered = hoveredNodeId == node.id
         let isEditingTitle = editingNodeTitleId == node.id
-        let showHandles = isHovered || isSelected || connectingFromNodeId == node.id
+        let showConnector = isHovered || isSelected || connectingFromNodeId == node.id
         let accent = sidebarStore.accessibleAccentColor
         let dotColor = node.colorHex.map { Color(hex: $0) }
 
-        return ZStack {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    if let dotColor {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(width: 8, height: 8)
-                    }
-
-                    if isEditingTitle {
-                        TextField("", text: $nodeTitleDraft)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 13, weight: .semibold))
-                            .focused($isNodeTitleFieldFocused)
-                            .onSubmit { commitNodeTitleRename() }
-                            .onExitCommand { cancelNodeTitleRename() }
-                    } else {
-                        Text(node.title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(AppleNotesTheme.primaryText)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-
-                    Spacer(minLength: 0)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 8, height: 8)
                 }
 
-                // Bound Note Pill (click to open split NoteEditorView immediately)
-                if node.noteBinding.isBound {
-                    nodeBindingPill(node: node)
+                if isEditingTitle {
+                    TextField("", text: $nodeTitleDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .semibold))
+                        .focused($isNodeTitleFieldFocused)
+                        .onSubmit { commitNodeTitleRename() }
+                        .onExitCommand { cancelNodeTitleRename() }
+                } else {
+                    Text(node.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppleNotesTheme.primaryText)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
+
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(width: nodeCardWidth, alignment: .leading)
-            .frame(minHeight: nodeCardMinHeight)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(AppleNotesTheme.editorBackground)
-                    .shadow(
-                        color: Color.black.opacity(isSelected || isTargetHovered ? 0.14 : 0.07),
-                        radius: isSelected || isTargetHovered ? 10 : 5,
-                        x: 0,
-                        y: 2
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(
-                        isTargetHovered
-                            ? Color.green
-                            : (isSelected ? accent : AppleNotesTheme.hairlineDivider),
-                        lineWidth: (isSelected || isTargetHovered) ? 2 : 1
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .onTapGesture(count: 2) {
-                beginNodeTitleRename(node: node)
+
+            if node.noteBinding.isBound {
+                nodeBindingPill(node: node)
             }
-            .onTapGesture(count: 1) {
-                if editingNodeTitleId != nil && editingNodeTitleId != node.id {
-                    commitNodeTitleRename()
-                }
-                mapStore.selectedNodeId = node.id
-                mapStore.selectedEdgeId = nil
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(width: nodeCardWidth, alignment: .leading)
+        .frame(minHeight: nodeCardMinHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(AppleNotesTheme.editorBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    isTargetHovered
+                        ? Color.green
+                        : (isSelected ? accent : AppleNotesTheme.hairlineDivider),
+                    lineWidth: (isSelected || isTargetHovered) ? 1.8 : 1
+                )
+        )
+        // Single sleek connector button on right edge (ZERO 4-handle clutter!)
+        .overlay(alignment: .trailing) {
+            if showConnector {
+                singleConnectorHandle(node: node, map: map)
+                    .offset(x: 11)
             }
-            .gesture(
-                DragGesture(minimumDistance: 3)
-                    .onChanged { value in
-                        if draggingNodeId == nil {
-                            draggingNodeId = node.id
-                            dragStartWorldPos = CGPoint(x: node.x, y: node.y)
-                            mapStore.selectedNodeId = node.id
-                            mapStore.selectedEdgeId = nil
-                        }
-                        guard let start = dragStartWorldPos else { return }
-                        let newX = start.x + value.translation.width / max(0.01, zoomScale)
-                        let newY = start.y + value.translation.height / max(0.01, zoomScale)
-                        mapStore.updateNodePosition(nodeId: node.id, x: Double(newX), y: Double(newY), commit: false)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture(count: 2) {
+            beginNodeTitleRename(node: node)
+        }
+        .onTapGesture(count: 1) {
+            if editingNodeTitleId != nil && editingNodeTitleId != node.id {
+                commitNodeTitleRename()
+            }
+            editingEdgeLabelId = nil
+            mapStore.selectedNodeId = node.id
+        }
+        .gesture(
+            DragGesture(minimumDistance: 3)
+                .onChanged { value in
+                    if draggingNodeId != node.id {
+                        draggingNodeId = node.id
+                        mapStore.selectedNodeId = node.id
                     }
-                    .onEnded { value in
-                        if let start = dragStartWorldPos {
-                            let newX = start.x + value.translation.width / max(0.01, zoomScale)
-                            let newY = start.y + value.translation.height / max(0.01, zoomScale)
-                            mapStore.updateNodePosition(nodeId: node.id, x: Double(newX), y: Double(newY), commit: true)
-                        }
-                        draggingNodeId = nil
-                        dragStartWorldPos = nil
-                    }
-            )
-            .contextMenu {
-                nodeContextMenu(node: node)
-            }
-            // 4 Direct Connection Handles pixel-aligned to card edges regardless of card height
-            .overlay(alignment: .trailing) {
-                if showHandles {
-                    connectionHandle(node: node, map: map, handleOffset: CGSize(width: nodeCardWidth / 2, height: 0))
-                        .offset(x: 6)
+                    // Pure local @State update -> 120Hz silky smooth, ZERO store mutations!
+                    liveNodeDragDelta = value.translation
                 }
-            }
-            .overlay(alignment: .leading) {
-                if showHandles {
-                    connectionHandle(node: node, map: map, handleOffset: CGSize(width: -nodeCardWidth / 2, height: 0))
-                        .offset(x: -6)
+                .onEnded { value in
+                    let finalX = node.x + Double(value.translation.width / max(0.01, zoomScale))
+                    let finalY = node.y + Double(value.translation.height / max(0.01, zoomScale))
+                    draggingNodeId = nil
+                    liveNodeDragDelta = .zero
+                    mapStore.updateNodePosition(nodeId: node.id, x: finalX, y: finalY, commit: true)
                 }
-            }
-            .overlay(alignment: .top) {
-                if showHandles {
-                    connectionHandle(node: node, map: map, handleOffset: CGSize(width: 0, height: -(nodeCardMinHeight / 2)))
-                        .offset(y: -6)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if showHandles {
-                    connectionHandle(node: node, map: map, handleOffset: CGSize(width: 0, height: nodeCardMinHeight / 2))
-                        .offset(y: 6)
-                }
-            }
+        )
+        .contextMenu {
+            nodeContextMenu(node: node)
         }
         .scaleEffect(zoomScale)
         .position(screenPos)
@@ -768,6 +856,66 @@ public struct TopologyMapCanvasStudioView: View {
                 hoveredNodeId = nil
             }
         }
+    }
+
+    /// Single clean connector handle: drag onto another node to connect, or drop on empty canvas to spawn a connected node!
+    private func singleConnectorHandle(node: TopologyNode, map: TopologyMapDocument) -> some View {
+        let accent = sidebarStore.accessibleAccentColor
+        return ZStack {
+            Circle()
+                .fill(accent)
+                .frame(width: 18, height: 18)
+            Image(systemName: "arrow.right")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Color.white)
+        }
+        .aexusPointingHand()
+        .help(L10n.t("拖到其他节点连线，或拖到空白处新建连接节点", "Drag to connect to another node, or drop on canvas to spawn a connected node"))
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    let startWorld = CGPoint(x: node.x + Double(nodeCardWidth) / 2 + 11, y: node.y)
+                    if connectingFromNodeId == nil {
+                        connectingFromNodeId = node.id
+                    }
+                    let cursorWorld = CGPoint(
+                        x: startWorld.x + Double(value.translation.width),
+                        y: startWorld.y + Double(value.translation.height)
+                    )
+                    connectionCursorWorld = cursorWorld
+                    hoveredConnectionTargetId = hitTestNode(atWorldPoint: cursorWorld, in: map, excluding: node.id)?.id
+                }
+                .onEnded { value in
+                    if let srcId = connectingFromNodeId {
+                        if let targetId = hoveredConnectionTargetId {
+                            _ = mapStore.connectNodes(sourceId: srcId, targetId: targetId)
+                        } else if hypot(value.translation.width, value.translation.height) > 54 {
+                            // Dragged onto empty canvas -> spawn a new connected node right there!
+                            if let created = mapStore.addNode(
+                                title: L10n.t("新节点", "New Node"),
+                                at: connectionCursorWorld,
+                                binding: .unbound,
+                                connectFrom: srcId
+                            ) {
+                                beginNodeTitleRename(node: created)
+                            }
+                        }
+                    }
+                    connectingFromNodeId = nil
+                    hoveredConnectionTargetId = nil
+                }
+        )
+    }
+
+    private func hitTestNode(atWorldPoint point: CGPoint, in map: TopologyMapDocument, excluding: UUID) -> TopologyNode? {
+        let halfW = Double(nodeCardWidth) / 2.0 + 18
+        let halfH = Double(nodeCardMinHeight) / 2.0 + 24
+        for candidate in map.nodes where candidate.id != excluding {
+            if abs(point.x - candidate.x) <= halfW && abs(point.y - candidate.y) <= halfH {
+                return candidate
+            }
+        }
+        return nil
     }
 
     private func nodeBindingPill(node: TopologyNode) -> some View {
@@ -807,68 +955,10 @@ public struct TopologyMapCanvasStudioView: View {
             .foregroundStyle(isOpen ? Color.white : tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(
-                Capsule().fill(isOpen ? tint : tint.opacity(0.12))
-            )
+            .background(Capsule().fill(isOpen ? tint : tint.opacity(0.12)))
         }
         .buttonStyle(.plain)
         .aexusPointingHand()
-        .help(isDetached ? L10n.t("打开独立 Map 笔记", "Open decoupled Map note") : L10n.t("打开关联的 Notes 笔记", "Open bound Notes note"))
-    }
-
-    private func connectionHandle(
-        node: TopologyNode,
-        map: TopologyMapDocument,
-        handleOffset: CGSize
-    ) -> some View {
-        let accent = sidebarStore.accessibleAccentColor
-        return Circle()
-            .fill(AppleNotesTheme.editorBackground)
-            .frame(width: 12, height: 12)
-            .overlay(
-                Circle()
-                    .strokeBorder(accent, lineWidth: 2)
-            )
-            .shadow(color: Color.black.opacity(0.15), radius: 2, x: 0, y: 1)
-            .aexusPointingHand()
-            .help(L10n.t("拖拽到其他节点以连线", "Drag to another node to connect"))
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        let handleWorld = CGPoint(
-                            x: node.x + Double(handleOffset.width),
-                            y: node.y + Double(handleOffset.height)
-                        )
-                        if connectingFromNodeId == nil {
-                            connectingFromNodeId = node.id
-                            connectionDragStartWorld = handleWorld
-                        }
-                        let cursorWorld = CGPoint(
-                            x: handleWorld.x + Double(value.translation.width),
-                            y: handleWorld.y + Double(value.translation.height)
-                        )
-                        connectionCursorWorld = cursorWorld
-                        hoveredConnectionTargetId = hitTestNode(atWorldPoint: cursorWorld, in: map, excluding: node.id)?.id
-                    }
-                    .onEnded { _ in
-                        if let srcId = connectingFromNodeId, let targetId = hoveredConnectionTargetId {
-                            _ = mapStore.connectNodes(sourceId: srcId, targetId: targetId)
-                        }
-                        connectingFromNodeId = nil
-                        hoveredConnectionTargetId = nil
-                    }
-            )
-    }
-
-    private func hitTestNode(atWorldPoint point: CGPoint, in map: TopologyMapDocument, excluding: UUID) -> TopologyNode? {
-        let halfW = Double(nodeCardWidth) / 2.0 + 18
-        let halfH = Double(nodeCardMinHeight) / 2.0 + 24
-        for candidate in map.nodes where candidate.id != excluding {
-            if abs(point.x - candidate.x) <= halfW && abs(point.y - candidate.y) <= halfH {
-                return candidate
-            }
-        }
-        return nil
     }
 
     @ViewBuilder
@@ -880,7 +970,7 @@ public struct TopologyMapCanvasStudioView: View {
             Button(L10n.t("打开绑定笔记", "Open Bound Note"), systemImage: "doc.text") {
                 mapStore.openBoundNote(forNode: node.id)
             }
-            Button(L10n.t("解除笔记绑定", "Unbind Note"), systemImage: "link.badge.plus") {
+            Button(L10n.t("解除笔记绑定", "Unbind Note"), systemImage: "link.badge.minus") {
                 mapStore.unbindNote(fromNode: node.id)
             }
         } else {
@@ -901,11 +991,10 @@ public struct TopologyMapCanvasStudioView: View {
         }
     }
 
-    // MARK: - Floating Selection Action Bars
+    // MARK: - Floating Selection Action Bars (Node & Rich Edge Editor)
 
     private func selectedNodeActionBar(node: TopologyNode) -> some View {
         let accent = sidebarStore.accessibleAccentColor
-
         return HStack(spacing: 8) {
             if node.noteBinding.isBound {
                 Button {
@@ -967,32 +1056,10 @@ public struct TopologyMapCanvasStudioView: View {
             .aexusPointingHand()
             .help(L10n.t("节点颜色", "Node Color"))
             .popover(isPresented: $isColorPopoverPresented, arrowEdge: .top) {
-                HStack(spacing: 8) {
-                    Button {
-                        mapStore.updateNodeColor(nodeId: node.id, colorHex: nil)
-                        isColorPopoverPresented = false
-                    } label: {
-                        Image(systemName: "circle.slash")
-                            .font(.system(size: 14))
-                            .foregroundStyle(AppleNotesTheme.secondaryText)
-                    }
-                    .buttonStyle(.plain)
-                    .aexusPointingHand()
-
-                    ForEach(Self.colorPalette, id: \.hex) { item in
-                        Button {
-                            mapStore.updateNodeColor(nodeId: node.id, colorHex: item.hex)
-                            isColorPopoverPresented = false
-                        } label: {
-                            Circle()
-                                .fill(Color(hex: item.hex))
-                                .frame(width: 16, height: 16)
-                        }
-                        .buttonStyle(.plain)
-                        .aexusPointingHand()
-                    }
+                colorPickerDotsPopover { hex in
+                    mapStore.updateNodeColor(nodeId: node.id, colorHex: hex)
+                    isColorPopoverPresented = false
                 }
-                .padding(10)
             }
 
             Button {
@@ -1007,8 +1074,7 @@ public struct TopologyMapCanvasStudioView: View {
             .aexusPointingHand()
             .help(L10n.t("重命名", "Rename"))
 
-            HairlineDivider(axis: .vertical)
-                .frame(height: 16)
+            HairlineDivider(axis: .vertical).frame(height: 16)
 
             Button {
                 mapStore.deleteNode(nodeId: node.id)
@@ -1025,57 +1091,167 @@ public struct TopologyMapCanvasStudioView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75)
-        )
-        .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 4)
+        .overlay(Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75))
     }
 
     private func selectedEdgeActionBar(edge: TopologyEdge) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "arrow.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(AppleNotesTheme.secondaryText)
+        let arrowIcon: String = {
+            switch edge.arrowStyle {
+            case .directed: return "arrow.right"
+            case .bidirectional: return "arrow.left.and.right"
+            case .undirected: return "minus"
+            }
+        }()
 
-            TextField(L10n.t("连线说明（可选）…", "Edge label (optional)…"), text: $editingEdgeLabelDraft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .frame(width: 150)
-                .onSubmit {
-                    mapStore.updateEdgeLabel(edgeId: edge.id, label: editingEdgeLabelDraft)
+        return HStack(spacing: 8) {
+            TextField(
+                L10n.t("输入连线说明…", "Edge label…"),
+                text: Binding(
+                    get: { edgeLabelDraft },
+                    set: { newValue in
+                        edgeLabelDraft = newValue
+                        edgeLabelDirty = true
+                    }
+                )
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .frame(width: 136)
+            .onAppear {
+                edgeLabelDraft = edge.label
+                edgeLabelDirty = false
+            }
+            .onSubmit {
+                let trimmed = edgeLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                edgeLabelDirty = false
+                if trimmed != edge.label {
+                    mapStore.updateEdgeLabel(edgeId: edge.id, label: trimmed)
                 }
-                .onChange(of: editingEdgeLabelDraft) { _, newValue in
-                    mapStore.updateEdgeLabel(edgeId: edge.id, label: newValue)
-                }
+            }
 
-            HairlineDivider(axis: .vertical)
-                .frame(height: 16)
+            HairlineDivider(axis: .vertical).frame(height: 16)
+
+            // Reverse Direction
+            Button {
+                mapStore.reverseEdge(edgeId: edge.id)
+            } label: {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppleNotesTheme.primaryText)
+                    .frame(width: 26, height: 24)
+                    .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+            .help(L10n.t("反转连线方向", "Reverse Direction"))
+
+            // Cycle Arrow Style (Directed -> Bidirectional -> Undirected)
+            Button {
+                let next: TopologyEdgeArrowStyle = {
+                    switch edge.arrowStyle {
+                    case .directed: return .bidirectional
+                    case .bidirectional: return .undirected
+                    case .undirected: return .directed
+                    }
+                }()
+                mapStore.updateEdgeArrowStyle(edgeId: edge.id, arrowStyle: next)
+            } label: {
+                Image(systemName: arrowIcon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(AppleNotesTheme.primaryText)
+                    .frame(width: 26, height: 24)
+                    .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+            .help(L10n.t("切换箭头样式（单向 / 双向 / 无箭头）", "Cycle arrow style (Directed / Bidirectional / Line)"))
+
+            // Toggle Solid / Dashed
+            Button {
+                mapStore.updateEdgeStyle(edgeId: edge.id, style: edge.style == .solid ? .dashed : .solid)
+            } label: {
+                Text(edge.style == .solid ? L10n.t("实线", "Solid") : L10n.t("虚线", "Dashed"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppleNotesTheme.primaryText)
+                    .padding(.horizontal, 7)
+                    .frame(height: 24)
+                    .background(AppleNotesTheme.secondarySurface, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+            .help(L10n.t("切换实线 / 虚线", "Toggle Solid / Dashed"))
+
+            // Edge Color
+            Button {
+                isEdgeColorPopoverPresented = true
+            } label: {
+                Circle()
+                    .fill(edge.colorHex.map { Color(hex: $0) } ?? AppleNotesTheme.tertiaryText)
+                    .frame(width: 13, height: 13)
+                    .padding(5)
+                    .background(AppleNotesTheme.secondarySurface, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+            .help(L10n.t("连线颜色", "Edge Color"))
+            .popover(isPresented: $isEdgeColorPopoverPresented, arrowEdge: .top) {
+                colorPickerDotsPopover { hex in
+                    mapStore.updateEdgeColor(edgeId: edge.id, colorHex: hex)
+                    isEdgeColorPopoverPresented = false
+                }
+            }
+
+            HairlineDivider(axis: .vertical).frame(height: 16)
 
             Button {
                 mapStore.deleteEdge(edgeId: edge.id)
             } label: {
-                Label(L10n.t("删除连线", "Delete Edge"), systemImage: "trash")
+                Image(systemName: "trash")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.red.opacity(0.85))
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
             .aexusPointingHand()
+            .help(L10n.t("删除连线", "Delete Edge"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75)
-        )
-        .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 4)
+        .overlay(Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75))
+    }
+
+    private func colorPickerDotsPopover(onSelect: @escaping (String?) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                onSelect(nil)
+            } label: {
+                Image(systemName: "circle.slash")
+                    .font(.system(size: 14))
+                    .foregroundStyle(AppleNotesTheme.secondaryText)
+            }
+            .buttonStyle(.plain)
+            .aexusPointingHand()
+
+            ForEach(Self.colorPalette, id: \.hex) { item in
+                Button {
+                    onSelect(item.hex)
+                } label: {
+                    Circle()
+                        .fill(Color(hex: item.hex))
+                        .frame(width: 16, height: 16)
+                }
+                .buttonStyle(.plain)
+                .aexusPointingHand()
+            }
+        }
+        .padding(10)
     }
 
     private var zoomControlsPill: some View {
         HStack(spacing: 2) {
             Button {
-                withAnimation(AexusMotion.snappySpring) {
-                    zoomScale = max(0.35, zoomScale - 0.15)
-                }
+                zoomScale = max(0.35, zoomScale - 0.15)
             } label: {
                 Image(systemName: "minus")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -1089,15 +1265,11 @@ public struct TopologyMapCanvasStudioView: View {
                 .foregroundStyle(AppleNotesTheme.secondaryText)
                 .frame(minWidth: 38)
                 .onTapGesture {
-                    withAnimation(AexusMotion.snappySpring) {
-                        fitCanvasToContent()
-                    }
+                    fitCanvasToContent()
                 }
 
             Button {
-                withAnimation(AexusMotion.snappySpring) {
-                    zoomScale = min(2.2, zoomScale + 0.15)
-                }
+                zoomScale = min(2.2, zoomScale + 0.15)
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -1110,14 +1282,18 @@ public struct TopologyMapCanvasStudioView: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75)
-        )
+        .overlay(Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75))
     }
 
-    // MARK: - Inline Node Rename Helpers
+    // MARK: - Inline Rename Helpers
+
+    private func commitInlineEdits() {
+        commitNodeTitleRename()
+        commitEdgeLabelRename()
+    }
 
     private func beginNodeTitleRename(node: TopologyNode) {
+        editingEdgeLabelId = nil
         editingNodeTitleId = node.id
         nodeTitleDraft = node.title
         DispatchQueue.main.async {
@@ -1137,9 +1313,31 @@ public struct TopologyMapCanvasStudioView: View {
         editingNodeTitleId = nil
         isNodeTitleFieldFocused = false
     }
+
+    private func beginEdgeLabelRename(edge: TopologyEdge) {
+        editingNodeTitleId = nil
+        editingEdgeLabelId = edge.id
+        edgeLabelDraft = edge.label
+        DispatchQueue.main.async {
+            isEdgeLabelFieldFocused = true
+        }
+    }
+
+    private func commitEdgeLabelRename() {
+        guard let id = editingEdgeLabelId else { return }
+        let draft = edgeLabelDraft
+        editingEdgeLabelId = nil
+        isEdgeLabelFieldFocused = false
+        mapStore.updateEdgeLabel(edgeId: id, label: draft)
+    }
+
+    private func cancelEdgeLabelRename() {
+        editingEdgeLabelId = nil
+        isEdgeLabelFieldFocused = false
+    }
 }
 
-// MARK: - Create Node Popover (Supports All 4 Binding Modes at Creation Time)
+// MARK: - Create Node Popover (4 Binding Modes)
 
 private struct CreateTopologyNodePopover: View {
     let appState: AppState
@@ -1148,11 +1346,7 @@ private struct CreateTopologyNodePopover: View {
     let onCancel: () -> Void
 
     private enum ModeChoice: String, CaseIterable, Identifiable {
-        case unbound
-        case decoupledMapNote
-        case newNotesPageNote
-        case existingNote
-
+        case unbound, decoupledMapNote, newNotesPageNote, existingNote
         var id: String { rawValue }
     }
 
@@ -1160,7 +1354,6 @@ private struct CreateTopologyNodePopover: View {
     @State private var mode: ModeChoice = .unbound
     @State private var selectedExistingNoteId: UUID? = nil
     @State private var noteSearch: String = ""
-    @State private var selectedColorHex: String? = nil
     @FocusState private var isTitleFocused: Bool
 
     private var filteredNotes: [AexusCore.NoteSummary] {
@@ -1187,33 +1380,10 @@ private struct CreateTopologyNodePopover: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppleNotesTheme.secondaryText)
 
-                modeOptionRow(
-                    choice: .unbound,
-                    icon: "circle",
-                    title: L10n.t("不绑定笔记", "No Note"),
-                    subtitle: L10n.t("纯拓扑节点，稍后也可随时绑定", "Plain node, can bind later anytime")
-                )
-
-                modeOptionRow(
-                    choice: .decoupledMapNote,
-                    icon: "doc.plaintext",
-                    title: L10n.t("新建独立 Map 笔记（完全解耦）", "New Decoupled Map Note"),
-                    subtitle: L10n.t("由 Map 独立管理，不出现在 Notes 页面", "Owned by Map only, separate from Notes")
-                )
-
-                modeOptionRow(
-                    choice: .newNotesPageNote,
-                    icon: "doc.badge.plus",
-                    title: L10n.t("在 Notes 页面新建笔记并绑定", "Create Note in Notes & Bind"),
-                    subtitle: L10n.t("同步创建一篇 Notes 笔记并关联到此节点", "Creates a Note in Notes and links it")
-                )
-
-                modeOptionRow(
-                    choice: .existingNote,
-                    icon: "link",
-                    title: L10n.t("绑定已存在的 Notes 笔记", "Bind Existing Note"),
-                    subtitle: L10n.t("从现有 Notes 笔记库中选择", "Pick from your Notes library")
-                )
+                modeOptionRow(.unbound, icon: "circle", title: L10n.t("不绑定笔记", "No Note"), subtitle: L10n.t("纯拓扑节点，稍后也可随时绑定", "Plain node, can bind later anytime"))
+                modeOptionRow(.decoupledMapNote, icon: "doc.plaintext", title: L10n.t("新建独立 Map 笔记（完全解耦）", "New Decoupled Map Note"), subtitle: L10n.t("由 Map 独立管理，不出现在 Notes 页面", "Owned by Map only, separate from Notes"))
+                modeOptionRow(.newNotesPageNote, icon: "doc.badge.plus", title: L10n.t("在 Notes 页面新建笔记并绑定", "Create Note in Notes & Bind"), subtitle: L10n.t("同步创建一篇 Notes 笔记并关联到此节点", "Creates a Note in Notes and links it"))
+                modeOptionRow(.existingNote, icon: "link", title: L10n.t("绑定已存在的 Notes 笔记", "Bind Existing Note"), subtitle: L10n.t("从现有 Notes 笔记库中选择", "Pick from your Notes library"))
             }
 
             if mode == .existingNote {
@@ -1249,10 +1419,7 @@ private struct CreateTopologyNodePopover: View {
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(isPicked ? accentColor.opacity(0.14) : Color.clear)
-                                    )
+                                    .background(RoundedRectangle(cornerRadius: 6).fill(isPicked ? accentColor.opacity(0.14) : Color.clear))
                                 }
                                 .buttonStyle(.plain)
                                 .aexusPointingHand()
@@ -1269,34 +1436,25 @@ private struct CreateTopologyNodePopover: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 Spacer()
-                Button(L10n.t("创建节点", "Create Node")) {
-                    submit()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(mode == .existingNote && selectedExistingNoteId == nil)
+                Button(L10n.t("创建节点", "Create Node")) { submit() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(mode == .existingNote && selectedExistingNoteId == nil)
             }
         }
         .padding(14)
         .frame(width: 310)
-        .onAppear {
-            DispatchQueue.main.async {
-                isTitleFocused = true
-            }
-        }
+        .onAppear { DispatchQueue.main.async { isTitleFocused = true } }
     }
 
-    private func modeOptionRow(choice: ModeChoice, icon: String, title: String, subtitle: String) -> some View {
+    private func modeOptionRow(_ choice: ModeChoice, icon: String, title: String, subtitle: String) -> some View {
         let isSelected = mode == choice
-        return Button {
-            mode = choice
-        } label: {
+        return Button { mode = choice } label: {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(isSelected ? accentColor : AppleNotesTheme.secondaryText)
                     .frame(width: 16, height: 18)
-
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(title)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
@@ -1309,33 +1467,24 @@ private struct CreateTopologyNodePopover: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected ? accentColor.opacity(0.13) : AppleNotesTheme.secondarySurface.opacity(0.5))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(isSelected ? accentColor.opacity(0.4) : Color.clear, lineWidth: 0.85)
-            )
+            .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? accentColor.opacity(0.13) : AppleNotesTheme.secondarySurface.opacity(0.5)))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(isSelected ? accentColor.opacity(0.4) : Color.clear, lineWidth: 0.85))
         }
         .buttonStyle(.plain)
         .aexusPointingHand()
     }
 
     private func submit() {
-        let resolvedBinding: TopologyNodeCreationBinding
+        let binding: TopologyNodeCreationBinding
         switch mode {
-        case .unbound:
-            resolvedBinding = .unbound
-        case .decoupledMapNote:
-            resolvedBinding = .newDecoupledMapNote
-        case .newNotesPageNote:
-            resolvedBinding = .newNotesPageNote
+        case .unbound: binding = .unbound
+        case .decoupledMapNote: binding = .newDecoupledMapNote
+        case .newNotesPageNote: binding = .newNotesPageNote
         case .existingNote:
             guard let id = selectedExistingNoteId else { return }
-            resolvedBinding = .existingNote(id)
+            binding = .existingNote(id)
         }
-        onCreate(title, resolvedBinding, selectedColorHex)
+        onCreate(title, binding, nil)
     }
 }
 
@@ -1369,8 +1518,7 @@ private struct BindNodeNotePopover: View {
                     onDismiss()
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "doc.plaintext")
-                            .foregroundStyle(Color.purple)
+                        Image(systemName: "doc.plaintext").foregroundStyle(Color.purple)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(L10n.t("新建独立 Map 笔记（与 Notes 完全解耦）", "New Decoupled Map Note"))
                                 .font(.system(size: 12, weight: .semibold))
@@ -1392,8 +1540,7 @@ private struct BindNodeNotePopover: View {
                     onDismiss()
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "doc.badge.plus")
-                            .foregroundStyle(accentColor)
+                        Image(systemName: "doc.badge.plus").foregroundStyle(accentColor)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(L10n.t("在 Notes 中新建笔记并绑定", "Create & Bind Note in Notes"))
                                 .font(.system(size: 12, weight: .semibold))
@@ -1446,10 +1593,7 @@ private struct BindNodeNotePopover: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isCurrent ? accentColor.opacity(0.14) : Color.clear)
-                            )
+                            .background(RoundedRectangle(cornerRadius: 6).fill(isCurrent ? accentColor.opacity(0.14) : Color.clear))
                         }
                         .buttonStyle(.plain)
                         .aexusPointingHand()
@@ -1477,11 +1621,11 @@ private struct BindNodeNotePopover: View {
     }
 }
 
-// MARK: - Right-Hand Split Note Editor Pane (Supports Both Linked Notes & Decoupled Map Notes)
+// MARK: - Right-Hand Split Note Editor Pane
 
 private struct TopologyBoundNoteSplitPane: View {
-    @ObservedObject var appState: AppState
-    @ObservedObject var mapStore: TopologyMapStore
+    let appState: AppState
+    let mapStore: TopologyMapStore
     let node: TopologyNode
     let previewCommandController: EditorCommandController?
 
@@ -1493,7 +1637,6 @@ private struct TopologyBoundNoteSplitPane: View {
             switch node.noteBinding {
             case .none:
                 EmptyView()
-
             case .linkedNote(let noteId):
                 CanvasNotePreviewHostView(
                     appState: appState,
@@ -1517,25 +1660,13 @@ private struct TopologyBoundNoteSplitPane: View {
                     attachmentStore: appState.attachmentStore,
                     availableNotes: appState.availableNoteSummaries,
                     availableTags: appState.availableTagNames,
-                    onOpenNoteLink: { targetId in
-                        appState.navigateToNote(id: targetId)
-                    },
-                    onCreateNoteLink: { title in
-                        appState.openOrCreateNoteLink(title: title)
-                    },
-                    onSelectTag: { tag in
-                        appState.selectSingleTag(tag)
-                    },
-                    onAttachmentAdded: { attachment in
-                        appState.handleAttachmentAdded(attachment)
-                    },
+                    onOpenNoteLink: { targetId in appState.navigateToNote(id: targetId) },
+                    onCreateNoteLink: { title in appState.openOrCreateNoteLink(title: title) },
+                    onSelectTag: { tag in appState.selectSingleTag(tag) },
+                    onAttachmentAdded: { attachment in appState.handleAttachmentAdded(attachment) },
                     isReadOnly: false,
-                    onQuickLook: { url in
-                        WindowManager.shared.previewFile(at: url)
-                    },
-                    onAttachmentDeleted: { attachmentId in
-                        appState.deleteAttachment(id: attachmentId)
-                    }
+                    onQuickLook: { url in WindowManager.shared.previewFile(at: url) },
+                    onAttachmentDeleted: { attachmentId in appState.deleteAttachment(id: attachmentId) }
                 )
                 .id(mapNoteId)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1599,10 +1730,10 @@ private struct TopologyBoundNoteSplitPane: View {
     }
 }
 
-// MARK: - Bidirectional Topology Code Export & Render Sheet
+// MARK: - Bidirectional Topology Code Studio Sheet
 
 private struct TopologyCodeStudioSheet: View {
-    @ObservedObject var mapStore: TopologyMapStore
+    let mapStore: TopologyMapStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var codeText: String = ""
@@ -1618,13 +1749,12 @@ private struct TopologyCodeStudioSheet: View {
     node db "数据库" [color: #FF9500]
 
     client -> api : "HTTPS"
-    api -> auth : "JWT 校验"
-    api -> db : "读写"
+    api <-> auth : "JWT 校验"
+    api -.-> db : "异步读写"
     """
 
     var body: some View {
         VStack(spacing: 0) {
-            // Sheet Header
             HStack(spacing: 10) {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 14, weight: .semibold))
@@ -1633,7 +1763,7 @@ private struct TopologyCodeStudioSheet: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(L10n.t("拓扑代码 · 导出与渲染", "Topology Code · Export & Render"))
                         .font(.system(size: 14, weight: .semibold))
-                    Text(L10n.t("可复制复用当前拓扑代码，或粘贴/编辑代码直接渲染出图", "Copy reusable topology code, or edit/paste code to render a map"))
+                    Text(L10n.t("支持单向 (->)、双向 (<->)、虚线 (-.->) 与节点绑定", "Supports directed (->), bidirectional (<->), dashed (-.->), and note bindings"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                 }
@@ -1651,9 +1781,7 @@ private struct TopologyCodeStudioSheet: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(codeText, forType: .string)
                     didCopy = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        didCopy = false
-                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { didCopy = false }
                 } label: {
                     Label(didCopy ? L10n.t("已复制", "Copied") : L10n.t("复制代码", "Copy"), systemImage: didCopy ? "checkmark" : "doc.on.doc")
                 }
@@ -1672,24 +1800,20 @@ private struct TopologyCodeStudioSheet: View {
 
             HairlineDivider(axis: .horizontal)
 
-            // Monospaced Code Editor
             TextEditor(text: $codeText)
                 .font(.system(size: 13, design: .monospaced))
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppleNotesTheme.editorBackground)
                 .onChange(of: codeText) { _, _ in
-                    if !diagnostics.isEmpty {
-                        diagnostics = []
-                    }
+                    if !diagnostics.isEmpty { diagnostics = [] }
                 }
 
             if !diagnostics.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(diagnostics) { diag in
                         HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(Color.red)
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.red)
                             Text("Line \(diag.line): \(diag.message)")
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(Color.red)
@@ -1704,36 +1828,29 @@ private struct TopologyCodeStudioSheet: View {
 
             HairlineDivider(axis: .horizontal)
 
-            // Syntax Quick Reference + Action Footer
             HStack(spacing: 10) {
-                Text(L10n.t("语法：node id \"标题\" @ (x, y) [map-note]  |  A -> B : \"关系\"", "Syntax: node id \"Title\" @ (x, y) [map-note]  |  A -> B : \"label\""))
+                Text(L10n.t("语法：A -> B : \"说明\"  |  A <-> B  |  A -.-> B", "Syntax: A -> B : \"label\"  |  A <-> B  |  A -.-> B"))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(AppleNotesTheme.tertiaryText)
                     .lineLimit(1)
 
                 Spacer()
 
-                Button(L10n.t("取消", "Cancel")) {
-                    dismiss()
-                }
-                .buttonStyle(.bordered)
+                Button(L10n.t("取消", "Cancel")) { dismiss() }
+                    .buttonStyle(.bordered)
 
                 Button(L10n.t("渲染为新图谱", "Render as New Map")) {
                     switch mapStore.createMapFromCode(codeText, folderId: mapStore.activeMap?.folderId) {
-                    case .success:
-                        dismiss()
-                    case .failure(let error):
-                        diagnostics = error.diagnostics
+                    case .success: dismiss()
+                    case .failure(let error): diagnostics = error.diagnostics
                     }
                 }
                 .buttonStyle(.bordered)
 
                 Button(L10n.t("渲染到当前图谱", "Render to Current Map")) {
                     switch mapStore.applyCodeToActiveMap(codeText) {
-                    case .success:
-                        dismiss()
-                    case .failure(let error):
-                        diagnostics = error.diagnostics
+                    case .success: dismiss()
+                    case .failure(let error): diagnostics = error.diagnostics
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1741,9 +1858,7 @@ private struct TopologyCodeStudioSheet: View {
             .padding(14)
         }
         .frame(width: 700, height: 520)
-        .onAppear {
-            codeText = mapStore.exportActiveMapCode()
-        }
+        .onAppear { codeText = mapStore.exportActiveMapCode() }
     }
 
     private func exportCodeToFile() {

@@ -2098,20 +2098,43 @@ enum OffscreenVisualAudit {
         )
 
         if let g = nGateway, let a = nAuth, let o = nOrder, let d = nDecoupled {
-            _ = mapStore.connectNodes(sourceId: g.id, targetId: a.id, label: "JWT 校验")
-            _ = mapStore.connectNodes(sourceId: g.id, targetId: o.id, label: "REST")
-            _ = mapStore.connectNodes(sourceId: o.id, targetId: d.id, label: "备忘")
+            let e1 = mapStore.connectNodes(sourceId: g.id, targetId: a.id, label: "JWT 校验")
+            let e2 = mapStore.connectNodes(sourceId: g.id, targetId: o.id, label: "REST")
+            let e3 = mapStore.connectNodes(sourceId: o.id, targetId: d.id, label: "备忘")
+            if let e2 {
+                mapStore.updateEdgeArrowStyle(edgeId: e2.id, arrowStyle: .bidirectional)
+                mapStore.updateEdgeColor(edgeId: e2.id, colorHex: "#007AFF")
+            }
+            if let e3 {
+                mapStore.updateEdgeStyle(edgeId: e3.id, style: .dashed)
+                mapStore.updateEdgeColor(edgeId: e3.id, colorHex: "#AF52DE")
+            }
             mapStore.selectedNodeId = d.id
-        }
-        appState.toastItem = nil
-        pumpRunLoop(seconds: 0.25)
+            appState.toastItem = nil
+            pumpRunLoop(seconds: 0.25)
 
-        captureRetina(
-            view: MainWorkspaceView(appState: appState),
-            size: size,
-            isDark: false,
-            to: outURL.appendingPathComponent("03_map_folders_and_nodes.png")
-        )
+            captureRetina(
+                view: MainWorkspaceView(appState: appState),
+                size: size,
+                isDark: false,
+                to: outURL.appendingPathComponent("03_map_folders_and_nodes.png")
+            )
+
+            // 3b. Select edge e1 -> verify selectedEdgeActionBar & full-curve highlight
+            if let e1 {
+                mapStore.selectedNodeId = nil
+                mapStore.selectedEdgeId = e1.id
+                pumpRunLoop(seconds: 0.20)
+                captureRetina(
+                    view: MainWorkspaceView(appState: appState),
+                    size: size,
+                    isDark: false,
+                    to: outURL.appendingPathComponent("03b_map_edge_selected.png")
+                )
+                mapStore.selectedEdgeId = nil
+                mapStore.selectedNodeId = d.id
+            }
+        }
 
         // 4. Open Decoupled Map-Owned Note in split NoteEditorView & edit it
         if let d = nDecoupled, case .detachedMapNote(let detachedId) = d.noteBinding {
