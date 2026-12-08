@@ -359,8 +359,33 @@ public final class TopologyMapRepository: @unchecked Sendable {
     }
 
     public func deleteMap(id: UUID) throws {
-        try db.perform { conn in
+        try db.inTransaction { conn in
+            try conn.run("DELETE FROM topology_detached_notes WHERE map_id = ?;", params: [.uuid(id)])
             try conn.run("DELETE FROM topology_maps WHERE id = ?;", params: [.uuid(id)])
+        }
+    }
+
+    @discardableResult
+    public func pruneOrphanedDetachedNotes() throws -> Int {
+        let allMaps = try fetchAllMaps()
+        var referencedIds = Set<UUID>()
+        for map in allMaps {
+            for node in map.nodes {
+                if case .detachedMapNote(let detachedId) = node.noteBinding {
+                    referencedIds.insert(detachedId)
+                }
+            }
+        }
+        return try db.inTransaction { conn in
+            let existingIds: [UUID] = try conn.query("SELECT id FROM topology_detached_notes;") { row in
+                try row.uuid(0)
+            }
+            var deletedCount = 0
+            for id in existingIds where !referencedIds.contains(id) {
+                try conn.run("DELETE FROM topology_detached_notes WHERE id = ?;", params: [.uuid(id)])
+                deletedCount += 1
+            }
+            return deletedCount
         }
     }
 

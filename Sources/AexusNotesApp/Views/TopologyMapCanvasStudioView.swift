@@ -27,6 +27,7 @@ public struct TopologyMapCanvasStudioView: View {
     @State private var editingEdgeLabelId: UUID? = nil; @State private var edgeLabelDraft = ""; @State private var edgeLabelDirty = false
     @State private var isBindPopoverPresented = false
     @State private var isColorPopoverPresented = false; @State private var isEdgeColorPopoverPresented = false
+    @State private var pendingUnbindDetachedNode: TopologyNode? = nil
     @AppStorage("aexus.map.splitNoteWidth.v1") private var persistedSplitWidth: Double = 420
     @State private var liveSplitWidth: CGFloat? = nil
     @State private var splitDragStartWidth: CGFloat? = nil
@@ -77,6 +78,27 @@ public struct TopologyMapCanvasStudioView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).background(AppleNotesTheme.editorBackground)
         .sheet(isPresented: $mapStore.isCodeDrawerPresented) { TopologyCodeStudioSheet(mapStore: mapStore) }
+        .alert(
+            L10n.t("解除绑定并删除独立 Map 笔记？", "Unbind & Delete Decoupled Map Note?"),
+            isPresented: Binding(
+                get: { pendingUnbindDetachedNode != nil },
+                set: { if !$0 { pendingUnbindDetachedNode = nil } }
+            ),
+            presenting: pendingUnbindDetachedNode
+        ) { node in
+            Button(L10n.t("解除绑定并删除", "Unbind & Delete"), role: .destructive) {
+                mapStore.unbindNote(fromNode: node.id, deleteDetachedIfOwned: true)
+                pendingUnbindDetachedNode = nil
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                pendingUnbindDetachedNode = nil
+            }
+        } message: { node in
+            Text(L10n.t(
+                "节点「\(node.title)」绑定的笔记仅存于当前 Map，不会出现在 Notes 中。解除绑定后该笔记将成为无法访问的孤儿笔记，系统会自动将其永久删除。",
+                "The note bound to \"\(node.title)\" exists only in this Map and does not appear in Notes. Unbinding will permanently delete it so no unreachable orphan note is left behind."
+            ))
+        }
         .onChange(of: mapStore.activeMapId) { _, _ in
             editingNodeTitleId = nil; editingEdgeLabelId = nil
             DispatchQueue.main.async { fitCanvasToContent() }
@@ -578,12 +600,26 @@ public struct TopologyMapCanvasStudioView: View {
         .buttonStyle(.plain).aexusPointingHand()
     }
 
+    private func requestUnbindNote(for node: TopologyNode) {
+        if node.noteBinding.detachedMapNoteId != nil {
+            pendingUnbindDetachedNode = node
+        } else {
+            mapStore.unbindNote(fromNode: node.id, deleteDetachedIfOwned: false)
+        }
+    }
+
     @ViewBuilder
     private func nodeContextMenu(node: TopologyNode) -> some View {
         Button(L10n.t("重命名节点", "Rename Node"), systemImage: "pencil") { beginNodeTitleRename(node: node) }
         if node.noteBinding.isBound {
             Button(L10n.t("打开绑定笔记", "Open Bound Note"), systemImage: "doc.text") { mapStore.openBoundNote(forNode: node.id) }
-            Button(L10n.t("解除笔记绑定", "Unbind Note"), systemImage: "link.badge.minus") { mapStore.unbindNote(fromNode: node.id) }
+            Button(
+                node.noteBinding.detachedMapNoteId != nil
+                    ? L10n.t("解除绑定并删除 Map 笔记…", "Unbind & Delete Map Note…")
+                    : L10n.t("解除笔记绑定", "Unbind Note"),
+                systemImage: "link.badge.minus",
+                role: node.noteBinding.detachedMapNoteId != nil ? .destructive : nil
+            ) { requestUnbindNote(for: node) }
         } else {
             Button(L10n.t("创建独立 Map 笔记（与 Notes 解耦）", "Create Decoupled Map Note"), systemImage: "doc.plaintext") { mapStore.createAndBindDecoupledMapNote(forNode: node.id) }
             Button(L10n.t("在 Notes 中新建笔记并绑定", "Create & Bind Note in Notes"), systemImage: "doc.badge.plus") { mapStore.createAndBindNotesPageNote(forNode: node.id) }
@@ -616,7 +652,17 @@ public struct TopologyMapCanvasStudioView: View {
             }
             .buttonStyle(.plain).aexusPointingHand()
             .popover(isPresented: $isBindPopoverPresented, arrowEdge: .top) {
-                BindNodeNotePopover(appState: appState, mapStore: mapStore, node: node, accentColor: accent, onDismiss: { isBindPopoverPresented = false })
+                BindNodeNotePopover(
+                    appState: appState,
+                    mapStore: mapStore,
+                    node: node,
+                    accentColor: accent,
+                    onRequestUnbind: { targetNode in
+                        isBindPopoverPresented = false
+                        DispatchQueue.main.async { requestUnbindNote(for: targetNode) }
+                    },
+                    onDismiss: { isBindPopoverPresented = false }
+                )
             }
             Button { isColorPopoverPresented = true } label: {
                 Circle().fill(node.colorHex.map { Color(hex: $0) } ?? AppleNotesTheme.tertiaryText)
@@ -789,7 +835,8 @@ private struct TopologyExistingNotePickerList: View {
 // MARK: - Bind / Rebind Note Popover for Existing Node
 
 private struct BindNodeNotePopover: View {
-    let appState: AppState; let mapStore: TopologyMapStore; let node: TopologyNode; let accentColor: Color; let onDismiss: () -> Void
+    let appState: AppState; let mapStore: TopologyMapStore; let node: TopologyNode; let accentColor: Color
+    let onRequestUnbind: (TopologyNode) -> Void; let onDismiss: () -> Void
     @State private var search = ""
 
     private var filteredNotes: [AexusCore.NoteSummary] {
@@ -820,8 +867,15 @@ private struct BindNodeNotePopover: View {
                 mapStore.bindExistingNote(noteId: note.id, toNode: node.id, openImmediately: true); onDismiss()
             }
             if node.noteBinding.isBound {
-                Button(role: .destructive) { mapStore.unbindNote(fromNode: node.id); onDismiss() } label: {
-                    Label(L10n.t("解除当前绑定", "Unbind Current Note"), systemImage: "xmark.circle").font(.system(size: 12, weight: .medium))
+                let isDetached = node.noteBinding.detachedMapNoteId != nil
+                Button(role: .destructive) { onRequestUnbind(node) } label: {
+                    Label(
+                        isDetached
+                            ? L10n.t("解除绑定并删除独立 Map 笔记…", "Unbind & Delete Map Note…")
+                            : L10n.t("解除当前绑定", "Unbind Current Note"),
+                        systemImage: isDetached ? "trash" : "xmark.circle"
+                    )
+                    .font(.system(size: 12, weight: .medium))
                 }
                 .buttonStyle(.plain).foregroundStyle(Color.red.opacity(0.85)).aexusPointingHand()
             }

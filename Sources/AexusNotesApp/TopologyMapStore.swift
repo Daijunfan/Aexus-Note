@@ -82,6 +82,7 @@ public final class TopologyMapStore: ObservableObject {
     public func bootstrapIfNeeded() {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
+        _ = try? repository.pruneOrphanedDetachedNotes()
         reloadAll()
         if maps.isEmpty {
             seedInitialMapIfEmpty()
@@ -452,29 +453,52 @@ public final class TopologyMapStore: ObservableObject {
 
     // MARK: - 4-Mode Note Binding on Existing Node
 
-    public func unbindNote(fromNode nodeId: UUID, deleteDetachedIfOwned: Bool = false) {
+    private func purgeDetachedNoteIfUnreferenced(_ detachedId: UUID, excludingMap updatedMap: TopologyMapDocument? = nil) {
+        let candidateMaps = maps.map { m -> TopologyMapDocument in
+            if let updatedMap, m.id == updatedMap.id { return updatedMap }
+            return m
+        }
+        let stillReferenced = candidateMaps.contains { map in
+            map.nodes.contains { node in
+                if case .detachedMapNote(let id) = node.noteBinding { return id == detachedId }
+                return false
+            }
+        }
+        guard !stillReferenced else { return }
+        pendingDetachedSaveTasks[detachedId]?.cancel()
+        pendingDetachedSaveTasks.removeValue(forKey: detachedId)
+        dirtyDetachedNoteIds.remove(detachedId)
+        detachedNotesCache.removeValue(forKey: detachedId)
+        try? repository.deleteDetachedNote(id: detachedId)
+    }
+
+    public func unbindNote(fromNode nodeId: UUID, deleteDetachedIfOwned: Bool = true) {
         guard var map = activeMap,
               let idx = map.nodes.firstIndex(where: { $0.id == nodeId }) else { return }
         let oldBinding = map.nodes[idx].noteBinding
         map.nodes[idx].noteBinding = .none
-        if deleteDetachedIfOwned, case .detachedMapNote(let detachedId) = oldBinding {
-            pendingDetachedSaveTasks[detachedId]?.cancel()
-            pendingDetachedSaveTasks.removeValue(forKey: detachedId)
-            dirtyDetachedNoteIds.remove(detachedId)
-            detachedNotesCache.removeValue(forKey: detachedId)
-            try? repository.deleteDetachedNote(id: detachedId)
-        }
         if openNoteNodeId == nodeId {
             openNoteNodeId = nil
         }
         persistActiveMap(map)
+        if deleteDetachedIfOwned, case .detachedMapNote(let detachedId) = oldBinding {
+            purgeDetachedNoteIfUnreferenced(detachedId, excludingMap: map)
+            appState?.showToast(
+                L10n.t("已解除绑定并自动删除孤儿 Map 笔记", "Unbound and deleted detached Map note"),
+                icon: "trash"
+            )
+        }
     }
 
     public func bindExistingNote(noteId: UUID, toNode nodeId: UUID, openImmediately: Bool = true) {
         guard var map = activeMap,
               let idx = map.nodes.firstIndex(where: { $0.id == nodeId }) else { return }
+        let previousDetachedId = map.nodes[idx].noteBinding.detachedMapNoteId
         map.nodes[idx].noteBinding = .linkedNote(noteId: noteId)
         persistActiveMap(map)
+        if let previousDetachedId {
+            purgeDetachedNoteIfUnreferenced(previousDetachedId, excludingMap: map)
+        }
         if openImmediately {
             openNoteNodeId = nodeId
         }
@@ -484,9 +508,13 @@ public final class TopologyMapStore: ObservableObject {
         guard var map = activeMap,
               let idx = map.nodes.firstIndex(where: { $0.id == nodeId }) else { return }
         let title = map.nodes[idx].title
+        let previousDetachedId = map.nodes[idx].noteBinding.detachedMapNoteId
         guard let noteId = appState?.createNoteForDiagram(title: title) else { return }
         map.nodes[idx].noteBinding = .linkedNote(noteId: noteId)
         persistActiveMap(map)
+        if let previousDetachedId {
+            purgeDetachedNoteIfUnreferenced(previousDetachedId, excludingMap: map)
+        }
         if openImmediately {
             openNoteNodeId = nodeId
         }
@@ -500,11 +528,15 @@ public final class TopologyMapStore: ObservableObject {
         guard var map = activeMap,
               let idx = map.nodes.firstIndex(where: { $0.id == nodeId }) else { return }
         let title = map.nodes[idx].title
+        let previousDetachedId = map.nodes[idx].noteBinding.detachedMapNoteId
         do {
             let detached = try repository.createDetachedNote(mapId: map.id, title: title)
             detachedNotesCache[detached.id] = detached
             map.nodes[idx].noteBinding = .detachedMapNote(mapNoteId: detached.id)
             persistActiveMap(map)
+            if let previousDetachedId, previousDetachedId != detached.id {
+                purgeDetachedNoteIfUnreferenced(previousDetachedId, excludingMap: map)
+            }
             if openImmediately {
                 openNoteNodeId = nodeId
             }

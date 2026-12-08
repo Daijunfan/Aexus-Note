@@ -224,6 +224,23 @@ final class TopologyMapAndCodeTests: XCTestCase {
         XCTAssertTrue(try topologyRepo.fetchDetachedNotes(forMap: map.id).isEmpty)
     }
 
+    func testPruneOrphanedDetachedNotesRemovesOnlyUnreferencedRows() throws {
+        var map = try topologyRepo.createMap(title: "Orphan Cleanup Map")
+        let keptNote = try topologyRepo.createDetachedNote(mapId: map.id, title: "Kept")
+        let orphanNote = try topologyRepo.createDetachedNote(mapId: map.id, title: "Orphan")
+
+        map.nodes = [
+            TopologyNode(code: "n1", title: "Bound Node", x: 100, y: 100, noteBinding: .detachedMapNote(mapNoteId: keptNote.id)),
+            TopologyNode(code: "n2", title: "Unbound Node", x: 300, y: 100, noteBinding: .none)
+        ]
+        try topologyRepo.saveMap(map)
+
+        let deleted = try topologyRepo.pruneOrphanedDetachedNotes()
+        XCTAssertEqual(deleted, 1)
+        XCTAssertNotNil(try topologyRepo.fetchDetachedNote(id: keptNote.id))
+        XCTAssertNil(try topologyRepo.fetchDetachedNote(id: orphanNote.id))
+    }
+
     // MARK: - TopologyCodeCodec: Round-Trip
 
     func testCodecRoundTripExportAndParsePreservesAttributesAndBindings() throws {
