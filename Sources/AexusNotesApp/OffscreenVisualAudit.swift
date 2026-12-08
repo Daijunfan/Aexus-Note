@@ -64,7 +64,7 @@ enum OffscreenVisualAudit {
                           to: outURL.appendingPathComponent("01_notes_dark.png"))
         }
 
-        if suite == "all" || suite == "notion_qa" {
+        if suite == "all" || suite == "notion_qa" || suite == "db_views_qa" {
             appState.selectSidebarTab(.explorer)
             let db = appState.workspaceStore.createDatabase(
                 title: "季度研发路线图",
@@ -72,10 +72,19 @@ enum OffscreenVisualAudit {
                 colorHex: "#007AFF",
                 defaultView: .table
             )
+            let emptyDb = appState.workspaceStore.createDatabase(
+                title: "空时间轴测试",
+                icon: "tablecells",
+                colorHex: "#007AFF",
+                defaultView: .table
+            )
+            if let emptyDb {
+                DatabaseV2Controller.shared(for: appState.workspaceStore).selectViewType(databaseId: emptyDb.id, viewType: .timeline)
+            }
             if let db {
-                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "子页面索引与拖拽数据库打磨", priority: .high)
-                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "120Hz 拓扑图连线引擎", priority: .high, forceCompleted: true)
-                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "离线绘图画板零闪屏启动", priority: .medium, forceCompleted: true)
+                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "子页面索引与拖拽数据库打磨", dueDate: Date().addingTimeInterval(86400 * 2), priority: .high)
+                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "120Hz 拓扑图连线引擎", dueDate: Date().addingTimeInterval(86400 * 5), priority: .high, forceCompleted: true)
+                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "离线绘图画板零闪屏启动", dueDate: Date().addingTimeInterval(86400 * 8), priority: .medium, forceCompleted: true)
             }
             var dbBlock = PageBlock(type: .inlineDatabase, text: db?.title ?? "数据库")
             dbBlock.inlineDatabaseId = db?.id
@@ -97,6 +106,34 @@ enum OffscreenVisualAudit {
                           to: outURL.appendingPathComponent("02_notion_page_light.png"))
             captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: true,
                           to: outURL.appendingPathComponent("02_notion_page_dark.png"))
+
+            if suite == "db_views_qa", let db, let emptyDb {
+                // Capture empty Timeline view inside page
+                var emptyDbBlock = PageBlock(type: .inlineDatabase, text: emptyDb.title)
+                emptyDbBlock.inlineDatabaseId = emptyDb.id
+                let emptyPage = appState.blockWorkspaceStore.createPage(title: "New Page", icon: "", blocks: [emptyDbBlock])
+                appState.openBlockWorkspace(pageId: emptyPage.id)
+                pumpRunLoop(seconds: 0.3)
+                captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: false,
+                              to: outURL.appendingPathComponent("db_01_timeline_empty.png"))
+
+                // Capture populated Board, Timeline, Calendar, Gallery, List
+                let v2Controller = DatabaseV2Controller.shared(for: appState.workspaceStore)
+                let views: [(String, DatabaseViewTypeV2)] = [
+                    ("db_02_board", .board),
+                    ("db_03_timeline", .timeline),
+                    ("db_04_calendar", .calendar),
+                    ("db_05_gallery", .gallery),
+                    ("db_06_list", .list)
+                ]
+                appState.openBlockWorkspace(pageId: page.id)
+                for (name, vt) in views {
+                    v2Controller.selectViewType(databaseId: db.id, viewType: vt)
+                    pumpRunLoop(seconds: 0.25)
+                    captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: false,
+                                  to: outURL.appendingPathComponent("\(name).png"))
+                }
+            }
         }
 
         if suite == "all" || suite == "pad_qa" {

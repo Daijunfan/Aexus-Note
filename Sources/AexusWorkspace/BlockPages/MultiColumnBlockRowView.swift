@@ -15,6 +15,7 @@ internal struct BlockTreeEditingCallbacks {
     let uiZoomScale: CGFloat
     let accentColor: Color
     let isReadOnly: Bool
+    let availableDatabaseWidth: CGFloat
     let allHeadings: [BlockHeadingOutlineItem]
     let repository: BlockPageRepository?
     let workspaceStore: WorkspaceStore?

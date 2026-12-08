@@ -53,41 +53,44 @@ public struct DatabaseGroupedViewHost: View {
         let isGrouped = config.groupBy.field.isEnabled
         let groups = isGrouped ? DatabaseV2QueryEngine.groupItems(allQueried, spec: config.groupBy, database: liveDatabase) : []
         return GeometryReader { viewport in
+            let extraWidth = max(0, viewport.size.width - totalTableWidth)
+            let resolvedTitleWidth = titleColWidth + extraWidth
+            let resolvedTableWidth = totalTableWidth + extraWidth
             ScrollView([.horizontal, .vertical], showsIndicators: true) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    tableHeaderRow
+                    tableHeaderRow(titleWidth: resolvedTitleWidth)
                     Divider()
                     if isGrouped {
                         ForEach(groups) { group in
                             Section {
                                 if !group.isCollapsed {
-                                    ForEach(group.items) { item in v2TableRow(for: item); Divider().opacity(0.55) }
+                                    ForEach(group.items) { item in v2TableRow(for: item, titleWidth: resolvedTitleWidth); Divider().opacity(0.55) }
                                     groupQuickAddRow(group: group); Divider()
                                 }
-                            } header: { groupSectionHeader(group: group, fullWidth: totalTableWidth) }
+                            } header: { groupSectionHeader(group: group, fullWidth: resolvedTableWidth) }
                         }
                     } else {
                         if allQueried.isEmpty {
                             Text(L10n.t("暂无匹配的数据库记录。可在下方新建记录或调整筛选条件。", "No matching database records. Add a record below or adjust active filters."))
                                 .font(.system(size: 12.5)).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.vertical, 22)
                         } else {
-                            ForEach(allQueried) { item in v2TableRow(for: item); Divider().opacity(0.55) }
+                            ForEach(allQueried) { item in v2TableRow(for: item, titleWidth: resolvedTitleWidth); Divider().opacity(0.55) }
                         }
                         ungroupedTableCreatorRow
                     }
                     Divider()
-                    stickySummaryFooterRow(items: allQueried)
+                    stickySummaryFooterRow(items: allQueried, titleWidth: resolvedTitleWidth)
                 }
-                .frame(width: totalTableWidth, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
+                .frame(width: resolvedTableWidth, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
                 .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
             }
         }.background(WorkspaceDesignTokens.canvasBackground(colorScheme))
     }
 
-    private var tableHeaderRow: some View {
+    private func tableHeaderRow(titleWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             Image(systemName: "checkmark.circle").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).frame(width: doneColWidth, height: 32); vDivider
-            columnHeader(L10n.t("标题", "Title"), icon: "text.alignleft", field: .title, width: titleColWidth); vDivider
+            columnHeader(L10n.t("标题", "Title"), icon: "text.alignleft", field: .title, width: titleWidth); vDivider
             columnHeader(L10n.t("状态", "Status"), icon: "circle.dashed", field: .status, width: statusColWidth); vDivider
             columnHeader(L10n.t("优先级", "Priority"), icon: "exclamationmark.circle", field: .priority, width: priorityColWidth); vDivider
             columnHeader(L10n.t("截止日期", "Due Date"), icon: "calendar", field: .dueDate, width: dueDateColWidth); vDivider
@@ -118,7 +121,7 @@ public struct DatabaseGroupedViewHost: View {
         } else { label }
     }
 
-    private func v2TableRow(for item: WorkspaceItem) -> some View {
+    private func v2TableRow(for item: WorkspaceItem, titleWidth: CGFloat) -> some View {
         let stage = liveDatabase.columns.first { $0.id == item.columnId }
         let isFocused = focusedTableItemId == item.id
         let toggle = { store.toggleItemCompleted(id: item.id) }
@@ -137,27 +140,54 @@ public struct DatabaseGroupedViewHost: View {
                     Text(item.title).font(.system(size: 13, weight: .medium)).strikethrough(item.isCompleted, color: .secondary)
                         .foregroundStyle(item.isCompleted ? .secondary : .primary).lineLimit(config.wrapTableCells ? 3 : 1).frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain).workspacePointingHand()
-            }.padding(.horizontal, 9).frame(width: titleColWidth).frame(minHeight: 36)
+            }.padding(.horizontal, 9).frame(width: titleWidth).frame(minHeight: 36)
             vDivider
 
-            Menu {
-                ForEach(liveDatabase.sortedColumns) { col in Button(col.localizedDisplayName) { store.moveItemToColumn(itemId: item.id, columnId: col.id) } }
-            } label: {
+            WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 150, trigger: { _ in
                 HStack(spacing: 5) {
                     Circle().fill(Color(wsHex: stage?.colorHex ?? "#8E8E93")).frame(width: 7, height: 7)
                     Text(stage?.localizedDisplayName ?? L10n.t("阶段", "Stage")).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-                }.padding(.horizontal, 7).padding(.vertical, 3).background(Color(wsHex: stage?.colorHex ?? "#8E8E93").opacity(0.13), in: Capsule())
+                }
+                .padding(.horizontal, 8).padding(.vertical, 3.5)
+                .background(Color(wsHex: stage?.colorHex ?? "#8E8E93").opacity(0.13), in: Capsule())
                 .frame(width: statusColWidth - 14, alignment: .leading)
-            }.menuStyle(.borderlessButton).padding(.horizontal, 7).frame(width: statusColWidth, height: 36)
+                .padding(.horizontal, 7).frame(width: statusColWidth, height: 36)
+                .contentShape(Rectangle())
+            }, content: { dismiss in
+                ForEach(liveDatabase.sortedColumns) { col in
+                    WorkspaceDropdownRow(
+                        title: col.localizedDisplayName,
+                        dotColor: Color(wsHex: col.colorHex),
+                        isSelected: col.id == item.columnId,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        store.moveItemToColumn(itemId: item.id, columnId: col.id)
+                    }
+                }
+            })
             vDivider
 
-            Menu {
-                ForEach(TaskPriority.allCases, id: \.rawValue) { p in Button(p.localizedDisplayName) { var c = item; c.priority = p; store.saveItem(c) } }
-            } label: {
+            WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 132, trigger: { _ in
                 Text(item.priority == .none ? "—" : item.priority.localizedDisplayName)
                     .font(.system(size: 11.5, weight: item.priority == .none ? .regular : .semibold))
-                    .foregroundStyle(priorityColor(item.priority)).frame(width: priorityColWidth - 14, alignment: .leading)
-            }.menuStyle(.borderlessButton).padding(.horizontal, 7).frame(width: priorityColWidth, height: 36)
+                    .foregroundStyle(priorityColor(item.priority))
+                    .frame(width: priorityColWidth - 14, alignment: .leading)
+                    .padding(.horizontal, 7).frame(width: priorityColWidth, height: 36)
+                    .contentShape(Rectangle())
+            }, content: { dismiss in
+                ForEach(TaskPriority.allCases, id: \.rawValue) { p in
+                    WorkspaceDropdownRow(
+                        title: p.localizedDisplayName,
+                        dotColor: p == .none ? nil : priorityColor(p),
+                        isSelected: p == item.priority,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        var c = item; c.priority = p; store.saveItem(c)
+                    }
+                }
+            })
             vDivider
 
             HStack {
@@ -174,7 +204,6 @@ public struct DatabaseGroupedViewHost: View {
             ForEach(visibleRelations) { r in relationCell(item: item, relation: r).frame(width: formulaColWidth, height: 36); vDivider }
             ForEach(visibleRollups) { r in rollupCell(item: item, rollup: r).frame(width: formulaColWidth, height: 36); vDivider }
         }
-        .id(item.updatedAt)
         .background(isFocused ? accentColor.opacity(0.12) : (hoveredItemId == item.id ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear))
         .onHover { h in if h { hoveredItemId = item.id } else if hoveredItemId == item.id { hoveredItemId = nil } }
         .accessibilityElement(children: .contain).accessibilityLabel(item.title)
@@ -285,10 +314,10 @@ public struct DatabaseGroupedViewHost: View {
             .foregroundStyle(.secondary).padding(.horizontal, 9).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func stickySummaryFooterRow(items: [WorkspaceItem]) -> some View {
+    private func stickySummaryFooterRow(items: [WorkspaceItem], titleWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             summaryFooterCell(field: .isCompleted, defaultFn: .checkedPercent, items: items, width: doneColWidth); vDivider
-            summaryFooterCell(field: .title, defaultFn: .countAll, items: items, width: titleColWidth); vDivider
+            summaryFooterCell(field: .title, defaultFn: .countAll, items: items, width: titleWidth); vDivider
             summaryFooterCell(field: .status, defaultFn: .none, items: items, width: statusColWidth); vDivider
             summaryFooterCell(field: .priority, defaultFn: .none, items: items, width: priorityColWidth); vDivider
             summaryFooterCell(field: .dueDate, defaultFn: .countValues, items: items, width: dueDateColWidth); vDivider

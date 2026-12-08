@@ -141,7 +141,6 @@ public struct DatabaseListView: View {
                     if liveDatabase != nil && !completedSectionItems.isEmpty { completedSectionView }
                 }.padding(.top, compact ? 2 : 6).padding(.bottom, !compact && store.activeUndoBanner != nil ? 64 : (compact ? 2 : 12))
             }
-            .frame(minHeight: compact ? min(CGFloat(displayedItems.count) * 46 + 12, 240) : 0)
             .background(Color.clear.contentShape(Rectangle()).onTapGesture { finishEditingAndBlur { if store.selectedItemId != nil { store.selectedItemId = nil } } })
             .onChange(of: store.selectedItemId) { _, selectedId in
                 guard !compact, let selectedId else { isDirectPointerRowSelect = false; return }

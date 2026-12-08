@@ -576,7 +576,9 @@ internal struct BlockItemRowView: View {
         if let dbId = block.inlineDatabaseId, let customBuilder = callbacks.inlineDatabaseBuilder { customBuilder(dbId).padding(.vertical, 4) }
         else if let store = callbacks.workspaceStore, let dbId = block.inlineDatabaseId, store.databases.contains(where: { $0.id == dbId }) {
             InlineDatabaseEmbedView(store: store, databaseId: dbId, availableNotes: callbacks.availableNotes,
-                                    accentColor: callbacks.accentColor, maxHeight: 420, onOpenFullScreen: callbacks.onOpenDatabaseFullScreen).padding(.vertical, 4)
+                                    accentColor: callbacks.accentColor, maxHeight: 440,
+                                    maxAvailableWidth: nil,
+                                    onOpenFullScreen: callbacks.onOpenDatabaseFullScreen).padding(.vertical, 4)
         } else { inlineDatabasePlaceholderChooser }
     }
 

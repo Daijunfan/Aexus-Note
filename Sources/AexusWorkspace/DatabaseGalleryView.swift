@@ -80,7 +80,7 @@ public struct DatabaseGalleryView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(14).frame(maxWidth: .infinity, minHeight: compact ? 136 : 168, alignment: .topLeading)
+            .padding(14).frame(maxWidth: .infinity, minHeight: compact ? 150 : 185, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(NotionSurfaceStyle.cardBackground(colorScheme)))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(accentColor.opacity(0.45), lineWidth: 1.2))
         } else {
@@ -89,7 +89,7 @@ public struct DatabaseGalleryView: View {
                     Image(systemName: "plus.circle").font(.system(size: 22, weight: .light)).foregroundStyle(accentColor)
                     Text(L10n.t("新建卡片", "New Card")).font(.system(size: 12.5, weight: .medium)).foregroundStyle(isHoveringNewCardSlot ? .primary : .secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: compact ? 136 : 168)
+                .frame(maxWidth: .infinity, minHeight: compact ? 150 : 185)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(NotionSurfaceStyle.panelBackground(colorScheme).opacity(isHoveringNewCardSlot ? 0.85 : 0.55)))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(isHoveringNewCardSlot ? accentColor.opacity(0.45) : NotionSurfaceStyle.strongBorder(colorScheme), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
                 .contentShape(Rectangle())

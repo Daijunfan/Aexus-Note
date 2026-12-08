@@ -55,10 +55,14 @@ public struct DatabaseTimelineView: View {
         VStack(spacing: 0) {
             timelineControlHeader
             Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
-            GeometryReader { _ in
+            GeometryReader { geo in
+                let canvasHeight = max(totalTimelineHeight, geo.size.height)
                 ScrollView(.vertical, showsIndicators: true) {
                     HStack(alignment: .top, spacing: 0) {
-                        leftTaskColumn.frame(width: nameColumnWidth).background(WorkspaceDesignTokens.panelBackground(colorScheme))
+                        leftTaskColumn
+                            .frame(width: nameColumnWidth)
+                            .frame(minHeight: canvasHeight, alignment: .top)
+                            .background(WorkspaceDesignTokens.panelBackground(colorScheme))
                         Rectangle().fill(WorkspaceDesignTokens.border(colorScheme)).frame(width: 0.75)
                         ScrollView(.horizontal, showsIndicators: true) {
                             ZStack(alignment: .topLeading) {
@@ -66,8 +70,39 @@ public struct DatabaseTimelineView: View {
                                 ganttTodayLine
                                 ganttBarsAndSwimlanesLayer
                                 dependencyOverlayLayer
-                            }.frame(width: totalGridWidth, height: max(totalTimelineHeight, 220))
+                            }.frame(width: max(totalGridWidth, max(0, geo.size.width - nameColumnWidth - 1)), height: canvasHeight)
                         }
+                    }
+                }
+                .overlay {
+                    if flatRows.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "chart.bar.xaxis")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                            Text(L10n.t("暂无排期记录", "No timeline items yet"))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Button {
+                                let today = calendar.startOfDay(for: Date())
+                                let end = calendar.date(byAdding: .day, value: 3, to: today) ?? today
+                                if let created = store.createItem(inDatabase: liveDatabase.id, title: L10n.t("新任务", "New Task"), dueDate: end) {
+                                    controller.updateTimelineSpan(database: liveDatabase, item: created, startDate: today, endDate: end)
+                                }
+                            } label: {
+                                Label(L10n.t("添加第一条排期", "Add First Timeline Item"), systemImage: "plus")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(accentColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 7))
+                            .workspacePointingHand()
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 14)
+                        .background(WorkspaceDesignTokens.cardBackground(colorScheme).opacity(0.94), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.85))
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.25 : 0.06), radius: 10, y: 4)
                     }
                 }
             }
@@ -106,16 +141,23 @@ public struct DatabaseTimelineView: View {
                 .accessibilityLabel(L10n.t("已排期 \(scheduled) / 共 \(total) 项", "\(scheduled) of \(total) scheduled"))
             Spacer()
             if !dateProperties.isEmpty && !compact {
-                Menu {
-                    Button(L10n.t("默认（截止日期）", "Default (Due Date)")) { controller.updateConfig(for: liveDatabase.id) { $0.timelineStartPropertyId = nil; $0.timelineEndPropertyId = nil } }
-                    Divider()
-                    ForEach(dateProperties) { dp in
-                        Button(L10n.t("起始字段：\(dp.name)", "Start by: \(dp.name)")) { controller.updateConfig(for: liveDatabase.id) { $0.timelineStartPropertyId = dp.id } }
-                    }
-                } label: {
+                WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 184, trigger: { _ in
                     HStack(spacing: 4) { Image(systemName: "calendar.badge.clock").font(.system(size: 11)); Text(L10n.t("日期字段", "Dates")).font(.system(size: 11.5, weight: .medium)) }
                         .padding(.horizontal, 8).frame(height: 24).background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }.menuStyle(.borderlessButton).fixedSize()
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }, content: { dismiss in
+                    WorkspaceDropdownRow(title: L10n.t("默认（截止日期）", "Default (Due Date)"), isSelected: config.timelineStartPropertyId == nil, accentColor: accentColor) {
+                        dismiss()
+                        controller.updateConfig(for: liveDatabase.id) { $0.timelineStartPropertyId = nil; $0.timelineEndPropertyId = nil }
+                    }
+                    WorkspaceDropdownDivider()
+                    ForEach(dateProperties) { dp in
+                        WorkspaceDropdownRow(title: L10n.t("起始字段：\(dp.name)", "Start by: \(dp.name)"), isSelected: config.timelineStartPropertyId == dp.id, accentColor: accentColor) {
+                            dismiss()
+                            controller.updateConfig(for: liveDatabase.id) { $0.timelineStartPropertyId = dp.id }
+                        }
+                    }
+                }).fixedSize()
             }
             if expanded { timelineScaleButtons } else { timelineScaleMenu }
         }.padding(.horizontal, compact ? 10 : 18)
@@ -150,13 +192,20 @@ public struct DatabaseTimelineView: View {
     }
 
     private var timelineScaleMenu: some View {
-        Menu {
+        WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 120, trigger: { _ in
+            HStack(spacing: 5) { Text(scale.localizedDisplayName); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)) }
+                .font(.system(size: 11.5, weight: .semibold))
+                .padding(.horizontal, 8).frame(height: 24)
+                .background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }, content: { dismiss in
             ForEach(TimelineZoomScale.allCases) { opt in
-                Button { selectScale(opt) } label: { if opt == scale { Label(opt.localizedDisplayName, systemImage: "checkmark") } else { Text(opt.localizedDisplayName) } }
+                WorkspaceDropdownRow(title: opt.localizedDisplayName, isSelected: opt == scale, accentColor: accentColor) {
+                    dismiss()
+                    selectScale(opt)
+                }
             }
-        } label: {
-            HStack(spacing: 5) { Text(scale.localizedDisplayName); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)) }.font(.system(size: 11.5, weight: .semibold))
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L10n.t("时间轴缩放粒度", "Timeline scale"))
+        }).fixedSize().help(L10n.t("时间轴缩放粒度", "Timeline scale"))
     }
 
     private func selectScale(_ scale: TimelineZoomScale) { withAnimation(AexusMotion.snappySpring) { controller.updateConfig(for: liveDatabase.id) { $0.timelineScale = scale } } }

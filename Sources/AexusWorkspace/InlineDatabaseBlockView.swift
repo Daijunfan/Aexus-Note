@@ -24,14 +24,18 @@ public struct InlineDatabaseBlockView: View {
     @State private var isNewButtonHovered = false; @State private var isMoreHovered = false
     @State private var hoveredScopeThisNote = false; @State private var hoveredScopeAll = false
     @State private var persistedHeight: CGFloat
-    @State private var dragDelta: CGFloat = 0
-    @State private var isDraggingHeight = false
-    @State private var isHoveringResizeHandle = false
-    @State private var pushedResizeCursor = false
+    @State private var persistedWidth: CGFloat?
+    @State private var measuredContainerWidth: CGFloat = 860
+    @State private var dragDeltaHeight: CGFloat = 0
+    @State private var dragDeltaWidth: CGFloat = 0
+    @State private var activeResizeAxis: InlineResizeAxis? = nil
+    @State private var hoveredResizeAxis: InlineResizeAxis? = nil
+    @State private var activeCursorKind: InlineResizeAxis? = nil
 
     private static let defaultInlineHeight: CGFloat = 440
     private static let minInlineHeight: CGFloat = 240
     private static let maxInlineHeight: CGFloat = 920
+    private static let minInlineWidth: CGFloat = 460
 
     public init(
         store: WorkspaceStore, databaseId: UUID, preferredViewType: DatabaseViewType?,
@@ -49,34 +53,53 @@ public struct InlineDatabaseBlockView: View {
         _scopeToContextNote = State(initialValue: contextNoteId != nil && (preferredViewType ?? .board) == .list)
         let saved = UserDefaults.standard.object(forKey: Self.heightDefaultsKey(for: databaseId)) as? Double
         _persistedHeight = State(initialValue: saved.map { Self.clampedHeight(CGFloat($0)) } ?? Self.defaultInlineHeight)
+        let savedW = UserDefaults.standard.object(forKey: Self.widthDefaultsKey(for: databaseId)) as? Double
+        _persistedWidth = State(initialValue: savedW.map { CGFloat($0) })
     }
 
-    private static func heightDefaultsKey(for databaseId: UUID) -> String {
-        "aexus.inlineDbHeight.\(databaseId.uuidString)"
-    }
+    private static func heightDefaultsKey(for databaseId: UUID) -> String { "aexus.inlineDbHeight.\(databaseId.uuidString)" }
+    private static func widthDefaultsKey(for databaseId: UUID) -> String { "aexus.inlineDbWidth.\(databaseId.uuidString)" }
+    private static func clampedHeight(_ value: CGFloat) -> CGFloat { min(maxInlineHeight, max(minInlineHeight, value)) }
 
-    private static func clampedHeight(_ value: CGFloat) -> CGFloat {
-        min(maxInlineHeight, max(minInlineHeight, value))
-    }
-
-    private var effectiveHeight: CGFloat { Self.clampedHeight(persistedHeight + dragDelta) }
+    private var upperWidthBound: CGFloat { max(Self.minInlineWidth, measuredContainerWidth) }
+    private func clampedWidth(_ value: CGFloat) -> CGFloat { min(upperWidthBound, max(Self.minInlineWidth, value)) }
+    private var baseWidth: CGFloat { persistedWidth.map { clampedWidth($0) } ?? upperWidthBound }
+    private var effectiveWidth: CGFloat { clampedWidth(baseWidth + dragDeltaWidth) }
+    private var effectiveHeight: CGFloat { Self.clampedHeight(persistedHeight + dragDeltaHeight) }
     private var resolvedBlockAccent: Color { WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme) }
     private var activeDatabase: WorkspaceDatabase? { store.databases.first(where: { $0.id == activeDatabaseId }) }
     private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: WorkspaceDesignTokens.cardCornerRadius, style: .continuous) }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            blockHeader
-            Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
-            blockContent
-            if activeDatabase != nil {
+        ZStack(alignment: .center) {
+            VStack(spacing: 0) {
+                blockHeader
                 Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
-                resizeHandleBar
+                blockContent
+                if activeDatabase != nil {
+                    Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
+                    resizeHandleBar
+                }
             }
+            .background(cardShape.fill(NotionSurfaceStyle.cardBackground(colorScheme)))
+            .clipShape(cardShape)
+            .overlay(
+                cardShape.stroke(
+                    activeResizeAxis != nil ? resolvedBlockAccent.opacity(0.65) : NotionSurfaceStyle.border(colorScheme),
+                    lineWidth: activeResizeAxis != nil ? 1.25 : 1
+                )
+            )
+            .overlay(alignment: .leading) { if activeDatabase != nil { horizontalEdgeHandle(isTrailing: false) } }
+            .overlay(alignment: .trailing) { if activeDatabase != nil { horizontalEdgeHandle(isTrailing: true) } }
+            .overlay(alignment: .bottomTrailing) { if activeDatabase != nil { bottomRightCornerHandle } }
+            .frame(width: effectiveWidth)
         }
-        .background(cardShape.fill(NotionSurfaceStyle.cardBackground(colorScheme)))
-        .overlay(cardShape.stroke(NotionSurfaceStyle.border(colorScheme), lineWidth: 1))
-        .clipShape(cardShape)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { if geo.size.width > 100 { measuredContainerWidth = geo.size.width } }
+                .onChange(of: geo.size.width) { _, w in if w > 100 { measuredContainerWidth = w } }
+        })
         .onAppear {
             if preferredViewType == nil, let db = activeDatabase {
                 currentViewType = db.defaultViewType
@@ -89,9 +112,12 @@ public struct InlineDatabaseBlockView: View {
         }
         .onChange(of: activeDatabaseId) { _, newId in
             isEditingTitle = false
-            dragDelta = 0
+            dragDeltaHeight = 0
+            dragDeltaWidth = 0
             let saved = UserDefaults.standard.object(forKey: Self.heightDefaultsKey(for: newId)) as? Double
             persistedHeight = saved.map { Self.clampedHeight(CGFloat($0)) } ?? Self.defaultInlineHeight
+            let savedW = UserDefaults.standard.object(forKey: Self.widthDefaultsKey(for: newId)) as? Double
+            persistedWidth = savedW.map { CGFloat($0) }
         }
         .onChange(of: preferredViewType) { _, newView in
             if let newView { if currentViewType != newView { currentViewType = newView } }
@@ -410,7 +436,7 @@ public struct InlineDatabaseBlockView: View {
     }
 
     private var resizeHandleBar: some View {
-        let isActive = isHoveringResizeHandle || isDraggingHeight
+        let isActive = hoveredResizeAxis == .vertical || activeResizeAxis == .vertical
         return HStack {
             Spacer()
             Capsule()
@@ -423,29 +449,111 @@ public struct InlineDatabaseBlockView: View {
         .background(isActive ? WorkspaceDesignTokens.hoverFill(colorScheme) : NotionSurfaceStyle.panelBackground(colorScheme))
         .contentShape(Rectangle())
         .onHover { hovering in
-            isHoveringResizeHandle = hovering
-            updateResizeCursor(active: hovering || isDraggingHeight)
+            hoveredResizeAxis = hovering ? .vertical : (hoveredResizeAxis == .vertical ? nil : hoveredResizeAxis)
+            syncResizeCursor()
         }
-        .onTapGesture(count: 2) {
-            resetHeight()
-        }
+        .onTapGesture(count: 2) { resetHeight() }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
-                    isDraggingHeight = true
-                    dragDelta = value.translation.height
-                    updateResizeCursor(active: true)
+                    activeResizeAxis = .vertical
+                    dragDeltaHeight = value.translation.height
+                    syncResizeCursor()
                 }
                 .onEnded { value in
                     let finalHeight = Self.clampedHeight(persistedHeight + value.translation.height)
                     persistedHeight = finalHeight
-                    dragDelta = 0
-                    isDraggingHeight = false
+                    dragDeltaHeight = 0
+                    activeResizeAxis = nil
                     UserDefaults.standard.set(Double(finalHeight), forKey: Self.heightDefaultsKey(for: activeDatabaseId))
-                    updateResizeCursor(active: isHoveringResizeHandle)
+                    syncResizeCursor()
                 }
         )
-        .help(L10n.t("上下拖动调整高度，双击重置默认高度", "Drag vertically to resize height; double-click to reset"))
+        .help(L10n.t("上下拖动调整高度，双击重置默认尺寸", "Drag vertically to resize height; double-click to reset"))
+    }
+
+    private func horizontalEdgeHandle(isTrailing: Bool) -> some View {
+        let axis: InlineResizeAxis = .horizontal
+        let isActive = activeResizeAxis == axis || hoveredResizeAxis == axis
+        return ZStack {
+            Color.clear
+            Capsule()
+                .fill(isActive ? resolvedBlockAccent.opacity(0.85) : Color.clear)
+                .frame(width: 3.5, height: isActive ? 44 : 26)
+                .animation(AexusMotion.microHover, value: isActive)
+        }
+        .frame(width: 10)
+        .padding(.vertical, 22)
+        .contentShape(Rectangle())
+        .offset(x: isTrailing ? 4 : -4)
+        .onHover { hovering in
+            hoveredResizeAxis = hovering ? axis : (hoveredResizeAxis == axis ? nil : hoveredResizeAxis)
+            syncResizeCursor()
+        }
+        .onTapGesture(count: 2) { resetHeight() }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    activeResizeAxis = axis
+                    let signedDelta = isTrailing ? value.translation.width : -value.translation.width
+                    dragDeltaWidth = signedDelta * 2
+                    syncResizeCursor()
+                }
+                .onEnded { value in
+                    let signedDelta = isTrailing ? value.translation.width : -value.translation.width
+                    let finalWidth = clampedWidth(baseWidth + signedDelta * 2)
+                    if finalWidth >= upperWidthBound - 6 {
+                        persistedWidth = nil
+                        UserDefaults.standard.removeObject(forKey: Self.widthDefaultsKey(for: activeDatabaseId))
+                    } else {
+                        persistedWidth = finalWidth
+                        UserDefaults.standard.set(Double(finalWidth), forKey: Self.widthDefaultsKey(for: activeDatabaseId))
+                    }
+                    dragDeltaWidth = 0
+                    activeResizeAxis = nil
+                    syncResizeCursor()
+                }
+        )
+        .help(L10n.t("左右拖动调整宽度，双击重置为铺满宽度", "Drag horizontally to resize width; double-click to reset"))
+    }
+
+    private var bottomRightCornerHandle: some View {
+        let isActive = activeResizeAxis == .diagonal || hoveredResizeAxis == .diagonal
+        return InlineDatabaseCornerGrip(isActive: isActive, accentColor: resolvedBlockAccent)
+            .frame(width: 20, height: 20)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                hoveredResizeAxis = hovering ? .diagonal : (hoveredResizeAxis == .diagonal ? nil : hoveredResizeAxis)
+                syncResizeCursor()
+            }
+            .onTapGesture(count: 2) { resetHeight() }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        activeResizeAxis = .diagonal
+                        dragDeltaWidth = value.translation.width * 2
+                        dragDeltaHeight = value.translation.height
+                        syncResizeCursor()
+                    }
+                    .onEnded { value in
+                        let finalHeight = Self.clampedHeight(persistedHeight + value.translation.height)
+                        let finalWidth = clampedWidth(baseWidth + value.translation.width * 2)
+                        persistedHeight = finalHeight
+                        UserDefaults.standard.set(Double(finalHeight), forKey: Self.heightDefaultsKey(for: activeDatabaseId))
+                        if finalWidth >= upperWidthBound - 6 {
+                            persistedWidth = nil
+                            UserDefaults.standard.removeObject(forKey: Self.widthDefaultsKey(for: activeDatabaseId))
+                        } else {
+                            persistedWidth = finalWidth
+                            UserDefaults.standard.set(Double(finalWidth), forKey: Self.widthDefaultsKey(for: activeDatabaseId))
+                        }
+                        dragDeltaWidth = 0
+                        dragDeltaHeight = 0
+                        activeResizeAxis = nil
+                        syncResizeCursor()
+                    }
+            )
+            .help(L10n.t("拖拽右下角同时调整宽度与高度，双击重置默认尺寸", "Drag corner to resize width & height together; double-click to reset"))
     }
 
     private func commitTitleRename(_ rawTitle: String, for database: WorkspaceDatabase) {
@@ -472,28 +580,31 @@ public struct InlineDatabaseBlockView: View {
     private func resetHeight() {
         withAnimation(AexusMotion.snappySpring) {
             persistedHeight = Self.defaultInlineHeight
-            dragDelta = 0
+            persistedWidth = nil
+            dragDeltaHeight = 0
+            dragDeltaWidth = 0
         }
         UserDefaults.standard.removeObject(forKey: Self.heightDefaultsKey(for: activeDatabaseId))
+        UserDefaults.standard.removeObject(forKey: Self.widthDefaultsKey(for: activeDatabaseId))
     }
 
-    private func updateResizeCursor(active: Bool) {
+    private func syncResizeCursor() {
+        let target = activeResizeAxis ?? hoveredResizeAxis
+        guard target != activeCursorKind else { return }
         #if canImport(AppKit)
-        if active && !pushedResizeCursor {
-            NSCursor.resizeUpDown.push()
-            pushedResizeCursor = true
-        } else if !active && pushedResizeCursor {
-            NSCursor.pop()
-            pushedResizeCursor = false
+        if activeCursorKind != nil { NSCursor.pop() }
+        if let target {
+            target.nsCursor.push()
         }
+        activeCursorKind = target
         #endif
     }
 
     private func releaseResizeCursor() {
         #if canImport(AppKit)
-        if pushedResizeCursor {
+        if activeCursorKind != nil {
             NSCursor.pop()
-            pushedResizeCursor = false
+            activeCursorKind = nil
         }
         #endif
     }

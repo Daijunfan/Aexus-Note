@@ -111,7 +111,10 @@ public struct DatabaseCalendarView: View {
             }.buttonStyle(.plain).workspacePointingHand().background(NotionSurfaceStyle.panelBackground(colorScheme))
             if isUnscheduledExpanded {
                 if unscheduledItems.isEmpty {
-                    Text(L10n.t("「\(liveDatabase.title)」中的所有项目均已设置截止日期。", "All items in \(liveDatabase.title) have due dates."))
+                    let hasAnyItems = !scheduledItemsByDay.isEmpty
+                    Text(hasAnyItems
+                         ? L10n.t("「\(liveDatabase.title)」中的所有项目均已设置截止日期。", "All items in \(liveDatabase.title) have due dates.")
+                         : L10n.t("暂无记录，点击上方「+ 新建」或任意日期格添加任务。", "No items yet. Click \"+ New\" above or any date cell to add one."))
                         .font(.caption).foregroundStyle(.secondary).padding(.horizontal, compact ? 12 : 18).padding(.vertical, 12)
                 } else {
                     LazyVStack(spacing: 0) { ForEach(unscheduledItems) { item in unscheduledRow(item); Divider().opacity(0.5) } }
@@ -193,7 +196,7 @@ private struct CalendarDayCell: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(6).frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
+        .padding(6).frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .topLeading)
         .background(isToday ? accentColor.opacity(colorScheme == .dark ? 0.08 : 0.04) : (inCurrentMonth ? NotionSurfaceStyle.canvasBackground(colorScheme) : NotionSurfaceStyle.panelBackground(colorScheme).opacity(0.65)))
         .onHover { h in withAnimation(.easeOut(duration: 0.14)) { isHovering = h } }
     }
