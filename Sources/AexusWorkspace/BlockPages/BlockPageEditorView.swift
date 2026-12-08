@@ -324,28 +324,89 @@ public struct BlockPageEditorView: View {
     }
 
     private func childSubpagesStrip(subpages: [BlockWorkspaceBreadcrumb]) -> some View {
-        let chips = HStack(spacing: 8) {
-            ForEach(subpages) { sub in
-                Button {
-                    guard case .page(let ref) = sub.destination else { return }
-                    if ref.kind == .notes { onOpenLinkedNote?(ref.id) } else { onOpenSubpage?(ref.id) }
-                } label: {
-                    HStack(spacing: 6) {
-                        BlockPageIconBadge(icon: sub.icon, size: 14, accentColor: accentColor)
-                        Text(sub.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
-                        Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.tertiary)
+        let surface = BlockEditorTheme.elevatedSurface(colorScheme)
+        let border = BlockEditorTheme.subtleBorder(colorScheme)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                Text(L10n.t("子页面索引", "Subpages"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("\(subpages.count)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)))
+                Spacer()
+                if !isReadOnly, let createSubpage = onCreateSubpage {
+                    Button {
+                        if let created = createSubpage(activePage.id) {
+                            onOpenSubpage?(created.id)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus").font(.system(size: 10, weight: .bold))
+                            Text(L10n.t("新建子页", "Add Subpage")).font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 8).padding(.vertical, 3.5)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accentColor.opacity(colorScheme == .dark ? 0.16 : 0.09)))
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(BlockEditorTheme.elevatedSurface(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(BlockEditorTheme.subtleBorder(colorScheme), lineWidth: 0.75))
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 6, showHoverBackground: false))
+                    .aexusPointingHand()
                 }
-                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 8, showHoverBackground: true)).aexusPointingHand().accessibilityLabel(sub.title)
             }
+            .padding(.horizontal, 11).padding(.vertical, 8)
+
+            Rectangle().fill(border.opacity(0.65)).frame(height: 0.75)
+
+            VStack(spacing: 0) {
+                ForEach(Array(subpages.enumerated()), id: \.element.id) { idx, sub in
+                    let isNoteChild: Bool = {
+                        if case .page(let ref) = sub.destination { return ref.kind == .notes }
+                        return false
+                    }()
+                    Button {
+                        guard case .page(let ref) = sub.destination else { return }
+                        if ref.kind == .notes { onOpenLinkedNote?(ref.id) } else { onOpenSubpage?(ref.id) }
+                    } label: {
+                        HStack(spacing: 9) {
+                            BlockPageIconBadge(icon: sub.icon, size: 15, accentColor: accentColor)
+                                .frame(width: 20, height: 20)
+                            Text(sub.title)
+                                .font(.system(size: 13 * uiZoomScale, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 8)
+                            Text(isNoteChild ? L10n.t("笔记", "Note") : L10n.t("页面", "Page"))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 11).padding(.vertical, 7.5)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.99, cornerRadius: 6, showHoverBackground: true))
+                    .aexusPointingHand()
+                    .accessibilityLabel(sub.title)
+
+                    if idx < subpages.count - 1 {
+                        Rectangle().fill(border.opacity(0.45)).frame(height: 0.6).padding(.leading, 40)
+                    }
+                }
+            }
+            .padding(.vertical, 3)
         }
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(L10n.t("子页面", "Sub-pages")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-            ViewThatFits(in: .horizontal) { chips.fixedSize(horizontal: true, vertical: false); ScrollView(.horizontal, showsIndicators: false) { chips } }
-        }
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(surface.opacity(colorScheme == .dark ? 0.62 : 0.55)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(border, lineWidth: 0.85))
     }
 
     private func blockStackList(page: BlockPage, headings: [BlockHeadingOutlineItem], scrollProxy: ScrollViewProxy) -> some View {

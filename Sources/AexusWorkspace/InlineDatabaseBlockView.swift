@@ -18,9 +18,20 @@ public struct InlineDatabaseBlockView: View {
     @State private var activeDatabaseId: UUID; @State private var currentViewType: DatabaseViewType
     @State private var scopeToContextNote: Bool; @State private var didResolveInitialViewType = false
     @State private var localInspectedItem: WorkspaceItem?; @State private var blockInstanceId = UUID()
-    @State private var isSelectorHovered = false; @State private var isOpenStudioHovered = false
-    @State private var isDeleteBlockHovered = false; @State private var hoveredViewTab: DatabaseViewType?
+    @State private var isEditingTitle = false; @State private var titleDraft = ""
+    @State private var isTitleHovered = false; @State private var isSelectorHovered = false
+    @State private var showQuickNewPopover = false; @State private var quickNewTitle = ""
+    @State private var isNewButtonHovered = false; @State private var isMoreHovered = false
     @State private var hoveredScopeThisNote = false; @State private var hoveredScopeAll = false
+    @State private var persistedHeight: CGFloat
+    @State private var dragDelta: CGFloat = 0
+    @State private var isDraggingHeight = false
+    @State private var isHoveringResizeHandle = false
+    @State private var pushedResizeCursor = false
+
+    private static let defaultInlineHeight: CGFloat = 440
+    private static let minInlineHeight: CGFloat = 240
+    private static let maxInlineHeight: CGFloat = 920
 
     public init(
         store: WorkspaceStore, databaseId: UUID, preferredViewType: DatabaseViewType?,
@@ -36,66 +47,275 @@ public struct InlineDatabaseBlockView: View {
         _activeDatabaseId = State(initialValue: databaseId)
         _currentViewType = State(initialValue: preferredViewType ?? .board)
         _scopeToContextNote = State(initialValue: contextNoteId != nil && (preferredViewType ?? .board) == .list)
+        let saved = UserDefaults.standard.object(forKey: Self.heightDefaultsKey(for: databaseId)) as? Double
+        _persistedHeight = State(initialValue: saved.map { Self.clampedHeight(CGFloat($0)) } ?? Self.defaultInlineHeight)
     }
 
+    private static func heightDefaultsKey(for databaseId: UUID) -> String {
+        "aexus.inlineDbHeight.\(databaseId.uuidString)"
+    }
+
+    private static func clampedHeight(_ value: CGFloat) -> CGFloat {
+        min(maxInlineHeight, max(minInlineHeight, value))
+    }
+
+    private var effectiveHeight: CGFloat { Self.clampedHeight(persistedHeight + dragDelta) }
     private var resolvedBlockAccent: Color { WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme) }
     private var activeDatabase: WorkspaceDatabase? { store.databases.first(where: { $0.id == activeDatabaseId }) }
     private var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: WorkspaceDesignTokens.cardCornerRadius, style: .continuous) }
 
     public var body: some View {
-        VStack(spacing: 0) { blockHeader; Divider(); blockContent }
-            .background(cardShape.fill(NotionSurfaceStyle.cardBackground(colorScheme)))
-            .overlay(cardShape.stroke(NotionSurfaceStyle.border(colorScheme), lineWidth: 1))
-            .clipShape(cardShape)
-            .onAppear {
-                if preferredViewType == nil, let db = activeDatabase {
-                    currentViewType = db.defaultViewType
-                    if !didResolveInitialViewType && contextNoteId != nil && db.defaultViewType == .list { scopeToContextNote = true }
-                }
-                didResolveInitialViewType = true
+        VStack(spacing: 0) {
+            blockHeader
+            Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
+            blockContent
+            if activeDatabase != nil {
+                Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
+                resizeHandleBar
             }
-            .onChange(of: databaseId) { _, newId in if activeDatabaseId != newId { activeDatabaseId = newId } }
-            .onChange(of: preferredViewType) { _, newView in
-                if let newView { if currentViewType != newView { currentViewType = newView } }
-                else if let db = activeDatabase, currentViewType != db.defaultViewType { currentViewType = db.defaultViewType }
+        }
+        .background(cardShape.fill(NotionSurfaceStyle.cardBackground(colorScheme)))
+        .overlay(cardShape.stroke(NotionSurfaceStyle.border(colorScheme), lineWidth: 1))
+        .clipShape(cardShape)
+        .onAppear {
+            if preferredViewType == nil, let db = activeDatabase {
+                currentViewType = db.defaultViewType
+                if !didResolveInitialViewType && contextNoteId != nil && db.defaultViewType == .list { scopeToContextNote = true }
             }
-            .onChange(of: store.inspectedItem?.id) { _, _ in
-                guard let item = store.inspectedItem else {
-                    localInspectedItem = nil; WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId); return
-                }
-                if item.databaseId == activeDatabaseId,
-                   WorkspaceInlineSheetCoordinator.shared.claimIfAvailable(ownerId: blockInstanceId, itemId: item.id) {
-                    localInspectedItem = item
-                }
+            didResolveInitialViewType = true
+        }
+        .onChange(of: databaseId) { _, newId in
+            if activeDatabaseId != newId { activeDatabaseId = newId }
+        }
+        .onChange(of: activeDatabaseId) { _, newId in
+            isEditingTitle = false
+            dragDelta = 0
+            let saved = UserDefaults.standard.object(forKey: Self.heightDefaultsKey(for: newId)) as? Double
+            persistedHeight = saved.map { Self.clampedHeight(CGFloat($0)) } ?? Self.defaultInlineHeight
+        }
+        .onChange(of: preferredViewType) { _, newView in
+            if let newView { if currentViewType != newView { currentViewType = newView } }
+            else if let db = activeDatabase, currentViewType != db.defaultViewType { currentViewType = db.defaultViewType }
+        }
+        .onChange(of: store.inspectedItem?.id) { _, _ in
+            guard let item = store.inspectedItem else {
+                localInspectedItem = nil; WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId); return
             }
-            .onDisappear { WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId) }
-            .sheet(item: $localInspectedItem, onDismiss: {
-                WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId)
-                if store.inspectedItem?.databaseId == activeDatabaseId { store.inspectedItem = nil }
-            }) { item in
-                ItemDetailSheet(store: store, itemId: item.id, availableNotes: availableNotes, accentColor: resolvedBlockAccent)
+            if item.databaseId == activeDatabaseId,
+               WorkspaceInlineSheetCoordinator.shared.claimIfAvailable(ownerId: blockInstanceId, itemId: item.id) {
+                localInspectedItem = item
             }
+        }
+        .onDisappear {
+            releaseResizeCursor()
+            WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId)
+        }
+        .sheet(item: $localInspectedItem, onDismiss: {
+            WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId)
+            if store.inspectedItem?.databaseId == activeDatabaseId { store.inspectedItem = nil }
+        }) { item in
+            ItemDetailSheet(store: store, itemId: item.id, availableNotes: availableNotes, accentColor: resolvedBlockAccent)
+        }
     }
 
     private var blockHeader: some View {
         HStack(spacing: 8) {
-            WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 210, maxMenuWidth: 280) { isOpen in
-                HStack(spacing: 6) {
-                    if let db = activeDatabase {
-                        Image(systemName: db.icon).font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(NotionSurfaceStyle.adaptiveColor(forHex: db.colorHex, scheme: colorScheme))
-                        Text(db.title).font(.system(size: WorkspaceDesignTokens.compactRowTitle, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
-                    } else {
-                        Image(systemName: "tray").font(.system(size: 12)).foregroundStyle(.secondary)
-                        Text(L10n.t("选择数据库", "Select Database")).font(.system(size: WorkspaceDesignTokens.compactRowTitle, weight: .semibold)).foregroundStyle(.secondary)
+            if let db = activeDatabase {
+                let dbTint = NotionSurfaceStyle.adaptiveColor(forHex: db.colorHex, scheme: colorScheme)
+                Image(systemName: db.icon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(dbTint)
+
+                if isEditingTitle {
+                    AexusStyledInlineRenameField(
+                        initialText: titleDraft.isEmpty ? db.title : titleDraft,
+                        placeholder: L10n.t("数据库名称", "Database Title"),
+                        fontSize: WorkspaceDesignTokens.compactRowTitle,
+                        fontWeight: .semibold,
+                        accentColor: resolvedBlockAccent,
+                        fillColor: WorkspaceDesignTokens.cardBackground(colorScheme),
+                        height: 24,
+                        onCommit: { newTitle, _ in
+                            commitTitleRename(newTitle, for: db)
+                        },
+                        onCancel: { _ in
+                            isEditingTitle = false
+                        }
+                    )
+                    .frame(minWidth: 120, maxWidth: 260)
+                } else {
+                    Button {
+                        titleDraft = db.title
+                        isEditingTitle = true
+                    } label: {
+                        Text(db.title)
+                            .font(.system(size: WorkspaceDesignTokens.compactRowTitle, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isTitleHovered ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear)
+                            )
+                            .contentShape(Rectangle())
                     }
-                    Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(isOpen ? resolvedBlockAccent : .secondary).rotationEffect(.degrees(isOpen ? 180 : 0))
+                    .buttonStyle(.plain)
+                    .onHover { isTitleHovered = $0 }
+                    .workspacePointingHand()
+                    .help(L10n.t("点击重命名数据库", "Click to rename database"))
                 }
-                .padding(.horizontal, 7).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill((isSelectorHovered || isOpen) ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear))
-                .animation(.easeOut(duration: 0.14), value: isSelectorHovered).contentShape(Rectangle()).onHover { isSelectorHovered = $0 }
-            } content: { dismiss in
+
+                let allDbItems = store.items(forDatabase: db.id, applyCurrentFilters: false)
+                let itemCount = (scopeToContextNote && contextNoteId != nil)
+                    ? allDbItems.filter { $0.linkedNoteId == contextNoteId }.count : allDbItems.count
+                Text("\(itemCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(dbTint)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 1.5)
+                    .background(dbTint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
+            } else {
+                WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 210, maxMenuWidth: 280) { isOpen in
+                    HStack(spacing: 6) {
+                        Image(systemName: "tray").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(L10n.t("选择数据库", "Select Database"))
+                            .font(.system(size: WorkspaceDesignTokens.compactRowTitle, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(isOpen ? resolvedBlockAccent : .secondary)
+                            .rotationEffect(.degrees(isOpen ? 180 : 0))
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill((isSelectorHovered || isOpen) ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear))
+                    .animation(.easeOut(duration: 0.14), value: isSelectorHovered)
+                    .contentShape(Rectangle())
+                    .onHover { isSelectorHovered = $0 }
+                } content: { dismiss in
+                    WorkspaceDropdownSectionHeader(L10n.t("选择数据库", "Select Database"))
+                    ForEach(store.databases) { db in
+                        WorkspaceDropdownRow(
+                            title: db.title, systemImage: db.icon,
+                            iconColor: NotionSurfaceStyle.adaptiveColor(forHex: db.colorHex, scheme: colorScheme),
+                            trailingBadge: "\(store.items(forDatabase: db.id, applyCurrentFilters: false).count)",
+                            isSelected: activeDatabaseId == db.id, accentColor: resolvedBlockAccent
+                        ) {
+                            if activeDatabaseId != db.id {
+                                activeDatabaseId = db.id
+                                onUpdateBlock?(db.id, currentViewType)
+                            }
+                            dismiss()
+                        }
+                    }
+                }
+                .fixedSize()
+            }
+
+            if contextNoteId != nil && activeDatabase != nil {
+                noteScopeSegmentedPill
+            }
+
+            Spacer(minLength: 8)
+
+            if let db = activeDatabase {
+                Button {
+                    quickNewTitle = ""
+                    showQuickNewPopover = true
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "plus").font(.system(size: 10.5, weight: .bold))
+                        Text(L10n.t("新建", "New")).font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background(
+                        resolvedBlockAccent.opacity(isNewButtonHovered ? 0.88 : 1.0),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+                .onHover { isNewButtonHovered = $0 }
+                .workspacePointingHand()
+                .help(L10n.t("在「\(db.title)」中新建记录", "Create a new record in \"\(db.title)\""))
+                .popover(isPresented: $showQuickNewPopover, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L10n.t("在「\(db.title)」中新建记录", "New Record in \(db.title)"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                        TextField(L10n.t("记录标题…", "Record title…"), text: $quickNewTitle)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 240)
+                            .onSubmit { createQuickRecord(in: db) }
+                        HStack {
+                            Spacer()
+                            Button { createQuickRecord(in: db) } label: {
+                                Text(L10n.t("创建", "Create"))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(resolvedBlockAccent, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                            }
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6.5))
+                            .aexusPointingHand()
+                        }
+                    }
+                    .padding(12)
+                }
+            }
+
+            moreActionsDropdown
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(NotionSurfaceStyle.panelBackground(colorScheme))
+    }
+
+    private var moreActionsDropdown: some View {
+        WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 210, maxMenuWidth: 270) { isOpen in
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isOpen || isMoreHovered ? .primary : .secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill((isOpen || isMoreHovered) ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear)
+                )
+                .contentShape(Rectangle())
+                .onHover { isMoreHovered = $0 }
+        } content: { dismiss in
+            if let db = activeDatabase {
+                WorkspaceDropdownRow(
+                    title: L10n.t("重命名数据库", "Rename Database"),
+                    systemImage: "pencil",
+                    accentColor: resolvedBlockAccent
+                ) {
+                    dismiss()
+                    titleDraft = db.title
+                    isEditingTitle = true
+                }
+                WorkspaceDropdownRow(
+                    title: L10n.t("重置高度", "Reset Height"),
+                    systemImage: "arrow.up.and.down",
+                    accentColor: resolvedBlockAccent
+                ) {
+                    dismiss()
+                    resetHeight()
+                }
+                WorkspaceDropdownRow(
+                    title: L10n.t("全屏查看", "Open Full Screen"),
+                    systemImage: "arrow.up.left.and.arrow.down.right",
+                    accentColor: resolvedBlockAccent
+                ) {
+                    dismiss()
+                    onOpenFullStudio(activeDatabaseId, currentViewType)
+                }
+            }
+            if !store.databases.isEmpty {
+                if activeDatabase != nil {
+                    WorkspaceDropdownDivider()
+                }
                 WorkspaceDropdownSectionHeader(L10n.t("切换数据库", "Switch Database"))
                 ForEach(store.databases) { db in
                     WorkspaceDropdownRow(
@@ -103,74 +323,30 @@ public struct InlineDatabaseBlockView: View {
                         iconColor: NotionSurfaceStyle.adaptiveColor(forHex: db.colorHex, scheme: colorScheme),
                         trailingBadge: "\(store.items(forDatabase: db.id, applyCurrentFilters: false).count)",
                         isSelected: activeDatabaseId == db.id, accentColor: resolvedBlockAccent
-                    ) { if activeDatabaseId != db.id { activeDatabaseId = db.id; onUpdateBlock?(db.id, currentViewType) }; dismiss() }
+                    ) {
+                        if activeDatabaseId != db.id {
+                            activeDatabaseId = db.id
+                            onUpdateBlock?(db.id, currentViewType)
+                        }
+                        dismiss()
+                    }
                 }
-            }.fixedSize()
-
-            if let db = activeDatabase {
-                let allDbItems = store.items(forDatabase: db.id, applyCurrentFilters: false)
-                let itemCount = (currentViewType == .list && scopeToContextNote && contextNoteId != nil)
-                    ? allDbItems.filter { $0.linkedNoteId == contextNoteId }.count : allDbItems.count
-                Text("\(itemCount)").font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 1.5)
-                    .background(NotionSurfaceStyle.subtleFill(colorScheme), in: Capsule())
             }
-
-            if contextNoteId != nil && currentViewType == .list { noteScopeSegmentedPill }
-            Spacer(minLength: 8)
-            viewSwitcherPills
-
-            Button { onOpenFullStudio(activeDatabaseId, currentViewType) } label: {
-                HStack(spacing: 4) {
-                    Text(L10n.t("打开工作台", "Open Studio")).font(.system(size: 11.5, weight: .medium))
-                    Image(systemName: "arrow.up.right.square").font(.system(size: WorkspaceDesignTokens.pillSymbol))
-                }
-                .padding(.horizontal, 8).padding(.vertical, 4).foregroundStyle(resolvedBlockAccent)
-                .background(resolvedBlockAccent.opacity(isOpenStudioHovered ? 0.18 : 0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .animation(.easeOut(duration: 0.14), value: isOpenStudioHovered).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).onHover { isOpenStudioHovered = $0 }.workspacePointingHand()
-
             if let onDeleteBlock {
-                Button(role: .destructive, action: onDeleteBlock) {
-                    Image(systemName: "trash").font(.system(size: 11.5))
-                        .foregroundStyle(isDeleteBlockHovered ? WorkspaceDesignTokens.adaptiveOverdueColor(colorScheme) : .secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(isDeleteBlockHovered ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear))
-                        .animation(.easeOut(duration: 0.14), value: isDeleteBlockHovered).contentShape(Circle())
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownRow(
+                    title: L10n.t("移除嵌入数据库", "Remove Database Block"),
+                    systemImage: "trash",
+                    isDestructive: true,
+                    accentColor: resolvedBlockAccent
+                ) {
+                    dismiss()
+                    onDeleteBlock()
                 }
-                .buttonStyle(.plain).onHover { isDeleteBlockHovered = $0 }.workspacePointingHand()
-                .help(L10n.t("移除嵌入的数据库块", "Remove embedded database block"))
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8).background(NotionSurfaceStyle.panelBackground(colorScheme))
-    }
-
-    private var viewSwitcherPills: some View {
-        HStack(spacing: 2) {
-            ForEach(DatabaseViewType.allCases) { viewType in
-                let isSelected = currentViewType == viewType; let isHovered = hoveredViewTab == viewType
-                Button {
-                    if currentViewType != viewType {
-                        withAnimation(WorkspaceDesignTokens.microSpring) { currentViewType = viewType }
-                        onUpdateBlock?(activeDatabaseId, viewType)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: viewType.iconName).font(.system(size: WorkspaceDesignTokens.pillSymbol, weight: .medium))
-                        if isSelected { Text(viewType.localizedDisplayName).font(.system(size: 11.5, weight: .semibold)) }
-                    }
-                    .padding(.horizontal, isSelected ? 8 : 6).padding(.vertical, 4)
-                    .foregroundStyle(isSelected ? resolvedBlockAccent : (isHovered ? .primary : .secondary))
-                    .background(pillBackground(isSelected: isSelected, isHovered: isHovered))
-                    .animation(.easeOut(duration: 0.14), value: isHovered).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { if $0 { hoveredViewTab = viewType } else if hoveredViewTab == viewType { hoveredViewTab = nil } }
-                .workspacePointingHand().help(viewType.localizedDisplayName)
-            }
-        }
-        .padding(2).background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .fixedSize()
+        .help(L10n.t("更多操作", "More actions"))
     }
 
     private func pillBackground(isSelected: Bool, isHovered: Bool) -> some View {
@@ -183,7 +359,7 @@ public struct InlineDatabaseBlockView: View {
     private var noteScopeSegmentedPill: some View {
         HStack(spacing: 2) {
             scopePillButton(L10n.t("当前笔记", "This Note"), target: true, hovered: $hoveredScopeThisNote, help: L10n.t("仅显示关联到此笔记的项目", "Show only items linked to this note"))
-            scopePillButton(L10n.t("全部", "All"), target: false, hovered: $hoveredScopeAll, help: L10n.t("显示此列表中的全部项目", "Show all items in this list"))
+            scopePillButton(L10n.t("全部视图", "All Views"), target: false, hovered: $hoveredScopeAll, help: L10n.t("显示完整 6 视图数据库", "Show full 6-view database"))
         }
         .padding(2).background(NotionSurfaceStyle.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
     }
@@ -209,15 +385,20 @@ public struct InlineDatabaseBlockView: View {
     private var blockContent: some View {
         if let db = activeDatabase {
             Group {
-                switch currentViewType {
-                case .list: DatabaseListView(store: store, database: db, compact: true, accentColor: resolvedBlockAccent, contextNoteId: contextNoteId, scopeToContextNote: scopeToContextNote, availableNotes: availableNotes)
-                case .board: KanbanBoardView(store: store, database: db, compact: true, accentColor: resolvedBlockAccent)
-                case .table: DatabaseTableView(store: store, database: db, compact: true, accentColor: resolvedBlockAccent)
-                case .calendar: DatabaseCalendarView(store: store, database: db, compact: true, accentColor: resolvedBlockAccent)
-                case .gallery: DatabaseGalleryView(store: store, database: db, compact: true, accentColor: resolvedBlockAccent)
+                if scopeToContextNote && contextNoteId != nil {
+                    DatabaseListView(
+                        store: store, database: db, compact: true,
+                        accentColor: resolvedBlockAccent, contextNoteId: contextNoteId,
+                        scopeToContextNote: true, availableNotes: availableNotes
+                    )
+                } else {
+                    EnhancedDatabaseStudioView(
+                        store: store, databaseId: db.id, compact: true,
+                        availableNotes: availableNotes, accentColor: resolvedBlockAccent
+                    )
                 }
             }
-            .frame(minHeight: 200, maxHeight: inlineMaxHeight)
+            .frame(height: effectiveHeight)
         } else {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
@@ -228,7 +409,92 @@ public struct InlineDatabaseBlockView: View {
         }
     }
 
-    private var inlineMaxHeight: CGFloat {
-        switch currentViewType { case .list: 290; case .table: 320; case .board: 350; case .calendar: 390; case .gallery: 360 }
+    private var resizeHandleBar: some View {
+        let isActive = isHoveringResizeHandle || isDraggingHeight
+        return HStack {
+            Spacer()
+            Capsule()
+                .fill(isActive ? resolvedBlockAccent.opacity(0.85) : Color.secondary.opacity(0.32))
+                .frame(width: isActive ? 54 : 38, height: 4)
+                .animation(AexusMotion.microHover, value: isActive)
+            Spacer()
+        }
+        .frame(height: 14)
+        .background(isActive ? WorkspaceDesignTokens.hoverFill(colorScheme) : NotionSurfaceStyle.panelBackground(colorScheme))
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringResizeHandle = hovering
+            updateResizeCursor(active: hovering || isDraggingHeight)
+        }
+        .onTapGesture(count: 2) {
+            resetHeight()
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    isDraggingHeight = true
+                    dragDelta = value.translation.height
+                    updateResizeCursor(active: true)
+                }
+                .onEnded { value in
+                    let finalHeight = Self.clampedHeight(persistedHeight + value.translation.height)
+                    persistedHeight = finalHeight
+                    dragDelta = 0
+                    isDraggingHeight = false
+                    UserDefaults.standard.set(Double(finalHeight), forKey: Self.heightDefaultsKey(for: activeDatabaseId))
+                    updateResizeCursor(active: isHoveringResizeHandle)
+                }
+        )
+        .help(L10n.t("上下拖动调整高度，双击重置默认高度", "Drag vertically to resize height; double-click to reset"))
+    }
+
+    private func commitTitleRename(_ rawTitle: String, for database: WorkspaceDatabase) {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != database.title {
+            var updated = database
+            updated.title = trimmed
+            store.updateDatabase(updated)
+        }
+        isEditingTitle = false
+    }
+
+    private func createQuickRecord(in database: WorkspaceDatabase) {
+        let trimmed = quickNewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = store.createItem(
+            inDatabase: database.id,
+            title: trimmed.isEmpty ? L10n.t("无标题", "Untitled") : trimmed,
+            linkedNoteId: scopeToContextNote ? contextNoteId : nil
+        )
+        quickNewTitle = ""
+        showQuickNewPopover = false
+    }
+
+    private func resetHeight() {
+        withAnimation(AexusMotion.snappySpring) {
+            persistedHeight = Self.defaultInlineHeight
+            dragDelta = 0
+        }
+        UserDefaults.standard.removeObject(forKey: Self.heightDefaultsKey(for: activeDatabaseId))
+    }
+
+    private func updateResizeCursor(active: Bool) {
+        #if canImport(AppKit)
+        if active && !pushedResizeCursor {
+            NSCursor.resizeUpDown.push()
+            pushedResizeCursor = true
+        } else if !active && pushedResizeCursor {
+            NSCursor.pop()
+            pushedResizeCursor = false
+        }
+        #endif
+    }
+
+    private func releaseResizeCursor() {
+        #if canImport(AppKit)
+        if pushedResizeCursor {
+            NSCursor.pop()
+            pushedResizeCursor = false
+        }
+        #endif
     }
 }

@@ -306,17 +306,31 @@ public struct DatabaseGroupedViewHost: View {
         let narrow = width == doneColWidth
         let label = fn == .none ? (narrow ? "—" : L10n.t("统计", "Calculate"))
             : (narrow ? comp.formattedValue : (L10n.isEnglish ? "\(fn.localizedShortLabel.uppercased()) \(comp.formattedValue)" : comp.localizedLabelAndValue))
-        return Menu {
-            ForEach(DatabaseSummaryFunction.allCases) { cand in
-                Button(cand.localizedDisplayName) { controller.updateConfig(for: liveDatabase.id) { $0.columnSummaries[field.storageKey] = cand } }
+        return WorkspacePopoverDropdown(
+            arrowEdge: .top,
+            minMenuWidth: 156,
+            trigger: { _ in
+                Text(label)
+                    .font(.system(size: narrow ? 9 : 10.5, weight: fn == .none ? .regular : .semibold).monospacedDigit())
+                    .foregroundStyle(fn == .none ? Color.secondary : Color.primary.opacity(0.85))
+                    .lineLimit(1).minimumScaleFactor(0.70)
+                    .padding(.horizontal, narrow ? 2 : 9)
+                    .frame(width: width, height: 30, alignment: narrow ? .center : .leading)
+                    .contentShape(Rectangle())
+            },
+            content: { dismiss in
+                ForEach(DatabaseSummaryFunction.allCases) { cand in
+                    WorkspaceDropdownRow(
+                        title: cand.localizedDisplayName,
+                        isSelected: cand == fn,
+                        accentColor: accentColor
+                    ) {
+                        dismiss()
+                        controller.updateConfig(for: liveDatabase.id) { $0.columnSummaries[field.storageKey] = cand }
+                    }
+                }
             }
-        } label: {
-            Text(label).font(.system(size: narrow ? 9 : 10.5, weight: fn == .none ? .regular : .semibold))
-                .foregroundStyle(fn == .none ? Color.secondary : Color.primary.opacity(0.85))
-                .lineLimit(1).minimumScaleFactor(0.75).fixedSize(horizontal: true, vertical: false)
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden)
-        .padding(.horizontal, narrow ? 2 : 9).frame(width: width, height: 30, alignment: narrow ? .center : .leading)
+        )
         .help(field.localizedDisplayName(in: liveDatabase, config: config))
     }
 

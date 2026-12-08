@@ -517,7 +517,11 @@ public final class AppState: ObservableObject {
     func pageTreeEntry(for reference: PageTreeReference) -> PageTreeEntry? { pageLibraryStore.entry(for: reference) }
 
     public func pageChildren(pageId: UUID) -> [BlockWorkspaceBreadcrumb] {
-        pageLibraryStore.activeChildren(of: .init(kind: .notion, id: pageId)).map { entry in
+        pageChildren(for: .init(kind: .notion, id: pageId))
+    }
+
+    public func pageChildren(for reference: PageTreeReference) -> [BlockWorkspaceBreadcrumb] {
+        pageLibraryStore.activeChildren(of: reference).map { entry in
             let childNote = entry.kind == .notes ? pageLibraryNoteMetadata(for: entry.reference.id) : nil
             let title = LaTeXDisplayFormatter.formatForDisplay(childNote?.title ?? entry.title)
             return .init(destination: .page(entry.reference), title: title.isEmpty ? L10n.t("无标题页面", "Untitled Page") : title,

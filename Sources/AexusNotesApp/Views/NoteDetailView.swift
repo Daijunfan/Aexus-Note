@@ -47,6 +47,13 @@ public struct NoteDetailView: View {
                             uiZoomScale: sidebarStore.uiZoomScale, onLockAll: { appState.lockAllNotes() }
                         )
                         if !appState.activeDrawioBacklinks.isEmpty { relatedDocumentsStrip(diagrams: appState.activeDrawioBacklinks) }
+                        NoteSubpagesIndexSection(
+                            appState: appState,
+                            noteId: note.id,
+                            isReadOnly: note.isDeleted,
+                            accentColor: workspaceAccentBlue,
+                            uiZoomScale: sidebarStore.uiZoomScale
+                        )
                         NoteEditorView(
                             document: appState.documentBinding(for: note.id), noteId: note.id, settings: editorSettings(for: note.document),
                             commandController: appState.editorCommandController, attachmentStore: appState.attachmentStore,
@@ -420,5 +427,148 @@ private struct BottomStatsStripView: View {
         }
         .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 12, showHoverBackground: !isFocusMode))
         .fixedSize().workspacePointingHand().help(L10n.t("切换专注模式 (⌥⌘D)", "Toggle Focus Mode (⌥⌘D)"))
+    }
+}
+
+// MARK: - Live Subpages Index inside Parent Rich Notes
+
+private struct NoteSubpagesIndexSection: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject private var pageLibraryStore: PageLibraryStore
+    let noteId: UUID
+    let isReadOnly: Bool
+    let accentColor: Color
+    let uiZoomScale: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isExpanded = true
+
+    init(appState: AppState, noteId: UUID, isReadOnly: Bool, accentColor: Color, uiZoomScale: CGFloat) {
+        self.appState = appState
+        self._pageLibraryStore = ObservedObject(wrappedValue: appState.pageLibraryStore)
+        self.noteId = noteId
+        self.isReadOnly = isReadOnly
+        self.accentColor = accentColor
+        self.uiZoomScale = uiZoomScale
+    }
+
+    private var subpages: [BlockWorkspaceBreadcrumb] {
+        _ = pageLibraryStore.entries
+        return appState.pageChildren(for: .init(kind: .notes, id: noteId))
+    }
+
+    var body: some View {
+        let items = subpages
+        if !items.isEmpty {
+            let border = Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)
+            let surface = colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.025)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 12)
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(accentColor)
+                            Text(L10n.t("子页面索引", "Subpages"))
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text("\(items.count)")
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .workspacePointingHand()
+
+                    Spacer()
+
+                    if !isReadOnly {
+                        WorkspacePopoverDropdown(
+                            arrowEdge: .bottom,
+                            minMenuWidth: 168,
+                            trigger: { _ in
+                                HStack(spacing: 4) {
+                                    Image(systemName: "plus").font(.system(size: 10, weight: .bold))
+                                    Text(L10n.t("新建子页", "Add Subpage")).font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(accentColor)
+                                .padding(.horizontal, 8).padding(.vertical, 3.5)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accentColor.opacity(colorScheme == .dark ? 0.16 : 0.09)))
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .help(L10n.t("在此笔记下新建子笔记或子页面", "Create a sub-note or subpage under this note"))
+                                .accessibilityLabel(L10n.t("新建子页", "Add Subpage"))
+                            },
+                            content: { dismiss in
+                                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "square.and.pencil") {
+                                    dismiss()
+                                    appState.createPage(.notes, in: .page(.init(kind: .notes, id: noteId)))
+                                }
+                                WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext") {
+                                    dismiss()
+                                    appState.createPage(.notion, in: .page(.init(kind: .notes, id: noteId)))
+                                }
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 11).padding(.vertical, 7.5)
+
+                if isExpanded {
+                    Rectangle().fill(border).frame(height: 0.75)
+                    VStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, sub in
+                            let isNoteChild: Bool = {
+                                if case .page(let ref) = sub.destination { return ref.kind == .notes }
+                                return false
+                            }()
+                            Button { appState.openPageDestination(sub.destination) } label: {
+                                HStack(spacing: 9) {
+                                    BlockPageIconBadge(icon: sub.icon, size: 14, accentColor: accentColor)
+                                        .frame(width: 19, height: 19)
+                                    Text(sub.title)
+                                        .font(.system(size: 12.5 * uiZoomScale, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Spacer(minLength: 8)
+                                    Text(isNoteChild ? L10n.t("笔记", "Note") : L10n.t("页面", "Page"))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05)))
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 11).padding(.vertical, 6.5)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.99, cornerRadius: 6, showHoverBackground: true))
+                            .workspacePointingHand()
+                            .accessibilityLabel(sub.title)
+
+                            if idx < items.count - 1 {
+                                Rectangle().fill(border.opacity(0.55)).frame(height: 0.6).padding(.leading, 39)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(surface))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(border, lineWidth: 0.8))
+            .padding(.horizontal, 26)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
+        }
     }
 }

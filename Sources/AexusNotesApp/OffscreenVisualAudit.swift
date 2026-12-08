@@ -49,9 +49,15 @@ enum OffscreenVisualAudit {
         pumpRunLoop(seconds: 0.15)
 
         if suite == "all" || suite == "notes_qa" {
+            if let note1 {
+                _ = appState.createPage(.notion, in: .page(.init(kind: .notes, id: note1.id)))
+                _ = appState.createPage(.notes, in: .page(.init(kind: .notes, id: note1.id)))
+                appState.reloadPageTree()
+                appState.openPage(.init(kind: .notes, id: note1.id))
+            }
             appState.selectSidebarTab(.explorer)
             appState.sidebarStore.centerMode = .noteEditor
-            pumpRunLoop(seconds: 0.2)
+            pumpRunLoop(seconds: 0.25)
             captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: false,
                           to: outURL.appendingPathComponent("01_notes_light.png"))
             captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: true,
@@ -60,20 +66,37 @@ enum OffscreenVisualAudit {
 
         if suite == "all" || suite == "notion_qa" {
             appState.selectSidebarTab(.explorer)
+            let db = appState.workspaceStore.createDatabase(
+                title: "季度研发路线图",
+                icon: "tablecells",
+                colorHex: "#007AFF",
+                defaultView: .table
+            )
+            if let db {
+                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "子页面索引与拖拽数据库打磨", priority: .high)
+                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "120Hz 拓扑图连线引擎", priority: .high, forceCompleted: true)
+                _ = appState.workspaceStore.createItem(inDatabase: db.id, title: "离线绘图画板零闪屏启动", priority: .medium, forceCompleted: true)
+            }
+            var dbBlock = PageBlock(type: .inlineDatabase, text: db?.title ?? "数据库")
+            dbBlock.inlineDatabaseId = db?.id
             let page = appState.blockWorkspaceStore.createPage(
                 title: "产品架构规划",
                 icon: "doc.richtext",
                 blocks: [
                     PageBlock(type: .heading1, text: "核心架构原则"),
                     PageBlock(type: .callout, text: "极致精简、120Hz 响应、零技术债。"),
-                    PageBlock(type: .todo, text: "完成全模块性能重构与视觉验收"),
-                    PageBlock(type: .simpleTable, text: "")
+                    dbBlock
                 ]
             )
+            _ = appState.createPage(.notion, in: .page(.init(kind: .notion, id: page.id)))
+            _ = appState.createPage(.notes, in: .page(.init(kind: .notion, id: page.id)))
+            appState.reloadPageTree()
             appState.openBlockWorkspace(pageId: page.id)
-            pumpRunLoop(seconds: 0.25)
+            pumpRunLoop(seconds: 0.3)
             captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: false,
                           to: outURL.appendingPathComponent("02_notion_page_light.png"))
+            captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: true,
+                          to: outURL.appendingPathComponent("02_notion_page_dark.png"))
         }
 
         if suite == "all" || suite == "pad_qa" {

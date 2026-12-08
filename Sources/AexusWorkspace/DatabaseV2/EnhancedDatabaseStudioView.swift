@@ -127,20 +127,28 @@ public struct EnhancedDatabaseStudioView: View {
                         HStack { Spacer(); primaryPopoverButton(L10n.t("创建", "Create")) { createQuickRecord(in: database) } }
                     }.padding(12)
                 }
-                Menu {
+                WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 200, maxMenuWidth: 260) { isOpen in
+                    Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold)).foregroundStyle(.white)
+                        .rotationEffect(.degrees(isOpen ? 180 : 0))
+                        .frame(width: 22, height: WorkspaceDesignTokens.controlHeight).background(accentBlue.opacity(0.9))
+                } content: { dismiss in
                     let cfg = controller.config(for: database)
-                    Button(L10n.t("空白记录", "Blank Record")) { _ = store.createItem(inDatabase: database.id, title: L10n.t("无标题", "Untitled")) }
+                    WorkspaceDropdownRow(title: L10n.t("空白记录", "Blank Record"), systemImage: "doc", accentColor: accentColor) {
+                        _ = store.createItem(inDatabase: database.id, title: L10n.t("无标题", "Untitled"))
+                        dismiss()
+                    }
                     if !cfg.templates.isEmpty {
-                        Divider()
+                        WorkspaceDropdownDivider()
+                        WorkspaceDropdownSectionHeader(L10n.t("行模板", "Row Templates"))
                         ForEach(cfg.templates) { tpl in
-                            Button { _ = controller.instantiateTemplate(tpl, in: database) } label: { Label(tpl.localizedDisplayName, systemImage: tpl.icon) }
+                            WorkspaceDropdownRow(title: tpl.localizedDisplayName, systemImage: tpl.icon, accentColor: accentColor) {
+                                _ = controller.instantiateTemplate(tpl, in: database)
+                                dismiss()
+                            }
                         }
                     }
-                } label: {
-                    Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold)).foregroundStyle(.white)
-                        .frame(width: 22, height: WorkspaceDesignTokens.controlHeight).background(accentBlue.opacity(0.9))
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().workspacePointingHand()
+                .fixedSize()
                 .help(L10n.t("从模板或空白创建记录", "Create a blank record or from a template"))
             }
             .clipShape(RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous))
@@ -347,43 +355,312 @@ public struct InlineDatabaseEmbedView: View {
     public let accentColor: Color
     public let maxHeight: CGFloat
     public var onOpenFullScreen: ((UUID) -> Void)?
+
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isEditingTitle = false
+    @State private var titleDraft = ""
+    @State private var isTitleHovered = false
+    @State private var showQuickNewPopover = false
+    @State private var quickNewTitle = ""
+    @State private var isNewButtonHovered = false
+    @State private var isMoreHovered = false
+    @State private var persistedHeight: CGFloat
+    @State private var dragDelta: CGFloat = 0
+    @State private var isDraggingHeight = false
+    @State private var isHoveringResizeHandle = false
+    @State private var pushedResizeCursor = false
+
+    private static let minInlineHeight: CGFloat = 240
+    private static let maxInlineHeight: CGFloat = 920
 
     public init(store: WorkspaceStore, databaseId: UUID, availableNotes: [(id: UUID, title: String)] = [],
                 accentColor: Color = Color(wsHex: "#007AFF"), maxHeight: CGFloat = 440, onOpenFullScreen: ((UUID) -> Void)? = nil) {
         self.store = store; self.databaseId = databaseId; self.availableNotes = availableNotes
         self.accentColor = accentColor; self.maxHeight = maxHeight; self.onOpenFullScreen = onOpenFullScreen
+        let fallback = Self.clampedHeight(maxHeight)
+        let saved = UserDefaults.standard.object(forKey: Self.heightDefaultsKey(for: databaseId)) as? Double
+        _persistedHeight = State(initialValue: saved.map { Self.clampedHeight(CGFloat($0)) } ?? fallback)
     }
 
+    private static func heightDefaultsKey(for databaseId: UUID) -> String {
+        "aexus.inlineDbHeight.\(databaseId.uuidString)"
+    }
+
+    private static func clampedHeight(_ value: CGFloat) -> CGFloat {
+        min(maxInlineHeight, max(minInlineHeight, value))
+    }
+
+    private var defaultClampedHeight: CGFloat { Self.clampedHeight(maxHeight) }
+    private var effectiveHeight: CGFloat { Self.clampedHeight(persistedHeight + dragDelta) }
+    private var resolvedAccent: Color { WorkspaceDesignTokens.adaptiveAccentBlue(colorScheme) }
+
     public var body: some View {
-        if let database = store.databases.first(where: { $0.id == databaseId }) {
-            VStack(spacing: 0) {
+        Group {
+            if let database = store.databases.first(where: { $0.id == databaseId }) {
+                VStack(spacing: 0) {
+                    embedHeader(for: database)
+                    Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
+                    EnhancedDatabaseStudioView(store: store, databaseId: database.id, compact: true, availableNotes: availableNotes, accentColor: accentColor)
+                        .frame(height: effectiveHeight)
+                    Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
+                    resizeHandleBar
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.85))
+            } else {
                 HStack(spacing: 8) {
-                    Image(systemName: database.icon).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(wsHex: database.colorHex))
-                    Text(database.title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.primary)
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
+                    Text(L10n.t("未找到关联数据库", "Linked Database Not Found")).font(.system(size: 12.5)).foregroundStyle(.secondary)
                     Spacer()
-                    if let onOpenFullScreen {
-                        Button { onOpenFullScreen(database.id) } label: {
-                            Label(L10n.t("全屏打开", "Open Full Screen"), systemImage: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                }
+                .padding(12).background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+        .onChange(of: databaseId) { _, newId in
+            isEditingTitle = false
+            dragDelta = 0
+            let saved = UserDefaults.standard.object(forKey: Self.heightDefaultsKey(for: newId)) as? Double
+            persistedHeight = saved.map { Self.clampedHeight(CGFloat($0)) } ?? defaultClampedHeight
+        }
+        .onDisappear {
+            releaseResizeCursor()
+        }
+    }
+
+    private func embedHeader(for database: WorkspaceDatabase) -> some View {
+        let dbTint = Color(wsHex: database.colorHex)
+        let recordCount = store.items(forDatabase: database.id, applyCurrentFilters: false).count
+        return HStack(spacing: 8) {
+            Image(systemName: database.icon)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(dbTint)
+
+            if isEditingTitle {
+                AexusStyledInlineRenameField(
+                    initialText: titleDraft.isEmpty ? database.title : titleDraft,
+                    placeholder: L10n.t("数据库名称", "Database Title"),
+                    fontSize: 13.5,
+                    fontWeight: .semibold,
+                    accentColor: resolvedAccent,
+                    fillColor: WorkspaceDesignTokens.cardBackground(colorScheme),
+                    height: 24,
+                    onCommit: { newTitle, _ in
+                        commitTitleRename(newTitle, for: database)
+                    },
+                    onCancel: { _ in
+                        isEditingTitle = false
+                    }
+                )
+                .frame(minWidth: 120, maxWidth: 260)
+            } else {
+                Button {
+                    titleDraft = database.title
+                    isEditingTitle = true
+                } label: {
+                    Text(database.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(isTitleHovered ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isTitleHovered = $0 }
+                .workspacePointingHand()
+                .help(L10n.t("点击重命名数据库", "Click to rename database"))
+            }
+
+            Text("\(recordCount)")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(dbTint)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 1.5)
+                .background(dbTint.opacity(colorScheme == .dark ? 0.18 : 0.12), in: Capsule())
+
+            Spacer(minLength: 8)
+
+            Button {
+                quickNewTitle = ""
+                showQuickNewPopover = true
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "plus").font(.system(size: 10.5, weight: .bold))
+                    Text(L10n.t("新建", "New")).font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(
+                    resolvedAccent.opacity(isNewButtonHovered ? 0.88 : 1.0),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6))
+            .onHover { isNewButtonHovered = $0 }
+            .workspacePointingHand()
+            .help(L10n.t("在「\(database.title)」中新建记录", "Create a new record in \"\(database.title)\""))
+            .popover(isPresented: $showQuickNewPopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L10n.t("在「\(database.title)」中新建记录", "New Record in \(database.title)"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                    TextField(L10n.t("记录标题…", "Record title…"), text: $quickNewTitle)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 240)
+                        .onSubmit { createQuickRecord(in: database) }
+                    HStack {
+                        Spacer()
+                        Button { createQuickRecord(in: database) } label: {
+                            Text(L10n.t("创建", "Create"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(resolvedAccent, in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                         }
-                        .buttonStyle(.plain).workspacePointingHand().help(L10n.t("全屏打开此数据库", "Open this database in full screen"))
+                        .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 6.5))
+                        .aexusPointingHand()
                     }
                 }
-                .padding(.horizontal, 12).frame(height: 36).background(WorkspaceDesignTokens.panelBackground(colorScheme))
-                Rectangle().fill(WorkspaceDesignTokens.hairline(colorScheme)).frame(height: 0.5)
-                EnhancedDatabaseStudioView(store: store, databaseId: database.id, compact: true, availableNotes: availableNotes, accentColor: accentColor)
-                    .frame(height: maxHeight)
+                .padding(12)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(WorkspaceDesignTokens.border(colorScheme), lineWidth: 0.85))
-        } else {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary)
-                Text(L10n.t("未找到关联数据库", "Linked Database Not Found")).font(.system(size: 12.5)).foregroundStyle(.secondary)
-                Spacer()
+
+            WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 196, maxMenuWidth: 240) { isOpen in
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isOpen || isMoreHovered ? .primary : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill((isOpen || isMoreHovered) ? WorkspaceDesignTokens.hoverFill(colorScheme) : .clear)
+                    )
+                    .contentShape(Rectangle())
+                    .onHover { isMoreHovered = $0 }
+            } content: { dismiss in
+                WorkspaceDropdownRow(
+                    title: L10n.t("重命名数据库", "Rename Database"),
+                    systemImage: "pencil",
+                    accentColor: resolvedAccent
+                ) {
+                    dismiss()
+                    titleDraft = database.title
+                    isEditingTitle = true
+                }
+                WorkspaceDropdownRow(
+                    title: L10n.t("重置高度", "Reset Height"),
+                    systemImage: "arrow.up.and.down",
+                    accentColor: resolvedAccent
+                ) {
+                    dismiss()
+                    resetHeight()
+                }
+                if let onOpenFullScreen {
+                    WorkspaceDropdownDivider()
+                    WorkspaceDropdownRow(
+                        title: L10n.t("全屏查看", "Open Full Screen"),
+                        systemImage: "arrow.up.left.and.arrow.down.right",
+                        accentColor: resolvedAccent
+                    ) {
+                        dismiss()
+                        onOpenFullScreen(database.id)
+                    }
+                }
             }
-            .padding(12).background(WorkspaceDesignTokens.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .fixedSize()
+            .help(L10n.t("更多操作", "More actions"))
         }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(WorkspaceDesignTokens.panelBackground(colorScheme))
+    }
+
+    private var resizeHandleBar: some View {
+        let isActive = isHoveringResizeHandle || isDraggingHeight
+        return HStack {
+            Spacer()
+            Capsule()
+                .fill(isActive ? resolvedAccent.opacity(0.85) : Color.secondary.opacity(0.32))
+                .frame(width: isActive ? 54 : 38, height: 4)
+                .animation(AexusMotion.microHover, value: isActive)
+            Spacer()
+        }
+        .frame(height: 14)
+        .background(isActive ? WorkspaceDesignTokens.hoverFill(colorScheme) : WorkspaceDesignTokens.panelBackground(colorScheme))
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringResizeHandle = hovering
+            updateResizeCursor(active: hovering || isDraggingHeight)
+        }
+        .onTapGesture(count: 2) {
+            resetHeight()
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    isDraggingHeight = true
+                    dragDelta = value.translation.height
+                    updateResizeCursor(active: true)
+                }
+                .onEnded { value in
+                    let finalHeight = Self.clampedHeight(persistedHeight + value.translation.height)
+                    persistedHeight = finalHeight
+                    dragDelta = 0
+                    isDraggingHeight = false
+                    UserDefaults.standard.set(Double(finalHeight), forKey: Self.heightDefaultsKey(for: databaseId))
+                    updateResizeCursor(active: isHoveringResizeHandle)
+                }
+        )
+        .help(L10n.t("上下拖动调整高度，双击重置默认高度", "Drag vertically to resize height; double-click to reset"))
+    }
+
+    private func commitTitleRename(_ rawTitle: String, for database: WorkspaceDatabase) {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != database.title {
+            var updated = database
+            updated.title = trimmed
+            store.updateDatabase(updated)
+        }
+        isEditingTitle = false
+    }
+
+    private func createQuickRecord(in database: WorkspaceDatabase) {
+        let trimmed = quickNewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = store.createItem(inDatabase: database.id, title: trimmed.isEmpty ? L10n.t("无标题", "Untitled") : trimmed)
+        quickNewTitle = ""
+        showQuickNewPopover = false
+    }
+
+    private func resetHeight() {
+        withAnimation(AexusMotion.snappySpring) {
+            persistedHeight = defaultClampedHeight
+            dragDelta = 0
+        }
+        UserDefaults.standard.removeObject(forKey: Self.heightDefaultsKey(for: databaseId))
+    }
+
+    private func updateResizeCursor(active: Bool) {
+        #if canImport(AppKit)
+        if active && !pushedResizeCursor {
+            NSCursor.resizeUpDown.push()
+            pushedResizeCursor = true
+        } else if !active && pushedResizeCursor {
+            NSCursor.pop()
+            pushedResizeCursor = false
+        }
+        #endif
+    }
+
+    private func releaseResizeCursor() {
+        #if canImport(AppKit)
+        if pushedResizeCursor {
+            NSCursor.pop()
+            pushedResizeCursor = false
+        }
+        #endif
     }
 }
