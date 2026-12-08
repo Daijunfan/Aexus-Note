@@ -109,6 +109,13 @@ enum OffscreenVisualAudit {
                 captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: false,
                               to: outURL.appendingPathComponent("04_map_node_selected.png"))
 
+                mapStore.openBoundNote(forNode: n3.id)
+                pumpRunLoop(seconds: 0.25)
+                captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: false,
+                              to: outURL.appendingPathComponent("04b_map_split_note_open.png"))
+                mapStore.closeNotePane()
+                assert(mapStore.openNoteNodeId == nil)
+
                 if let e1 {
                     mapStore.selectedNodeId = nil
                     mapStore.selectedEdgeId = e1.id

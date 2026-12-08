@@ -25,8 +25,13 @@ public struct TopologyMapCanvasStudioView: View {
     @State private var hoveredConnectionTargetId: UUID? = nil; @State private var hoveredNodeId: UUID? = nil
     @State private var editingNodeTitleId: UUID? = nil; @State private var nodeTitleDraft = ""
     @State private var editingEdgeLabelId: UUID? = nil; @State private var edgeLabelDraft = ""; @State private var edgeLabelDirty = false
-    @State private var isCreateNodePopoverPresented = false; @State private var isBindPopoverPresented = false
+    @State private var isBindPopoverPresented = false
     @State private var isColorPopoverPresented = false; @State private var isEdgeColorPopoverPresented = false
+    @AppStorage("aexus.map.splitNoteWidth.v1") private var persistedSplitWidth: Double = 420
+    @State private var liveSplitWidth: CGFloat? = nil
+    @State private var splitDragStartWidth: CGFloat? = nil
+    @State private var isSplitHandleHovered = false
+    @State private var isSplitHandleDragging = false
     @FocusState private var isNodeTitleFieldFocused: Bool; @FocusState private var isEdgeLabelFieldFocused: Bool
     private let nodeCardWidth: CGFloat = 176; private let nodeCardMinHeight: CGFloat = 52
     private static let colorPalette: [(name: String, hex: String)] = [
@@ -44,13 +49,29 @@ public struct TopologyMapCanvasStudioView: View {
         VStack(spacing: 0) {
             headerBar; HairlineDivider(axis: .horizontal)
             if let activeMap = mapStore.activeMap {
-                HStack(spacing: 0) {
-                    canvasArea(map: activeMap).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if let openNode = mapStore.openNoteNode, openNode.noteBinding.isBound {
-                        HairlineDivider(axis: .vertical)
-                        TopologyBoundNoteSplitPane(appState: appState, mapStore: mapStore, node: openNode, previewCommandController: previewCommandController)
-                            .frame(minWidth: 340, idealWidth: 430, maxWidth: 520)
+                GeometryReader { outerGeo in
+                    let maxSplit = max(320, min(680, outerGeo.size.width * 0.58))
+                    let effectiveSplitWidth = min(maxSplit, max(300, liveSplitWidth ?? CGFloat(persistedSplitWidth)))
+                    HStack(spacing: 0) {
+                        canvasArea(map: activeMap).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if let openNode = mapStore.openNoteNode, openNode.noteBinding.isBound {
+                            splitResizeHandle(currentWidth: effectiveSplitWidth, maxWidth: maxSplit)
+                            TopologyBoundNoteSplitPane(
+                                appState: appState,
+                                mapStore: mapStore,
+                                node: openNode,
+                                previewCommandController: previewCommandController,
+                                onClose: {
+                                    withAnimation(AexusMotion.panelSpring) {
+                                        mapStore.closeNotePane()
+                                    }
+                                }
+                            )
+                            .frame(width: effectiveSplitWidth)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
+                    .animation(AexusMotion.panelSpring, value: mapStore.openNoteNodeId != nil)
                 }
             } else { emptyMapState }
         }
@@ -92,23 +113,27 @@ public struct TopologyMapCanvasStudioView: View {
             }
             Spacer(minLength: 8)
             if activeMap != nil {
-                Button { isCreateNodePopoverPresented = true } label: {
+                Button {
+                    commitInlineEdits()
+                    let center = viewportCenterWorldPoint()
+                    let count = mapStore.activeMap?.nodes.count ?? 0
+                    let offset = CGPoint(x: Double((count % 5) - 2) * 32, y: Double(((count / 5) % 3) - 1) * 26)
+                    let pt = CGPoint(x: center.x + offset.x, y: center.y + offset.y)
+                    if let created = mapStore.addNode(title: L10n.t("新节点", "New Node"), at: pt, binding: .unbound) {
+                        beginNodeTitleRename(node: created)
+                    }
+                } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "plus").font(.system(size: 10.5, weight: .bold))
                         Text(L10n.t("新建节点", "New Node")).font(.system(size: 12, weight: .semibold))
                     }
-                    .foregroundStyle(accent).padding(.horizontal, 10).padding(.vertical, 5).background(accent.opacity(0.14), in: Capsule())
+                    .foregroundStyle(accent).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(accent.opacity(0.14), in: Capsule())
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain).aexusPointingHand()
-                .popover(isPresented: $isCreateNodePopoverPresented, arrowEdge: .bottom) {
-                    CreateTopologyNodePopover(appState: appState, accentColor: accent) { title, binding, colorHex in
-                        let center = viewportCenterWorldPoint(), count = mapStore.activeMap?.nodes.count ?? 0
-                        let pt = CGPoint(x: center.x + Double(count % 4) * 24, y: center.y + Double((count / 4) % 3) * 20)
-                        _ = mapStore.addNode(title: title, at: pt, colorHex: colorHex, binding: binding, openNoteIfBound: true)
-                        isCreateNodePopoverPresented = false
-                    } onCancel: { isCreateNodePopoverPresented = false }
-                }
-                .help(L10n.t("新建节点并选择笔记绑定方式", "Create node and choose note binding"))
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 12))
+                .aexusPointingHand()
+                .help(L10n.t("在画布中央快速新建节点（双击空白处也可新建）", "Create a new node on canvas (or double-click empty space)"))
 
                 TopBarIconButton(systemImage: "rectangle.3.group", tooltip: L10n.t("自动整理布局", "Auto Layout")) {
                     mapStore.autoLayoutActiveMap()
@@ -142,6 +167,35 @@ public struct TopologyMapCanvasStudioView: View {
             .buttonStyle(.plain).aexusPointingHand()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func splitResizeHandle(currentWidth: CGFloat, maxWidth: CGFloat) -> some View {
+        ZStack {
+            Color.clear.frame(width: 7)
+            Rectangle()
+                .fill(isSplitHandleDragging ? sidebarStore.accentColor.opacity(0.6) : (isSplitHandleHovered ? AppleNotesTheme.hairlineDivider : AppleNotesTheme.hairlineDivider.opacity(0.65)))
+                .frame(width: isSplitHandleDragging || isSplitHandleHovered ? 2 : 1)
+        }
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering && !isSplitHandleHovered { NSCursor.resizeLeftRight.push() }
+            else if !hovering && isSplitHandleHovered { NSCursor.pop() }
+            isSplitHandleHovered = hovering
+        }
+        .onDisappear { if isSplitHandleHovered { NSCursor.pop(); isSplitHandleHovered = false } }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if splitDragStartWidth == nil { splitDragStartWidth = currentWidth; isSplitHandleDragging = true }
+                    let proposed = (splitDragStartWidth ?? currentWidth) - value.translation.width
+                    liveSplitWidth = min(maxWidth, max(300, proposed))
+                }
+                .onEnded { _ in
+                    if let finalW = liveSplitWidth { persistedSplitWidth = Double(finalW) }
+                    liveSplitWidth = nil; splitDragStartWidth = nil; isSplitHandleDragging = false
+                }
+        )
     }
 
     // MARK: - 120Hz Interactive Canvas Area
@@ -222,12 +276,41 @@ public struct TopologyMapCanvasStudioView: View {
                 }
 
                 VStack {
-                    if mapStore.openNoteNodeId == nil { Spacer() }
-                    HStack { zoomControlsPill.padding(.leading, 14).padding(.vertical, 14); Spacer() }
-                    if mapStore.openNoteNodeId != nil { Spacer() }
+                    Spacer()
+                    HStack { zoomControlsPill.padding(.leading, 14).padding(.bottom, 16); Spacer() }
                 }
             }
             .clipped().focusable().focusEffectDisabled()
+            .contextMenu {
+                Button(L10n.t("新建节点", "New Node"), systemImage: "plus") {
+                    if let created = mapStore.addNode(title: L10n.t("新节点", "New Node"), at: viewportCenterWorldPoint(), binding: .unbound) {
+                        beginNodeTitleRename(node: created)
+                    }
+                }
+                Divider()
+                Button(L10n.t("自动整理布局", "Auto Layout"), systemImage: "rectangle.3.group") {
+                    mapStore.autoLayoutActiveMap()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { fitCanvasToContent() }
+                }
+                Button(L10n.t("适应画布", "Fit to View"), systemImage: "arrow.up.left.and.down.right.magnifyingglass") { fitCanvasToContent() }
+                Divider()
+                Button(L10n.t("拓扑代码…", "Topology Code…"), systemImage: "chevron.left.forwardslash.chevron.right") {
+                    mapStore.isCodeDrawerPresented = true
+                }
+            }
+            .onKeyPress(.escape) {
+                if editingNodeTitleId != nil { cancelNodeTitleRename(); return .handled }
+                if editingEdgeLabelId != nil { cancelEdgeLabelRename(); return .handled }
+                if mapStore.openNoteNodeId != nil {
+                    withAnimation(AexusMotion.panelSpring) { mapStore.closeNotePane() }
+                    return .handled
+                }
+                if mapStore.selectedNodeId != nil || mapStore.selectedEdgeId != nil {
+                    mapStore.selectedNodeId = nil; mapStore.selectedEdgeId = nil
+                    return .handled
+                }
+                return .ignored
+            }
             .onKeyPress(.delete) {
                 guard editingNodeTitleId == nil && editingEdgeLabelId == nil else { return .ignored }
                 if let nodeId = mapStore.selectedNodeId { mapStore.deleteNode(nodeId: nodeId); return .handled }
@@ -544,14 +627,18 @@ public struct TopologyMapCanvasStudioView: View {
                 colorPickerDotsPopover { mapStore.updateNodeColor(nodeId: node.id, colorHex: $0); isColorPopoverPresented = false }
             }
             Button { beginNodeTitleRename(node: node) } label: {
-                Image(systemName: "pencil").font(.system(size: 12, weight: .medium)).foregroundStyle(AppleNotesTheme.secondaryText).frame(width: 26, height: 26)
+                Image(systemName: "pencil").font(.system(size: 12, weight: .medium)).foregroundStyle(AppleNotesTheme.secondaryText)
+                    .frame(width: 26, height: 26).contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain).aexusPointingHand().help(L10n.t("重命名", "Rename"))
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand().help(L10n.t("重命名", "Rename"))
             HairlineDivider(axis: .vertical).frame(height: 16)
             Button { mapStore.deleteNode(nodeId: node.id) } label: {
-                Image(systemName: "trash").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.red.opacity(0.85)).frame(width: 26, height: 26)
+                Image(systemName: "trash").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.red.opacity(0.85))
+                    .frame(width: 26, height: 26).contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain).aexusPointingHand().help(L10n.t("删除节点", "Delete Node"))
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand().help(L10n.t("删除节点", "Delete Node"))
         }
         .padding(.horizontal, 12).padding(.vertical, 7).background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75))
@@ -589,9 +676,11 @@ public struct TopologyMapCanvasStudioView: View {
             }
             HairlineDivider(axis: .vertical).frame(height: 16)
             Button { mapStore.deleteEdge(edgeId: edge.id) } label: {
-                Image(systemName: "trash").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.red.opacity(0.85)).frame(width: 24, height: 24)
+                Image(systemName: "trash").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.red.opacity(0.85))
+                    .frame(width: 26, height: 26).contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain).aexusPointingHand().help(L10n.t("删除连线", "Delete Edge"))
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand().help(L10n.t("删除连线", "Delete Edge"))
         }
         .padding(.horizontal, 12).padding(.vertical, 7).background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75))
@@ -606,25 +695,41 @@ public struct TopologyMapCanvasStudioView: View {
     }
 
     private func colorPickerDotsPopover(onSelect: @escaping (String?) -> Void) -> some View {
-        HStack(spacing: 8) {
-            Button { onSelect(nil) } label: { Image(systemName: "circle.slash").font(.system(size: 14)).foregroundStyle(AppleNotesTheme.secondaryText) }
-                .buttonStyle(.plain).aexusPointingHand()
+        HStack(spacing: 6) {
+            Button { onSelect(nil) } label: {
+                Image(systemName: "circle.slash").font(.system(size: 14)).foregroundStyle(AppleNotesTheme.secondaryText)
+                    .frame(width: 24, height: 24).contentShape(Circle())
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 12, showHoverBackground: true)).aexusPointingHand()
             ForEach(Self.colorPalette, id: \.hex) { item in
-                Button { onSelect(item.hex) } label: { Circle().fill(Color(hex: item.hex)).frame(width: 16, height: 16) }
-                    .buttonStyle(.plain).aexusPointingHand()
+                Button { onSelect(item.hex) } label: {
+                    Circle().fill(Color(hex: item.hex)).frame(width: 16, height: 16)
+                        .frame(width: 24, height: 24).contentShape(Circle())
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 12, showHoverBackground: true)).aexusPointingHand()
             }
         }
-        .padding(10)
+        .padding(8)
     }
 
     private var zoomControlsPill: some View {
         HStack(spacing: 2) {
-            Button { zoomScale = max(0.35, zoomScale - 0.15) } label: { Image(systemName: "minus").font(.system(size: 10.5, weight: .semibold)).frame(width: 24, height: 24) }
-                .buttonStyle(.plain).aexusPointingHand()
-            Text("\(Int((zoomScale * 100).rounded()))%").font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(AppleNotesTheme.secondaryText).frame(minWidth: 38).onTapGesture { fitCanvasToContent() }
-            Button { zoomScale = min(2.2, zoomScale + 0.15) } label: { Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold)).frame(width: 24, height: 24) }
-                .buttonStyle(.plain).aexusPointingHand()
+            Button { zoomScale = max(0.35, zoomScale - 0.15) } label: {
+                Image(systemName: "minus").font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 24, height: 24).contentShape(Circle())
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 12, showHoverBackground: true)).aexusPointingHand()
+            Button { fitCanvasToContent() } label: {
+                Text("\(Int((zoomScale * 100).rounded()))%").font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(AppleNotesTheme.secondaryText).frame(minWidth: 38, minHeight: 24).contentShape(Capsule())
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 12, showHoverBackground: true)).aexusPointingHand()
+            .help(L10n.t("点击适应画布", "Click to fit view"))
+            Button { zoomScale = min(2.2, zoomScale + 0.15) } label: {
+                Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 24, height: 24).contentShape(Circle())
+            }
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.92, cornerRadius: 12, showHoverBackground: true)).aexusPointingHand()
         }
         .foregroundStyle(AppleNotesTheme.secondaryText).padding(.horizontal, 6).padding(.vertical, 3)
         .background(.ultraThinMaterial, in: Capsule()).overlay(Capsule().strokeBorder(AppleNotesTheme.hairlineDivider, lineWidth: 0.75))
@@ -678,82 +783,6 @@ private struct TopologyExistingNotePickerList: View {
             }
         }
         .frame(height: height).background(AppleNotesTheme.secondarySurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-    }
-}
-
-// MARK: - Create Node Popover (4 Binding Modes)
-
-private struct CreateTopologyNodePopover: View {
-    let appState: AppState; let accentColor: Color
-    let onCreate: (String, TopologyNodeCreationBinding, String?) -> Void; let onCancel: () -> Void
-    private enum ModeChoice: String, CaseIterable, Identifiable { case unbound, decoupledMapNote, newNotesPageNote, existingNote; var id: String { rawValue } }
-    @State private var title = ""; @State private var mode: ModeChoice = .unbound
-    @State private var selectedExistingNoteId: UUID? = nil; @State private var noteSearch = ""
-    @FocusState private var isTitleFocused: Bool
-
-    private var filteredNotes: [AexusCore.NoteSummary] {
-        let all = appState.activeNoteSummaries.filter { !$0.isDeleted }
-        let q = noteSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Array((q.isEmpty ? all : all.filter { $0.title.localizedStandardContains(q) }).prefix(30))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.t("新建节点", "New Node")).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(AppleNotesTheme.primaryText)
-            TextField(L10n.t("节点标题…", "Node title…"), text: $title).textFieldStyle(.roundedBorder).font(.system(size: 13)).focused($isTitleFocused).onSubmit { submit() }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.t("笔记绑定方式", "Note Binding")).font(.system(size: 11, weight: .semibold)).foregroundStyle(AppleNotesTheme.secondaryText)
-                modeOptionRow(.unbound, icon: "circle", title: L10n.t("不绑定笔记", "No Note"), subtitle: L10n.t("纯拓扑节点，稍后也可随时绑定", "Plain node, can bind later anytime"))
-                modeOptionRow(.decoupledMapNote, icon: "doc.plaintext", title: L10n.t("新建独立 Map 笔记（完全解耦）", "New Decoupled Map Note"), subtitle: L10n.t("由 Map 独立管理，不出现在 Notes 页面", "Owned by Map only, separate from Notes"))
-                modeOptionRow(.newNotesPageNote, icon: "doc.badge.plus", title: L10n.t("在 Notes 页面新建笔记并绑定", "Create Note in Notes & Bind"), subtitle: L10n.t("同步创建一篇 Notes 笔记并关联到此节点", "Creates a Note in Notes and links it"))
-                modeOptionRow(.existingNote, icon: "link", title: L10n.t("绑定已存在的 Notes 笔记", "Bind Existing Note"), subtitle: L10n.t("从现有 Notes 笔记库中选择", "Pick from your Notes library"))
-            }
-            if mode == .existingNote {
-                VStack(spacing: 6) {
-                    TextField(L10n.t("搜索已有笔记…", "Search existing notes…"), text: $noteSearch).textFieldStyle(.roundedBorder).font(.system(size: 12))
-                    TopologyExistingNotePickerList(notes: filteredNotes, selectedId: selectedExistingNoteId, accentColor: accentColor, height: 110) { note in
-                        selectedExistingNoteId = note.id
-                        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { title = note.title }
-                    }
-                }
-            }
-            HStack {
-                Button(L10n.t("取消", "Cancel"), action: onCancel).buttonStyle(.bordered).controlSize(.small)
-                Spacer()
-                Button(L10n.t("创建节点", "Create Node")) { submit() }
-                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(mode == .existingNote && selectedExistingNoteId == nil)
-            }
-        }
-        .padding(14).frame(width: 310).onAppear { DispatchQueue.main.async { isTitleFocused = true } }
-    }
-
-    private func modeOptionRow(_ choice: ModeChoice, icon: String, title: String, subtitle: String) -> some View {
-        let isSelected = mode == choice
-        return Button { mode = choice } label: {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: icon).font(.system(size: 12, weight: .semibold)).foregroundStyle(isSelected ? accentColor : AppleNotesTheme.secondaryText).frame(width: 16, height: 18)
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text(title).font(.system(size: 12, weight: isSelected ? .semibold : .medium)).foregroundStyle(AppleNotesTheme.primaryText)
-                    Text(subtitle).font(.system(size: 10.5)).foregroundStyle(AppleNotesTheme.secondaryText)
-                }
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? accentColor.opacity(0.13) : AppleNotesTheme.secondarySurface.opacity(0.5)))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(isSelected ? accentColor.opacity(0.4) : Color.clear, lineWidth: 0.85))
-        }
-        .buttonStyle(.plain).aexusPointingHand()
-    }
-
-    private func submit() {
-        let binding: TopologyNodeCreationBinding
-        switch mode {
-        case .unbound: binding = .unbound
-        case .decoupledMapNote: binding = .newDecoupledMapNote
-        case .newNotesPageNote: binding = .newNotesPageNote
-        case .existingNote: guard let id = selectedExistingNoteId else { return }; binding = .existingNote(id)
-        }
-        onCreate(title, binding, nil)
     }
 }
 
@@ -820,6 +849,7 @@ private struct BindNodeNotePopover: View {
 
 private struct TopologyBoundNoteSplitPane: View {
     let appState: AppState; let mapStore: TopologyMapStore; let node: TopologyNode; let previewCommandController: EditorCommandController?
+    let onClose: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -828,7 +858,7 @@ private struct TopologyBoundNoteSplitPane: View {
             case .none: EmptyView()
             case .linkedNote(let noteId):
                 CanvasNotePreviewHostView(appState: appState, noteId: noteId, externalCommandController: previewCommandController,
-                                          onSwitchPreviewNote: { appState.navigateToNote(id: $0) }, onClosePreview: { mapStore.closeNotePane() })
+                                          onSwitchPreviewNote: { appState.navigateToNote(id: $0) }, onClosePreview: onClose)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .detachedMapNote(let mapNoteId):
                 NoteEditorView(
@@ -860,13 +890,17 @@ private struct TopologyBoundNoteSplitPane: View {
             if case .linkedNote(let noteId) = node.noteBinding {
                 Button { appState.navigateToNote(id: noteId) } label: {
                     Image(systemName: "arrow.up.forward.square").font(.system(size: 12.5, weight: .medium)).foregroundStyle(AppleNotesTheme.secondaryText)
+                        .frame(width: 28, height: 28).contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(.plain).aexusPointingHand().help(L10n.t("在 Notes 页面中打开", "Open in Notes"))
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
+                .aexusPointingHand().help(L10n.t("在 Notes 页面中打开", "Open in Notes"))
             }
-            Button { mapStore.closeNotePane() } label: {
-                Image(systemName: "xmark").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(AppleNotesTheme.secondaryText).frame(width: 24, height: 24)
+            Button(action: onClose) {
+                Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(AppleNotesTheme.secondaryText)
+                    .frame(width: 28, height: 28).contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain).aexusPointingHand().help(L10n.t("关闭笔记面板", "Close Note Pane"))
+            .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
+            .aexusPointingHand().help(L10n.t("关闭笔记面板 (Esc)", "Close Note Pane (Esc)"))
         }
         .padding(.horizontal, 12).frame(height: 38).background(AppleNotesTheme.sidebarBackground.opacity(0.6))
     }
