@@ -246,44 +246,89 @@ public struct BlockWorkspaceStudioView: View {
     }
 
     private func pageOverflowMenu(page: BlockPage) -> some View {
-        Menu {
-            Section(L10n.t("页面排版", "Typography & Layout")) {
-                Menu(L10n.t("字体风格", "Font Style")) {
-                    ForEach(BlockPageFontStyle.allCases) { style in
-                        Button { var u = page; u.fontStyle = style; store.updatePageInMemoryAndScheduleSave(u, immediate: true) } label: {
-                            if page.fontStyle == style { Label(style.localizedDisplayName, systemImage: "checkmark") } else { Text(style.localizedDisplayName) }
-                        }
-                    }
-                }
-                Button { var u = page; u.isSmallText.toggle(); store.updatePageInMemoryAndScheduleSave(u, immediate: true) } label: {
-                    Label(page.isSmallText ? L10n.t("恢复常规字号", "Standard Text Size") : L10n.t("较小字号", "Small Text"), systemImage: "arrow.up.and.down.text.horizontal")
-                }
-                Button { withAnimation(AexusMotion.snappySpring) { store.toggleFullWidth(pageId: page.id) } } label: {
-                    Label(page.isFullWidth ? L10n.t("标准阅读版心", "Standard Width") : L10n.t("全宽页面", "Full Width"), systemImage: "arrow.left.and.right")
+        let isCentered = (page.properties["layoutAlign"] == "centered")
+        return WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 224, maxMenuWidth: 270, maxMenuHeight: 480) { isOpen in
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(isOpen ? accentColor : BlockEditorTheme.notionInk(colorScheme).opacity(0.75))
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isOpen ? BlockEditorTheme.hoverFill(colorScheme) : .clear))
+                .contentShape(Rectangle())
+        } content: { dismiss in
+            WorkspaceDropdownSectionHeader(L10n.t("页面排版", "Typography & Layout"))
+            WorkspaceDropdownRow(
+                title: isCentered ? L10n.t("靠左铺满排版", "Align Left (Full Width)") : L10n.t("居中阅读排版", "Center Content"),
+                systemImage: isCentered ? "text.alignleft" : "text.aligncenter",
+                isSelected: isCentered,
+                accentColor: accentColor
+            ) {
+                dismiss()
+                withAnimation(AexusMotion.snappySpring) {
+                    var u = page
+                    u.properties["layoutAlign"] = isCentered ? "left" : "centered"
+                    u.isFullWidth = isCentered
+                    store.updatePageInMemoryAndScheduleSave(u, immediate: true)
                 }
             }
-            Divider()
+            WorkspaceDropdownRow(
+                title: page.isSmallText ? L10n.t("恢复常规字号", "Standard Text Size") : L10n.t("较小字号", "Small Text"),
+                systemImage: "arrow.up.and.down.text.horizontal",
+                isSelected: page.isSmallText,
+                accentColor: accentColor
+            ) {
+                dismiss()
+                var u = page; u.isSmallText.toggle()
+                store.updatePageInMemoryAndScheduleSave(u, immediate: true)
+            }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownSectionHeader(L10n.t("字体风格", "Font Style"))
+            ForEach(BlockPageFontStyle.allCases) { style in
+                WorkspaceDropdownRow(title: style.localizedDisplayName, isSelected: page.fontStyle == style, accentColor: accentColor) {
+                    dismiss()
+                    var u = page; u.fontStyle = style
+                    store.updatePageInMemoryAndScheduleSave(u, immediate: true)
+                }
+            }
+            WorkspaceDropdownDivider()
             if let linkedNoteId = page.linkedNoteId {
-                Button { store.onOpenNote?(linkedNoteId) } label: { Label(L10n.t("打开关联笔记", "Open Linked Note"), systemImage: "note.text") }
-                Button { store.syncOrExportPageToNote(page) } label: { Label(L10n.t("重新同步内容至关联笔记", "Re-sync Content to Linked Note"), systemImage: "arrow.triangle.2.circlepath") }
+                WorkspaceDropdownRow(title: L10n.t("打开关联笔记", "Open Linked Note"), systemImage: "note.text", accentColor: accentColor) {
+                    dismiss(); store.onOpenNote?(linkedNoteId)
+                }
+                WorkspaceDropdownRow(title: L10n.t("重新同步内容至关联笔记", "Re-sync Content to Linked Note"), systemImage: "arrow.triangle.2.circlepath", accentColor: accentColor) {
+                    dismiss(); store.syncOrExportPageToNote(page)
+                }
             } else {
-                Button { store.syncOrExportPageToNote(page) } label: { Label(L10n.t("转为传统笔记", "Convert to Note"), systemImage: "arrow.triangle.2.circlepath") }
+                WorkspaceDropdownRow(title: L10n.t("转为传统笔记", "Convert to Note"), systemImage: "arrow.triangle.2.circlepath", accentColor: accentColor) {
+                    dismiss(); store.syncOrExportPageToNote(page)
+                }
             }
-            Button { store.templateTargetPageId = store.activePage?.id; store.isTemplateGalleryPresented = true } label: { Label(L10n.t("从模板库套用…", "Apply Template…"), systemImage: "sparkles") }
-            Divider()
-            Button { store.exportMarkdownToDisk(page: page) } label: { Label(L10n.t("导出为 Markdown (.md)…", "Export as Markdown (.md)…"), systemImage: "square.and.arrow.up") }
-            Button { store.copyMarkdownToClipboard(page: page) } label: { Label(L10n.t("复制 Markdown 到剪贴板", "Copy Markdown to Clipboard"), systemImage: "doc.on.doc") }
-            Divider()
-            Button { _ = store.embedNewDatabaseInPage(pageId: page.id) } label: { Label(L10n.t("嵌入新建 6 视图数据库", "Embed New 6-View Database"), systemImage: "tablecells.badge.ellipsis") }
-            Button { _ = store.createPage(title: L10n.t("无标题子页面", "Untitled Sub-page"), icon: "doc.text", parentPageId: page.id) } label: { Label(L10n.t("新建子页面", "New Sub-page"), systemImage: "doc.badge.plus") }
-            Button { _ = store.duplicatePage(id: page.id, includeSubpages: true) } label: { Label(L10n.t("复制页面及子页", "Duplicate with Sub-pages"), systemImage: "plus.square.on.square") }
-            Divider()
-            Button(role: .destructive) { store.trashPage(id: page.id) } label: { Label(L10n.t("移入回收站", "Move to Trash"), systemImage: "trash") }
-        } label: {
-            Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium)).foregroundStyle(BlockEditorTheme.notionInk(colorScheme).opacity(0.75)).frame(width: 28, height: 28)
+            WorkspaceDropdownRow(title: L10n.t("从模板库套用…", "Apply Template…"), systemImage: "sparkles", accentColor: accentColor) {
+                dismiss(); store.templateTargetPageId = store.activePage?.id; store.isTemplateGalleryPresented = true
+            }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownRow(title: L10n.t("导出为 Markdown (.md)…", "Export as Markdown (.md)…"), systemImage: "square.and.arrow.up", accentColor: accentColor) {
+                dismiss(); store.exportMarkdownToDisk(page: page)
+            }
+            WorkspaceDropdownRow(title: L10n.t("复制 Markdown 到剪贴板", "Copy Markdown to Clipboard"), systemImage: "doc.on.doc", accentColor: accentColor) {
+                dismiss(); store.copyMarkdownToClipboard(page: page)
+            }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownRow(title: L10n.t("嵌入新建 6 视图数据库", "Embed New 6-View Database"), systemImage: "tablecells.badge.ellipsis", accentColor: accentColor) {
+                dismiss(); _ = store.embedNewDatabaseInPage(pageId: page.id)
+            }
+            WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Sub-page"), systemImage: "doc.badge.plus", accentColor: accentColor) {
+                dismiss(); _ = store.createPage(title: L10n.t("无标题子页面", "Untitled Sub-page"), icon: "doc.text", parentPageId: page.id)
+            }
+            WorkspaceDropdownRow(title: L10n.t("复制页面及子页", "Duplicate with Sub-pages"), systemImage: "plus.square.on.square", accentColor: accentColor) {
+                dismiss(); _ = store.duplicatePage(id: page.id, includeSubpages: true)
+            }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownRow(title: L10n.t("移入回收站", "Move to Trash"), systemImage: "trash", isDestructive: true, accentColor: accentColor) {
+                dismiss(); store.trashPage(id: page.id)
+            }
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(BlockEditorTheme.notionInk(colorScheme).opacity(0.75)).fixedSize()
-        .aexusPointingHand().help(L10n.t("页面样式与更多操作", "Page Style & More Actions"))
+        .fixedSize()
+        .help(L10n.t("页面样式与更多操作", "Page Style & More Actions"))
     }
 
     @ViewBuilder

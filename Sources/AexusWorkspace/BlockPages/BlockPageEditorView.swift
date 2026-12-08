@@ -166,9 +166,9 @@ public struct BlockPageEditorView: View {
     public var body: some View {
         let page = activePage, headings = page.headings
         let leftGutterOffset: CGFloat = isReadOnly ? 0 : 46
-        let contentMaxWidth: CGFloat = page.isFullWidth ? .infinity : (708 + leftGutterOffset)
+        let isCenteredLayout = (page.properties["layoutAlign"] == "centered")
+        let contentMaxWidth: CGFloat = isCenteredLayout ? (708 + leftGutterOffset) : .infinity
         let outlineReserve: CGFloat = (!headings.isEmpty && isOutlinePinnedOpen) ? 236 : 0
-        let wideBlockMaxWidth: CGFloat = max(520, viewportWidth - outlineReserve - 24)
         let hasCover = !(page.coverStyle?.isEmpty ?? true), hasHeroIcon = BlockPageIconBadge.hasExplicitHeroIcon(page.icon)
         let directSubpages = childPages ?? availablePages
             .filter { $0.parentPageId == page.id && !$0.isDeleted && !$0.isTemplate && !$0.isSyncedSource }
@@ -186,25 +186,27 @@ public struct BlockPageEditorView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             VStack(alignment: .leading, spacing: 0) {
                                 pageHeroHeader(page: page, hasCover: hasCover, hasHeroIcon: hasHeroIcon)
-                                    .padding(.leading, leftGutterOffset).padding(.top, hasCover ? (hasHeroIcon ? -38 : 28) : 64)
+                                    .padding(.leading, leftGutterOffset).padding(.top, hasCover ? (hasHeroIcon ? -38 : 28) : 36)
                                 if !page.userVisibleProperties.isEmpty || isPropertiesExpanded || page.linkedNoteId != nil {
                                     pagePropertiesSection(page: page).padding(.leading, leftGutterOffset).padding(.top, 12)
                                 }
                                 if !directSubpages.isEmpty { childSubpagesStrip(subpages: directSubpages).padding(.leading, leftGutterOffset).padding(.top, 12) }
                             }
-                            .padding(.leading, page.isFullWidth ? 24 : 26).padding(.trailing, page.isFullWidth ? 44 : 72)
+                            .padding(.leading, isCenteredLayout ? 26 : 12).padding(.trailing, isCenteredLayout ? 72 : 28)
                             .padding(.trailing, outlineReserve)
-                            .frame(maxWidth: contentMaxWidth, alignment: .leading).frame(maxWidth: .infinity, alignment: .center)
+                            .frame(maxWidth: contentMaxWidth, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: isCenteredLayout ? .center : .leading)
 
                             blockStackList(page: page, headings: headings, scrollProxy: scrollProxy,
-                                           contentMaxWidth: contentMaxWidth, wideBlockMaxWidth: wideBlockMaxWidth,
+                                           isCenteredLayout: isCenteredLayout, contentMaxWidth: contentMaxWidth,
                                            outlineReserve: outlineReserve).padding(.top, 14)
 
                             if !isReadOnly {
                                 bottomAppendZone(page: page).padding(.leading, leftGutterOffset)
-                                    .padding(.leading, page.isFullWidth ? 24 : 26).padding(.trailing, page.isFullWidth ? 44 : 72)
+                                    .padding(.leading, isCenteredLayout ? 26 : 12).padding(.trailing, isCenteredLayout ? 72 : 28)
                                     .padding(.trailing, outlineReserve)
-                                    .frame(maxWidth: contentMaxWidth, alignment: .leading).frame(maxWidth: .infinity, alignment: .center)
+                                    .frame(maxWidth: contentMaxWidth, alignment: .leading)
+                                    .frame(maxWidth: .infinity, alignment: isCenteredLayout ? .center : .leading)
                             }
                         }
                         .zIndex(1)
@@ -424,12 +426,11 @@ public struct BlockPageEditorView: View {
     }
 
     private func blockStackList(page: BlockPage, headings: [BlockHeadingOutlineItem], scrollProxy: ScrollViewProxy,
-                                contentMaxWidth: CGFloat, wideBlockMaxWidth: CGFloat, outlineReserve: CGFloat) -> some View {
+                                isCenteredLayout: Bool, contentMaxWidth: CGFloat, outlineReserve: CGFloat) -> some View {
         var numberedCounter = 0, ordinals: [UUID: Int] = [:]
         for item in page.blocks { if item.type == .numberedList { numberedCounter += 1; ordinals[item.id] = numberedCounter } else { numberedCounter = 0 } }
-        let leftGutterOffset: CGFloat = isReadOnly ? 0 : 46
         let callbacks = makeCallbacks(page: page, headings: headings, scrollProxy: scrollProxy,
-                                      availableDatabaseWidth: max(480, wideBlockMaxWidth - leftGutterOffset - 16))
+                                      availableDatabaseWidth: max(480, viewportWidth - outlineReserve - 40))
         return LazyVStack(alignment: .leading, spacing: 5) {
             ForEach(page.blocks) { block in
                 let isWideBlock = (block.type == .inlineDatabase)
@@ -449,11 +450,11 @@ public struct BlockPageEditorView: View {
                             draggingBlockId = nil; dropTargetBlockId = nil; return true
                         }
                 }
-                .padding(.leading, isWideBlock ? 8 : (page.isFullWidth ? 24 : 26))
-                .padding(.trailing, isWideBlock ? 28 : (page.isFullWidth ? 44 : 72))
+                .padding(.leading, isWideBlock ? 8 : (isCenteredLayout ? 26 : 12))
+                .padding(.trailing, isWideBlock ? 24 : (isCenteredLayout ? 72 : 28))
                 .padding(.trailing, outlineReserve)
-                .frame(maxWidth: isWideBlock ? wideBlockMaxWidth : contentMaxWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(maxWidth: isWideBlock ? .infinity : contentMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: (isCenteredLayout && !isWideBlock) ? .center : .leading)
             }
         }
     }
