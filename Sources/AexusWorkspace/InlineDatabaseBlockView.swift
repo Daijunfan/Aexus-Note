@@ -22,6 +22,7 @@ public struct InlineDatabaseBlockView: View {
     @State private var isTitleHovered = false; @State private var isSelectorHovered = false
     @State private var showQuickNewPopover = false; @State private var quickNewTitle = ""
     @State private var isNewButtonHovered = false; @State private var isMoreHovered = false
+    @State private var isDeleteHovered = false; @State private var showDeleteConfirmation = false
     @State private var hoveredScopeThisNote = false; @State private var hoveredScopeAll = false
     @State private var persistedHeight: CGFloat
     @State private var persistedWidth: CGFloat?
@@ -135,6 +136,18 @@ public struct InlineDatabaseBlockView: View {
         .onDisappear {
             releaseResizeCursor()
             WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId)
+        }
+        .alert(
+            L10n.t("删除内嵌数据库？", "Delete Inline Database?"),
+            isPresented: $showDeleteConfirmation
+        ) {
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                onDeleteBlock?()
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            let dbTitle = activeDatabase?.title ?? L10n.t("此数据库", "this database")
+            Text(L10n.t("确定从当前笔记中移除内嵌数据库「\(dbTitle)」吗？", "Remove inline database \"\(dbTitle)\" from this note?"))
         }
         .sheet(item: $localInspectedItem, onDismiss: {
             WorkspaceInlineSheetCoordinator.shared.release(ownerId: blockInstanceId)
@@ -292,6 +305,28 @@ public struct InlineDatabaseBlockView: View {
             }
 
             moreActionsDropdown
+
+            if let onDeleteBlock {
+                Button {
+                    let count = store.items(forDatabase: activeDatabaseId, applyCurrentFilters: false).count
+                    if count > 0 { showDeleteConfirmation = true } else { onDeleteBlock() }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(isDeleteHovered ? Color.red : Color.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isDeleteHovered ? Color.red.opacity(colorScheme == .dark ? 0.16 : 0.10) : .clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6))
+                .workspacePointingHand()
+                .onHover { isDeleteHovered = $0 }
+                .help(L10n.t("删除此数据库块", "Delete this database block"))
+                .accessibilityLabel(L10n.t("删除数据库", "Delete Database"))
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
@@ -322,8 +357,8 @@ public struct InlineDatabaseBlockView: View {
                     isEditingTitle = true
                 }
                 WorkspaceDropdownRow(
-                    title: L10n.t("重置高度", "Reset Height"),
-                    systemImage: "arrow.up.and.down",
+                    title: L10n.t("重置尺寸", "Reset Size"),
+                    systemImage: "arrow.up.left.and.arrow.down.right",
                     accentColor: resolvedBlockAccent
                 ) {
                     dismiss()

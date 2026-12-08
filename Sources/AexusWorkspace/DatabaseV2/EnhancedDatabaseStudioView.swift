@@ -356,6 +356,7 @@ public struct InlineDatabaseEmbedView: View {
     public let maxHeight: CGFloat
     public let maxAvailableWidth: CGFloat?
     public var onOpenFullScreen: ((UUID) -> Void)?
+    public var onDeleteBlock: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isEditingTitle = false
@@ -365,6 +366,8 @@ public struct InlineDatabaseEmbedView: View {
     @State private var quickNewTitle = ""
     @State private var isNewButtonHovered = false
     @State private var isMoreHovered = false
+    @State private var isDeleteHovered = false
+    @State private var showDeleteConfirmation = false
     @State private var persistedHeight: CGFloat
     @State private var persistedWidth: CGFloat?
     @State private var measuredContainerWidth: CGFloat = 920
@@ -380,10 +383,11 @@ public struct InlineDatabaseEmbedView: View {
 
     public init(store: WorkspaceStore, databaseId: UUID, availableNotes: [(id: UUID, title: String)] = [],
                 accentColor: Color = Color(wsHex: "#007AFF"), maxHeight: CGFloat = 440,
-                maxAvailableWidth: CGFloat? = nil, onOpenFullScreen: ((UUID) -> Void)? = nil) {
+                maxAvailableWidth: CGFloat? = nil, onOpenFullScreen: ((UUID) -> Void)? = nil,
+                onDeleteBlock: (() -> Void)? = nil) {
         self.store = store; self.databaseId = databaseId; self.availableNotes = availableNotes
         self.accentColor = accentColor; self.maxHeight = maxHeight; self.maxAvailableWidth = maxAvailableWidth
-        self.onOpenFullScreen = onOpenFullScreen
+        self.onOpenFullScreen = onOpenFullScreen; self.onDeleteBlock = onDeleteBlock
         let fallback = Self.clampedHeight(maxHeight)
         let savedH = UserDefaults.standard.object(forKey: Self.heightDefaultsKey(for: databaseId)) as? Double
         _persistedHeight = State(initialValue: savedH.map { Self.clampedHeight(CGFloat($0)) } ?? fallback)
@@ -461,6 +465,22 @@ public struct InlineDatabaseEmbedView: View {
         }
         .onDisappear {
             releaseResizeCursor()
+        }
+        .alert(
+            L10n.t("删除内嵌数据库？", "Delete Inline Database?"),
+            isPresented: $showDeleteConfirmation
+        ) {
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                performDeleteBlock()
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            let dbTitle = store.databases.first(where: { $0.id == databaseId })?.title ?? L10n.t("此数据库", "this database")
+            let count = store.items(forDatabase: databaseId, applyCurrentFilters: false).count
+            Text(L10n.t(
+                "将从此页面中删除数据库「\(dbTitle)」（包含 \(count) 条记录），此操作无法撤销。",
+                "This will delete \"\(dbTitle)\" (\(count) \(count == 1 ? "record" : "records")) from this page. This cannot be undone."
+            ))
         }
     }
 
@@ -607,9 +627,42 @@ public struct InlineDatabaseEmbedView: View {
                         onOpenFullScreen(database.id)
                     }
                 }
+                if onDeleteBlock != nil {
+                    WorkspaceDropdownDivider()
+                    WorkspaceDropdownRow(
+                        title: L10n.t("删除数据库", "Delete Database"),
+                        systemImage: "trash",
+                        isDestructive: true,
+                        accentColor: resolvedAccent
+                    ) {
+                        dismiss()
+                        requestDeleteBlock(recordCount: recordCount)
+                    }
+                }
             }
             .fixedSize()
             .help(L10n.t("更多操作", "More actions"))
+
+            if onDeleteBlock != nil {
+                Button {
+                    requestDeleteBlock(recordCount: recordCount)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(isDeleteHovered ? Color.red : Color.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isDeleteHovered ? Color.red.opacity(colorScheme == .dark ? 0.16 : 0.10) : .clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6))
+                .aexusPointingHand()
+                .onHover { isDeleteHovered = $0 }
+                .help(L10n.t("删除此数据库", "Delete this database"))
+                .accessibilityLabel(L10n.t("删除数据库", "Delete Database"))
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
@@ -752,6 +805,21 @@ public struct InlineDatabaseEmbedView: View {
         _ = store.createItem(inDatabase: database.id, title: trimmed.isEmpty ? L10n.t("无标题", "Untitled") : trimmed)
         quickNewTitle = ""
         showQuickNewPopover = false
+    }
+
+    private func requestDeleteBlock(recordCount: Int) {
+        if recordCount > 0 {
+            showDeleteConfirmation = true
+        } else {
+            performDeleteBlock()
+        }
+    }
+
+    private func performDeleteBlock() {
+        UserDefaults.standard.removeObject(forKey: Self.heightDefaultsKey(for: databaseId))
+        UserDefaults.standard.removeObject(forKey: Self.widthDefaultsKey(for: databaseId))
+        onDeleteBlock?()
+        store.deleteDatabase(id: databaseId)
     }
 
     private func resetSize() {

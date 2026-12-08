@@ -300,8 +300,7 @@ public struct BlockWorkspaceStudioView: View {
                     onOpenSubpage: { store.selectPage($0) },
                     onCreateSubpage: { store.createPage(title: L10n.t("无标题子页面", "Untitled Sub-page"), icon: "doc.text", parentPageId: $0, selectImmediately: false) },
                     onOpenDatabaseFullScreen: { store.selectDatabase($0) }, onOpenLinkedNote: { store.onOpenNote?($0) },
-                    onOpenMindMap: { store.onOpenMindMap?($0) }, onOpenTemplates: { store.templateTargetPageId = pageId; store.isTemplateGalleryPresented = true },
-                    inlineDatabaseBuilder: { dbId in AnyView(InlineDatabaseEmbedView(store: workspaceStore, databaseId: dbId, availableNotes: availableNotes, accentColor: accentColor, maxHeight: 440, onOpenFullScreen: { store.selectDatabase($0) })) }
+                    onOpenMindMap: { store.onOpenMindMap?($0) }, onOpenTemplates: { store.templateTargetPageId = pageId; store.isTemplateGalleryPresented = true }
                 ).revealingBlock($store.pendingBlockReveal).id(pageId)
             } else {
                 BlockWorkspaceHomeView(store: store, accentColor: accentColor, uiZoomScale: uiZoomScale, recentNotes: recentNotes(), folder: folder, openFolder: { openDestination?(.folder($0)) })

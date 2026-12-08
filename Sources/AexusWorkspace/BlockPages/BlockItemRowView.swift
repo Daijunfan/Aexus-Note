@@ -578,7 +578,8 @@ internal struct BlockItemRowView: View {
             InlineDatabaseEmbedView(store: store, databaseId: dbId, availableNotes: callbacks.availableNotes,
                                     accentColor: callbacks.accentColor, maxHeight: 440,
                                     maxAvailableWidth: nil,
-                                    onOpenFullScreen: callbacks.onOpenDatabaseFullScreen).padding(.vertical, 4)
+                                    onOpenFullScreen: callbacks.onOpenDatabaseFullScreen,
+                                    onDeleteBlock: callbacks.isReadOnly ? nil : { callbacks.onDeleteBlock(block.id) }).padding(.vertical, 4)
         } else { inlineDatabasePlaceholderChooser }
     }
 
@@ -596,6 +597,18 @@ internal struct BlockItemRowView: View {
                         }
                     } label: { Label(L10n.t("新建数据库", "Create New Database"), systemImage: "plus.circle.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(callbacks.accentColor) }
                     .buttonStyle(.plain)
+                }
+                if !callbacks.isReadOnly {
+                    Button { callbacks.onDeleteBlock(block.id) } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.94, cornerRadius: 6, showHoverBackground: true))
+                    .aexusPointingHand()
+                    .help(L10n.t("移除此数据库块", "Remove this database block"))
                 }
             }
             if let store = callbacks.workspaceStore, !store.databases.isEmpty {
