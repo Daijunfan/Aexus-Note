@@ -60,10 +60,10 @@ public struct DrawioStyleInspectorPopover: View {
                     InspectorToggleChip(title: L10n.t("圆角", "Rounded"), icon: "squareshape", isActive: style.isRounded, isEnabled: hasSelection, accentColor: accentColor) { canvasController.updateSelectedStyle(isRounded: !style.isRounded) }
                 }
                 HStack(spacing: 4) {
-                    routingButton(.orthogonal, title: L10n.t("正交折线", "Orthogonal"), icon: "arrow.turn.down.right", current: style.edgeRouting, enabled: hasSelection)
-                    routingButton(.curved, title: L10n.t("平滑曲线", "Curved"), icon: "point.topleft.down.curvedto.point.bottomright.up", current: style.edgeRouting, enabled: hasSelection)
-                    routingButton(.straight, title: L10n.t("直线", "Straight"), icon: "line.diagonal.arrow", current: style.edgeRouting, enabled: hasSelection)
-                }.padding(2.5).background(RoundedRectangle(cornerRadius: 8.5, style: .continuous).fill(AexusTokens.subtleControlFill))
+                    routingButton(.orthogonal, title: L10n.t("正交折线", "Orthogonal"), icon: "arrow.turn.down.right", current: style.edgeRouting, enabled: canvasController.isSelectedEdge)
+                    routingButton(.curved, title: L10n.t("平滑曲线", "Curved"), icon: "point.topleft.down.curvedto.point.bottomright.up", current: style.edgeRouting, enabled: canvasController.isSelectedEdge)
+                    routingButton(.straight, title: L10n.t("直线", "Straight"), icon: "line.diagonal.arrow", current: style.edgeRouting, enabled: canvasController.isSelectedEdge)
+                }.padding(2.5).background(RoundedRectangle(cornerRadius: 8.5, style: .continuous).fill(AexusTokens.subtleControlFill)).opacity(canvasController.isSelectedEdge ? 1 : 0.45)
             }.opacity(hasSelection ? 1 : 0.55)
 
             Divider().opacity(0.45)
@@ -111,7 +111,20 @@ public struct DrawioStyleInspectorPopover: View {
     private var nodeNoteFusionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionCaption(L10n.t("形状关联笔记", "Bound Note"))
-            if let noteId = canvasController.selectedNoteId, let bound = drawioStore.appState?.referenceNoteSummary(for: noteId), !bound.isDeleted {
+            if let noteId = canvasController.selectedNoteId, let detached = drawioStore.detachedNote(for: noteId) {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.plaintext").font(.system(size: 12)).foregroundStyle(Color.purple)
+                    let title = LaTeXDisplayFormatter.formatForDisplay(detached.title)
+                    Text(title.isEmpty ? L10n.t("Pad 独立笔记", "Pad Note") : title).font(.system(size: 12, weight: .semibold)).foregroundStyle(AexusTokens.primaryInk).lineLimit(1)
+                    Spacer()
+                    Button {
+                        drawioStore.openFloatingNoteWindow(noteId: noteId, cellId: canvasController.selectedCellId, shapeLabel: canvasController.selectedCellTitle); onDismiss()
+                    } label: {
+                        Text(L10n.t("打开笔记", "Open")).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.purple)
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false).padding(.horizontal, 7).padding(.vertical, 3)
+                    }.buttonStyle(AexusTactileButtonStyle(pressedScale: 0.95, cornerRadius: 6, showHoverBackground: true)).aexusPointingHand()
+                }.padding(.horizontal, 9).padding(.vertical, 6.5).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(AexusTokens.selectedFill(accent: Color.purple)))
+            } else if let noteId = canvasController.selectedNoteId, let bound = drawioStore.appState?.referenceNoteSummary(for: noteId), !bound.isDeleted {
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text.fill").font(.system(size: 12)).foregroundStyle(accentColor)
                     let title = LaTeXDisplayFormatter.formatForDisplay(bound.title)

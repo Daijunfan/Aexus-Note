@@ -41,7 +41,7 @@ public struct DrawioStudioWorkspaceView: View {
         VStack(spacing: 0) {
             GeometryReader { geo in
                 let isSplitOpen = isWorkspaceActive && drawioStore.isSplitStudioVisible
-                let useHorizontalSplit = geo.size.width >= 760
+                let useHorizontalSplit = geo.size.width >= 600
                 let maxSplitAllowed = max(minSplitWidth, geo.size.width - 389)
                 let splitPaneWidth = min(clampedSplitWidth, min(maxSplitAllowed, max(minSplitWidth, geo.size.width * 0.45)))
                 let canvasPaneWidth = (isSplitOpen && useHorizontalSplit) ? max(360, geo.size.width - splitPaneWidth - 9) : geo.size.width
@@ -111,6 +111,17 @@ public struct DrawioStudioWorkspaceView: View {
             .animation(.easeOut(duration: 0.14), value: canvasController.isCanvasVisualReady)
             .onDrop(of: [.plainText, .text], isTargeted: $isDropTargeted) { handleDropProviders($0, at: $1) }
 
+            if !canvasController.isCanvasVisualReady {
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(L10n.t("正在准备画板…", "Preparing Pad…"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(AexusTokens.secondaryInk)
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(diagramAccentColor, style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(diagramAccentColor.opacity(0.05)))
@@ -123,16 +134,13 @@ public struct DrawioStudioWorkspaceView: View {
                     }
                     .padding(10).allowsHitTesting(false).transition(.opacity)
             }
-            if shouldShowBlankCanvasGuide { blankCanvasQuickStartCard.offset(y: -26).transition(.scale(scale: 0.95).combined(with: .opacity)) }
-            if isWorkspaceActive, let floatingTarget = drawioStore.floatingNoteWindow {
-                GeometryReader { overlayGeo in
-                    DrawioFloatingNoteWindowView(appState: appState, drawioStore: drawioStore, target: floatingTarget, accentColor: diagramAccentColor, canvasSize: overlayGeo.size)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .transition(.scale(scale: 0.95).combined(with: .opacity)).zIndex(25)
+            if shouldShowBlankCanvasGuide {
+                blankCanvasQuickStartCard
+                    .offset(y: -26)
+                    .onDrop(of: [.plainText, .text], isTargeted: $isDropTargeted) { handleDropProviders($0, at: $1) }
+                    .transition(.scale(scale: 0.95).combined(with: .opacity))
             }
         }
-        .animation(AexusMotion.snappySpring, value: drawioStore.floatingNoteWindow)
         .overlay(alignment: .top) {
             if shouldShowSelectionBindingPill {
                 NodeFlowSelectionBindingPill(appState: appState, drawioStore: drawioStore, canvasController: canvasController,
@@ -163,6 +171,16 @@ public struct DrawioStudioWorkspaceView: View {
             .padding(.horizontal, ultraNarrow ? 8 : 14).padding(.bottom, 12)
             .accessibilityElement(children: .contain).accessibilityLabel(L10n.t("节点流图画布工具", "Node Flow canvas tools"))
         }
+        .overlay {
+            if isWorkspaceActive, let floatingTarget = drawioStore.floatingNoteWindow {
+                GeometryReader { overlayGeo in
+                    DrawioFloatingNoteWindowView(appState: appState, drawioStore: drawioStore, target: floatingTarget, accentColor: diagramAccentColor, canvasSize: overlayGeo.size)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .transition(.scale(scale: 0.95).combined(with: .opacity))
+            }
+        }
+        .animation(AexusMotion.snappySpring, value: drawioStore.floatingNoteWindow)
     }
 
     private var shouldShowBlankCanvasGuide: Bool {

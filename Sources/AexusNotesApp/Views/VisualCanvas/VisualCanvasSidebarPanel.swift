@@ -14,14 +14,18 @@ public struct VisualCanvasSidebarPanel: View {
     private enum TreeItemID: Hashable { case folder(UUID), diagram(UUID) }
     private struct TreeRow: Identifiable { let id: TreeItemID; let title: String; let depth: Int; let hasChildren: Bool; let isFolder: Bool }
 
+    private struct PendingDeletion: Identifiable {
+        let id: TreeItemID
+        let title: String
+    }
+
     @State private var expandedFolders: Set<UUID> = []
     @State private var focusedFolderId: UUID? = nil
     @State private var renamingItem: TreeItemID? = nil
-    @State private var renameDraft: String = ""
+    @State private var pendingDeletion: PendingDeletion? = nil
     @State private var isRootBottomDropTargeted: Bool = false
     @State private var targetedFolderId: UUID? = nil
     @State private var hoveredRowId: TreeItemID? = nil
-    @FocusState private var isRenameFieldFocused: Bool
 
     public init(appState: AppState) {
         self.appState = appState
@@ -76,6 +80,47 @@ public struct VisualCanvasSidebarPanel: View {
         .background(AppleNotesTheme.sidebarBackground)
         .onAppear { drawioStore.bootstrapIfNeeded(); drawioStore.reloadPadFolders(); expandAncestorsOfActiveDiagram() }
         .onChange(of: drawioStore.activeDiagramId) { _, _ in expandAncestorsOfActiveDiagram() }
+        .alert(
+            pendingDeletionAlertTitle,
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            presenting: pendingDeletion
+        ) { target in
+            Button(L10n.t("删除", "Delete"), role: .destructive) {
+                confirmDelete(target)
+            }
+            Button(L10n.t("取消", "Cancel"), role: .cancel) {
+                pendingDeletion = nil
+            }
+        } message: { target in
+            switch target.id {
+            case .folder:
+                Text(L10n.t("确定要永久删除文件夹「\(target.title)」吗？此操作无法撤销。", "Are you sure you want to permanently delete the folder \"\(target.title)\"? This action cannot be undone."))
+            case .diagram:
+                Text(L10n.t("确定要永久删除画板「\(target.title)」吗？此操作无法撤销。", "Are you sure you want to permanently delete the pad \"\(target.title)\"? This action cannot be undone."))
+            }
+        }
+    }
+
+    private var pendingDeletionAlertTitle: String {
+        guard let target = pendingDeletion else { return "" }
+        switch target.id {
+        case .folder: return L10n.t("删除文件夹？", "Delete Folder?")
+        case .diagram: return L10n.t("删除画板？", "Delete Pad?")
+        }
+    }
+
+    private func confirmDelete(_ target: PendingDeletion) {
+        pendingDeletion = nil
+        switch target.id {
+        case .folder(let fid):
+            if focusedFolderId == fid { focusedFolderId = nil }
+            drawioStore.deletePadFolder(id: fid)
+        case .diagram(let did):
+            drawioStore.deleteDiagram(id: did, isDark: isDarkAppearance)
+        }
     }
 
     private func headerIconButton(_ systemName: String, size: CGFloat, box: CGFloat, help: String, a11y: String, action: @escaping () -> Void) -> some View {
@@ -159,7 +204,7 @@ public struct VisualCanvasSidebarPanel: View {
                     .padding(.horizontal, 12).padding(.top, 8)
                 }
             }
-            .contentShape(Rectangle()).onTapGesture { commitRename(); focusedFolderId = nil }
+            .contentShape(Rectangle()).onTapGesture { focusedFolderId = nil }
             .contextMenu {
                 Button(L10n.t("新建画板", "New Pad"), systemImage: "flowchart") { createNewPad(in: nil) }
                 Button(L10n.t("新建文件夹", "New Folder"), systemImage: "folder.badge.plus") { createNewFolder(in: nil) }
@@ -173,11 +218,14 @@ public struct VisualCanvasSidebarPanel: View {
     @ViewBuilder
     private func treeRowView(_ row: TreeRow) -> some View {
         let z = zoom
-        let isSelected: Bool = { switch row.id { case .folder(let fid): return focusedFolderId == fid; case .diagram(let did): return focusedFolderId == nil && drawioStore.activeDiagramId == did } }()
+        let isFocusedFolder: Bool = { if case .folder(let fid) = row.id { return focusedFolderId == fid }; return false }()
+        let isActiveDiagram: Bool = { if case .diagram(let did) = row.id { return drawioStore.activeDiagramId == did }; return false }()
+        let isSelected: Bool = isFocusedFolder || (focusedFolderId == nil && isActiveDiagram)
+        let isSubtleActiveDiagram: Bool = focusedFolderId != nil && isActiveDiagram
         let isHovered = hoveredRowId == row.id, isRenaming = renamingItem == row.id
         let isDropTarget: Bool = { if case .folder(let fid) = row.id { return targetedFolderId == fid }; return false }()
 
-        HStack(spacing: 5) {
+        let rowContent = HStack(spacing: 5) {
             if row.isFolder, case .folder(let fid) = row.id {
                 let isExpanded = expandedFolders.contains(fid)
                 Button { toggleFolder(fid) } label: {
@@ -189,35 +237,49 @@ public struct VisualCanvasSidebarPanel: View {
                     .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText).frame(width: 16)
             } else {
                 Spacer().frame(width: 14)
-                Image(systemName: "flowchart").font(.system(size: 12 * z, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText).frame(width: 16)
+                Image(systemName: "flowchart").font(.system(size: 12 * z, weight: (isSelected || isSubtleActiveDiagram) ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : (isSubtleActiveDiagram ? sidebarStore.accessibleAccentColor.opacity(0.8) : AppleNotesTheme.secondaryText)).frame(width: 16)
             }
             if isRenaming {
-                TextField("", text: $renameDraft).textFieldStyle(.plain).font(.system(size: 12.5 * z, weight: .medium))
-                    .focused($isRenameFieldFocused).onSubmit { commitRename() }.onExitCommand { cancelRename() }
+                AexusStyledInlineRenameField(
+                    initialText: row.title,
+                    placeholder: row.isFolder ? L10n.t("文件夹名称", "Folder Name") : L10n.t("画板名称", "Pad Name"),
+                    fontSize: 12.5 * z,
+                    fontWeight: .medium,
+                    accentColor: sidebarStore.accentColor,
+                    fillColor: AppleNotesTheme.editorBackground,
+                    height: max(20, round(28 * z) - 6),
+                    onCommit: { newTitle, _ in commitRename(item: row.id, newTitle: newTitle) },
+                    onCancel: { _ in cancelRename() }
+                )
+                .id(row.id)
             } else {
-                Text(row.title).font(.system(size: 12.5 * z, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.primaryText.opacity(0.92)).lineLimit(1).truncationMode(.tail)
+                Text(row.title).font(.system(size: 12.5 * z, weight: isSelected ? .semibold : (isSubtleActiveDiagram ? .medium : .regular)))
+                    .foregroundStyle((isSelected || isSubtleActiveDiagram) ? AppleNotesTheme.primaryText : AppleNotesTheme.primaryText.opacity(0.92)).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 4)
         }
         .padding(.leading, CGFloat(row.depth) * 14 + 6).padding(.trailing, 8).frame(height: round(28 * z))
         .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(
-            isDropTarget ? sidebarStore.accentColor.opacity(0.18) : (isSelected ? AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor) : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear))
+            isDropTarget
+                ? sidebarStore.accentColor.opacity(0.18)
+                : (isSelected
+                    ? AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor)
+                    : (isSubtleActiveDiagram
+                        ? sidebarStore.accentColor.opacity(0.08)
+                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)))
         ))
         .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(isDropTarget ? sidebarStore.accentColor.opacity(0.7) : Color.clear, lineWidth: 1))
         .contentShape(Rectangle())
         .onHover { if $0 { hoveredRowId = row.id } else if hoveredRowId == row.id { hoveredRowId = nil } }
         .aexusPointingHand()
-        .onTapGesture(count: 2) { beginRename(item: row.id, currentTitle: row.title) }
-        .onTapGesture(count: 1) {
-            if renamingItem != nil && renamingItem != row.id { commitRename() }
+        .onTapGesture {
+            guard !isRenaming else { return }
             switch row.id {
             case .folder(let fid): focusedFolderId = fid; toggleFolder(fid)
-            case .diagram(let did): focusedFolderId = nil; drawioStore.selectDiagram(id: did, isDark: isDarkAppearance); appState.openDrawioStudio(diagramId: did)
+            case .diagram(let did): focusedFolderId = nil; appState.openDrawioStudio(diagramId: did)
             }
         }
-        .draggable(dragPayload(for: row.id))
         .dropDestination(for: String.self) { items, _ in
             targetedFolderId = nil; guard let payload = items.first else { return false }
             switch row.id {
@@ -228,6 +290,12 @@ public struct VisualCanvasSidebarPanel: View {
             if case .folder(let fid) = row.id { targetedFolderId = targeted ? fid : (targetedFolderId == fid ? nil : targetedFolderId) }
         }
         .contextMenu { rowContextMenu(for: row) }
+
+        if isRenaming {
+            rowContent
+        } else {
+            rowContent.draggable(dragPayload(for: row.id))
+        }
     }
 
     @ViewBuilder
@@ -237,47 +305,46 @@ public struct VisualCanvasSidebarPanel: View {
             Button(L10n.t("在此文件夹新建画板", "New Pad Here"), systemImage: "plus") { expandedFolders.insert(fid); createNewPad(in: fid) }
             Button(L10n.t("新建子文件夹", "New Subfolder"), systemImage: "folder.badge.plus") { expandedFolders.insert(fid); createNewFolder(in: fid) }
             Divider()
-            Button(L10n.t("重命名", "Rename"), systemImage: "pencil") { beginRename(item: row.id, currentTitle: row.title) }
+            Button(L10n.t("重命名", "Rename"), systemImage: "pencil") { beginRename(item: row.id) }
             if drawioStore.padFolders.first(where: { $0.id == fid })?.parentId != nil {
                 Button(L10n.t("移至顶层", "Move to Top Level"), systemImage: "arrow.up.to.line") { drawioStore.movePadFolder(id: fid, toParent: nil) }
             }
             Divider()
-            Button(L10n.t("删除文件夹", "Delete Folder"), systemImage: "trash", role: .destructive) { if focusedFolderId == fid { focusedFolderId = nil }; drawioStore.deletePadFolder(id: fid) }
+            Button(L10n.t("删除文件夹", "Delete Folder"), systemImage: "trash", role: .destructive) { pendingDeletion = PendingDeletion(id: .folder(fid), title: row.title) }
         case .diagram(let did):
-            Button(L10n.t("重命名", "Rename"), systemImage: "pencil") { beginRename(item: row.id, currentTitle: row.title) }
+            Button(L10n.t("重命名", "Rename"), systemImage: "pencil") { beginRename(item: row.id) }
             Button(L10n.t("创建副本", "Duplicate"), systemImage: "plus.square.on.square") { drawioStore.duplicateDiagram(id: did, isDark: isDarkAppearance) }
             if drawioStore.diagrams.first(where: { $0.id == did })?.padFolderId != nil {
                 Button(L10n.t("移至顶层", "Move to Top Level"), systemImage: "arrow.up.to.line") { drawioStore.moveDiagram(id: did, toPadFolder: nil) }
             }
             Divider()
-            Button(L10n.t("删除画板", "Delete Pad"), systemImage: "trash", role: .destructive) { drawioStore.deleteDiagram(id: did, isDark: isDarkAppearance) }
+            Button(L10n.t("删除画板", "Delete Pad"), systemImage: "trash", role: .destructive) { pendingDeletion = PendingDeletion(id: .diagram(did), title: row.title) }
         }
     }
 
     private func toggleFolder(_ fid: UUID) { withAnimation(AexusMotion.snappySpring) { if expandedFolders.contains(fid) { expandedFolders.remove(fid) } else { expandedFolders.insert(fid) } } }
 
     private func createNewFolder(in parentId: UUID?) {
-        commitRename(); if let parentId { expandedFolders.insert(parentId) }
+        if let parentId { expandedFolders.insert(parentId) }
         if let created = drawioStore.createPadFolder(name: L10n.t("新建文件夹", "New Folder"), parentId: parentId) {
-            focusedFolderId = created.id; expandedFolders.insert(created.id); beginRename(item: .folder(created.id), currentTitle: created.name)
+            focusedFolderId = created.id; expandedFolders.insert(created.id); beginRename(item: .folder(created.id))
         }
     }
 
     private func createNewPad(in folderId: UUID?) {
-        commitRename(); if let folderId { expandedFolders.insert(folderId) }
+        if let folderId { expandedFolders.insert(folderId) }
         if let created = drawioStore.createBlankDiagram(title: L10n.t("未命名画板", "Untitled Pad"), folderId: nil, isDark: isDarkAppearance) {
             if let folderId { drawioStore.moveDiagram(id: created.id, toPadFolder: folderId) }
-            focusedFolderId = nil; appState.openDrawioStudio(diagramId: created.id); beginRename(item: .diagram(created.id), currentTitle: created.title)
+            focusedFolderId = nil; appState.openDrawioStudio(diagramId: created.id); beginRename(item: .diagram(created.id))
         }
     }
 
-    private func beginRename(item: TreeItemID, currentTitle: String) { renamingItem = item; renameDraft = currentTitle; DispatchQueue.main.async { isRenameFieldFocused = true } }
-    private func cancelRename() { renamingItem = nil; isRenameFieldFocused = false }
+    private func beginRename(item: TreeItemID) { renamingItem = item }
+    private func cancelRename() { renamingItem = nil }
 
-    private func commitRename() {
-        guard let item = renamingItem else { return }
-        let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        renamingItem = nil; isRenameFieldFocused = false
+    private func commitRename(item: TreeItemID, newTitle: String) {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if renamingItem == item { renamingItem = nil }
         guard !trimmed.isEmpty else { return }
         switch item {
         case .folder(let fid): drawioStore.renamePadFolder(id: fid, name: trimmed)

@@ -93,7 +93,7 @@ public struct MainWorkspaceView: View {
 
             if let toast = appState.toastItem {
                 ToastHUDView(toast: toast, accentColor: sidebarStore.accessibleAccentColor)
-                    .padding(.bottom, 52)
+                    .padding(.bottom, (sidebarStore.centerMode == .drawioStudio || sidebarStore.centerMode == .topologyStudio) ? 68 : 52)
                     .transition(.asymmetric(
                         insertion: .move(edge: .bottom).combined(with: .scale(scale: 0.94)).combined(with: .opacity),
                         removal: .opacity.combined(with: .scale(scale: 0.96))

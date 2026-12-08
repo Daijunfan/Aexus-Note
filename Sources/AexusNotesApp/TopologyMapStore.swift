@@ -49,6 +49,58 @@ public final class TopologyMapStore: ObservableObject {
 
     public let detachedEditorCommandController = EditorCommandController()
 
+    public enum CanvasZoomCommand { case zoomIn, zoomOut, reset }
+    @Published public var pendingZoomCommand: (id: UUID, command: CanvasZoomCommand)? = nil
+
+    private struct MapUndoSnapshot {
+        let title: String
+        let nodes: [TopologyNode]
+        let edges: [TopologyEdge]
+    }
+    private var undoStacks: [UUID: [MapUndoSnapshot]] = [:]
+    private var redoStacks: [UUID: [MapUndoSnapshot]] = [:]
+    private let maxUndoDepth = 40
+
+    public var canUndoActiveMap: Bool {
+        guard let id = activeMapId else { return false }
+        return !(undoStacks[id]?.isEmpty ?? true)
+    }
+
+    public var canRedoActiveMap: Bool {
+        guard let id = activeMapId else { return false }
+        return !(redoStacks[id]?.isEmpty ?? true)
+    }
+
+    public func triggerZoomCommand(_ command: CanvasZoomCommand) {
+        pendingZoomCommand = (UUID(), command)
+    }
+
+    public func undoActiveMap() {
+        guard var current = activeMap, var stack = undoStacks[current.id], let prev = stack.popLast() else { return }
+        undoStacks[current.id] = stack
+        redoStacks[current.id, default: []].append(MapUndoSnapshot(title: current.title, nodes: current.nodes, edges: current.edges))
+        current.title = prev.title
+        current.nodes = prev.nodes
+        current.edges = prev.edges
+        if let selId = selectedNodeId, !current.nodes.contains(where: { $0.id == selId }) { selectedNodeId = nil }
+        if let selEdgeId = selectedEdgeId, !current.edges.contains(where: { $0.id == selEdgeId }) { selectedEdgeId = nil }
+        if let openId = openNoteNodeId, !current.nodes.contains(where: { $0.id == openId }) { openNoteNodeId = nil }
+        persistActiveMap(current, recordUndo: false)
+    }
+
+    public func redoActiveMap() {
+        guard var current = activeMap, var stack = redoStacks[current.id], let next = stack.popLast() else { return }
+        redoStacks[current.id] = stack
+        undoStacks[current.id, default: []].append(MapUndoSnapshot(title: current.title, nodes: current.nodes, edges: current.edges))
+        current.title = next.title
+        current.nodes = next.nodes
+        current.edges = next.edges
+        if let selId = selectedNodeId, !current.nodes.contains(where: { $0.id == selId }) { selectedNodeId = nil }
+        if let selEdgeId = selectedEdgeId, !current.edges.contains(where: { $0.id == selEdgeId }) { selectedEdgeId = nil }
+        if let openId = openNoteNodeId, !current.nodes.contains(where: { $0.id == openId }) { openNoteNodeId = nil }
+        persistActiveMap(current, recordUndo: false)
+    }
+
     private var hasBootstrapped = false
     private var pendingDetachedSaveTasks: [UUID: Task<Void, Never>] = [:]
     private var dirtyDetachedNoteIds: Set<UUID> = []
@@ -730,7 +782,17 @@ public final class TopologyMapStore: ObservableObject {
         return summaries.first(where: { !$0.isDeleted && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target })?.id
     }
 
-    private func persistActiveMap(_ map: TopologyMapDocument) {
+    private func persistActiveMap(_ map: TopologyMapDocument, recordUndo: Bool = true) {
+        if recordUndo, let idx = maps.firstIndex(where: { $0.id == map.id }) {
+            let prev = maps[idx]
+            if prev.nodes != map.nodes || prev.edges != map.edges || prev.title != map.title {
+                var stack = undoStacks[map.id] ?? []
+                stack.append(MapUndoSnapshot(title: prev.title, nodes: prev.nodes, edges: prev.edges))
+                if stack.count > maxUndoDepth { stack.removeFirst(stack.count - maxUndoDepth) }
+                undoStacks[map.id] = stack
+                redoStacks[map.id] = []
+            }
+        }
         do {
             let saved = try repository.saveMap(map)
             if let idx = maps.firstIndex(where: { $0.id == saved.id }) {

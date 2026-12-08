@@ -39,7 +39,8 @@ public struct DrawioFloatingToolbarView: View {
     private enum DockTier { case fullWithLabels, fullIconsOnly, compactShapes, narrow, ultraNarrow }
 
     private var resolvedDockTier: DockTier {
-        let w = availableWidth ?? (isCompact ? 680 : 1080)
+        let rawWidth = availableWidth ?? (isCompact ? 680 : 1080)
+        let w = max(0, rawWidth - 240)
         if w >= 960 && !isCompact { return .fullWithLabels }
         if w >= 820 { return .fullIconsOnly }
         if w >= 700 { return .compactShapes }

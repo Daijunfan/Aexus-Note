@@ -111,6 +111,13 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
             if isRedo { textView.undoManager?.redo() } else { textView.undoManager?.undo() }
             return true
         }
+        if let appState, appState.sidebarStore.centerMode == .topologyStudio {
+            if isRedo && appState.topologyMapStore.canRedoActiveMap {
+                appState.topologyMapStore.redoActiveMap(); return true
+            } else if !isRedo && appState.topologyMapStore.canUndoActiveMap {
+                appState.topologyMapStore.undoActiveMap(); return true
+            }
+        }
         if let appState, isWorkspaceDatabaseActive(appState) {
             if isRedo && appState.workspaceStore.canRedo {
                 withAnimation(WorkspaceDesignTokens.microSpring) { appState.workspaceStore.redoLastAction() }; return true
@@ -149,7 +156,17 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
             if isZoomIn || isZoomOut || isResetZoom {
                 guard let appState = self?.appState else { return event }
                 DispatchQueue.main.async {
-                    if isZoomIn { appState.zoomIn() } else if isZoomOut { appState.zoomOut() } else { appState.resetZoom() }
+                    if appState.sidebarStore.centerMode == .topologyStudio {
+                        if isZoomIn { appState.topologyMapStore.triggerZoomCommand(.zoomIn) }
+                        else if isZoomOut { appState.topologyMapStore.triggerZoomCommand(.zoomOut) }
+                        else { appState.topologyMapStore.triggerZoomCommand(.reset) }
+                    } else if appState.sidebarStore.centerMode == .drawioStudio {
+                        if isZoomIn { appState.drawioStore.canvasController.performCommand("zoomIn") }
+                        else if isZoomOut { appState.drawioStore.canvasController.performCommand("zoomOut") }
+                        else { appState.drawioStore.canvasController.performCommand("resetView") }
+                    } else {
+                        if isZoomIn { appState.zoomIn() } else if isZoomOut { appState.zoomOut() } else { appState.resetZoom() }
+                    }
                 }
                 return nil
             }

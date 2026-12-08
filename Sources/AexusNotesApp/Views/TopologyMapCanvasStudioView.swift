@@ -23,6 +23,9 @@ public struct TopologyMapCanvasStudioView: View {
     @State private var draggingNodeId: UUID? = nil; @State private var liveNodeDragDelta: CGSize = .zero
     @State private var connectingFromNodeId: UUID? = nil; @State private var connectionCursorWorld: CGPoint = .zero
     @State private var hoveredConnectionTargetId: UUID? = nil; @State private var hoveredNodeId: UUID? = nil
+    @State private var hoveredConnectorNodeId: UUID? = nil
+    @State private var isCanvasHovered = false
+    @State private var scrollMonitor: Any? = nil
     @State private var editingNodeTitleId: UUID? = nil; @State private var nodeTitleDraft = ""
     @State private var editingEdgeLabelId: UUID? = nil; @State private var edgeLabelDraft = ""; @State private var edgeLabelDirty = false
     @State private var isBindPopoverPresented = false
@@ -33,6 +36,7 @@ public struct TopologyMapCanvasStudioView: View {
     @State private var splitDragStartWidth: CGFloat? = nil
     @State private var isSplitHandleHovered = false
     @State private var isSplitHandleDragging = false
+    @FocusState private var isCanvasFocused: Bool
     @FocusState private var isNodeTitleFieldFocused: Bool; @FocusState private var isEdgeLabelFieldFocused: Bool
     private let nodeCardWidth: CGFloat = 176; private let nodeCardMinHeight: CGFloat = 52
     private static let colorPalette: [(name: String, hex: String)] = [
@@ -51,8 +55,8 @@ public struct TopologyMapCanvasStudioView: View {
             headerBar; HairlineDivider(axis: .horizontal)
             if let activeMap = mapStore.activeMap {
                 GeometryReader { outerGeo in
-                    let maxSplit = max(320, min(680, outerGeo.size.width * 0.58))
-                    let effectiveSplitWidth = min(maxSplit, max(300, liveSplitWidth ?? CGFloat(persistedSplitWidth)))
+                    let maxSplit = max(280, min(680, min(outerGeo.size.width * 0.56, outerGeo.size.width - 320)))
+                    let effectiveSplitWidth = min(maxSplit, max(280, liveSplitWidth ?? CGFloat(persistedSplitWidth)))
                     HStack(spacing: 0) {
                         canvasArea(map: activeMap).frame(maxWidth: .infinity, maxHeight: .infinity)
                         if let openNode = mapStore.openNoteNode, openNode.noteBinding.isBound {
@@ -103,7 +107,11 @@ public struct TopologyMapCanvasStudioView: View {
             editingNodeTitleId = nil; editingEdgeLabelId = nil
             DispatchQueue.main.async { fitCanvasToContent() }
         }
+        .onChange(of: mapStore.selectedNodeId) { _, _ in
+            isBindPopoverPresented = false; isColorPopoverPresented = false
+        }
         .onChange(of: mapStore.selectedEdgeId) { oldEdgeId, newEdgeId in
+            isEdgeColorPopoverPresented = false
             if edgeLabelDirty, let oldEdgeId, let oldEdge = mapStore.activeMap?.edges.first(where: { $0.id == oldEdgeId }) {
                 let trimmed = edgeLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed != oldEdge.label { mapStore.updateEdgeLabel(edgeId: oldEdgeId, label: trimmed) }
@@ -113,12 +121,27 @@ public struct TopologyMapCanvasStudioView: View {
                 edgeLabelDraft = edge.label
             } else { editingEdgeLabelId = nil; edgeLabelDraft = "" }
         }
+        .onChange(of: mapStore.pendingZoomCommand?.id) { _, _ in
+            guard let cmd = mapStore.pendingZoomCommand?.command else { return }
+            let center = CGPoint(x: canvasViewportSize.width / 2, y: canvasViewportSize.height / 2)
+            switch cmd {
+            case .zoomIn: applyZoom(zoomScale + 0.15, around: center)
+            case .zoomOut: applyZoom(zoomScale - 0.15, around: center)
+            case .reset: fitCanvasToContent()
+            }
+        }
         .onChange(of: mapStore.openNoteNodeId) { _, _ in
             if let openNode = mapStore.openNoteNode, case .linkedNote(let noteId) = openNode.noteBinding { onPreviewNoteChanged?(noteId) }
             else { onPreviewNoteChanged?(nil) }
         }
-        .onAppear { DispatchQueue.main.async { fitCanvasToContent() } }
-        .onDisappear { mapStore.flushPendingDetachedNoteSaves() }
+        .onAppear {
+            installScrollWheelMonitor()
+            DispatchQueue.main.async { fitCanvasToContent() }
+        }
+        .onDisappear {
+            removeScrollWheelMonitor()
+            mapStore.flushPendingDetachedNoteSaves()
+        }
     }
 
     // MARK: - Minimal Header Bar (42pt)
@@ -202,20 +225,21 @@ public struct TopologyMapCanvasStudioView: View {
         .contentShape(Rectangle())
         .onHover { hovering in
             if hovering && !isSplitHandleHovered { NSCursor.resizeLeftRight.push() }
-            else if !hovering && isSplitHandleHovered { NSCursor.pop() }
+            else if !hovering && isSplitHandleHovered && !isSplitHandleDragging { NSCursor.pop() }
             isSplitHandleHovered = hovering
         }
-        .onDisappear { if isSplitHandleHovered { NSCursor.pop(); isSplitHandleHovered = false } }
+        .onDisappear { if isSplitHandleHovered || isSplitHandleDragging { NSCursor.pop(); isSplitHandleHovered = false; isSplitHandleDragging = false } }
         .gesture(
             DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .onChanged { value in
                     if splitDragStartWidth == nil { splitDragStartWidth = currentWidth; isSplitHandleDragging = true }
                     let proposed = (splitDragStartWidth ?? currentWidth) - value.translation.width
-                    liveSplitWidth = min(maxWidth, max(300, proposed))
+                    liveSplitWidth = min(maxWidth, max(280, proposed))
                 }
                 .onEnded { _ in
                     if let finalW = liveSplitWidth { persistedSplitWidth = Double(finalW) }
                     liveSplitWidth = nil; splitDragStartWidth = nil; isSplitHandleDragging = false
+                    if !isSplitHandleHovered { NSCursor.pop() }
                 }
         )
     }
@@ -250,12 +274,14 @@ public struct TopologyMapCanvasStudioView: View {
                 })
                 .simultaneousGesture(SpatialTapGesture(count: 1).onEnded { value in
                     commitInlineEdits()
+                    NSApp.keyWindow?.makeFirstResponder(nil)
+                    isCanvasFocused = true
                     if let hitEdge = hitTestEdge(atScreenPoint: value.location, map: map, nodesById: nodesById) {
                         mapStore.selectedEdgeId = hitEdge.id; return
                     }
                     mapStore.selectedNodeId = nil; mapStore.selectedEdgeId = nil
                 })
-                .gesture(DragGesture(minimumDistance: 3)
+                .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("mapCanvas"))
                     .onChanged { value in
                         if basePanOffset == nil { basePanOffset = panOffset }
                         let base = basePanOffset ?? .zero
@@ -266,7 +292,8 @@ public struct TopologyMapCanvasStudioView: View {
                 .gesture(MagnificationGesture()
                     .onChanged { value in
                         if baseZoomScale == nil { baseZoomScale = zoomScale }
-                        zoomScale = min(2.2, max(0.35, (baseZoomScale ?? 1.0) * value))
+                        let target = (baseZoomScale ?? 1.0) * value
+                        applyZoom(target, around: CGPoint(x: size.width / 2, y: size.height / 2))
                     }
                     .onEnded { _ in baseZoomScale = nil }
                 )
@@ -293,16 +320,19 @@ public struct TopologyMapCanvasStudioView: View {
 
                 VStack {
                     Spacer()
-                    if let selectedNode = mapStore.selectedNode { selectedNodeActionBar(node: selectedNode).padding(.bottom, 16) }
-                    else if let selectedEdge = mapStore.selectedEdge { selectedEdgeActionBar(edge: selectedEdge).padding(.bottom, 16) }
-                }
-
-                VStack {
-                    Spacer()
-                    HStack { zoomControlsPill.padding(.leading, 14).padding(.bottom, 16); Spacer() }
+                    HStack(alignment: .center, spacing: 10) {
+                        zoomControlsPill.fixedSize()
+                        Spacer(minLength: 4)
+                        if let selectedNode = mapStore.selectedNode { selectedNodeActionBar(node: selectedNode) }
+                        else if let selectedEdge = mapStore.selectedEdge { selectedEdgeActionBar(edge: selectedEdge) }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.horizontal, 14).padding(.bottom, 16)
                 }
             }
-            .clipped().focusable().focusEffectDisabled()
+            .coordinateSpace(name: "mapCanvas")
+            .onHover { isCanvasHovered = $0 }
+            .clipped().focusable().focused($isCanvasFocused).focusEffectDisabled()
             .contextMenu {
                 Button(L10n.t("新建节点", "New Node"), systemImage: "plus") {
                     if let created = mapStore.addNode(title: L10n.t("新节点", "New Node"), at: viewportCenterWorldPoint(), binding: .unbound) {
@@ -333,8 +363,9 @@ public struct TopologyMapCanvasStudioView: View {
                 }
                 return .ignored
             }
-            .onKeyPress(.delete) {
+            .onKeyPress(keys: [.delete, .deleteForward], phases: .down) { _ in
                 guard editingNodeTitleId == nil && editingEdgeLabelId == nil else { return .ignored }
+                if NSApp.keyWindow?.firstResponder is NSText { return .ignored }
                 if let nodeId = mapStore.selectedNodeId { mapStore.deleteNode(nodeId: nodeId); return .handled }
                 if let edgeId = mapStore.selectedEdgeId { mapStore.deleteEdge(edgeId: edgeId); return .handled }
                 return .ignored
@@ -344,11 +375,51 @@ public struct TopologyMapCanvasStudioView: View {
         }
     }
 
-    // MARK: - Coordinate Helpers
+    // MARK: - Coordinate, Zoom & Trackpad Scroll Helpers
 
     private func worldToScreen(_ pt: CGPoint) -> CGPoint { CGPoint(x: pt.x * zoomScale + panOffset.width, y: pt.y * zoomScale + panOffset.height) }
     private func screenToWorld(_ pt: CGPoint) -> CGPoint { CGPoint(x: (pt.x - panOffset.width) / max(0.01, zoomScale), y: (pt.y - panOffset.height) / max(0.01, zoomScale)) }
     private func viewportCenterWorldPoint() -> CGPoint { screenToWorld(CGPoint(x: canvasViewportSize.width / 2, y: canvasViewportSize.height / 2)) }
+
+    private func applyZoom(_ proposed: CGFloat, around anchor: CGPoint) {
+        let clamped = min(2.2, max(0.35, proposed))
+        let ratio = clamped / max(0.01, zoomScale)
+        guard abs(ratio - 1.0) > 0.0001 else { return }
+        panOffset = CGSize(
+            width: anchor.x - (anchor.x - panOffset.width) * ratio,
+            height: anchor.y - (anchor.y - panOffset.height) * ratio
+        )
+        zoomScale = clamped
+    }
+
+    private func installScrollWheelMonitor() {
+        removeScrollWheelMonitor()
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+            guard isCanvasHovered,
+                  NSApp.keyWindow?.attachedSheet == nil,
+                  appState.sidebarStore.centerMode == .topologyStudio else { return event }
+            let flags = event.modifierFlags.intersection([.command, .option, .control])
+            if flags.contains(.command) || flags.contains(.option) {
+                let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.004 : event.scrollingDeltaY * 0.04
+                if abs(delta) > 0.0001 {
+                    let anchor = CGPoint(x: canvasViewportSize.width / 2, y: canvasViewportSize.height / 2)
+                    applyZoom(zoomScale * (1.0 + delta), around: anchor)
+                }
+                return nil
+            }
+            let dx = event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.scrollingDeltaX * 12
+            let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
+            if abs(dx) > 0.01 || abs(dy) > 0.01 {
+                panOffset = CGSize(width: panOffset.width + dx, height: panOffset.height + dy)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeScrollWheelMonitor() {
+        if let monitor = scrollMonitor { NSEvent.removeMonitor(monitor); scrollMonitor = nil }
+    }
 
     private func fitCanvasToContent() {
         guard let map = mapStore.activeMap, !map.nodes.isEmpty else { panOffset = .zero; zoomScale = 1.0; return }
@@ -490,15 +561,21 @@ public struct TopologyMapCanvasStudioView: View {
     private func nodeCardView(node: TopologyNode, map: TopologyMapDocument) -> some View {
         let screenPos = worldToScreen(effectiveWorldPos(for: node))
         let isSelected = mapStore.selectedNodeId == node.id, isTargetHovered = hoveredConnectionTargetId == node.id
-        let showConnector = hoveredNodeId == node.id || isSelected || connectingFromNodeId == node.id
+        let isEditingThis = editingNodeTitleId == node.id
+        let showConnector = !isEditingThis && (hoveredNodeId == node.id || hoveredConnectorNodeId == node.id || isSelected || connectingFromNodeId == node.id)
         let accent = sidebarStore.accessibleAccentColor
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 if let hex = node.colorHex { Circle().fill(Color(hex: hex)).frame(width: 8, height: 8) }
-                if editingNodeTitleId == node.id {
+                if isEditingThis {
                     TextField("", text: $nodeTitleDraft).textFieldStyle(.plain).font(.system(size: 13, weight: .semibold))
-                        .focused($isNodeTitleFieldFocused).onSubmit { commitNodeTitleRename() }.onExitCommand { cancelNodeTitleRename() }
+                        .focused($isNodeTitleFieldFocused)
+                        .onSubmit { commitNodeTitleRename() }
+                        .onExitCommand { cancelNodeTitleRename() }
+                        .onChange(of: isNodeTitleFieldFocused) { _, focused in
+                            if !focused && editingNodeTitleId == node.id { commitNodeTitleRename() }
+                        }
                 } else {
                     Text(node.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(AppleNotesTheme.primaryText).lineLimit(2).multilineTextAlignment(.leading)
                 }
@@ -515,16 +592,23 @@ public struct TopologyMapCanvasStudioView: View {
         .overlay(alignment: .trailing) { if showConnector { singleConnectorHandle(node: node, map: map).offset(x: 11) } }
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onTapGesture(count: 2) { beginNodeTitleRename(node: node) }
-        .onTapGesture(count: 1) {
+        .simultaneousGesture(TapGesture(count: 1).onEnded {
             if editingNodeTitleId != nil && editingNodeTitleId != node.id { commitNodeTitleRename() }
-            editingEdgeLabelId = nil; mapStore.selectedNodeId = node.id
-        }
-        .gesture(DragGesture(minimumDistance: 3)
+            editingEdgeLabelId = nil
+            mapStore.selectedNodeId = node.id
+            if !isEditingThis {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                isCanvasFocused = true
+            }
+        })
+        .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("mapCanvas"))
             .onChanged { value in
+                guard editingNodeTitleId != node.id else { return }
                 if draggingNodeId != node.id { draggingNodeId = node.id; mapStore.selectedNodeId = node.id }
                 liveNodeDragDelta = value.translation
             }
             .onEnded { value in
+                guard editingNodeTitleId != node.id else { return }
                 let finalX = node.x + Double(value.translation.width / max(0.01, zoomScale))
                 let finalY = node.y + Double(value.translation.height / max(0.01, zoomScale))
                 draggingNodeId = nil; liveNodeDragDelta = .zero
@@ -543,13 +627,18 @@ public struct TopologyMapCanvasStudioView: View {
             Circle().fill(sidebarStore.accessibleAccentColor).frame(width: 18, height: 18)
             Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.white)
         }
+        .padding(4)
+        .contentShape(Circle())
+        .onHover { hovering in
+            if hovering { hoveredConnectorNodeId = node.id }
+            else if hoveredConnectorNodeId == node.id { hoveredConnectorNodeId = nil }
+        }
         .aexusPointingHand()
         .help(L10n.t("拖到其他节点连线，或拖到空白处新建连接节点", "Drag to connect to another node, or drop on canvas to spawn a connected node"))
-        .gesture(DragGesture(minimumDistance: 2)
+        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named("mapCanvas"))
             .onChanged { value in
                 if connectingFromNodeId == nil { connectingFromNodeId = node.id }
-                let cursorWorld = CGPoint(x: node.x + Double(nodeCardWidth) / 2 + 11 + Double(value.translation.width),
-                                          y: node.y + Double(value.translation.height))
+                let cursorWorld = screenToWorld(value.location)
                 connectionCursorWorld = cursorWorld
                 hoveredConnectionTargetId = hitTestNode(atWorldPoint: cursorWorld, in: map, excluding: node.id)?.id
             }
@@ -557,12 +646,20 @@ public struct TopologyMapCanvasStudioView: View {
                 if let srcId = connectingFromNodeId {
                     if let targetId = hoveredConnectionTargetId {
                         _ = mapStore.connectNodes(sourceId: srcId, targetId: targetId)
-                    } else if hypot(value.translation.width, value.translation.height) > 54,
-                              let created = mapStore.addNode(title: L10n.t("新节点", "New Node"), at: connectionCursorWorld, binding: .unbound, connectFrom: srcId) {
-                        beginNodeTitleRename(node: created)
+                    } else if hypot(value.translation.width, value.translation.height) > 48 {
+                        var spawnPt = screenToWorld(value.location)
+                        let dx = spawnPt.x - node.x, dy = spawnPt.y - node.y
+                        let minDist = Double(nodeCardWidth) + 36
+                        let dist = hypot(dx, dy)
+                        if dist < minDist && dist > 1 {
+                            spawnPt = CGPoint(x: node.x + dx / dist * minDist, y: node.y + dy / dist * minDist)
+                        }
+                        if let created = mapStore.addNode(title: L10n.t("新节点", "New Node"), at: spawnPt, binding: .unbound, connectFrom: srcId) {
+                            beginNodeTitleRename(node: created)
+                        }
                     }
                 }
-                connectingFromNodeId = nil; hoveredConnectionTargetId = nil
+                connectingFromNodeId = nil; hoveredConnectionTargetId = nil; hoveredConnectorNodeId = nil
             }
         )
     }
@@ -759,8 +856,9 @@ public struct TopologyMapCanvasStudioView: View {
     }
 
     private var zoomControlsPill: some View {
-        HStack(spacing: 2) {
-            Button { zoomScale = max(0.35, zoomScale - 0.15) } label: {
+        let center = CGPoint(x: canvasViewportSize.width / 2, y: canvasViewportSize.height / 2)
+        return HStack(spacing: 2) {
+            Button { applyZoom(zoomScale - 0.15, around: center) } label: {
                 Image(systemName: "minus").font(.system(size: 10.5, weight: .semibold))
                     .frame(width: 24, height: 24).contentShape(Circle())
             }
@@ -771,7 +869,7 @@ public struct TopologyMapCanvasStudioView: View {
             }
             .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.96, cornerRadius: 12, showHoverBackground: true)).aexusPointingHand()
             .help(L10n.t("点击适应画布", "Click to fit view"))
-            Button { zoomScale = min(2.2, zoomScale + 0.15) } label: {
+            Button { applyZoom(zoomScale + 0.15, around: center) } label: {
                 Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold))
                     .frame(width: 24, height: 24).contentShape(Circle())
             }
