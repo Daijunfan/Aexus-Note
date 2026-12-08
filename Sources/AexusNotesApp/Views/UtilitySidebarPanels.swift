@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import AexusCore
 import AexusGraph
+import AexusWorkspace
 
 public struct AttachmentsSidebarPanel: View {
     public let appState: AppState
@@ -233,9 +234,15 @@ struct RecentlyDeletedWorkspaceView: View {
             } label: { Label(L10n.t("恢复", "Restore"), systemImage: "arrow.uturn.backward").padding(.horizontal, 8).padding(.vertical, 5) }
             .buttonStyle(AexusTactileButtonStyle(pressedScale: 0.97, cornerRadius: 7, showHoverBackground: true)).aexusPointingHand()
             .help(L10n.t("恢复 \(title)", "Restore \(title)")).accessibilityLabel(L10n.t("恢复 \(title)", "Restore \(title)"))
-            Menu { Button(L10n.t("永久删除…", "Delete Permanently…"), role: .destructive) { pendingDelete = entry } } label: {
+            WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 168, maxMenuWidth: 210) { _ in
                 Image(systemName: "ellipsis.circle").foregroundStyle(AppleNotesTheme.secondaryText)
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).tint(AppleNotesTheme.secondaryText).fixedSize().accessibilityLabel(L10n.t("页面操作：\(title)", "Page Actions: \(title)"))
+                    .frame(width: 24, height: 24).contentShape(Circle())
+            } content: { dismiss in
+                WorkspaceDropdownRow(title: L10n.t("永久删除…", "Delete Permanently…"), systemImage: "trash", isDestructive: true) {
+                    dismiss(); pendingDelete = entry
+                }
+            }
+            .fixedSize().accessibilityLabel(L10n.t("页面操作：\(title)", "Page Actions: \(title)"))
         }.padding(.horizontal, 10).padding(.vertical, 6).background(AppleNotesTheme.secondarySurface.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
     }
 

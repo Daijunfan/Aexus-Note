@@ -222,49 +222,70 @@ public struct DrawioStudioWorkspaceView: View {
 
     private func pageSwitcherMenu(compact: Bool, nameWidth: CGFloat?) -> some View {
         let currentDisplayName = localizedPageDisplayName(canvasController.currentPageName)
-        return Menu {
+        return WorkspacePopoverDropdown(arrowEdge: .top, minMenuWidth: 210, maxMenuWidth: 270, maxMenuHeight: 360) { isOpen in
+            HStack(spacing: 4) {
+                if !compact || nameWidth == nil { Image(systemName: "square.stack").font(.system(size: 11, weight: .medium)).foregroundStyle(isOpen ? diagramAccentColor : AexusTokens.secondaryInk) }
+                if nameWidth != nil { Text(currentDisplayName).font(.system(size: 11.5, weight: .medium)).foregroundStyle(AexusTokens.primaryInk).lineLimit(1) }
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(AexusTokens.tertiaryInk)
+            }
+            .padding(.horizontal, 5).frame(height: 22)
+            .background(RoundedRectangle(cornerRadius: 5.5, style: .continuous).fill(isOpen ? AexusTokens.hoverFill : Color.clear))
+            .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+        } content: { dismiss in
             if !canvasController.pages.isEmpty {
-                Section(L10n.t("画布页面 (\(canvasController.pages.count))", "Canvas Pages (\(canvasController.pages.count))")) {
-                    ForEach(canvasController.pages) { pg in
-                        let name = localizedPageDisplayName(pg.name)
-                        Button { canvasController.selectPage(id: pg.id) } label: {
-                            if pg.id == canvasController.currentPageId { Label(name, systemImage: "checkmark") } else { Text(name) }
-                        }
+                WorkspaceDropdownSectionHeader(L10n.t("画布页面 (\(canvasController.pages.count))", "Canvas Pages (\(canvasController.pages.count))"))
+                ForEach(canvasController.pages) { pg in
+                    let name = localizedPageDisplayName(pg.name)
+                    WorkspaceDropdownRow(title: name, isSelected: pg.id == canvasController.currentPageId, accentColor: diagramAccentColor) {
+                        dismiss(); canvasController.selectPage(id: pg.id)
                     }
                 }
-                Divider()
+                WorkspaceDropdownDivider()
             }
-            Button { canvasController.createNewPage() } label: { Label(L10n.t("新建页面", "New Page"), systemImage: "plus.rectangle.on.rectangle") }
-            Button { canvasController.duplicateCurrentPage() } label: { Label(L10n.t("复制当前页", "Duplicate Page"), systemImage: "doc.on.doc") }
-            Button { pageRenameDraft = canvasController.currentPageName; isRenamingPageSheetPresented = true } label: { Label(L10n.t("重命名当前页…", "Rename Page…"), systemImage: "pencil") }
+            WorkspaceDropdownRow(title: L10n.t("新建页面", "New Page"), systemImage: "plus.rectangle.on.rectangle", accentColor: diagramAccentColor) {
+                dismiss(); canvasController.createNewPage()
+            }
+            WorkspaceDropdownRow(title: L10n.t("复制当前页", "Duplicate Page"), systemImage: "doc.on.doc", accentColor: diagramAccentColor) {
+                dismiss(); canvasController.duplicateCurrentPage()
+            }
+            WorkspaceDropdownRow(title: L10n.t("重命名当前页…", "Rename Page…"), systemImage: "pencil", accentColor: diagramAccentColor) {
+                dismiss(); pageRenameDraft = canvasController.currentPageName; isRenamingPageSheetPresented = true
+            }
             if canvasController.pages.count > 1 {
-                Divider()
-                Button(role: .destructive) { canvasController.deletePage(id: canvasController.currentPageId) } label: { Label(L10n.t("删除当前页", "Delete Page"), systemImage: "trash") }
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownRow(title: L10n.t("删除当前页", "Delete Page"), systemImage: "trash", isDestructive: true, accentColor: diagramAccentColor) {
+                    dismiss(); canvasController.deletePage(id: canvasController.currentPageId)
+                }
             }
-        } label: {
-            HStack(spacing: 4) {
-                if !compact || nameWidth == nil { Image(systemName: "square.stack").font(.system(size: 11, weight: .medium)).foregroundStyle(AexusTokens.secondaryInk) }
-                if nameWidth != nil { Text(currentDisplayName).font(.system(size: 11.5, weight: .medium)).foregroundStyle(AexusTokens.primaryInk).lineLimit(1) }
-            }
-            .padding(.horizontal, 4).frame(height: 22)
         }
-        .menuStyle(.borderlessButton).tint(AexusTokens.primaryInk).frame(maxWidth: nameWidth.map { $0 + (compact ? 24 : 40) })
-        .fixedSize(horizontal: false, vertical: true).aexusPointingHand()
+        .frame(maxWidth: nameWidth.map { $0 + (compact ? 24 : 40) })
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel(L10n.t("当前画布页 \(currentDisplayName)", "Current page \(currentDisplayName)"))
         .help(L10n.t("切换或管理画布页面 · \(currentDisplayName)", "Switch or manage pages · \(currentDisplayName)"))
     }
 
     private var zoomPercentMenu: some View {
-        Menu {
-            ForEach([50, 75, 100, 125, 150, 200], id: \.self) { pct in Button("\(pct)%") { canvasController.setZoomScale(Double(pct) / 100.0) } }
-            Divider()
-            Button { canvasController.performCommand("fitWindow") } label: { Label(L10n.t("适应窗口大小 (⇧⌘H)", "Fit to Window (⇧⌘H)"), systemImage: "arrow.up.left.and.arrow.down.right.square") }
-            Button { canvasController.performCommand("resetZoom") } label: { Label(L10n.t("重置为 100% (⌘0)", "Reset to 100% (⌘0)"), systemImage: "1.magnifyingglass") }
-        } label: {
+        WorkspacePopoverDropdown(arrowEdge: .top, minMenuWidth: 196, maxMenuWidth: 240, maxMenuHeight: 340) { isOpen in
             Text("\(canvasController.zoomPercent)%").font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(AexusTokens.primaryInk).frame(minWidth: 38).frame(height: 22)
+                .foregroundStyle(isOpen ? diagramAccentColor : AexusTokens.primaryInk)
+                .frame(minWidth: 38).frame(height: 22)
+                .background(RoundedRectangle(cornerRadius: 5.5, style: .continuous).fill(isOpen ? AexusTokens.hoverFill : Color.clear))
+                .contentShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+        } content: { dismiss in
+            ForEach([50, 75, 100, 125, 150, 200], id: \.self) { pct in
+                WorkspaceDropdownRow(title: "\(pct)%", isSelected: canvasController.zoomPercent == pct, accentColor: diagramAccentColor) {
+                    dismiss(); canvasController.setZoomScale(Double(pct) / 100.0)
+                }
+            }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownRow(title: L10n.t("适应窗口大小 (⇧⌘H)", "Fit to Window (⇧⌘H)"), systemImage: "arrow.up.left.and.arrow.down.right.square", accentColor: diagramAccentColor) {
+                dismiss(); canvasController.performCommand("fitWindow")
+            }
+            WorkspaceDropdownRow(title: L10n.t("重置为 100% (⌘0)", "Reset to 100% (⌘0)"), systemImage: "1.magnifyingglass", accentColor: diagramAccentColor) {
+                dismiss(); canvasController.performCommand("resetZoom")
+            }
         }
-        .menuStyle(.borderlessButton).tint(AexusTokens.primaryInk).fixedSize().aexusPointingHand().help(L10n.t("调整缩放比例或适应屏幕", "Zoom level & fit to screen"))
+        .fixedSize().help(L10n.t("调整缩放比例或适应屏幕", "Zoom level & fit to screen"))
     }
 
     // MARK: - Split Note Studio Pane (Right Side, On-Demand)

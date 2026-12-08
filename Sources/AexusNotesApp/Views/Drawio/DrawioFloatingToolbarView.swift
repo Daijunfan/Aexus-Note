@@ -1,6 +1,7 @@
 import SwiftUI
 import AexusCore
 import AexusGraph
+import AexusWorkspace
 
 public struct DrawioFloatingToolbarView: View {
     @ObservedObject public var canvasController: DrawioCanvasController
@@ -91,27 +92,53 @@ public struct DrawioFloatingToolbarView: View {
     }
 
     private func moreShapesMenu(shapes: [QuickShapeButtonSpec], includeSmartEdge: Bool = false) -> some View {
-        Menu {
-            ForEach(shapes) { item in Button { canvasController.insertQuickShape(item.kind) } label: { Label(item.tooltip, systemImage: item.icon) } }
-            if includeSmartEdge {
-                Divider()
-                Button { canvasController.insertQuickShape(.smartEdge) } label: { Label(L10n.t("智能正交连线", "Smart Connector"), systemImage: "point.topleft.down.curvedto.point.bottomright.up") }
+        WorkspacePopoverDropdown(arrowEdge: .top, minMenuWidth: 210, maxMenuWidth: 260, maxMenuHeight: 360) { isOpen in
+            Image(systemName: "plus.square.on.square").font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(isOpen ? accentColor : AexusTokens.secondaryInk)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isOpen ? AexusTokens.selectedFill(accent: accentColor) : Color.clear))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        } content: { dismiss in
+            ForEach(shapes) { item in
+                WorkspaceDropdownRow(title: item.tooltip, systemImage: item.icon, accentColor: accentColor) {
+                    dismiss(); canvasController.insertQuickShape(item.kind)
+                }
             }
-        } label: {
-            Image(systemName: "plus.square.on.square").font(.system(size: 13.5, weight: .medium)).foregroundStyle(AexusTokens.secondaryInk)
-                .frame(width: 30, height: 30).contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }.menuStyle(.borderlessButton).tint(AexusTokens.secondaryInk).fixedSize().aexusPointingHand().help(L10n.t("插入形状", "Insert Shape"))
+            if includeSmartEdge {
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownRow(
+                    title: L10n.t("智能正交连线", "Smart Connector"),
+                    systemImage: "point.topleft.down.curvedto.point.bottomright.up",
+                    isSelected: canvasController.activeToolMode == .connect,
+                    accentColor: accentColor
+                ) { dismiss(); canvasController.insertQuickShape(.smartEdge) }
+            }
+        }
+        .fixedSize().help(L10n.t("插入形状", "Insert Shape"))
     }
 
     private var compactOverflowToolsMenu: some View {
-        Menu {
-            Button { isStencilPopoverPresented = true } label: { Label(L10n.t("图形库", "Shapes"), systemImage: "square.on.circle") }
-            Button { isStylePopoverPresented = true } label: { Label(L10n.t("样式排版", "Style"), systemImage: "paintbrush.pointed") }
-            Button { drawioStore.isTemplateGalleryPresented = true } label: { Label(L10n.t("模板", "Templates"), systemImage: "sparkles.rectangle.stack") }
-        } label: {
-            Image(systemName: "ellipsis.circle").font(.system(size: 13.5, weight: .medium)).foregroundStyle(AexusTokens.secondaryInk)
-                .frame(width: 28, height: 30).contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).tint(AexusTokens.secondaryInk).fixedSize().aexusPointingHand()
+        WorkspacePopoverDropdown(arrowEdge: .top, minMenuWidth: 180, maxMenuWidth: 220) { isOpen in
+            Image(systemName: "ellipsis.circle").font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(isOpen ? accentColor : AexusTokens.secondaryInk)
+                .frame(width: 28, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isOpen ? AexusTokens.selectedFill(accent: accentColor) : Color.clear))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        } content: { dismiss in
+            WorkspaceDropdownRow(
+                title: L10n.t("图形库", "Shapes"), systemImage: "square.on.circle",
+                isSelected: isStencilPopoverPresented || canvasController.isAdvancedShapeDrawerVisible, accentColor: accentColor
+            ) { dismiss(); DispatchQueue.main.async { isStencilPopoverPresented = true } }
+            WorkspaceDropdownRow(
+                title: L10n.t("样式排版", "Style"), systemImage: "paintbrush.pointed",
+                isSelected: isStylePopoverPresented, accentColor: accentColor
+            ) { dismiss(); DispatchQueue.main.async { isStylePopoverPresented = true } }
+            WorkspaceDropdownRow(
+                title: L10n.t("模板", "Templates"), systemImage: "sparkles.rectangle.stack",
+                isSelected: drawioStore.isTemplateGalleryPresented, accentColor: accentColor
+            ) { dismiss(); drawioStore.isTemplateGalleryPresented = true }
+        }
+        .fixedSize()
         .help(L10n.t("图形库、样式与模板", "Shapes, Style & Templates"))
         .popover(isPresented: $isStencilPopoverPresented, arrowEdge: .top) { stencilPopover }
         .popover(isPresented: $isStylePopoverPresented, arrowEdge: .top) { stylePopover }

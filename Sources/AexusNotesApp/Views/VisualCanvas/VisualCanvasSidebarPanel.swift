@@ -93,28 +93,34 @@ public struct VisualCanvasSidebarPanel: View {
             headerIconButton("square.and.arrow.down", size: 13 * min(1.25, z), box: iconBox, help: L10n.t("导入画板 (.drawio / .xml)…", "Import Pad (.drawio / .xml)…"), a11y: L10n.t("导入画板", "Import Pad")) {
                 appState.openDrawioStudio(); drawioStore.importDrawioFilesFromDisk(isDark: isDarkAppearance)
             }
-            Menu {
-                Menu(L10n.t("从精选模板新建", "New from Template")) {
-                    ForEach(DrawioBuiltInTemplate.allCases.filter { $0 != .blankCanvas }) { tpl in
-                        Button {
-                            if let created = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: isDarkAppearance),
-                               let fid = focusedFolderId { drawioStore.moveDiagram(id: created.id, toPadFolder: fid) }
-                            appState.openDrawioStudio()
-                        } label: { Label(tpl.title, systemImage: tpl.icon) }
+            WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 224, maxMenuWidth: 280, maxMenuHeight: 380) { isOpen in
+                Image(systemName: "ellipsis").font(.system(size: 14 * min(1.25, z), weight: .semibold))
+                    .foregroundStyle(isOpen ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText)
+                    .frame(width: iconBox, height: iconBox)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isOpen ? AppleNotesTheme.hoverSurface : Color.clear))
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } content: { dismiss in
+                WorkspaceDropdownSectionHeader(L10n.t("从精选模板新建", "New from Template"))
+                ForEach(DrawioBuiltInTemplate.allCases.filter { $0 != .blankCanvas }) { tpl in
+                    WorkspaceDropdownRow(title: tpl.title, systemImage: tpl.icon, accentColor: sidebarStore.accessibleAccentColor) {
+                        dismiss()
+                        if let created = drawioStore.createDiagramFromTemplate(tpl, createLinkedNotes: false, isDark: isDarkAppearance),
+                           let fid = focusedFolderId { drawioStore.moveDiagram(id: created.id, toPadFolder: fid) }
+                        appState.openDrawioStudio()
                     }
                 }
                 if let activeNote = appState.activeNote, !activeNote.isDeleted, !appState.isNoteRedactedLocked(activeNote) {
                     let noteTitle = activeNote.title.isEmpty ? L10n.t("当前笔记", "Current Note") : activeNote.title
-                    Divider()
-                    Button {
-                        _ = drawioStore.compileNoteToDiagram(note: activeNote, direction: .leftToRight, isDark: isDarkAppearance); appState.openDrawioStudio()
-                    } label: { Label(L10n.t("将「\(noteTitle)」转为画板", "Convert \"\(noteTitle)\" to Pad"), systemImage: "wand.and.stars") }
+                    WorkspaceDropdownDivider()
+                    WorkspaceDropdownRow(title: L10n.t("将「\(noteTitle)」转为画板", "Convert \"\(noteTitle)\" to Pad"), systemImage: "wand.and.stars", accentColor: sidebarStore.accessibleAccentColor) {
+                        dismiss()
+                        _ = drawioStore.compileNoteToDiagram(note: activeNote, direction: .leftToRight, isDark: isDarkAppearance)
+                        appState.openDrawioStudio()
+                    }
                 }
-            } label: {
-                Image(systemName: "ellipsis").font(.system(size: 14 * min(1.25, z), weight: .semibold)).foregroundStyle(AppleNotesTheme.secondaryText).frame(width: iconBox, height: iconBox)
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(AppleNotesTheme.secondaryText).fixedSize()
-            .aexusPointingHand().help(L10n.t("画板选项", "Pad Options")).accessibilityLabel(L10n.t("画板选项", "Pad Options"))
+            .fixedSize()
+            .help(L10n.t("画板选项", "Pad Options")).accessibilityLabel(L10n.t("画板选项", "Pad Options"))
         }
         .foregroundStyle(AppleNotesTheme.secondaryText).padding(.horizontal, 14).padding(.vertical, round(10 * min(1.2, max(0.88, z))))
         .dropDestination(for: String.self) { items, _ in items.first.map { handleDrop(payload: $0, targetFolderId: nil) } ?? false }

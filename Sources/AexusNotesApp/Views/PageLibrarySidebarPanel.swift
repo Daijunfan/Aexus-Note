@@ -143,23 +143,42 @@ struct PageLibrarySidebarPanel: View {
                 headerIconButton("house", fontSize: 13.5 * min(1.25, z), box: iconBox, help: L10n.t("页面主页", "Pages Home")) {
                     commitActiveRenameIfNeeded(); focused = nil; appState.pageTreeCreationDestination = nil; appState.openBlockWorkspace()
                 }
-                Menu {
+                WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 210, maxMenuWidth: 260) { _ in
+                    Image(systemName: "ellipsis").font(.system(size: 14 * min(1.25, z), weight: .semibold)).foregroundStyle(AppleNotesTheme.secondaryText)
+                        .frame(width: iconBox, height: iconBox).contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } content: { dismiss in
                     if let focusedFolder {
-                        Button(L10n.t("在“\(focusedFolder.name)”中新建子文件夹", "New Subfolder in \"\(focusedFolder.name)\""), systemImage: "folder.badge.plus") { createFolder(in: focusedFolder.id) }
-                        Button(L10n.t("新建顶层文件夹", "New Top-Level Folder"), systemImage: "folder.badge.plus") { createFolder(in: nil) }
-                    } else { Button(L10n.t("新建文件夹", "New Folder"), systemImage: "folder.badge.plus") { createFolder(in: nil) } }
-                    Menu(L10n.t("笔记筛选", "Notes Filters"), systemImage: "line.3.horizontal.decrease") {
-                        Button(L10n.t("全部笔记", "All Notes")) { commitActiveRenameIfNeeded(); appState.setExplorerScope(.all) }
-                        Button(L10n.t("快速笔记", "Quick Notes")) { commitActiveRenameIfNeeded(); appState.setExplorerScope(.quick) }
-                        Button(L10n.t("锁定笔记", "Locked Notes")) { commitActiveRenameIfNeeded(); appState.setExplorerScope(.locked) }
+                        WorkspaceDropdownRow(title: L10n.t("在“\(focusedFolder.name)”中新建子文件夹", "New Subfolder in \"\(focusedFolder.name)\""), systemImage: "folder.badge.plus", accentColor: sidebar.accessibleAccentColor) {
+                            dismiss(); createFolder(in: focusedFolder.id)
+                        }
+                        WorkspaceDropdownRow(title: L10n.t("新建顶层文件夹", "New Top-Level Folder"), systemImage: "folder.badge.plus", accentColor: sidebar.accessibleAccentColor) {
+                            dismiss(); createFolder(in: nil)
+                        }
+                    } else {
+                        WorkspaceDropdownRow(title: L10n.t("新建文件夹", "New Folder"), systemImage: "folder.badge.plus", accentColor: sidebar.accessibleAccentColor) {
+                            dismiss(); createFolder(in: nil)
+                        }
                     }
-                    Button(L10n.t("数据库", "Databases"), systemImage: "tablecells") { commitActiveRenameIfNeeded(); appState.openWorkspaceStudio() }
-                    Button(L10n.t("最近删除", "Recently Deleted"), systemImage: "trash") { commitActiveRenameIfNeeded(); showsTrash = true; focused = nil }
-                } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 14 * min(1.25, z), weight: .semibold)).foregroundStyle(AppleNotesTheme.secondaryText).frame(width: iconBox, height: iconBox)
+                    WorkspaceDropdownDivider()
+                    WorkspaceDropdownSectionHeader(L10n.t("笔记筛选", "Notes Filters"))
+                    WorkspaceDropdownRow(title: L10n.t("全部笔记", "All Notes"), systemImage: "doc.text", accentColor: sidebar.accessibleAccentColor) {
+                        dismiss(); commitActiveRenameIfNeeded(); appState.setExplorerScope(.all)
+                    }
+                    WorkspaceDropdownRow(title: L10n.t("快速笔记", "Quick Notes"), systemImage: "bolt.fill", accentColor: sidebar.accessibleAccentColor) {
+                        dismiss(); commitActiveRenameIfNeeded(); appState.setExplorerScope(.quick)
+                    }
+                    WorkspaceDropdownRow(title: L10n.t("锁定笔记", "Locked Notes"), systemImage: "lock.fill", accentColor: sidebar.accessibleAccentColor) {
+                        dismiss(); commitActiveRenameIfNeeded(); appState.setExplorerScope(.locked)
+                    }
+                    WorkspaceDropdownDivider()
+                    WorkspaceDropdownRow(title: L10n.t("数据库", "Databases"), systemImage: "tablecells", accentColor: sidebar.accessibleAccentColor) {
+                        dismiss(); commitActiveRenameIfNeeded(); appState.openWorkspaceStudio()
+                    }
+                    WorkspaceDropdownRow(title: L10n.t("最近删除", "Recently Deleted"), systemImage: "trash", accentColor: sidebar.accessibleAccentColor) {
+                        dismiss(); commitActiveRenameIfNeeded(); showsTrash = true; focused = nil
+                    }
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(AppleNotesTheme.secondaryText)
-                .fixedSize().workspacePointingHand().help(L10n.t("页面选项", "Page Options")).accessibilityLabel(L10n.t("页面选项", "Page Options"))
+                .fixedSize().help(L10n.t("页面选项", "Page Options")).accessibilityLabel(L10n.t("页面选项", "Page Options"))
             }
         }
         .foregroundStyle(AppleNotesTheme.secondaryText).padding(.horizontal, 14).padding(.vertical, round(10 * min(1.2, max(0.88, z))))
@@ -356,30 +375,117 @@ struct PageLibrarySidebarPanel: View {
     }
 
     private func rowMoreMenuButton(for row: Row, z: CGFloat) -> some View {
-        Menu { rowMenu(row) } label: { rowActionMenuLabel("ellipsis", z: z) }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(AppleNotesTheme.secondaryText)
-            .fixedSize().workspacePointingHand()
-            .help(L10n.t("更多操作（重命名、添加子页、复制、移动、删除）", "More actions (Rename, Add subpage, Duplicate, Move, Delete)"))
-            .accessibilityLabel(L10n.t("\(row.displayTitle) 更多操作", "More actions for \(row.displayTitle)"))
+        WorkspacePopoverDropdown(arrowEdge: .trailing, minMenuWidth: 204, maxMenuWidth: 260, maxMenuHeight: 380) { _ in
+            rowActionMenuLabel("ellipsis", z: z)
+        } content: { dismiss in
+            rowCustomDropdownContent(row, dismiss: dismiss)
+        }
+        .fixedSize()
+        .help(L10n.t("更多操作（重命名、添加子页、复制、移动、删除）", "More actions (Rename, Add subpage, Duplicate, Move, Delete)"))
+        .accessibilityLabel(L10n.t("\(row.displayTitle) 更多操作", "More actions for \(row.displayTitle)"))
     }
 
     private func quickAddSubpageMenu(for row: Row, z: CGFloat) -> some View {
-        Menu {
+        WorkspacePopoverDropdown(arrowEdge: .trailing, minMenuWidth: 180, maxMenuWidth: 230) { _ in
+            rowActionMenuLabel("plus", z: z)
+        } content: { dismiss in
             switch row.id {
             case .folder(let id):
-                Button(L10n.t("新建笔记", "New Note"), systemImage: "square.and.pencil") { expanded.insert(row.id); create(.notes, in: .folder(id)) }
-                Button(L10n.t("新建页面", "New Page"), systemImage: "doc.richtext") { expanded.insert(row.id); create(.notion, in: .folder(id)) }
-                Divider()
-                Button(L10n.t("新建子文件夹", "New Subfolder"), systemImage: "folder.badge.plus") { createFolder(in: id) }
+                WorkspaceDropdownRow(title: L10n.t("新建笔记", "New Note"), systemImage: "doc.text", iconColor: sidebar.accessibleAccentColor, accentColor: sidebar.accessibleAccentColor) {
+                    dismiss(); expanded.insert(row.id); create(.notes, in: .folder(id))
+                }
+                WorkspaceDropdownRow(title: L10n.t("新建页面", "New Page"), systemImage: "doc.richtext", accentColor: sidebar.accessibleAccentColor) {
+                    dismiss(); expanded.insert(row.id); create(.notion, in: .folder(id))
+                }
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownRow(title: L10n.t("新建子文件夹", "New Subfolder"), systemImage: "folder.badge.plus", accentColor: sidebar.accessibleAccentColor) {
+                    dismiss(); createFolder(in: id)
+                }
             case .page(let ref):
-                Button(L10n.t("新建子笔记", "New Sub-note"), systemImage: "square.and.pencil") { expanded.insert(row.id); create(.notes, in: .page(ref)) }
-                Button(L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext") { expanded.insert(row.id); create(.notion, in: .page(ref)) }
+                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", iconColor: sidebar.accessibleAccentColor, accentColor: sidebar.accessibleAccentColor) {
+                    dismiss(); expanded.insert(row.id); create(.notes, in: .page(ref))
+                }
+                WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext", accentColor: sidebar.accessibleAccentColor) {
+                    dismiss(); expanded.insert(row.id); create(.notion, in: .page(ref))
+                }
             }
-        } label: { rowActionMenuLabel("plus", z: z) }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(AppleNotesTheme.secondaryText)
-            .fixedSize().workspacePointingHand()
-            .help(L10n.t("在“\(row.displayTitle)”下新建子页面", "Create subpage under \"\(row.displayTitle)\""))
-            .accessibilityLabel(L10n.t("在 \(row.displayTitle) 下新建子页面", "Create subpage under \(row.displayTitle)"))
+        }
+        .fixedSize()
+        .help(L10n.t("在“\(row.displayTitle)”下新建子页面", "Create subpage under \"\(row.displayTitle)\""))
+        .accessibilityLabel(L10n.t("在 \(row.displayTitle) 下新建子页面", "Create subpage under \(row.displayTitle)"))
+    }
+
+    @ViewBuilder
+    private func rowCustomDropdownContent(_ row: Row, dismiss: @escaping () -> Void) -> some View {
+        let accent = sidebar.accessibleAccentColor
+        if showsTrash {
+            if case .page(let ref) = row.id {
+                WorkspaceDropdownRow(title: L10n.t("恢复", "Restore"), systemImage: "arrow.uturn.backward", accentColor: accent) {
+                    dismiss(); appState.restorePage(ref)
+                }
+            }
+        } else {
+            WorkspaceDropdownRow(title: L10n.t("重命名", "Rename"), systemImage: "pencil", accentColor: accent) {
+                dismiss(); startRename(row)
+            }
+            switch row.id {
+            case .folder(let id):
+                WorkspaceDropdownRow(title: L10n.t("打开文件夹主页", "Open Folder Home"), systemImage: "folder", accentColor: accent) {
+                    dismiss(); commitActiveRenameIfNeeded(); expanded.insert(row.id); appState.openPageDestination(.folder(id))
+                }
+                if let folder = appState.foldersById[id], folder.parentId != nil && folder.parentId != appState.defaultFolderId {
+                    WorkspaceDropdownRow(title: L10n.t("移至顶层", "Move to Top Level"), systemImage: "arrow.up.to.line", accentColor: accent) {
+                        dismiss(); commitActiveRenameIfNeeded(); appState.moveFolder(id: id, newParentId: nil)
+                    }
+                }
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownRow(title: L10n.t("新建子文件夹", "New Subfolder"), systemImage: "folder.badge.plus", accentColor: accent) {
+                    dismiss(); createFolder(in: id)
+                }
+                WorkspaceDropdownRow(title: L10n.t("新建笔记", "New Note"), systemImage: "doc.text", iconColor: accent, accentColor: accent) {
+                    dismiss(); expanded.insert(row.id); create(.notes, in: row.destination)
+                }
+                WorkspaceDropdownRow(title: L10n.t("新建页面", "New Page"), systemImage: "doc.richtext", accentColor: accent) {
+                    dismiss(); expanded.insert(row.id); create(.notion, in: row.destination)
+                }
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownRow(title: L10n.t("删除文件夹", "Delete Folder"), systemImage: "trash", isDestructive: true, accentColor: accent) {
+                    dismiss(); deleteItem(row.id)
+                }
+            case .page(let ref):
+                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", iconColor: accent, accentColor: accent) {
+                    dismiss(); expanded.insert(row.id); create(.notes, in: row.destination)
+                }
+                WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext", accentColor: accent) {
+                    dismiss(); expanded.insert(row.id); create(.notion, in: row.destination)
+                }
+                let isLockedNote = ref.kind == .notes && appState.pageLibraryNoteMetadata(for: ref.id)?.isLocked == true
+                WorkspaceDropdownRow(
+                    title: row.hasChildren ? L10n.t("复制页面及子页", "Duplicate Page & Subpages") : L10n.t("复制页面", "Duplicate Page"),
+                    systemImage: "plus.square.on.square",
+                    isDisabled: isLockedNote,
+                    accentColor: accent
+                ) {
+                    dismiss(); commitActiveRenameIfNeeded(); appState.duplicatePageTree(ref)
+                }
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownSectionHeader(L10n.t("移动到", "Move to"))
+                if let rootId = appState.defaultFolderId {
+                    WorkspaceDropdownRow(title: L10n.t("顶层", "Top Level"), systemImage: "arrow.up.to.line", accentColor: accent) {
+                        dismiss(); moveFromMenu(ref, to: .folder(rootId))
+                    }
+                }
+                ForEach(appState.folders.filter { $0.id != appState.defaultFolderId }) { folder in
+                    WorkspaceDropdownRow(title: folder.name, systemImage: "folder", accentColor: accent) {
+                        dismiss(); moveFromMenu(ref, to: .folder(folder.id))
+                    }
+                }
+                WorkspaceDropdownDivider()
+                WorkspaceDropdownRow(title: L10n.t("移到最近删除", "Move to Recently Deleted"), systemImage: "trash", isDestructive: true, accentColor: accent) {
+                    dismiss(); deleteItem(row.id)
+                }
+            }
+        }
     }
 
     @ViewBuilder

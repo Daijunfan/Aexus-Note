@@ -129,34 +129,70 @@ public struct VisualCanvasStudioView: View {
     }
 
     private var nodeFlowOverflowMenu: some View {
-        Menu {
-            Button(L10n.t("重命名…", "Rename…")) { beginRename() }
-            Divider()
-            Button(L10n.t("撤销", "Undo")) { drawioController.performCommand("undo") }
-            Button(L10n.t("重做", "Redo")) { drawioController.performCommand("redo") }
-            Divider()
-            if let diagram = drawioStore.activeDiagram {
-                Button(diagram.autoBindNewNodes ? L10n.t("关闭自动创建笔记", "Disable Auto-Create Notes") : L10n.t("开启自动创建笔记", "Enable Auto-Create Notes")) { drawioStore.toggleAutoBindNewNodes(id: diagram.id) }
+        let accent = sidebarStore.accessibleAccentColor
+        return WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 228, maxMenuWidth: 280, maxMenuHeight: 460) { isOpen in
+            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isOpen ? accent : AexusTokens.secondaryInk)
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isOpen ? AexusTokens.hoverFill : Color.clear))
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        } content: { dismiss in
+            WorkspaceDropdownRow(title: L10n.t("重命名…", "Rename…"), systemImage: "pencil", accentColor: accent) {
+                dismiss(); beginRename()
             }
-            Button(drawioController.isHeatmapEnabled ? L10n.t("隐藏节点状态", "Hide Node Status") : L10n.t("显示节点状态", "Show Node Status")) { drawioController.isHeatmapEnabled.toggle() }
-            Button(drawioController.isWalkthroughActive ? L10n.t("退出演示", "Exit Walkthrough") : L10n.t("演示流程", "Start Walkthrough")) {
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownRow(title: L10n.t("撤销", "Undo"), systemImage: "arrow.uturn.backward", accentColor: accent) {
+                dismiss(); drawioController.performCommand("undo")
+            }
+            WorkspaceDropdownRow(title: L10n.t("重做", "Redo"), systemImage: "arrow.uturn.forward", accentColor: accent) {
+                dismiss(); drawioController.performCommand("redo")
+            }
+            WorkspaceDropdownDivider()
+            if let diagram = drawioStore.activeDiagram {
+                WorkspaceDropdownRow(
+                    title: diagram.autoBindNewNodes ? L10n.t("关闭自动创建笔记", "Disable Auto-Create Notes") : L10n.t("开启自动创建笔记", "Enable Auto-Create Notes"),
+                    systemImage: "doc.badge.plus", isSelected: diagram.autoBindNewNodes, accentColor: accent
+                ) { dismiss(); drawioStore.toggleAutoBindNewNodes(id: diagram.id) }
+            }
+            WorkspaceDropdownRow(
+                title: drawioController.isHeatmapEnabled ? L10n.t("隐藏节点状态", "Hide Node Status") : L10n.t("显示节点状态", "Show Node Status"),
+                systemImage: "flame", isSelected: drawioController.isHeatmapEnabled, accentColor: accent
+            ) { dismiss(); drawioController.isHeatmapEnabled.toggle() }
+            WorkspaceDropdownRow(
+                title: drawioController.isWalkthroughActive ? L10n.t("退出演示", "Exit Walkthrough") : L10n.t("演示流程", "Start Walkthrough"),
+                systemImage: "play.circle", isSelected: drawioController.isWalkthroughActive, accentColor: accent
+            ) {
+                dismiss()
                 if drawioController.isWalkthroughActive { drawioController.stopWalkthrough() }
                 else { drawioController.startWalkthrough { if let id = $0.noteId, drawioStore.containsActiveNote(id: id) { drawioStore.splitStudioNoteId = id } } }
             }
-            Button(drawioController.showCanvasGrid ? L10n.t("隐藏网格", "Hide Grid") : L10n.t("显示网格", "Show Grid")) { drawioController.toggleCanvasGrid() }
-            Menu(L10n.t("导出", "Export")) {
-                Button(L10n.t("节点流图 (.drawio)…", "Node Flow (.drawio)…")) { drawioController.performCommand("exportDrawio") }
-                Button("SVG…") { drawioController.performCommand("exportSvg") }
-                Button("PDF…") { drawioController.performCommand("exportPdf") }
-                Button("PNG…") { drawioController.exportRetinaPNG(scale: 2, transparent: false) }
-                Button(L10n.t("生成综合笔记", "Synthesize to Note")) { drawioStore.requestSynthesizeDiagramToNote() }
+            WorkspaceDropdownRow(
+                title: drawioController.showCanvasGrid ? L10n.t("隐藏网格", "Hide Grid") : L10n.t("显示网格", "Show Grid"),
+                systemImage: "grid", isSelected: drawioController.showCanvasGrid, accentColor: accent
+            ) { dismiss(); drawioController.toggleCanvasGrid() }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownSectionHeader(L10n.t("导出", "Export"))
+            WorkspaceDropdownRow(title: L10n.t("节点流图 (.drawio)…", "Node Flow (.drawio)…"), systemImage: "square.and.arrow.up", accentColor: accent) {
+                dismiss(); drawioController.performCommand("exportDrawio")
             }
-            Button(L10n.t("为未绑定形状创建笔记", "Create Notes for Unbound Shapes")) { drawioStore.batchBindUnboundNodesOnActiveCanvas() }
-        } label: {
-            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(AexusTokens.secondaryInk).frame(width: 26, height: 26)
+            WorkspaceDropdownRow(title: "SVG…", systemImage: "photo.artframe", accentColor: accent) {
+                dismiss(); drawioController.performCommand("exportSvg")
+            }
+            WorkspaceDropdownRow(title: "PDF…", systemImage: "doc.richtext", accentColor: accent) {
+                dismiss(); drawioController.performCommand("exportPdf")
+            }
+            WorkspaceDropdownRow(title: "PNG…", systemImage: "photo", accentColor: accent) {
+                dismiss(); drawioController.exportRetinaPNG(scale: 2, transparent: false)
+            }
+            WorkspaceDropdownRow(title: L10n.t("生成综合笔记", "Synthesize to Note"), systemImage: "doc.text.magnifyingglass", accentColor: accent) {
+                dismiss(); drawioStore.requestSynthesizeDiagramToNote()
+            }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownRow(title: L10n.t("为未绑定形状创建笔记", "Create Notes for Unbound Shapes"), systemImage: "wand.and.stars", accentColor: accent) {
+                dismiss(); drawioStore.batchBindUnboundNodesOnActiveCanvas()
+            }
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(AexusTokens.secondaryInk).fixedSize()
-        .aexusPointingHand().help(L10n.t("更多节点流图操作", "More Node Flow Actions"))
+        .fixedSize().help(L10n.t("更多节点流图操作", "More Node Flow Actions"))
     }
 
     private var liveDSLCodePanel: some View {
@@ -167,18 +203,26 @@ public struct VisualCanvasStudioView: View {
                 Text("Canvas DSL").font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundStyle(AppleNotesTheme.primaryText).lineLimit(1).minimumScaleFactor(0.85)
                 if isDSLDirty { Circle().fill(Color.orange).frame(width: 6, height: 6).help(L10n.t("DSL 代码已修改，尚未应用到画布", "DSL modified, not yet applied")) }
                 Spacer(minLength: 4)
-                Menu {
-                    ForEach(templates) { tpl in Button { loadDSLTemplate(tpl) } label: { Label(tpl.rawValue, systemImage: "flowchart") } }
-                } label: {
+                WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 210, maxMenuWidth: 270, maxMenuHeight: 340) { isOpen in
                     HStack(spacing: 3.5) {
                         Image(systemName: "sparkles.rectangle.stack").font(.system(size: 10.5))
                         Text(L10n.t("模板 (\(templates.count))", "Templates (\(templates.count))")).font(.system(size: 11, weight: .medium))
-                    }.foregroundStyle(AexusTokens.primaryInk)
+                        Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(AexusTokens.secondaryInk)
+                    }
+                    .foregroundStyle(AexusTokens.primaryInk)
+                    .padding(.horizontal, 7.5).padding(.vertical, 3.5)
+                    .background(isOpen ? AexusTokens.hoverFill : AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(isOpen ? accent.opacity(0.6) : AexusTokens.hairline, lineWidth: 0.7))
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } content: { dismiss in
+                    WorkspaceDropdownSectionHeader(L10n.t("内置 DSL 模板", "Built-in DSL Templates"))
+                    ForEach(templates) { tpl in
+                        WorkspaceDropdownRow(title: tpl.rawValue, systemImage: "flowchart", accentColor: accent) {
+                            dismiss(); loadDSLTemplate(tpl)
+                        }
+                    }
                 }
-                .menuStyle(.borderlessButton).tint(AexusTokens.primaryInk).padding(.horizontal, 7.5).padding(.vertical, 3.5)
-                .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(AexusTokens.hairline, lineWidth: 0.7))
-                .fixedSize().aexusPointingHand().help(L10n.t("载入内置节点流图 DSL 模板", "Load built-in Node Flow DSL templates"))
+                .fixedSize().help(L10n.t("载入内置节点流图 DSL 模板", "Load built-in Node Flow DSL templates"))
 
                 Button { refreshDSLFromActiveCanvas(force: true) } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .semibold)).foregroundStyle(AppleNotesTheme.secondaryText)
@@ -242,32 +286,39 @@ public struct VisualCanvasStudioView: View {
 
                 Spacer(minLength: 4)
 
-                Menu {
-                    Button(L10n.t("复制 DSL 代码", "Copy DSL Code")) {
+                WorkspacePopoverDropdown(arrowEdge: .top, minMenuWidth: 210, maxMenuWidth: 260) { isOpen in
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.and.arrow.up").font(.system(size: 11))
+                        Text(L10n.t("导出", "Export")).font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(AppleNotesTheme.primaryText)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(isOpen ? AexusTokens.hoverFill : AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isOpen ? accent.opacity(0.6) : AexusTokens.hairline, lineWidth: 0.7))
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                } content: { dismiss in
+                    WorkspaceDropdownRow(title: L10n.t("复制 DSL 代码", "Copy DSL Code"), systemImage: "doc.on.doc", accentColor: accent) {
+                        dismiss()
                         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(dslText, forType: .string)
                         appState.showToast(L10n.t("已复制 AexusCanvasDSL 代码", "Copied AexusCanvasDSL"), icon: "doc.on.doc")
                     }
-                    Button(L10n.t("复制渲染 SVG", "Copy Rendered SVG")) {
+                    WorkspaceDropdownRow(title: L10n.t("复制渲染 SVG", "Copy Rendered SVG"), systemImage: "photo.artframe", accentColor: accent) {
+                        dismiss()
                         if case .success(let doc) = AexusCanvasDSL.parse(dslText) {
                             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(AexusCanvasDSL.renderSVG(doc, isDark: isDarkAppearance), forType: .string)
                             appState.showToast(L10n.t("已复制 DSL 矢量 SVG", "Copied Vector SVG"), icon: "photo.artframe")
                         }
                     }
-                    Divider()
-                    Button(L10n.t("导出 .aexuscanvas 文件…", "Export .aexuscanvas File…")) { exportDSLPayload(ext: "aexuscanvas", content: dslText) }
-                    Button(L10n.t("导出 SVG 文件…", "Export SVG File…")) {
+                    WorkspaceDropdownDivider()
+                    WorkspaceDropdownRow(title: L10n.t("导出 .aexuscanvas 文件…", "Export .aexuscanvas File…"), systemImage: "square.and.arrow.up", accentColor: accent) {
+                        dismiss(); exportDSLPayload(ext: "aexuscanvas", content: dslText)
+                    }
+                    WorkspaceDropdownRow(title: L10n.t("导出 SVG 文件…", "Export SVG File…"), systemImage: "arrow.down.doc", accentColor: accent) {
+                        dismiss()
                         if case .success(let doc) = AexusCanvasDSL.parse(dslText) { exportDSLPayload(ext: "svg", content: AexusCanvasDSL.renderSVG(doc, isDark: isDarkAppearance)) }
                     }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "square.and.arrow.up").font(.system(size: 11))
-                        Text(L10n.t("导出", "Export")).font(.system(size: 11.5, weight: .medium))
-                    }.foregroundStyle(AppleNotesTheme.primaryText)
                 }
-                .menuStyle(.borderlessButton).tint(AexusTokens.primaryInk).padding(.horizontal, 8).padding(.vertical, 5)
-                .background(AexusTokens.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(AexusTokens.hairline, lineWidth: 0.7))
-                .fixedSize().aexusPointingHand()
+                .fixedSize()
             }
             .padding(.horizontal, 10).padding(.vertical, 8).background(AppleNotesTheme.sidebarBackground)
         }
