@@ -48,11 +48,6 @@ public struct BlockWorkspaceHomeView: View {
                     }
                 } else {
                     recentSection
-                    if !store.standaloneDatabases.isEmpty {
-                        section(L10n.t("数据库", "Databases")) {
-                            ForEach(store.standaloneDatabases) { db in libraryRow(db.title, icon: db.icon, detail: nil) { store.selectDatabase(db.id) } }
-                        }
-                    }
                     if showsTasks { section(L10n.t("页面待办", "Page To-dos")) { taskList } }
                 }
             }
@@ -61,14 +56,7 @@ public struct BlockWorkspaceHomeView: View {
     }
 
     private var toolsMenu: some View {
-        Menu {
-            Button(L10n.t("今日手记", "Daily Brief"), systemImage: "sun.max") { _ = store.openOrCreateTodayDailyBrief() }
-            Button(L10n.t("页面模板", "Templates"), systemImage: "rectangle.on.rectangle") { store.isTemplateGalleryPresented = true }
-            Button(L10n.t("新建数据库", "New Database"), systemImage: "tablecells.badge.plus") {
-                _ = store.createStructuredDatabase(title: L10n.t("未命名数据库", "Untitled Database"), selectImmediately: true)
-            }
-            Toggle(L10n.t("显示页面待办", "Show Page To-dos"), systemImage: "checklist", isOn: $showsTasks)
-        } label: {
+        WorkspacePopoverDropdown(arrowEdge: .bottom, minMenuWidth: 188, maxMenuWidth: 230) { _ in
             HStack(spacing: 5) {
                 Image(systemName: "ellipsis.circle").font(.system(size: 12, weight: .medium))
                 Text(L10n.t("页面工具", "Page Tools")).font(.system(size: 12, weight: .medium))
@@ -77,7 +65,20 @@ public struct BlockWorkspaceHomeView: View {
             .foregroundStyle(BlockWorkspaceTheme.primaryText).padding(.horizontal, 10).padding(.vertical, 5.5)
             .background(BlockWorkspaceTheme.secondaryChip(colorScheme), in: Capsule())
             .overlay(Capsule().strokeBorder(BlockWorkspaceTheme.divider(colorScheme), lineWidth: 0.75))
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).tint(BlockWorkspaceTheme.primaryText).fixedSize()
+            .contentShape(Capsule())
+        } content: { dismiss in
+            WorkspaceDropdownRow(title: L10n.t("今日手记", "Daily Brief"), systemImage: "sun.max", accentColor: accentColor) {
+                dismiss(); _ = store.openOrCreateTodayDailyBrief()
+            }
+            WorkspaceDropdownRow(title: L10n.t("页面模板", "Templates"), systemImage: "rectangle.on.rectangle", accentColor: accentColor) {
+                dismiss(); store.isTemplateGalleryPresented = true
+            }
+            WorkspaceDropdownDivider()
+            WorkspaceDropdownRow(title: L10n.t("显示页面待办", "Show Page To-dos"), systemImage: "checklist", isSelected: showsTasks, accentColor: accentColor) {
+                dismiss(); showsTasks.toggle()
+            }
+        }
+        .fixedSize()
     }
 
     private struct Recent: Identifiable { let id: UUID; let title: String; let updatedAt: Date; let icon: String; let kind: PageTreeKind }

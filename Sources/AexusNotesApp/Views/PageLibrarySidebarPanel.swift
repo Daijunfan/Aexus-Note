@@ -15,6 +15,7 @@ struct PageLibrarySidebarPanel: View {
     @State private var focused: ItemID?; @State private var renaming: ItemID?; @State private var showsTrash = false
     @State private var projectedRows: [Row] = []; @State private var activeDrop: ActiveDropTarget?
     @State private var isRootBottomDropTargeted = false; @State private var dragAutoExpandWorkItem: DispatchWorkItem?
+    @State private var openMoreMenuRowId: ItemID? = nil; @State private var openQuickAddRowId: ItemID? = nil
     @FocusState private var treeFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private enum DropPlacement: Equatable { case before, inside, after }
@@ -281,7 +282,9 @@ struct PageLibrarySidebarPanel: View {
         let dropPlacement = activeDrop?.rowId == row.id ? activeDrop?.placement : nil, isInsideTargeted = (dropPlacement == .inside)
 
         let rowBody = PageLibraryHoverRowContainer(isSelected: selected, showsQuickAdd: !showsTrash && renaming != row.id) { isHovered in
-            let hasTrailing = (!showsTrash && renaming != row.id && !isInsideTargeted && (isHovered || selected)) || (showsTrash && !isFolderRow)
+            let hasOpenMenu = (openMoreMenuRowId == row.id || openQuickAddRowId == row.id)
+            let showTrailingActions = !isInsideTargeted && !showsTrash && renaming != row.id && (isHovered || selected || hasOpenMenu)
+            let hasTrailing = showTrailingActions || (showsTrash && !isFolderRow)
             HStack(spacing: 0) {
                 if renaming == row.id {
                     HStack(spacing: 3) {
@@ -313,7 +316,7 @@ struct PageLibrarySidebarPanel: View {
                     .workspacePointingHand().accessibilityAddTraits(selected ? .isSelected : [])
                     .help(row.hasChildren ? L10n.t("\(row.displayTitle)（点击展开/折叠）", "\(row.displayTitle) (Click to expand/collapse)") : row.displayTitle)
                 }
-                if !isInsideTargeted, !showsTrash, renaming != row.id, (isHovered || selected) {
+                if showTrailingActions {
                     HStack(spacing: 2) { rowMoreMenuButton(for: row, z: z); quickAddSubpageMenu(for: row, z: z) }.padding(.trailing, 5).transition(.opacity)
                 }
                 if showsTrash, case .page(let ref) = row.id {
@@ -325,7 +328,7 @@ struct PageLibrarySidebarPanel: View {
                 }
             }
             .foregroundStyle(selected ? sidebar.accessibleAccentColor : AppleNotesTheme.primaryText).frame(minHeight: rowMinHeight)
-            .background { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isInsideTargeted ? sidebar.accentColor.opacity(0.18) : selected ? sidebar.accentColor.opacity(0.12) : isHovered ? AppleNotesTheme.hoverSurface : .clear) }
+            .background { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isInsideTargeted ? sidebar.accentColor.opacity(0.18) : selected ? sidebar.accentColor.opacity(0.12) : (isHovered || hasOpenMenu) ? AppleNotesTheme.hoverSurface : .clear) }
             .overlay {
                 if isInsideTargeted { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(sidebar.accentColor.opacity(0.85), lineWidth: 1.25).allowsHitTesting(false) }
                 else if !selected, treeFocused, focused == row.id { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(AppleNotesTheme.secondaryText.opacity(0.45)).allowsHitTesting(false) }
@@ -375,7 +378,14 @@ struct PageLibrarySidebarPanel: View {
     }
 
     private func rowMoreMenuButton(for row: Row, z: CGFloat) -> some View {
-        WorkspacePopoverDropdown(arrowEdge: .trailing, minMenuWidth: 204, maxMenuWidth: 260, maxMenuHeight: 380) { _ in
+        let binding = Binding<Bool>(
+            get: { openMoreMenuRowId == row.id },
+            set: { isOpen in
+                if isOpen { openMoreMenuRowId = row.id }
+                else if openMoreMenuRowId == row.id { openMoreMenuRowId = nil }
+            }
+        )
+        return WorkspacePopoverDropdown(isPresented: binding, arrowEdge: .trailing, minMenuWidth: 204, maxMenuWidth: 260, maxMenuHeight: 380) { _ in
             rowActionMenuLabel("ellipsis", z: z)
         } content: { dismiss in
             rowCustomDropdownContent(row, dismiss: dismiss)
@@ -386,7 +396,14 @@ struct PageLibrarySidebarPanel: View {
     }
 
     private func quickAddSubpageMenu(for row: Row, z: CGFloat) -> some View {
-        WorkspacePopoverDropdown(arrowEdge: .trailing, minMenuWidth: 180, maxMenuWidth: 230) { _ in
+        let binding = Binding<Bool>(
+            get: { openQuickAddRowId == row.id },
+            set: { isOpen in
+                if isOpen { openQuickAddRowId = row.id }
+                else if openQuickAddRowId == row.id { openQuickAddRowId = nil }
+            }
+        )
+        return WorkspacePopoverDropdown(isPresented: binding, arrowEdge: .trailing, minMenuWidth: 180, maxMenuWidth: 230) { _ in
             rowActionMenuLabel("plus", z: z)
         } content: { dismiss in
             switch row.id {
