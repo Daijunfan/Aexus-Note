@@ -245,7 +245,7 @@ public enum DrawioEditorChromeStyle: String, Codable, CaseIterable, Identifiable
         switch self {
         case .compactClean: return "Slim menu & toolbar harmonized with Aexus Paper & Dark Aqua (hides duplicate title header)"
         case .minimalFloating: return "Distraction-free infinite canvas with floating shape & format palettes"
-        case .classicFull: return "Traditional full Draw.io desktop chrome with complete menu & toolbar rows"
+        case .classicFull: return "Traditional full Aexus Pad desktop chrome with complete menu & toolbar rows"
         }
     }
 }
@@ -466,7 +466,7 @@ public enum DrawioShortcutAction: String, Codable, CaseIterable, Hashable, Ident
     private var meta: (name: String, subtitle: String, icon: String, key: String, mods: DrawioKeyModifiers) {
         switch self {
         case .toggleSplitStudio: return ("Toggle Split Note Pane", "Show or hide the side-by-side linked Note editor", "rectangle.split.2x1", "e", [.option, .command])
-        case .newDiagram: return ("New Blank Diagram", "Create a new Draw.io diagram board in the active folder", "plus.rectangle.on.rectangle", "n", [.option, .command])
+        case .newDiagram: return ("New Blank Diagram", "Create a new Aexus Pad diagram board in the active folder", "plus.rectangle.on.rectangle", "n", [.option, .command])
         case .openTemplateGallery: return ("Open Template Gallery", "Browse built-in scientific, multi-agent, and architecture templates", "sparkles.rectangle.stack", "g", [.option, .command])
         case .toggleHeatmap: return ("Toggle Task Status Heatmap", "Highlight bound shapes with live checklist completion & task progress", "flame", "h", [.control, .option])
         case .toggleWalkthrough: return ("Start / Stop Walkthrough", "Step through connected nodes in topological flow order", "play.rectangle", "w", [.control, .option])

@@ -171,7 +171,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .subpageLink: return ("Sub-page Link", "Create or link a nested child page", "doc.text", nil, .embeds, ["page", "subpage", "child", "子页面", "页面"])
         case .syncedBlock: return ("Synced Block", "Mirror blocks live across multiple pages", "arrow.triangle.2.circlepath", nil, .advanced, ["sync", "synced", "mirror", "同步块"])
         case .inlineDatabase: return ("Inline Database", "Embed a multi-view Table / Board / Timeline database", "tablecells", nil, .database, ["database", "db", "table", "board", "kanban", "timeline", "数据库", "看板", "表格"])
-        case .mindMapEmbed: return ("Mind Map Embed", "Embed an XMind workbook reference card", "arrow.triangle.branch", nil, .embeds, ["mindmap", "xmind", "map", "思维导图", "导图"])
+        case .mindMapEmbed: return ("Mind Map Embed", "Embed a Mind Map workbook reference card", "arrow.triangle.branch", nil, .embeds, ["mindmap", "xmind", "map", "思维导图", "导图"])
         case .tableOfContents: return ("Table of Contents", "Live auto-generated outline of page headings", "list.bullet.indent", nil, .advanced, ["toc", "outline", "contents", "目录", "大纲"])
         case .bookmark: return ("Web Bookmark", "Rich link card with title and URL", "link", nil, .embeds, ["bookmark", "url", "link", "书签", "链接"])
         case .simpleTable: return ("Table", "Editable simple table with header row", "tablecells", nil, .basic, ["table", "grid", "rows", "columns", "表格", "简易表格"])
@@ -511,7 +511,7 @@ public struct BlockPage: Identifiable, Codable, Hashable, Sendable {
             case .table(_, let tableData):
                 converted.append(.codeBlock(tableData.rows.map { $0.joined(separator: " | ") }.joined(separator: "\n"), language: "markdown", showLineNumbers: false))
             case .drawioDiagram(_, _, let caption):
-                converted.append(.callout(caption ?? "Draw.io Diagram", icon: "📐", tone: .orange))
+                converted.append(.callout(caption ?? "Aexus Pad Diagram", icon: "📐", tone: .orange))
             case .attachment, .sketch, .audio:
                 let text = segment.plainText
                 if !text.isEmpty { converted.append(.paragraph(text)) }

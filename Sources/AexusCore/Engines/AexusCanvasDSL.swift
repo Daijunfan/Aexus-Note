@@ -40,7 +40,7 @@ public enum AexusCanvasDSL {
         }
         func registerDiagramCell(_ id: String, pageId: String, line: Int, col: Int) {
             if id.isEmpty || id == "0" || id == "1" || !diagramCellsByPage[pageId, default: []].insert(id).inserted {
-                addDiag(line, col, "Invalid or duplicate Draw.io cell ID '\(id)' on page '\(pageId)'.")
+                addDiag(line, col, "Invalid or duplicate Aexus Pad cell ID '\(id)' on page '\(pageId)'.")
             }
         }
         func nextNodeId() -> String {

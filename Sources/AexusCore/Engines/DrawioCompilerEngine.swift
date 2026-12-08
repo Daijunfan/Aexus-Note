@@ -37,7 +37,7 @@ public enum DrawioBuiltInTemplate: String, CaseIterable, Identifiable, Sendable 
 
     private var meta: (title: String, subtitle: String, icon: String, accentHex: String) {
         switch self {
-        case .blankCanvas: return ("Blank Canvas", "Clean infinite Draw.io canvas with 1:1 Note binding", "square.dashed", "#F08705")
+        case .blankCanvas: return ("Blank Canvas", "Clean infinite Aexus Pad canvas with 1:1 Note binding", "square.dashed", "#F08705")
         case .scientificPipeline: return ("Scientific Paper Pipeline (MathJax)", "Publication-ready figure with LaTeX equations & stage modules", "function", "#2563EB")
         case .multiAgentDAG: return ("Multi-Agent Orchestrator DAG", "Planner → Parallel Workers → Verifier closed-loop DAG", "point.3.connected.trianglepath.dotted", "#7C3AED")
         case .layeredSystemArchitecture: return ("Layered System Architecture", "Presentation, Core Engine, and Storage layers", "square.3.layers.3d", "#0D9488")
@@ -316,7 +316,7 @@ public enum DrawioCompilerEngine {
             }
         }
 
-        let summaryText = "Compiled from Draw.io diagram \"\(diagram.title)\" · \(orderedIds.count) linked module notes · \(activeEdges.count) flow connections"
+        let summaryText = "Compiled from Aexus Pad diagram \"\(diagram.title)\" · \(orderedIds.count) linked module notes · \(activeEdges.count) flow connections"
             + (totalChecklist > 0 ? " · Tasks \(doneChecklist)/\(totalChecklist) completed." : ".")
         var segments: [DocumentSegment] = [.richText(id: UUID(), paragraphs: [
             RichParagraph(style: .body, runs: [TextRun(text: "\(diagram.title) — Architecture Synthesis")]),
@@ -407,7 +407,7 @@ public enum DrawioCompilerEngine {
         case .layeredSystemArchitecture:
             spec = ("System Architecture", [
                 ("l1", "Presentation Shell (SwiftUI + AppKit)", "<b>Presentation Layer</b><br><font style=\"font-size:11px;\">Activity Rail · Split Studio · 120Hz Canvas</font>", "Top-level macOS window ergonomics, keyboard routing, and theme tokens.", 240, 70, 340, 76, "#EFF6FF", "#2563EB"),
-                ("l2", "Domain & Fusion Engine", "<b>Domain &amp; Bi-Compiler Engine</b><br><font style=\"font-size:11px;\">1:1 Node-Note Sync · Topological Compiler</font>", "Bidirectional synchronization state machine between Draw.io cells and Aexus Notes.", 240, 200, 340, 76, "#F5F3FF", "#7C3AED"),
+                ("l2", "Domain & Fusion Engine", "<b>Domain &amp; Bi-Compiler Engine</b><br><font style=\"font-size:11px;\">1:1 Node-Note Sync · Topological Compiler</font>", "Bidirectional synchronization state machine between Aexus Pad cells and Aexus Notes.", 240, 200, 340, 76, "#F5F3FF", "#7C3AED"),
                 ("l3", "SQLite3 WAL & FTS5 Persistence", "<b>Storage &amp; Index Layer</b><br><font style=\"font-size:11px;\">SQLite3 WAL · FTS5 · .aexusbackup</font>", "ACID persistence, reverse backlink index, and zero-data-loss atomic backups.", 240, 330, 340, 76, "#ECFDF5", "#059669")
             ], [("e1", "l1", "l2", ""), ("e2", "l2", "l3", "")])
         case .researchPaperMethodology:

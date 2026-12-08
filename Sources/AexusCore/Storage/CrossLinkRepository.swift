@@ -453,8 +453,8 @@ public final class CrossLinkRepository: @unchecked Sendable {
             let missing = endpoint.kind == .mindMapNode || endpoint.subId != nil ? "Missing Mind Map Topic" : "Missing Mind Map"
             return (missing, "", endpoint.kind.systemImage, false)
         case .drawioDiagram:
-            guard let row = scalarRows.drawioDiagrams[endpoint.entityId] else { return ("Draw.io Diagram", "", "flowchart", false) }
-            return (row.title.isEmpty ? "Untitled Diagram" : row.title, endpoint.subId ?? "Draw.io Diagram", row.icon.isEmpty ? "flowchart" : row.icon, false)
+            guard let row = scalarRows.drawioDiagrams[endpoint.entityId] else { return ("Aexus Pad Diagram", "", "flowchart", false) }
+            return (row.title.isEmpty ? "Untitled Diagram" : row.title, endpoint.subId ?? "Aexus Pad Diagram", row.icon.isEmpty ? "flowchart" : row.icon, false)
         }
     }
 }

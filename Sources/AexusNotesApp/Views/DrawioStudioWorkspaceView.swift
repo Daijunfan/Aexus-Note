@@ -33,7 +33,7 @@ public struct DrawioStudioWorkspaceView: View {
     private var isDarkAppearance: Bool {
         appState.settings.appearance == .dark || (appState.settings.appearance == .system && colorScheme == .dark)
     }
-    private var diagramAccentColor: Color { Color(hex: drawioStore.activeDiagram?.accentHex ?? "#F08705") }
+    private var diagramAccentColor: Color { Color(hex: drawioStore.activeDiagram?.accentHex ?? "#C68A12") }
     private var effectiveSplitNoteId: UUID? { drawioStore.resolvedEffectiveSplitNoteId }
     private var clampedSplitWidth: CGFloat { min(max(liveSplitWidth ?? CGFloat(persistedSplitWidth), minSplitWidth), maxSplitWidth) }
 
@@ -106,6 +106,9 @@ public struct DrawioStudioWorkspaceView: View {
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(canvasController.isCanvasVisualReady ? 1 : 0)
+            .allowsHitTesting(canvasController.isCanvasVisualReady)
+            .animation(.easeOut(duration: 0.14), value: canvasController.isCanvasVisualReady)
             .onDrop(of: [.plainText, .text], isTargeted: $isDropTargeted) { handleDropProviders($0, at: $1) }
 
             if isDropTargeted {

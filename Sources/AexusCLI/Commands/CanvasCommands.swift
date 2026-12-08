@@ -4,7 +4,7 @@ import AexusGraph
 
 enum CanvasCommands {
     static let rootHelp = [
-        "USAGE:\n  aexus canvas <action> [options]\n\nUNIFIED CANVAS ACTIONS (MindMap + Draw.io + AexusCanvasDSL):",
+        "USAGE:\n  aexus canvas <action> [options]\n\nUNIFIED CANVAS ACTIONS (MindMap + Aexus Pad + AexusCanvasDSL):",
         "  list [--kind all|mindmap|diagram]\n  get <id> [--format dsl|json|xml|svg]",
         "  create [--kind mindmap|diagram] [--title <t>] [--dsl <path|->] [--template <name>] [--var k=v ...]",
         "  update <id> [--title <t>] [--dsl <path|->] [--xml <path|->] [--structure <layout>] [--pin|--favorite]",
@@ -212,7 +212,7 @@ enum CanvasCommands {
             let id = try CLIContext.parseUUID(requirePos(parsed.positionals, usage: "aexus canvas export <id> [--format dsl|drawio|json|svg|md|xmind|opml] [--out <path>]"), label: "canvas")
             let loaded = try loadStoredCanvas(id: id, ctx: ctx), ext = parsed.values["out"].map { URL(fileURLWithPath: $0).pathExtension.lowercased() }
             let fmt = (parsed.values["format"] ?? (["xmind", "opml", "drawio"].contains(ext ?? "") ? ext : nil) ?? ctx.parsed.format?.rawValue ?? "dsl").lowercased()
-            if fmt == "xmind" { throw CLIError.usage("XMind binary export has been retired. Use --format dsl, drawio, json, svg, or md.") }
+            if fmt == "xmind" { throw CLIError.usage("Legacy binary mind map export has been retired. Use --format dsl, drawio, json, svg, or md.") }
             let output = try renderExportString(doc: loaded.dsl, rawXML: loaded.rawXML, rawMindMap: loaded.mindMap, format: fmt)
             try CLIContext.writeOutputIfNeeded(output, outPath: parsed.values["out"])
             ctx.emitRawOrJSON(raw: output, jsonPayload: ["id": id.uuidString, "format": fmt, "content": output])
@@ -322,10 +322,10 @@ enum CanvasCommands {
     }
     private static func parseDrawioXMLStrict(_ xml: String) throws -> CanvasDSLDocument {
         let parsedXML: XMLDocument
-        do { parsedXML = try XMLDocument(xmlString: xml, options: []) } catch { throw CLIError.usage("Invalid or corrupt Draw.io XML: \(error.localizedDescription)") }
+        do { parsedXML = try XMLDocument(xmlString: xml, options: []) } catch { throw CLIError.usage("Invalid or corrupt Aexus Pad XML: \(error.localizedDescription)") }
         let rootName = parsedXML.rootElement()?.name?.lowercased() ?? ""
-        guard rootName == "mxfile" || rootName == "mxgraphmodel" else { throw CLIError.usage("Invalid Draw.io XML root element '<\(rootName)>': expected <mxfile> or <mxGraphModel>.") }
-        do { return try AexusCanvasDSL.parseDrawioXML(xml) } catch { throw CLIError.usage("Invalid or corrupt Draw.io XML: \(error.localizedDescription)") }
+        guard rootName == "mxfile" || rootName == "mxgraphmodel" else { throw CLIError.usage("Invalid Aexus Pad XML root element '<\(rootName)>': expected <mxfile> or <mxGraphModel>.") }
+        do { return try AexusCanvasDSL.parseDrawioXML(xml) } catch { throw CLIError.usage("Invalid or corrupt Aexus Pad XML: \(error.localizedDescription)") }
     }
     private static func unwrapDSLResult<T>(_ result: Result<T, [CanvasDSLDiagnostic]>) throws -> T {
         switch result {
@@ -345,7 +345,7 @@ enum CanvasCommands {
         if idOrPath != "-", let uuid = UUID(uuidString: idOrPath) { return try loadStoredCanvas(id: uuid, ctx: ctx).dsl }
         let rawText = try CLIContext.readTextInput(filePath: idOrPath), trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("<mxfile") || trimmed.hasPrefix("<?xml") || trimmed.hasPrefix("<mxGraphModel") {
-            do { return try AexusCanvasDSL.parseDrawioXML(rawText) } catch { throw CLIError.usage("Invalid or corrupt Draw.io XML: \(error.localizedDescription)") }
+            do { return try AexusCanvasDSL.parseDrawioXML(rawText) } catch { throw CLIError.usage("Invalid or corrupt Aexus Pad XML: \(error.localizedDescription)") }
         }
         return trimmed.hasPrefix("{") ? try AexusCanvasDSL.parseMindMapJSON(Data(rawText.utf8)) : try unwrapDSLResult(AexusCanvasDSL.parse(rawText))
     }
@@ -389,7 +389,7 @@ enum CanvasCommands {
         } else {
             guard let page = parsed.values["page"], let cell = parsed.values["cell"] else { throw CLIError.usage("Expected --page <id> --cell <id>") }
             guard let diagram = try diagrams.fetchDiagram(id: id), let label = try diagrams.shapeLabel(diagramId: id, pageId: page, cellId: cell) else {
-                throw CLIError.notFound("Draw.io shape not found: \(page) / \(cell)")
+                throw CLIError.notFound("Aexus Pad shape not found: \(page) / \(cell)")
             }
             existingNoteId = try diagrams.fetchBindings(forDiagram: id).first { $0.pageId == page && $0.cellId == cell }?.noteId
             folderId = diagram.folderId; defaultTitle = label.isEmpty ? "Untitled Note" : label; defaultBody = ""; kind = "diagram"

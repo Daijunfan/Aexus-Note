@@ -15,16 +15,16 @@ public enum DrawioSnapshotFlushError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .canvasUnavailable: return "The Draw.io canvas is unavailable; its snapshot was not confirmed."
-        case .canvasChanged: return "The Draw.io canvas changed while its snapshot was being captured."
-        case .canvasBusy: return "The Draw.io canvas still has pending changes to apply."
-        case .compositionInProgress: return "The Draw.io editor is still composing text."
-        case .malformedSnapshot: return "The Draw.io bridge returned an incomplete snapshot."
-        case .captureUnconfirmed: return "The Draw.io snapshot capture could not be confirmed for its original canvas."
-        case .persistenceUnavailable: return "The Draw.io snapshot persistence owner is unavailable."
-        case .flushAlreadyInProgress: return "A checked Draw.io snapshot flush is already in progress."
-        case .timedOut: return "The Draw.io snapshot request did not complete."
-        case .unresolvedSnapshots(let count): return "\(count) Draw.io snapshot failure(s) remain unresolved."
+        case .canvasUnavailable: return "The Pad canvas is unavailable; its snapshot was not confirmed."
+        case .canvasChanged: return "The Pad canvas changed while its snapshot was being captured."
+        case .canvasBusy: return "The Pad canvas still has pending changes to apply."
+        case .compositionInProgress: return "The Pad editor is still composing text."
+        case .malformedSnapshot: return "The Pad bridge returned an incomplete snapshot."
+        case .captureUnconfirmed: return "The Pad snapshot capture could not be confirmed for its original canvas."
+        case .persistenceUnavailable: return "The Pad snapshot persistence owner is unavailable."
+        case .flushAlreadyInProgress: return "A checked Pad snapshot flush is already in progress."
+        case .timedOut: return "The Pad snapshot request did not complete."
+        case .unresolvedSnapshots(let count): return "\(count) Pad snapshot failure(s) remain unresolved."
         }
     }
 }

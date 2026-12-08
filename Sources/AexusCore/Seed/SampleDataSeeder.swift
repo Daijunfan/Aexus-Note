@@ -129,7 +129,7 @@ public enum SampleDataSeeder {
                     ["Workstream", "Engine", "Status", "Shortcut"],
                     ["Rich Notes & Math Canvas", "TextKit + Math AST", "Complete", "⌃1 / ⌘N"],
                     ["Block Pages & 6-View DB", "Workspace V2 + Formula", "Complete", "⌘7"],
-                    ["Pad · Node Flow", "Draw.io + Shape-Note Sync", "Complete", "⌘5"],
+                    ["Pad · Node Flow", "Aexus Pad + Shape-Note Sync", "Complete", "⌘5"],
                     ["Map · Note Topology", "Interactive Knowledge Graph", "Complete", "⌘4"]
                 ],
                 hasHeaderRow: true

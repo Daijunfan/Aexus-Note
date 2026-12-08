@@ -115,7 +115,7 @@ extension AexusCanvasDSL {
             for cell in cells {
                 guard let id = resolveCell(in: cell)?.id else { continue }
                 guard indexed.updateValue(cell, forKey: id) == nil else {
-                    throw DatabaseError.invalidData("Duplicate Draw.io cell ID '\(id)' on the same page.")
+                    throw DatabaseError.invalidData("Duplicate Aexus Pad cell ID '\(id)' on the same page.")
                 }
             }
             return indexed
@@ -139,7 +139,7 @@ extension AexusCanvasDSL {
             let oldChildren = oldRoot.children ?? []
             let originalIds = Set(oldChildren.compactMap { resolveCell(in: $0)?.id })
             if let duplicate = newCells.keys.first(where: { originalIds.contains($0) && oldProjected[$0] == nil }) {
-                throw DatabaseError.invalidData("Draw.io cell ID '\(duplicate)' already exists on page '\(id)'.")
+                throw DatabaseError.invalidData("Aexus Pad cell ID '\(duplicate)' already exists on page '\(id)'.")
             }
             let children = oldChildren.compactMap { cell -> XMLNode? in
                 guard let cid = resolveCell(in: cell)?.id, let prior = oldProjected[cid] else { return cell }
@@ -241,7 +241,7 @@ extension AexusCanvasDSL {
         _ xml: String,
         includesGraphLayout: Bool
     ) throws -> (pages: [DrawioPageSummary], vertices: [RawDrawioVertex], edges: [RawDrawioEdge]) {
-        guard let data = xml.data(using: .utf8), !data.isEmpty else { throw xmlError("Empty Draw.io XML input.") }
+        guard let data = xml.data(using: .utf8), !data.isEmpty else { throw xmlError("Empty Aexus Pad XML input.") }
 
         final class DrawioXMLParserDelegate: NSObject, XMLParserDelegate {
             let includesGraphLayout: Bool
@@ -330,16 +330,16 @@ extension AexusCanvasDSL {
             return delegate
         }
 
-        let delegate = try runParser(data, errorMessage: "Invalid Draw.io XML syntax.")
+        let delegate = try runParser(data, errorMessage: "Invalid Aexus Pad XML syntax.")
         let rootName = delegate.rootElementName?.lowercased() ?? ""
         guard rootName == "mxfile" || rootName == "mxgraphmodel" else {
-            throw xmlError("Invalid Draw.io XML root element '<\(delegate.rootElementName ?? "")>': expected <mxfile> or <mxGraphModel>.")
+            throw xmlError("Invalid Aexus Pad XML root element '<\(delegate.rootElementName ?? "")>': expected <mxfile> or <mxGraphModel>.")
         }
 
         for item in delegate.compressedDiagrams {
             guard let decompressedXML = inflateDrawioDiagramPayload(item.payload),
                   let innerData = decompressedXML.data(using: .utf8) else {
-                throw xmlError("Invalid or corrupt compressed <diagram> payload in Draw.io XML.")
+                throw xmlError("Invalid or corrupt compressed <diagram> payload in Aexus Pad XML.")
             }
             let inner = try runParser(innerData, pageId: item.pageId, errorMessage: "Invalid inner <mxGraphModel> XML inside compressed <diagram>.")
             delegate.rawVertices.append(contentsOf: inner.rawVertices)
@@ -462,7 +462,7 @@ extension AexusCanvasDSL {
 
         func attribute(_ name: String, _ value: String) throws -> XMLNode {
             guard let node = XMLNode.attribute(withName: name, stringValue: value) as? XMLNode else {
-                throw DatabaseError.invalidData("Could not create Draw.io XML attribute '\(name)'.")
+                throw DatabaseError.invalidData("Could not create Aexus Pad XML attribute '\(name)'.")
             }
             return node
         }
@@ -497,7 +497,7 @@ extension AexusCanvasDSL {
             }
             return file.xmlString
         }
-        throw DatabaseError.invalidData("Draw.io shape not found on page \(pageId): \(cellId)")
+        throw DatabaseError.invalidData("Aexus Pad shape not found on page \(pageId): \(cellId)")
     }
 
     static func unpackDrawioPagesWithBindings(_ xml: String) -> String {

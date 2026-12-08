@@ -6,7 +6,7 @@ enum PageTreeCommands {
     USAGE:
       aexus pages tree [--folder <id>] [--trash]
       aexus pages create <notes|notion> [--title <title>] [--body <markdown>] [--folder <id> | --parent <kind:id>]
-      aexus pages duplicate <kind:id>       Copy a page and all its Notes and Notion descendants
+      aexus pages duplicate <kind:id>       Copy a page and all its Notes and Block Page descendants
       aexus pages move <kind:id> (--folder <id> | --parent <kind:id> | --before <kind:id> | --after <kind:id>)
       aexus pages trash <kind:id>
       aexus pages restore <kind:id>

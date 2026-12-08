@@ -708,6 +708,12 @@ window.ICON_SERVICE_PATH = null;
         '/* FREEFORM CLEAN MODE (Default): Figma / Apple Freeform Pure Canvas     */',
         '/* 100% eliminates web menubar, toolbar, format sidebar, and tab footer! */',
         '/* ===================================================================== */',
+        '.geAppIcon, #geInfo, .geSplashLogo {',
+        '  display: none !important;',
+        '  width: 0 !important;',
+        '  height: 0 !important;',
+        '  overflow: hidden !important;',
+        '}',
         'body[data-aexus-chrome="freeformClean"].geEditor {',
         '  grid-template-rows: 0 0 1fr 0 !important;',
         '}',
@@ -1264,6 +1270,16 @@ window.ICON_SERVICE_PATH = null;
       this._emitSelectionState();
       this._emitPagesChanged();
       this._emitChromeState();
+
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(function () {
+          window.requestAnimationFrame(function () {
+            postMessageToNative('firstFrameReady', { diagramId: diagramId });
+          });
+        });
+      } else {
+        postMessageToNative('firstFrameReady', { diagramId: diagramId });
+      }
 
       if (options.focusAndSelectCellId) {
         var returnSelf = this;

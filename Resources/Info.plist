@@ -64,7 +64,7 @@
 				<string>drawio</string>
 			</array>
 			<key>CFBundleTypeName</key>
-			<string>Draw.io Diagram</string>
+			<string>Aexus Pad Diagram</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>

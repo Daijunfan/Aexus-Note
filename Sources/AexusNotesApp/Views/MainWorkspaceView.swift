@@ -525,7 +525,7 @@ public struct MainWorkspaceView: View {
             dropdownRow(L10n.t("嵌入数据表", "Inline Table Database"), icon: "tablecells", badge: "/database", dismiss: dismiss) { toolbarEditorController.send(.insertDatabase(.table)) }
 
             WorkspaceDropdownDivider(); WorkspaceDropdownSectionHeader(L10n.t("Pad 与跨空间联动", "Pad & Studios"))
-            dropdownRow(L10n.t("嵌入节点流图", "Embed Node Flow"), icon: "square.on.circle", badge: "/drawio", dismiss: dismiss) { toolbarEditorController.send(.insertDrawioDiagram(nil)) }
+            dropdownRow(L10n.t("嵌入节点流图", "Embed Node Flow"), icon: "square.on.circle", badge: "/pad", dismiss: dismiss) { toolbarEditorController.send(.insertDrawioDiagram(nil)) }
             dropdownRow(L10n.t("转为块页面…", "Convert to Block Page…"), icon: "square.grid.2x2", badge: "⌘7", dismiss: dismiss) {
                 if let active = editableTargetNote { appState.convertNoteToBlockPage(active) } else { appState.openBlockWorkspace() }
             }

@@ -51,6 +51,7 @@ public final class DrawioSchemeHandler: NSObject, WKURLSchemeHandler, @unchecked
     ]
 
     private static let bridgeConfigFilenames: [String: String] = [
+        "index.html": "index.html",
         "js/PreConfig.js": "PreConfig.js",
         "js/PostConfig.js": "PostConfig.js",
         "js/bootstrap.js": "bootstrap.js"

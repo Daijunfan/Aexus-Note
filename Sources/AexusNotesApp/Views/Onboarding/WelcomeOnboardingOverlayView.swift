@@ -26,7 +26,7 @@ public struct WelcomeOnboardingOverlayView: View {
                     Text(L10n.t("欢迎使用 Aexus-Note", "Welcome to Aexus-Note"))
                         .font(.system(size: 22, weight: .bold))
                         .foregroundStyle(AppleNotesTheme.primaryText)
-                    Text(L10n.t("笔记、白板与知识图谱，三位一体的原生 macOS 工作台。", "Notes, Draw.io Pad, and Topology Map — one native macOS workspace."))
+                    Text(L10n.t("笔记、白板与知识图谱，三位一体的原生 macOS 工作台。", "Notes, Aexus Pad, and Topology Map — one native macOS workspace."))
                         .font(.system(size: 13))
                         .foregroundStyle(AppleNotesTheme.secondaryText)
                         .multilineTextAlignment(.center)
@@ -36,14 +36,14 @@ public struct WelcomeOnboardingOverlayView: View {
                     featureRow(
                         icon: "doc.richtext",
                         color: .orange,
-                        title: L10n.t("Notes · 富文本与 Notion 块页面", "Notes · Rich Notes & Notion Block Pages"),
+                        title: L10n.t("Notes · 富文本与块页面", "Notes · Rich Notes & Block Pages"),
                         subtitle: L10n.t("支持 Markdown、LaTeX 公式、页内任务、多列排版与智能取色菜单。", "Markdown, LaTeX math, inline tasks, multi-column blocks, and smart color menus.")
                     )
                     featureRow(
                         icon: "rectangle.3.group",
                         color: .blue,
-                        title: L10n.t("Pad · 离线 Draw.io 节点流图", "Pad · Offline Draw.io Diagrams"),
-                        subtitle: L10n.t("原生级 Draw.io 体验，双击节点呼出独立笔记浮窗，支持代码双向同步。", "Full offline Draw.io engine with decoupled floating note windows and live DSL.")
+                        title: L10n.t("Pad · 离线节点流图", "Pad · Offline Aexus Pad Diagrams"),
+                        subtitle: L10n.t("原生级 Aexus Pad 画布体验，双击节点呼出独立笔记浮窗，支持代码双向同步。", "Full offline Aexus Pad engine with decoupled floating note windows and live DSL.")
                     )
                     featureRow(
                         icon: "point.3.connected.trianglepath.dotted",

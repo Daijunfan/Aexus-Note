@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Aexus Pad</title>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <link rel="stylesheet" type="text/css" href="styles/grapheditor.css">
+    <link rel="stylesheet" media="(forced-colors: active)" href="styles/high-contrast.css" id="high-contrast-stylesheet">
+    <style id="aexus-boot-shield" type="text/css">
+        html, body, body.geEditor {
+            background: transparent !important;
+        }
+        #geInfo, #geStatus, .geSplashLogo, .geAppIcon {
+            display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+        }
+        body:not([data-aexus-chrome]) .geMenubarContainer,
+        body:not([data-aexus-chrome]) .geToolbarContainer,
+        body:not([data-aexus-chrome]) .geSidebarContainer,
+        body:not([data-aexus-chrome]) .geFormatContainer,
+        body:not([data-aexus-chrome]) .geTabContainer,
+        body:not([data-aexus-chrome]) .geFooterContainer,
+        body:not([data-aexus-chrome]) .geHsplit {
+            display: none !important;
+            visibility: hidden !important;
+            opacity: 0 !important;
+        }
+    </style>
+    <script src="js/bootstrap.js"></script>
+</head>
+<body class="geEditor geClassic">
+<div id="geInfo" style="display:none"><div id="geStatus"></div></div>
+<script src="js/main.js"></script>
+</body>
+</html>

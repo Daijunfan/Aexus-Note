@@ -21,7 +21,7 @@ public struct ShortcutCheatSheetHUDView: View {
             Section(id: "nav", title: L10n.t("导航与工作区", "Navigation"), items: [
                 ("⌘K", L10n.t("全局快速搜索 / 命令面板", "Global Omni-Search & Commands")),
                 ("⌃1", L10n.t("切换到 Notes 笔记", "Switch to Notes")),
-                ("⌘5", L10n.t("切换到 Pad 节点流图", "Switch to Pad (Draw.io)")),
+                ("⌘5", L10n.t("切换到 Pad 节点流图", "Switch to Pad")),
                 ("⌘4", L10n.t("切换到 Map 拓扑图谱", "Switch to Map")),
                 ("⌥⌘I", L10n.t("显示/隐藏右侧检查器", "Toggle Inspector")),
                 ("⌘/", L10n.t("快捷键速查表", "Shortcut Cheat Sheet")),

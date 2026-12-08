@@ -7,10 +7,10 @@ enum WorkspaceAndLinkCommands {
         "USAGE:\n  aexus workspace <action> [options]\n\nBLOCK PAGES:\n  pages [--tree] [--deleted]\n  page-get <id> [--format md|json|text]",
         "  page-create --title <t> [--body <md>] [--file <path|->] [--parent <id>] [--favorite]",
         "  page-update <id> [--title <t>] [--body <md>] [--append <md>] [--favorite <true|false>]\n                   [--full-width <true|false>] [--small-text <true|false>] [--font default|serif|mono]\n                   [--cover <preset|none>] [--icon <symbol|emoji>] [--description <text>]\n                   [--property <key=value>]... [--remove-property <key>]...\n                   Cover presets: \(BlockPageCoverPreset.allCases.map(\.rawValue).joined(separator: ", ")).",
-        "  page-delete <id> [--permanent]\n  page-duplicate <id>                         Duplicate a Notion page and all its Notes and Notion descendants",
+        "  page-delete <id> [--permanent]\n  page-duplicate <id>                         Duplicate a Block Page and all its Notes and Block Page descendants",
         "  page-to-note <pageId>                        Create or synchronize its linked Notes document\n  page-from-note <noteId> [--parent <pageId>] [--password <pw>]",
         "  page-to-mindmap <pageId>                     Compile and embed a linked MindMap\n  page-embed-db <pageId> [--title <title>]     Create and embed a structured database",
-        "  templates                                   List built-in and saved Notion templates\n  template-apply <templateId> [--title <t>] [--parent <pageId> | --page <pageId>]\n\nDATABASES & ITEMS:\n  db-list",
+        "  templates                                   List built-in and saved Block Page templates\n  template-apply <templateId> [--title <t>] [--parent <pageId> | --page <pageId>]\n\nDATABASES & ITEMS:\n  db-list",
         "  db-create --title <t> [--view list|board|table|calendar|gallery] [--columns <a,b,c>]\n  db-update <id> [--title <t>] [--view list|board|table|calendar|gallery] [--property <name:type>]...\n    For select and multiSelect properties, add choices as 'Status:select=Draft,Ready'.",
         "  db-delete <id>                            Delete the database and its items\n  db-views <dbId>\n  db-view <dbId> [--view <name|type|id>] [--file <path|->]\n    Omitted view uses the active tab; JSON edits accept filterGroup, sortRules, groupBy, and showCompleted.",
         "  db-view-items <dbId> [--view <name|type|id>]\n  db-items <dbId>\n  db-item-add <dbId> --title <t> [--column <colIdOrName>] [--notes <n>] [--priority none|low|medium|high]\n                       [--due-date <YYYY-MM-DD|ISO-8601>]",
@@ -296,7 +296,7 @@ enum WorkspaceAndLinkCommands {
                 }
             } else {
                 guard target == nil else { throw CLIError.usage("Saved page templates create a new page. Use --parent to place it.") }
-                guard let id = UUID(uuidString: rawID), let tpl = try pages.fetchPage(id: id), tpl.isTemplate, !tpl.isDeleted else { throw CLIError.notFound("Notion template not found: \(rawID)") }
+                guard let id = UUID(uuidString: rawID), let tpl = try pages.fetchPage(id: id), tpl.isTemplate, !tpl.isDeleted else { throw CLIError.notFound("Block Page template not found: \(rawID)") }
                 let p = try pages.instantiateTemplate(templateId: id, titleOverride: parsed.values["title"], parentPageId: parent)
                 ctx.notifyMutation(entity: "block_page"); ctx.emitSuccess(p) { "\(p.id.uuidString)\t\(p.displayTitle)" }
             }

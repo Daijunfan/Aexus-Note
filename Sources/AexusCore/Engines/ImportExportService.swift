@@ -73,7 +73,7 @@ public final class ImportExportService: Sendable {
             case .bookmark(_, let url, let title, _): lines.append("[\(title ?? url)](\(url))")
             case .divider: lines.append("---")
             case .database(_, let id, let view): lines.append("_[Embedded Database (\(view?.displayName ?? "Default")): \(id.uuidString)]_")
-            case .drawioDiagram(_, let id, let caption): lines.append("_[Embedded Draw.io Diagram (\(caption.flatMap { $0.isEmpty ? nil : $0 } ?? "Draw.io Diagram")): \(id.uuidString)]_")
+            case .drawioDiagram(_, let id, let caption): lines.append("_[Embedded Aexus Pad Diagram (\(caption.flatMap { $0.isEmpty ? nil : $0 } ?? "Aexus Pad Diagram")): \(id.uuidString)]_")
             case .latex(_, let expr): lines.append("$$\n\(expr)\n$$")
             }
         }
@@ -114,7 +114,7 @@ public final class ImportExportService: Sendable {
             case .bookmark(_, let url, let title, let desc): bodyParts.append("<div class=\"bookmark\"><a href=\"\(escapeHTML(url))\">\(escapeHTML(title ?? url))</a>\(desc.map { "<div class=\"bookmark-desc\">\(escapeHTML($0))</div>" } ?? "")</div>")
             case .divider: bodyParts.append("<hr>")
             case .database(_, let id, let view): bodyParts.append("<div class=\"embedded-database\" data-database-id=\"\(escapeHTML(id.uuidString))\">[Embedded Database: \(escapeHTML(view?.displayName ?? "Default"))]</div>")
-            case .drawioDiagram(_, let id, let caption): bodyParts.append("<div class=\"embedded-drawio\" data-diagram-id=\"\(escapeHTML(id.uuidString))\">[Embedded Draw.io: \(escapeHTML(caption.flatMap { $0.isEmpty ? nil : $0 } ?? "Draw.io Diagram"))]</div>")
+            case .drawioDiagram(_, let id, let caption): bodyParts.append("<div class=\"embedded-drawio\" data-diagram-id=\"\(escapeHTML(id.uuidString))\">[Embedded Aexus Pad: \(escapeHTML(caption.flatMap { $0.isEmpty ? nil : $0 } ?? "Aexus Pad Diagram"))]</div>")
             case .latex(_, let expr): bodyParts.append("<div class=\"math-block\">$$\(escapeHTML(expr))$$</div>")
             }
         }
@@ -589,7 +589,7 @@ public final class ImportExportService: Sendable {
             case .divider: append("────────────────────\n")
             case .latex(_, let expr): append("\(expr)\n")
             case .drawioDiagram(_, _, let caption):
-                append("[Draw.io: \((caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Draw.io Diagram")]\n")
+                append("[Aexus Pad: \((caption?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Aexus Pad Diagram")]\n")
             case .attachment, .sketch, .database: break
             }
         }

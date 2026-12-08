@@ -336,6 +336,8 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
     public static let messageHandlerName = "aexusDrawio"
 
     @Published public private(set) var isEngineReady: Bool = false
+    @Published public private(set) var isCanvasVisualReady: Bool = false
+    private var visualReadyFallbackTask: Task<Void, Never>?
     @Published public private(set) var isCanvasFirstResponder: Bool = false
     @Published public private(set) var isHtmlTextInputFocused: Bool = false
     @Published public private(set) var activeDiagramId: UUID? = nil
@@ -438,7 +440,8 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
     fileprivate func attachWebView(_ view: AexusDrawioWKWebView, initialDark: Bool) {
         snapshotLifecycleID = UUID(); detachedSnapshotIsPersisted = false
         if let prev = self.webView, prev !== view { detachWebView(prev) }
-        isEngineReady = false; isHtmlTextInputFocused = false; lastPushedDarkMode = nil; resetSelectionState()
+        visualReadyFallbackTask?.cancel(); visualReadyFallbackTask = nil
+        isEngineReady = false; isCanvasVisualReady = false; isHtmlTextInputFocused = false; lastPushedDarkMode = nil; resetSelectionState()
         self.webView = view; view.canvasController = self; view.navigationDelegate = self; view.uiDelegate = self
         view.installWindowFocusObservers()
         reloadEntry(on: view, isDark: initialDark)
@@ -450,7 +453,8 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         if wasCurrent {
             scheduledViewportRefitTask?.cancel(); scheduledViewportRefitTask = nil
             snapshotLifecycleID = UUID(); detachedSnapshotIsPersisted = snapshotPersisted
-            isEngineReady = false; isCanvasFirstResponder = false; isHtmlTextInputFocused = false
+            visualReadyFallbackTask?.cancel(); visualReadyFallbackTask = nil
+            isEngineReady = false; isCanvasVisualReady = false; isCanvasFirstResponder = false; isHtmlTextInputFocused = false
             lastPushedDarkMode = nil; currentLoadedLanguageCode = nil; resetSelectionState(); self.webView = nil
         }
         view.canvasController = nil; view.navigationDelegate = nil; view.uiDelegate = nil
@@ -460,7 +464,8 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let drawioWeb = webView as? AexusDrawioWKWebView, drawioWeb === self.webView else { return }
-        snapshotLifecycleID = UUID(); detachedSnapshotIsPersisted = false; isEngineReady = false; isHtmlTextInputFocused = false
+        visualReadyFallbackTask?.cancel(); visualReadyFallbackTask = nil
+        snapshotLifecycleID = UUID(); detachedSnapshotIsPersisted = false; isEngineReady = false; isCanvasVisualReady = false; isHtmlTextInputFocused = false
         reloadEntry(on: drawioWeb, isDark: lastPushedDarkMode ?? lastLoadedRequest?.darkMode ?? false)
     }
 
@@ -881,12 +886,24 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
                 pendingLoad = nil
                 loadDiagram(p.diagram, darkMode: p.darkMode, spotlight: p.spotlight, autoBindImportedVertices: p.autoBindImportedVertices,
                             focusCellId: p.focusCellId, haloDurationMs: p.haloDurationMs)
-            } else if let cached = pendingMetadataOverlays { syncNoteMetadataOverlays(cached) }
+                visualReadyFallbackTask?.cancel()
+                visualReadyFallbackTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    guard !Task.isCancelled, let self, self.isEngineReady else { return }
+                    self.isCanvasVisualReady = true
+                }
+            } else {
+                if let cached = pendingMetadataOverlays { syncNoteMetadataOverlays(cached) }
+                isCanvasVisualReady = true
+            }
             if webView?.isCanvasActive == true && pendingFocusOnActivate != nil { consumePendingFocusOnActivate() }
             if !pendingCanvasInserts.isEmpty {
                 let queued = pendingCanvasInserts; pendingCanvasInserts.removeAll()
                 queued.forEach { insertNotesOnCanvas(notes: $0.notes, edges: $0.edges, dropPoint: $0.dropPoint) }
             }
+        case "firstFrameReady":
+            visualReadyFallbackTask?.cancel(); visualReadyFallbackTask = nil
+            if !isCanvasVisualReady { isCanvasVisualReady = true }
         case "htmlInputFocusChanged":
             let next = (payload["focused"] as? Bool) ?? false; if isHtmlTextInputFocused != next { isHtmlTextInputFocused = next }
         case "selectionChanged":
@@ -1039,6 +1056,16 @@ public struct DrawioWebCanvasRepresentable: NSViewRepresentable {
         let config = WKWebViewConfiguration(); config.websiteDataStore = .default()
         config.setURLSchemeHandler(controller.makeSchemeHandler(), forURLScheme: DrawioSchemeHandler.scheme)
         let uc = WKUserContentController(); uc.add(WeakDrawioMessageHandler(target: controller), name: DrawioCanvasController.messageHandlerName)
+        let bootShieldJS = """
+        (function(){
+          if (document.getElementById('aexus-boot-shield')) return;
+          var s = document.createElement('style');
+          s.id = 'aexus-boot-shield';
+          s.textContent = 'html,body,body.geEditor{background:transparent!important}#geInfo,#geStatus,.geSplashLogo,.geAppIcon{display:none!important;visibility:hidden!important;opacity:0!important}body:not([data-aexus-chrome]) .geMenubarContainer,body:not([data-aexus-chrome]) .geToolbarContainer,body:not([data-aexus-chrome]) .geSidebarContainer,body:not([data-aexus-chrome]) .geFormatContainer,body:not([data-aexus-chrome]) .geTabContainer,body:not([data-aexus-chrome]) .geFooterContainer,body:not([data-aexus-chrome]) .geHsplit{display:none!important;visibility:hidden!important;opacity:0!important}';
+          (document.head || document.documentElement).appendChild(s);
+        })();
+        """
+        uc.addUserScript(WKUserScript(source: bootShieldJS, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController = uc; config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         let webView = AexusDrawioWKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground"); webView.allowsMagnification = false

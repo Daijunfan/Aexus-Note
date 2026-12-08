@@ -59,7 +59,7 @@ private struct GlobalOmniSearchOverlay: View {
                     appState.createNewNote(isQuickNote: false)
                 },
                 SearchHit(id: "cmd-new-page", icon: "doc.richtext", color: .blue,
-                          title: L10n.t("新建 Notion 块页面", "New Block Page"), subtitle: "Notes", badge: L10n.t("命令", "Command")) {
+                          title: L10n.t("新建块页面", "New Block Page"), subtitle: "Notes", badge: L10n.t("命令", "Command")) {
                     let page = appState.blockWorkspaceStore.createPage(title: L10n.t("无标题页面", "Untitled Page"))
                     appState.openBlockWorkspace(pageId: page.id)
                 },
@@ -119,7 +119,7 @@ private struct GlobalOmniSearchOverlay: View {
                     icon: p.icon.isEmpty ? "doc.richtext" : p.icon,
                     color: .blue,
                     title: p.title.isEmpty ? L10n.t("无标题页面", "Untitled Page") : p.title,
-                    subtitle: L10n.t("Notion 块页面", "Block Page"),
+                    subtitle: L10n.t("块页面", "Block Page"),
                     badge: "Page"
                 ) {
                     appState.openBlockWorkspace(pageId: p.id)

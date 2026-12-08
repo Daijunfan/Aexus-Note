@@ -452,7 +452,7 @@ public final class BlockWorkspaceStore: ObservableObject {
                     ]),
                     PageColumn(widthRatio: 0.5, blocks: [
                         .heading2(L10n.t("跨空间无缝联动", "Seamless Cross-Space Links")),
-                        .bulletList(L10n.t("支持与传统 Apple Notes 双向无损互转", "Convert losslessly between Block Pages and Notes")),
+                        .bulletList(L10n.t("支持与原生笔记双向无损互转", "Convert losslessly between Block Pages and Notes")),
                         .bulletList(L10n.t("支持与 Pad 节点流图及 Map 笔记拓扑双向关联", "Connect structured pages with Pad Node Flow and Map Note Topology")),
                         .todo(L10n.t("点击右上角「模板库」体验 6 套精品工作流蓝图", "Open Templates in the top right to explore 6 curated workflow blueprints"), isChecked: false)
                     ])

@@ -129,7 +129,7 @@ public extension BlockWorkspaceBridge {
                     PageColumn(widthRatio: 0.5, blocks: [
                         .heading2("发布验收标准"),
                         .todo("核心模块单元测试 100% 绿灯", isChecked: true),
-                        .todo("深浅色 Apple Notes 质感走查通过", isChecked: false)
+                        .todo("深浅色 Aexus Notes 质感走查通过", isChecked: false)
                     ])
                 ]),
                 .divider(),
