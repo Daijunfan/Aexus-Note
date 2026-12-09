@@ -497,7 +497,7 @@ internal struct BlockItemRowView: View {
 
     private var subpageLinkBlockView: some View {
         let resolved = block.targetPageId.flatMap { tid in callbacks.availablePages.first { $0.id == tid && !$0.isDeleted } }
-        let displayTitle = resolved?.localizedDisplayTitle ?? (block.text.isEmpty ? L10n.t("无标题子页面", "Untitled Sub-page") : block.text)
+        let displayTitle = resolved?.localizedDisplayTitle ?? (block.text.isEmpty ? L10n.t("无标题子页面", "Untitled Subpage") : block.text)
         return Button {
             if let targetId = block.targetPageId { callbacks.onOpenSubpage?(targetId) }
             else if let created = callbacks.onCreateSubpage?(callbacks.pageId) {

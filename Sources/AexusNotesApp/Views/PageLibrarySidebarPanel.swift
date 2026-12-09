@@ -419,7 +419,7 @@ struct PageLibrarySidebarPanel: View {
                     dismiss(); createFolder(in: id)
                 }
             case .page(let ref):
-                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", accentColor: sidebar.accessibleAccentColor) {
+                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Subnote"), systemImage: "doc.text", accentColor: sidebar.accessibleAccentColor) {
                     dismiss(); expanded.insert(row.id); create(.notes, in: .page(ref))
                 }
                 WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext", accentColor: sidebar.accessibleAccentColor) {
@@ -470,7 +470,7 @@ struct PageLibrarySidebarPanel: View {
                     dismiss(); deleteItem(row.id)
                 }
             case .page(let ref):
-                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", accentColor: accent) {
+                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Subnote"), systemImage: "doc.text", accentColor: accent) {
                     dismiss(); expanded.insert(row.id); create(.notes, in: row.destination)
                 }
                 WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext", accentColor: accent) {
@@ -535,7 +535,7 @@ struct PageLibrarySidebarPanel: View {
                 Divider()
                 Button(L10n.t("删除文件夹", "Delete Folder"), systemImage: "trash", role: .destructive) { deleteItem(row.id) }
             case .page(let ref):
-                Button(L10n.t("新建子笔记", "New Sub-note"), systemImage: "square.and.pencil") { expanded.insert(row.id); create(.notes, in: row.destination) }
+                Button(L10n.t("新建子笔记", "New Subnote"), systemImage: "doc.text") { expanded.insert(row.id); create(.notes, in: row.destination) }
                 Button(L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext") { expanded.insert(row.id); create(.notion, in: row.destination) }
                 Button(row.hasChildren ? L10n.t("复制页面及子页", "Duplicate Page & Subpages") : L10n.t("复制页面", "Duplicate Page"), systemImage: "plus.square.on.square") {
                     commitActiveRenameIfNeeded(); appState.duplicatePageTree(ref)

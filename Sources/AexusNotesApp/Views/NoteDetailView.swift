@@ -504,11 +504,11 @@ private struct NoteSubpagesIndexSection: View {
                                 .padding(.horizontal, 8).padding(.vertical, 3.5)
                                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accentColor.opacity(colorScheme == .dark ? 0.16 : 0.09)))
                                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .help(L10n.t("在此笔记下新建子笔记或子页面", "Create a sub-note or subpage under this note"))
+                                .help(L10n.t("在此笔记下新建子笔记或子页面", "Create a subnote or subpage under this note"))
                                 .accessibilityLabel(L10n.t("新建子页", "Add Subpage"))
                             },
                             content: { dismiss in
-                                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text") {
+                                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Subnote"), systemImage: "doc.text") {
                                     dismiss()
                                     appState.createPage(.notes, in: .page(.init(kind: .notes, id: noteId)))
                                 }

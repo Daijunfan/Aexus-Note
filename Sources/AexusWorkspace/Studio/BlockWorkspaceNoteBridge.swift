@@ -159,7 +159,7 @@ public enum BlockWorkspaceNoteBridge {
                         lines.append("\(pad)*[\(L10n.t("数据库", "Database")): \(fallback)]*")
                     }
                 case .subpageLink:
-                    let label = text.isEmpty ? L10n.t("子页面", "Sub-page") : text
+                    let label = text.isEmpty ? L10n.t("子页面", "Subpage") : text
                     if let target = block.targetPageId {
                         lines.append("\(pad)- [\(label)](aexus://workspace/\(target.uuidString))")
                     } else {

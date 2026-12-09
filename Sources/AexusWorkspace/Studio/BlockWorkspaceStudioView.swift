@@ -316,10 +316,10 @@ public struct BlockWorkspaceStudioView: View {
             WorkspaceDropdownRow(title: L10n.t("嵌入新建 6 视图数据库", "Embed New 6-View Database"), systemImage: "tablecells.badge.ellipsis", accentColor: accentColor) {
                 dismiss(); _ = store.embedNewDatabaseInPage(pageId: page.id)
             }
-            WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Sub-page"), systemImage: "doc.badge.plus", accentColor: accentColor) {
-                dismiss(); _ = store.createPage(title: L10n.t("无标题子页面", "Untitled Sub-page"), icon: "doc.text", parentPageId: page.id)
+            WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.badge.plus", accentColor: accentColor) {
+                dismiss(); _ = store.createPage(title: L10n.t("无标题子页面", "Untitled Subpage"), icon: "doc.text", parentPageId: page.id)
             }
-            WorkspaceDropdownRow(title: L10n.t("复制页面及子页", "Duplicate with Sub-pages"), systemImage: "plus.square.on.square", accentColor: accentColor) {
+            WorkspaceDropdownRow(title: L10n.t("复制页面及子页", "Duplicate with Subpages"), systemImage: "plus.square.on.square", accentColor: accentColor) {
                 dismiss(); _ = store.duplicatePage(id: page.id, includeSubpages: true)
             }
             WorkspaceDropdownDivider()
@@ -343,7 +343,7 @@ public struct BlockWorkspaceStudioView: View {
                     availablePages: store.pages, childPages: childPages?(pageId), availableNotes: availableNotes,
                     accentColor: accentColor, uiZoomScale: uiZoomScale, isReadOnly: pageBinding.wrappedValue.properties["isLocked"] == "1",
                     onOpenSubpage: { store.selectPage($0) },
-                    onCreateSubpage: { store.createPage(title: L10n.t("无标题子页面", "Untitled Sub-page"), icon: "doc.text", parentPageId: $0, selectImmediately: false) },
+                    onCreateSubpage: { store.createPage(title: L10n.t("无标题子页面", "Untitled Subpage"), icon: "doc.text", parentPageId: $0, selectImmediately: false) },
                     onOpenDatabaseFullScreen: { store.selectDatabase($0) }, onOpenLinkedNote: { store.onOpenNote?($0) },
                     onOpenMindMap: { store.onOpenMindMap?($0) }, onOpenTemplates: { store.templateTargetPageId = pageId; store.isTemplateGalleryPresented = true }
                 ).revealingBlock($store.pendingBlockReveal).id(pageId)

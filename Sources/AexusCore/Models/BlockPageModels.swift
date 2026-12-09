@@ -168,7 +168,7 @@ public enum PageBlockType: String, Codable, CaseIterable, Hashable, Sendable, Id
         case .equation: return ("Math Equation", "Display LaTeX mathematical expression ($$)", "function", "$$", .advanced, ["math", "latex", "equation", "formula", "公式"])
         case .divider: return ("Divider", "Crisp horizontal rule (---)", "minus", "---", .basic, ["divider", "hr", "line", "分割线"])
         case .columnList: return ("Columns (2 / 3)", "Side-by-side 2 or 3 column layout", "rectangle.split.2x1", nil, .layout, ["columns", "2col", "3col", "split", "grid", "分栏", "两列", "三列"])
-        case .subpageLink: return ("Sub-page Link", "Create or link a nested child page", "doc.text", nil, .embeds, ["page", "subpage", "child", "子页面", "页面"])
+        case .subpageLink: return ("Subpage Link", "Create or link a nested child page", "doc.text", nil, .embeds, ["page", "subpage", "child", "子页面", "页面"])
         case .syncedBlock: return ("Synced Block", "Mirror blocks live across multiple pages", "arrow.triangle.2.circlepath", nil, .advanced, ["sync", "synced", "mirror", "同步块"])
         case .inlineDatabase: return ("Inline Database", "Embed a multi-view Table / Board / Timeline database", "tablecells", nil, .database, ["database", "db", "table", "board", "kanban", "timeline", "数据库", "看板", "表格"])
         case .mindMapEmbed: return ("Mind Map Embed", "Embed a Mind Map workbook reference card", "arrow.triangle.branch", nil, .embeds, ["mindmap", "xmind", "map", "思维导图", "导图"])

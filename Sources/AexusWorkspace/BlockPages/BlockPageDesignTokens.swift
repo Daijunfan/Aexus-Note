@@ -59,7 +59,7 @@ internal extension PageBlockType {
         case .callout: return L10n.t("标注块", "Callout"); case .quote: return L10n.t("引用", "Quote")
         case .codeBlock: return L10n.t("代码块", "Code Block"); case .equation: return L10n.t("数学公式", "Math Equation")
         case .divider: return L10n.t("分割线", "Divider"); case .columnList: return L10n.t("多栏布局 (2 / 3 栏)", "Columns (2 / 3)")
-        case .subpageLink: return L10n.t("子页面链接", "Sub-page Link"); case .syncedBlock: return L10n.t("同步块", "Synced Block")
+        case .subpageLink: return L10n.t("子页面链接", "Subpage Link"); case .syncedBlock: return L10n.t("同步块", "Synced Block")
         case .inlineDatabase: return L10n.t("内嵌数据库", "Inline Database"); case .mindMapEmbed: return L10n.t("思维导图", "Mind Map Embed")
         case .tableOfContents: return L10n.t("页面目录", "Table of Contents"); case .bookmark: return L10n.t("网页书签", "Web Bookmark")
         case .simpleTable: return L10n.t("简易表格", "Table")

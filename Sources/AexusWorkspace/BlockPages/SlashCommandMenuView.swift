@@ -192,7 +192,7 @@ public struct SlashCommandAction: Identifiable, Equatable, Sendable {
             ),
             SlashCommandAction(
                 id: "subpageLink",
-                title: L10n.t("子页面", "Sub-page"),
+                title: L10n.t("子页面", "Subpage"),
                 subtitle: PageBlockType.subpageLink.localizedSubtitle,
                 systemImage: PageBlockType.subpageLink.systemImage,
                 category: .embeds,
