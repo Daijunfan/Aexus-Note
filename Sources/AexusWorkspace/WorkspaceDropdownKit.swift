@@ -68,10 +68,10 @@ public struct WorkspacePopoverDropdown<Trigger: View, MenuContent: View>: View {
     private let trigger: (_ isOpen: Bool) -> Trigger, content: (_ dismiss: @escaping () -> Void) -> MenuContent
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(isPresented: Binding<Bool>, arrowEdge: Edge = .bottom, minMenuWidth: CGFloat = 180, maxMenuWidth: CGFloat = 280, maxMenuHeight: CGFloat = 320, resignFirstResponderOnOpen: Bool = true, @ViewBuilder trigger: @escaping (_ isOpen: Bool) -> Trigger, @ViewBuilder content: @escaping (_ dismiss: @escaping () -> Void) -> MenuContent) {
+    public init(isPresented: Binding<Bool>, arrowEdge: Edge = .bottom, minMenuWidth: CGFloat = 180, maxMenuWidth: CGFloat = 280, maxMenuHeight: CGFloat = 560, resignFirstResponderOnOpen: Bool = true, @ViewBuilder trigger: @escaping (_ isOpen: Bool) -> Trigger, @ViewBuilder content: @escaping (_ dismiss: @escaping () -> Void) -> MenuContent) {
         self.externalIsPresented = isPresented; self.arrowEdge = arrowEdge; self.minMenuWidth = minMenuWidth; self.maxMenuWidth = maxMenuWidth; self.maxMenuHeight = maxMenuHeight; self.resignFirstResponderOnOpen = resignFirstResponderOnOpen; self.trigger = trigger; self.content = content
     }
-    public init(arrowEdge: Edge = .bottom, minMenuWidth: CGFloat = 180, maxMenuWidth: CGFloat = 280, maxMenuHeight: CGFloat = 320, resignFirstResponderOnOpen: Bool = true, @ViewBuilder trigger: @escaping (_ isOpen: Bool) -> Trigger, @ViewBuilder content: @escaping (_ dismiss: @escaping () -> Void) -> MenuContent) {
+    public init(arrowEdge: Edge = .bottom, minMenuWidth: CGFloat = 180, maxMenuWidth: CGFloat = 280, maxMenuHeight: CGFloat = 560, resignFirstResponderOnOpen: Bool = true, @ViewBuilder trigger: @escaping (_ isOpen: Bool) -> Trigger, @ViewBuilder content: @escaping (_ dismiss: @escaping () -> Void) -> MenuContent) {
         self.externalIsPresented = nil; self.arrowEdge = arrowEdge; self.minMenuWidth = minMenuWidth; self.maxMenuWidth = maxMenuWidth; self.maxMenuHeight = maxMenuHeight; self.resignFirstResponderOnOpen = resignFirstResponderOnOpen; self.trigger = trigger; self.content = content
     }
 
@@ -92,17 +92,17 @@ public struct WorkspacePopoverDropdown<Trigger: View, MenuContent: View>: View {
                 maxMenuWidth: maxMenuWidth,
                 maxMenuHeight: maxMenuHeight,
                 colorScheme: colorScheme,
-                menuBuilder: { dismiss in
-                    AnyView(menuCard(dismiss: dismiss))
+                menuBuilder: { dismiss, resolvedMaxHeight in
+                    AnyView(menuCard(dismiss: dismiss, resolvedMaxHeight: resolvedMaxHeight))
                 }
             )
         )
     }
 
-    private func menuCard(dismiss: @escaping () -> Void) -> some View {
+    private func menuCard(dismiss: @escaping () -> Void, resolvedMaxHeight: CGFloat) -> some View {
         let surface = NotionSurfaceStyle.cardBackground(colorScheme)
         let radius: CGFloat = 10
-        return WorkspaceBoundedMenuLayout(minWidth: minMenuWidth, maxWidth: maxMenuWidth, maxHeight: maxMenuHeight) {
+        return WorkspaceBoundedMenuLayout(minWidth: minMenuWidth, maxWidth: maxMenuWidth, maxHeight: resolvedMaxHeight) {
             ViewThatFits(in: .vertical) {
                 menuStack(dismiss: dismiss)
                 ScrollView(.vertical, showsIndicators: true) { menuStack(dismiss: dismiss) }
@@ -137,7 +137,7 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
     let maxMenuWidth: CGFloat
     let maxMenuHeight: CGFloat
     let colorScheme: ColorScheme
-    let menuBuilder: (_ dismiss: @escaping () -> Void) -> AnyView
+    let menuBuilder: (_ dismiss: @escaping () -> Void, _ resolvedMaxHeight: CGFloat) -> AnyView
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -177,6 +177,8 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
 
         func showOrUpdatePanel() {
             guard let anchor = anchorView, let parentWindow = anchor.window else { return }
+            let visible = (parentWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let effectiveMaxHeight = min(parent.maxMenuHeight, max(240, visible.height - 56))
             let dismissAction: () -> Void = { [weak self] in
                 self?.closePanel()
                 if self?.parent.isPresented == true {
@@ -184,7 +186,7 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
                 }
             }
             let root = AnyView(
-                parent.menuBuilder(dismissAction)
+                parent.menuBuilder(dismissAction, effectiveMaxHeight)
                     .environment(\.colorScheme, parent.colorScheme)
             )
 
@@ -192,7 +194,11 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
                 hostingView.rootView = root
                 let fit = hostingView.fittingSize
                 if fit.width > 10 && fit.height > 10 {
-                    let frame = computeFrame(anchor: anchor, parentWindow: parentWindow, contentSize: fit)
+                    let resolvedSize = NSSize(
+                        width: max(parent.minMenuWidth + 36, min(parent.maxMenuWidth + 36, fit.width)),
+                        height: max(48, min(effectiveMaxHeight + 36, fit.height))
+                    )
+                    let frame = computeFrame(anchor: anchor, parentWindow: parentWindow, contentSize: resolvedSize)
                     panel.setFrame(frame, display: true)
                 }
                 return
@@ -203,7 +209,7 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
             let fitSize = hv.fittingSize
             let resolvedSize = NSSize(
                 width: max(parent.minMenuWidth + 36, min(parent.maxMenuWidth + 36, fitSize.width)),
-                height: max(48, min(parent.maxMenuHeight + 36, fitSize.height))
+                height: max(48, min(effectiveMaxHeight + 36, fitSize.height))
             )
             let frame = computeFrame(anchor: anchor, parentWindow: parentWindow, contentSize: resolvedSize)
 

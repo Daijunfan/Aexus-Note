@@ -89,6 +89,13 @@ extension AppState {
            sidebarStore.canHandlePageLibraryCommandDelete?() == true {
             return true
         }
+        if sidebarStore.centerMode == .blockWorkspace, let activePage = blockWorkspaceStore.activePage {
+            let ref = PageTreeReference(kind: .notion, id: activePage.id)
+            return pageTreeEntry(for: ref)?.isDeleted != true
+        }
+        if sidebarStore.centerMode == .topologyStudio {
+            return topologyMapStore.selectedNodeId != nil || topologyMapStore.selectedEdgeId != nil
+        }
         if sidebarStore.centerMode != .noteEditor {
             return false
         }
@@ -115,6 +122,24 @@ extension AppState {
         if (sidebarStore.activeSidebarTab == .explorer || sidebarStore.activeSidebarTab == .workspace),
            sidebarStore.explorerScope == .tree,
            sidebarStore.pageLibraryCommandDeleteHandler?() == true {
+            return
+        }
+        if sidebarStore.centerMode == .blockWorkspace, let activePage = blockWorkspaceStore.activePage {
+            let ref = PageTreeReference(kind: .notion, id: activePage.id)
+            guard pageTreeEntry(for: ref)?.isDeleted != true else { return }
+            trashPage(ref)
+            showToast(L10n.t("已移至最近删除", "Moved to Recently Deleted"), icon: "trash")
+            if let keyWindow = NSApp.keyWindow, keyWindow.firstResponder is NSTextView {
+                keyWindow.makeFirstResponder(nil)
+            }
+            return
+        }
+        if sidebarStore.centerMode == .topologyStudio {
+            if let nodeId = topologyMapStore.selectedNodeId {
+                topologyMapStore.deleteNode(nodeId: nodeId)
+            } else if let edgeId = topologyMapStore.selectedEdgeId {
+                topologyMapStore.deleteEdge(edgeId: edgeId)
+            }
             return
         }
         if sidebarStore.centerMode != .noteEditor {

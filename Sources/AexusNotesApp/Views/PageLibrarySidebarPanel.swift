@@ -16,6 +16,7 @@ struct PageLibrarySidebarPanel: View {
     @State private var projectedRows: [Row] = []; @State private var activeDrop: ActiveDropTarget?
     @State private var isRootBottomDropTargeted = false; @State private var dragAutoExpandWorkItem: DispatchWorkItem?
     @State private var openMoreMenuRowId: ItemID? = nil; @State private var openQuickAddRowId: ItemID? = nil
+    @State private var commandDeleteOwnerId = UUID()
     @FocusState private var treeFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private enum DropPlacement: Equatable { case before, inside, after }
@@ -90,10 +91,18 @@ struct PageLibrarySidebarPanel: View {
             if let folderId = appState.pageLibraryFolderId, sidebar.centerMode == .blockWorkspace, workspace.activeSurface == .home { revealFolder(folderId) }
             else { reveal(openReference) }
             refreshProjectedRows(); consumePendingFolderRenameIfNeeded()
+            sidebar.pageLibraryCommandDeleteOwnerId = commandDeleteOwnerId
             sidebar.canHandlePageLibraryCommandDelete = { [self] in canDeleteSelectedOrFocusedItem() }
             sidebar.pageLibraryCommandDeleteHandler = { [self] in deleteSelectedOrFocusedItem() }
         }
-        .onDisappear { commitActiveRenameIfNeeded(); sidebar.canHandlePageLibraryCommandDelete = nil; sidebar.pageLibraryCommandDeleteHandler = nil }
+        .onDisappear {
+            commitActiveRenameIfNeeded()
+            if sidebar.pageLibraryCommandDeleteOwnerId == commandDeleteOwnerId {
+                sidebar.pageLibraryCommandDeleteOwnerId = nil
+                sidebar.canHandlePageLibraryCommandDelete = nil
+                sidebar.pageLibraryCommandDeleteHandler = nil
+            }
+        }
         .onChange(of: openReference) { _, ref in
             if let ref {
                 if showsTrash, appState.pageTreeEntry(for: ref)?.isDeleted == false { showsTrash = false }
@@ -251,7 +260,7 @@ struct PageLibrarySidebarPanel: View {
             .onKeyPress(.rightArrow) { guard renaming == nil else { return .ignored }; unfold(rows: rows); return .handled }
             .onKeyPress(.leftArrow) { guard renaming == nil else { return .ignored }; fold(rows: rows); return .handled }
             .onKeyPress(.return) { guard renaming == nil, let cur = rows.first(where: { $0.id == focused }) else { return .ignored }; select(cur); return .handled }
-            .onKeyPress(keys: [.delete]) { p in guard renaming == nil, p.modifiers.contains(.command) else { return .ignored }; return deleteSelectedOrFocusedItem() ? .handled : .ignored }
+            .onKeyPress(keys: [.delete, .deleteForward]) { p in guard renaming == nil, p.modifiers.contains(.command) else { return .ignored }; return deleteSelectedOrFocusedItem() ? .handled : .ignored }
             .onChange(of: focused) { _, id in
                 guard let id else { return }
                 DispatchQueue.main.async { if focused == id, projectedRows.contains(where: { $0.id == id }) { proxy.scrollTo(id) } }
@@ -385,7 +394,7 @@ struct PageLibrarySidebarPanel: View {
                 else if openMoreMenuRowId == row.id { openMoreMenuRowId = nil }
             }
         )
-        return WorkspacePopoverDropdown(isPresented: binding, arrowEdge: .trailing, minMenuWidth: 204, maxMenuWidth: 260, maxMenuHeight: 380) { _ in
+        return WorkspacePopoverDropdown(isPresented: binding, arrowEdge: .trailing, minMenuWidth: 204, maxMenuWidth: 260, maxMenuHeight: 680) { _ in
             rowActionMenuLabel("ellipsis", z: z)
         } content: { dismiss in
             rowCustomDropdownContent(row, dismiss: dismiss)
@@ -624,9 +633,18 @@ struct PageLibrarySidebarPanel: View {
     }
 
     private func canDeleteSelectedOrFocusedItem() -> Bool {
-        guard renaming == nil, let target = selectedItem ?? focused, projectedRows.contains(where: { $0.id == target }) else { return false }
-        if showsTrash { return !target.isFolder }
-        switch target { case .page: return true; case .folder(let id): return id != appState.defaultFolderId && appState.folders.contains(where: { $0.id == id }) }
+        guard renaming == nil, let target = selectedItem ?? focused else { return false }
+        if showsTrash {
+            guard case .page(let ref) = target else { return false }
+            return appState.pageTreeEntry(for: ref)?.isDeleted == true
+        }
+        switch target {
+        case .page(let ref):
+            if let entry = appState.pageTreeEntry(for: ref) { return !entry.isDeleted }
+            return projectedRows.contains(where: { $0.id == target })
+        case .folder(let id):
+            return id != appState.defaultFolderId && appState.folders.contains(where: { $0.id == id })
+        }
     }
 
     @discardableResult private func deleteSelectedOrFocusedItem() -> Bool {
@@ -636,15 +654,16 @@ struct PageLibrarySidebarPanel: View {
 
     @discardableResult private func deleteItem(_ target: ItemID) -> Bool {
         commitActiveRenameIfNeeded()
-        guard projectedRows.contains(where: { $0.id == target }) else { return false }
         let orderedIds = projectedRows.map(\.id)
         if showsTrash {
-            guard case .page(let ref) = target else { return false }
+            guard case .page(let ref) = target, appState.pageTreeEntry(for: ref)?.isDeleted == true else { return false }
             appState.permanentlyDeletePage(ref); appState.showToast(L10n.t("已永久删除页面", "Page permanently deleted"), icon: "trash.fill")
         } else {
             switch target {
             case .page(let ref): appState.trashPage(ref); appState.showToast(L10n.t("已移至最近删除", "Moved to Recently Deleted"), icon: "trash")
-            case .folder(let id): appState.deleteFolder(id: id)
+            case .folder(let id):
+                guard id != appState.defaultFolderId, appState.foldersById[id] != nil else { return false }
+                appState.deleteFolder(id: id)
             }
         }
         let updatedRows = visibleRows(); projectedRows = updatedRows

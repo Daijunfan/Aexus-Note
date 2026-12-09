@@ -201,6 +201,7 @@ public final class SidebarStore: ObservableObject {
     @Published public var isVisualCanvasDSLPaneVisible: Bool = false
     @Published public var pendingFolderRenameId: UUID? = nil
 
+    public var pageLibraryCommandDeleteOwnerId: UUID? = nil
     public var canHandlePageLibraryCommandDelete: (() -> Bool)? = nil
     public var pageLibraryCommandDeleteHandler: (() -> Bool)? = nil
     private let smartFolderCache = SidebarSmartFolderCache()
