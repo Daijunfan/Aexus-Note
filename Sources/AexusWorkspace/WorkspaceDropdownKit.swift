@@ -78,31 +78,254 @@ public struct WorkspacePopoverDropdown<Trigger: View, MenuContent: View>: View {
     private var activeBinding: Binding<Bool> { externalIsPresented ?? $internalPresented }
 
     public var body: some View {
-        let surface = NotionSurfaceStyle.cardBackground(colorScheme)
         Button {
             let nextOpen = !activeBinding.wrappedValue
             if nextOpen && resignFirstResponderOnOpen { resignWorkspaceFirstResponder() }
-            withAnimation(WorkspaceDesignTokens.microSpring) { activeBinding.wrappedValue = nextOpen }
+            activeBinding.wrappedValue = nextOpen
         } label: { trigger(activeBinding.wrappedValue) }
         .buttonStyle(.plain).workspacePointingHand()
-        .popover(isPresented: activeBinding, arrowEdge: arrowEdge) {
-            let dismiss: () -> Void = { withAnimation(WorkspaceDesignTokens.microSpring) { activeBinding.wrappedValue = false } }
-            WorkspaceBoundedMenuLayout(minWidth: minMenuWidth, maxWidth: maxMenuWidth, maxHeight: maxMenuHeight) {
-                ViewThatFits(in: .vertical) {
-                    menuStack(dismiss: dismiss)
-                    ScrollView(.vertical, showsIndicators: true) { menuStack(dismiss: dismiss) }
+        .background(
+            WorkspaceCustomFloatingMenuAnchor(
+                isPresented: activeBinding,
+                arrowEdge: arrowEdge,
+                minMenuWidth: minMenuWidth,
+                maxMenuWidth: maxMenuWidth,
+                maxMenuHeight: maxMenuHeight,
+                colorScheme: colorScheme,
+                menuBuilder: { dismiss in
+                    AnyView(menuCard(dismiss: dismiss))
                 }
+            )
+        )
+    }
+
+    private func menuCard(dismiss: @escaping () -> Void) -> some View {
+        let surface = NotionSurfaceStyle.cardBackground(colorScheme)
+        let radius: CGFloat = 10
+        return WorkspaceBoundedMenuLayout(minWidth: minMenuWidth, maxWidth: maxMenuWidth, maxHeight: maxMenuHeight) {
+            ViewThatFits(in: .vertical) {
+                menuStack(dismiss: dismiss)
+                ScrollView(.vertical, showsIndicators: true) { menuStack(dismiss: dismiss) }
             }
-            .background(surface)
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(NotionSurfaceStyle.border(colorScheme), lineWidth: 0.75).allowsHitTesting(false))
-            .presentationBackground(surface)
         }
+        .background(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(surface)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(NotionSurfaceStyle.border(colorScheme), lineWidth: 0.85)
+                .allowsHitTesting(false)
+        )
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.42 : 0.14), radius: 14, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.05), radius: 2.5, x: 0, y: 1)
+        .padding(18)
     }
 
     private func menuStack(dismiss: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 2) { content(dismiss) }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 2) { content(dismiss) }.padding(5).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
+
+#if canImport(AppKit)
+/// Custom borderless floating menu panel (zero macOS native NSPopover pill/arrow chrome).
+private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
+    @Binding var isPresented: Bool
+    let arrowEdge: Edge
+    let minMenuWidth: CGFloat
+    let maxMenuWidth: CGFloat
+    let maxMenuHeight: CGFloat
+    let colorScheme: ColorScheme
+    let menuBuilder: (_ dismiss: @escaping () -> Void) -> AnyView
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.anchorView = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.anchorView = nsView
+        if isPresented {
+            context.coordinator.showOrUpdatePanel()
+        } else {
+            context.coordinator.closePanel()
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.closePanel()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: WorkspaceCustomFloatingMenuAnchor
+        weak var anchorView: NSView?
+        private var panel: NSPanel?
+        private var hostingView: NSHostingView<AnyView>?
+        private var localClickMonitor: Any?
+        private var globalClickMonitor: Any?
+        private var keyMonitor: Any?
+
+        init(parent: WorkspaceCustomFloatingMenuAnchor) {
+            self.parent = parent
+        }
+
+        func showOrUpdatePanel() {
+            guard let anchor = anchorView, let parentWindow = anchor.window else { return }
+            let dismissAction: () -> Void = { [weak self] in
+                self?.closePanel()
+                if self?.parent.isPresented == true {
+                    self?.parent.isPresented = false
+                }
+            }
+            let root = AnyView(
+                parent.menuBuilder(dismissAction)
+                    .environment(\.colorScheme, parent.colorScheme)
+            )
+
+            if let panel, let hostingView {
+                hostingView.rootView = root
+                let fit = hostingView.fittingSize
+                if fit.width > 10 && fit.height > 10 {
+                    let frame = computeFrame(anchor: anchor, parentWindow: parentWindow, contentSize: fit)
+                    panel.setFrame(frame, display: true)
+                }
+                return
+            }
+
+            let hv = NSHostingView(rootView: root)
+            hv.appearance = NSAppearance(named: parent.colorScheme == .dark ? .darkAqua : .aqua)
+            let fitSize = hv.fittingSize
+            let resolvedSize = NSSize(
+                width: max(parent.minMenuWidth + 36, min(parent.maxMenuWidth + 36, fitSize.width)),
+                height: max(48, min(parent.maxMenuHeight + 36, fitSize.height))
+            )
+            let frame = computeFrame(anchor: anchor, parentWindow: parentWindow, contentSize: resolvedSize)
+
+            let p = NSPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = false
+            p.level = .popUpMenu
+            p.isMovable = false
+            p.hidesOnDeactivate = true
+            p.appearance = hv.appearance
+            p.contentView = hv
+            parentWindow.addChildWindow(p, ordered: .above)
+            p.orderFront(nil)
+
+            self.panel = p
+            self.hostingView = hv
+            installDismissMonitors(panel: p, anchor: anchor)
+        }
+
+        private func computeFrame(anchor: NSView, parentWindow: NSWindow, contentSize: NSSize) -> NSRect {
+            let shadowInset: CGFloat = 18
+            let gap: CGFloat = 4
+            let anchorInWin = anchor.convert(anchor.bounds, to: nil)
+            let anchorScreen = parentWindow.convertToScreen(anchorInWin)
+            let visible = (parentWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+            var originX: CGFloat
+            var originY: CGFloat
+            switch parent.arrowEdge {
+            case .trailing:
+                originX = anchorScreen.maxX + gap - shadowInset
+                originY = anchorScreen.maxY - (contentSize.height - shadowInset)
+            case .leading:
+                originX = anchorScreen.minX - gap - (contentSize.width - shadowInset)
+                originY = anchorScreen.maxY - (contentSize.height - shadowInset)
+            case .top:
+                originX = anchorScreen.minX - shadowInset
+                originY = anchorScreen.maxY + gap - shadowInset
+            case .bottom:
+                originX = anchorScreen.minX - shadowInset
+                originY = anchorScreen.minY - gap - (contentSize.height - shadowInset)
+            }
+
+            // Flip horizontally if overflowing right edge
+            if originX + contentSize.width - shadowInset > visible.maxX - 8 {
+                if parent.arrowEdge == .trailing {
+                    originX = anchorScreen.minX - gap - (contentSize.width - shadowInset)
+                } else {
+                    originX = visible.maxX - 8 - (contentSize.width - shadowInset)
+                }
+            }
+            if originX + shadowInset < visible.minX + 8 {
+                originX = visible.minX + 8 - shadowInset
+            }
+
+            // Flip vertically if overflowing bottom or top edge
+            if originY + shadowInset < visible.minY + 8 {
+                if parent.arrowEdge == .bottom {
+                    originY = anchorScreen.maxY + gap - shadowInset
+                } else {
+                    originY = visible.minY + 8 - shadowInset
+                }
+            }
+            if originY + contentSize.height - shadowInset > visible.maxY - 8 {
+                originY = visible.maxY - 8 - (contentSize.height - shadowInset)
+            }
+
+            return NSRect(origin: NSPoint(x: round(originX), y: round(originY)), size: contentSize)
+        }
+
+        private func installDismissMonitors(panel: NSPanel, anchor: NSView) {
+            removeDismissMonitors()
+            localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, let panel = self.panel else { return event }
+                if event.window === panel { return event }
+                if let win = event.window, let anchor = self.anchorView, win === anchor.window {
+                    let ptInAnchor = anchor.convert(event.locationInWindow, from: nil)
+                    if anchor.bounds.contains(ptInAnchor) { return event }
+                }
+                self.closePanel()
+                if self.parent.isPresented { self.parent.isPresented = false }
+                return event
+            }
+            globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.closePanel()
+                    if self.parent.isPresented { self.parent.isPresented = false }
+                }
+            }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.panel != nil, event.keyCode == 53 else { return event }
+                self.closePanel()
+                if self.parent.isPresented { self.parent.isPresented = false }
+                return nil
+            }
+        }
+
+        private func removeDismissMonitors() {
+            if let m = localClickMonitor { NSEvent.removeMonitor(m); localClickMonitor = nil }
+            if let m = globalClickMonitor { NSEvent.removeMonitor(m); globalClickMonitor = nil }
+            if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        }
+
+        func closePanel() {
+            removeDismissMonitors()
+            if let panel {
+                panel.parent?.removeChildWindow(panel)
+                panel.orderOut(nil)
+            }
+            panel = nil
+            hostingView = nil
+        }
+    }
+}
+#endif
 
 // MARK: - 2. WorkspaceDropdownRow, SectionHeader & Divider
 

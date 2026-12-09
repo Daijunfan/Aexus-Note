@@ -408,7 +408,7 @@ struct PageLibrarySidebarPanel: View {
         } content: { dismiss in
             switch row.id {
             case .folder(let id):
-                WorkspaceDropdownRow(title: L10n.t("新建笔记", "New Note"), systemImage: "doc.text", iconColor: sidebar.accessibleAccentColor, accentColor: sidebar.accessibleAccentColor) {
+                WorkspaceDropdownRow(title: L10n.t("新建笔记", "New Note"), systemImage: "doc.text", accentColor: sidebar.accessibleAccentColor) {
                     dismiss(); expanded.insert(row.id); create(.notes, in: .folder(id))
                 }
                 WorkspaceDropdownRow(title: L10n.t("新建页面", "New Page"), systemImage: "doc.richtext", accentColor: sidebar.accessibleAccentColor) {
@@ -419,7 +419,7 @@ struct PageLibrarySidebarPanel: View {
                     dismiss(); createFolder(in: id)
                 }
             case .page(let ref):
-                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", iconColor: sidebar.accessibleAccentColor, accentColor: sidebar.accessibleAccentColor) {
+                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", accentColor: sidebar.accessibleAccentColor) {
                     dismiss(); expanded.insert(row.id); create(.notes, in: .page(ref))
                 }
                 WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext", accentColor: sidebar.accessibleAccentColor) {
@@ -459,7 +459,7 @@ struct PageLibrarySidebarPanel: View {
                 WorkspaceDropdownRow(title: L10n.t("新建子文件夹", "New Subfolder"), systemImage: "folder.badge.plus", accentColor: accent) {
                     dismiss(); createFolder(in: id)
                 }
-                WorkspaceDropdownRow(title: L10n.t("新建笔记", "New Note"), systemImage: "doc.text", iconColor: accent, accentColor: accent) {
+                WorkspaceDropdownRow(title: L10n.t("新建笔记", "New Note"), systemImage: "doc.text", accentColor: accent) {
                     dismiss(); expanded.insert(row.id); create(.notes, in: row.destination)
                 }
                 WorkspaceDropdownRow(title: L10n.t("新建页面", "New Page"), systemImage: "doc.richtext", accentColor: accent) {
@@ -470,7 +470,7 @@ struct PageLibrarySidebarPanel: View {
                     dismiss(); deleteItem(row.id)
                 }
             case .page(let ref):
-                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", iconColor: accent, accentColor: accent) {
+                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text", accentColor: accent) {
                     dismiss(); expanded.insert(row.id); create(.notes, in: row.destination)
                 }
                 WorkspaceDropdownRow(title: L10n.t("新建子页面", "New Subpage"), systemImage: "doc.richtext", accentColor: accent) {

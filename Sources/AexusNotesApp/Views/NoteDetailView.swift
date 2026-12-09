@@ -508,7 +508,7 @@ private struct NoteSubpagesIndexSection: View {
                                 .accessibilityLabel(L10n.t("新建子页", "Add Subpage"))
                             },
                             content: { dismiss in
-                                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "square.and.pencil") {
+                                WorkspaceDropdownRow(title: L10n.t("新建子笔记", "New Sub-note"), systemImage: "doc.text") {
                                     dismiss()
                                     appState.createPage(.notes, in: .page(.init(kind: .notes, id: noteId)))
                                 }
