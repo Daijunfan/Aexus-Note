@@ -370,8 +370,9 @@ public struct SlashCommandMenu: View {
                 .frame(height: 0.75)
 
             // Filtered Command List
+            let listHeight: CGFloat = items.isEmpty ? 68 : min(296, CGFloat(items.count) * 48 + 14)
             ScrollViewReader { proxy in
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(alignment: .leading, spacing: 2.5) {
                         if items.isEmpty {
                             HStack(spacing: 10) {
@@ -414,7 +415,7 @@ public struct SlashCommandMenu: View {
                     }
                     .padding(6.5)
                 }
-                .frame(maxHeight: 294)
+                .frame(height: listHeight)
                 .onChange(of: selectedIndex) { _, newIdx in
                     guard newIdx >= 0 && newIdx < items.count else { return }
                     withAnimation(AexusMotion.microHover) {
@@ -428,8 +429,9 @@ public struct SlashCommandMenu: View {
                 .frame(height: 0.75)
 
             // Keyboard Shortcuts Footer
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 shortcutLegend(key: "↑↓", label: L10n.t("选择", "Select"))
+                shortcutLegend(key: "←→", label: L10n.t("分类", "Category"))
                 shortcutLegend(key: "↵", label: L10n.t("插入", "Insert"))
                 shortcutLegend(key: "Esc", label: L10n.t("关闭", "Close"))
                 Spacer()
@@ -446,7 +448,8 @@ public struct SlashCommandMenu: View {
             .padding(.vertical, 7)
             .background(Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.02))
         }
-        .frame(width: 356)
+        .frame(width: 372)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             .ultraThinMaterial,
             in: RoundedRectangle(cornerRadius: AexusTokens.Radius.lg, style: .continuous)

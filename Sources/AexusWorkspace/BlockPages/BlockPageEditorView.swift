@@ -10,6 +10,7 @@ import AppKit
 private final class SlashMenuKeyboardController: ObservableObject {
     var isMenuActive = false
     var onMoveSelection: ((Int) -> Void)?
+    var onSwitchCategory: ((Int) -> Void)?
     var onConfirmSelection: (() -> Void)?
     var onDismiss: (() -> Void)?
     #if canImport(AppKit)
@@ -25,6 +26,8 @@ private final class SlashMenuKeyboardController: ObservableObject {
             switch event.keyCode {
             case 126: self.onMoveSelection?(-1); return nil
             case 125: self.onMoveSelection?(1); return nil
+            case 123: self.onSwitchCategory?(-1); return nil
+            case 124: self.onSwitchCategory?(1); return nil
             case 36, 76: self.onConfirmSelection?(); return nil
             case 53: self.onDismiss?(); return nil
             default: return event
@@ -199,7 +202,7 @@ public struct BlockPageEditorView: View {
 
                             blockStackList(page: page, headings: headings, scrollProxy: scrollProxy,
                                            isCenteredLayout: isCenteredLayout, contentMaxWidth: contentMaxWidth,
-                                           outlineReserve: outlineReserve).padding(.top, 14)
+                                           outlineReserve: outlineReserve).padding(.top, 14).zIndex(20)
 
                             if !isReadOnly {
                                 bottomAppendZone(page: page).padding(.leading, leftGutterOffset)
@@ -207,6 +210,7 @@ public struct BlockPageEditorView: View {
                                     .padding(.trailing, outlineReserve)
                                     .frame(maxWidth: contentMaxWidth, alignment: .leading)
                                     .frame(maxWidth: .infinity, alignment: isCenteredLayout ? .center : .leading)
+                                    .zIndex(1)
                             }
                         }
                         .zIndex(1)
@@ -455,6 +459,7 @@ public struct BlockPageEditorView: View {
                 .padding(.trailing, outlineReserve)
                 .frame(maxWidth: isWideBlock ? .infinity : contentMaxWidth, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: (isCenteredLayout && !isWideBlock) ? .center : .leading)
+                .zIndex(slashAnchorBlockId == block.id ? 200 : 0)
             }
         }
     }
@@ -501,6 +506,13 @@ public struct BlockPageEditorView: View {
             let items = SlashCommandAction.filter(query: slashQuery, category: slashCategory)
             guard !items.isEmpty else { return }
             slashSelectedIndex = (slashSelectedIndex + delta + items.count) % items.count
+        }
+        slashKeyboard.onSwitchCategory = { delta in
+            let all = SlashCommandCategory.allCases
+            guard let currentIdx = all.firstIndex(of: slashCategory) else { return }
+            let nextIdx = (currentIdx + delta + all.count) % all.count
+            slashCategory = all[nextIdx]
+            slashSelectedIndex = 0
         }
         slashKeyboard.onConfirmSelection = {
             guard let anchorId = slashAnchorBlockId else { return }

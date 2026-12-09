@@ -26,21 +26,23 @@ internal struct BlockItemRowView: View {
     var body: some View { addressableBlock(block.id) { row } }
 
     private var row: some View {
-        HStack(alignment: .top, spacing: 4) {
-            if !callbacks.isReadOnly && !isInsideColumn { leftGutterHandles.padding(.top, topHandleOffset) }
-            blockBodyContent
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, CGFloat(block.indentLevel) * 24)
-                .padding(.horizontal, block.colorTone != .default && block.type != .callout ? 10 : 2)
-                .padding(.vertical, block.colorTone != .default && block.type != .callout ? 6 : 2)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(block.type == .callout ? Color.clear : BlockEditorTheme.blockBackground(for: block.colorTone, scheme: colorScheme)))
-        }
-        .overlay(alignment: .topLeading) { if !callbacks.isReadOnly && isInsideColumn { leftGutterHandles.offset(x: -42, y: topHandleOffset) } }
-        .contentShape(Rectangle()).onHover { isHovered = $0 }
-        .overlay(alignment: .topLeading) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 4) {
+                if !callbacks.isReadOnly && !isInsideColumn { leftGutterHandles.padding(.top, topHandleOffset) }
+                blockBodyContent
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, CGFloat(block.indentLevel) * 24)
+                    .padding(.horizontal, block.colorTone != .default && block.type != .callout ? 10 : 2)
+                    .padding(.vertical, block.colorTone != .default && block.type != .callout ? 6 : 2)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(block.type == .callout ? Color.clear : BlockEditorTheme.blockBackground(for: block.colorTone, scheme: colorScheme)))
+            }
+            .overlay(alignment: .topLeading) { if !callbacks.isReadOnly && isInsideColumn { leftGutterHandles.offset(x: -42, y: topHandleOffset) } }
+            .contentShape(Rectangle()).onHover { isHovered = $0 }
+
             if activeSlashAnchorId == block.id {
-                callbacks.slashMenuBuilder(block.id).offset(x: isInsideColumn ? 8 : 46, y: round(28 * zoomScale))
+                callbacks.slashMenuBuilder(block.id)
+                    .padding(.leading, isInsideColumn ? 4 : 46)
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .topLeading)))
             }
         }

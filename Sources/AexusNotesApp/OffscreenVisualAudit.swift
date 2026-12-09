@@ -106,6 +106,23 @@ enum OffscreenVisualAudit {
                           to: outURL.appendingPathComponent("02_notion_page_light.png"))
             captureRetina(view: MainWorkspaceView(appState: appState), size: size, isDark: true,
                           to: outURL.appendingPathComponent("02_notion_page_dark.png"))
+            captureRetina(
+                view: ZStack(alignment: .topLeading) {
+                    Color(nsColor: .windowBackgroundColor)
+                    SlashCommandMenu(
+                        query: "",
+                        selectedCategory: .constant(.all),
+                        selectedIndex: .constant(1),
+                        accentColor: Color(hex: "#007AFF"),
+                        onSelectAction: { _ in },
+                        onDismiss: {}
+                    )
+                    .padding(24)
+                },
+                size: CGSize(width: 440, height: 460),
+                isDark: false,
+                to: outURL.appendingPathComponent("02b_slash_menu_light.png")
+            )
 
             if suite == "db_views_qa", let db, let emptyDb {
                 // Capture empty Timeline view inside page
