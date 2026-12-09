@@ -22,6 +22,7 @@ public struct NoteTopologySidebarPanel: View {
     @State private var targetedFolderId: UUID? = nil
     @State private var hoveredRowId: TreeItemID? = nil
     @State private var pendingDeleteItem: TreeRow? = nil
+    @State private var commandDeleteOwnerId = UUID()
 
     public init(appState: AppState) {
         self.appState = appState
@@ -78,7 +79,20 @@ public struct NoteTopologySidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppleNotesTheme.sidebarBackground)
-        .onAppear { mapStore.bootstrapIfNeeded(); expandAncestorsOfActiveMap() }
+        .onAppear {
+            mapStore.bootstrapIfNeeded(); expandAncestorsOfActiveMap()
+            sidebarStore.mapSidebarCommandDeleteOwnerId = commandDeleteOwnerId
+            sidebarStore.canHandleMapSidebarCommandDelete = { [self] in selectedDeletionTarget() != nil }
+            sidebarStore.mapSidebarCommandDeleteHandler = { [self] in requestCommandDelete() }
+        }
+        .onDisappear {
+            commitActiveRenameIfNeeded()
+            if sidebarStore.mapSidebarCommandDeleteOwnerId == commandDeleteOwnerId {
+                sidebarStore.mapSidebarCommandDeleteOwnerId = nil
+                sidebarStore.canHandleMapSidebarCommandDelete = nil
+                sidebarStore.mapSidebarCommandDeleteHandler = nil
+            }
+        }
         .onChange(of: mapStore.activeMapId) { _, _ in expandAncestorsOfActiveMap() }
         .alert(
             L10n.t("确认删除？", "Confirm Delete?"),
@@ -86,14 +100,7 @@ public struct NoteTopologySidebarPanel: View {
             presenting: pendingDeleteItem
         ) { row in
             Button(L10n.t("删除", "Delete"), role: .destructive) {
-                switch row.id {
-                case .folder(let fid):
-                    if focusedFolderId == fid { focusedFolderId = nil }
-                    mapStore.deleteFolder(id: fid)
-                case .map(let mid):
-                    mapStore.deleteMap(id: mid)
-                }
-                pendingDeleteItem = nil
+                confirmDelete(row)
             }
             Button(L10n.t("取消", "Cancel"), role: .cancel) { pendingDeleteItem = nil }
         } message: { row in
@@ -135,7 +142,7 @@ public struct NoteTopologySidebarPanel: View {
                     .padding(.horizontal, 12).padding(.top, 8)
                 }
             }
-            .contentShape(Rectangle()).onTapGesture { commitRename(); focusedFolderId = nil }
+            .contentShape(Rectangle()).onTapGesture { commitActiveRenameIfNeeded(); focusedFolderId = nil; appState.retainSidebarFocusAfterAction() }
             .contextMenu {
                 Button(L10n.t("新建图谱", "New Map"), systemImage: "point.3.connected.trianglepath.dotted") { createNewMap(in: nil) }
                 Button(L10n.t("新建文件夹", "New Folder"), systemImage: "folder.badge.plus") { createNewFolder(in: nil) }
@@ -149,11 +156,14 @@ public struct NoteTopologySidebarPanel: View {
     @ViewBuilder
     private func treeRowView(_ row: TreeRow) -> some View {
         let z = zoom
-        let isSelected: Bool = { switch row.id { case .folder(let fid): return focusedFolderId == fid; case .map(let mid): return mapStore.activeMapId == mid } }()
+        let isFocusedFolder: Bool = { if case .folder(let fid) = row.id { return focusedFolderId == fid }; return false }()
+        let isActiveMap: Bool = { if case .map(let mid) = row.id { return mapStore.activeMapId == mid }; return false }()
+        let isSelected: Bool = isFocusedFolder || (focusedFolderId == nil && isActiveMap)
+        let isSubtleActiveMap: Bool = focusedFolderId != nil && isActiveMap
         let isHovered = hoveredRowId == row.id, isRenaming = renamingItem == row.id
         let isDropTarget: Bool = { if case .folder(let fid) = row.id { return targetedFolderId == fid }; return false }()
 
-        HStack(spacing: 5) {
+        let rowContent = HStack(spacing: 5) {
             if row.isFolder, case .folder(let fid) = row.id {
                 let isExpanded = expandedFolders.contains(fid)
                 Button { toggleFolder(fid) } label: {
@@ -165,8 +175,8 @@ public struct NoteTopologySidebarPanel: View {
                     .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText).frame(width: 16)
             } else {
                 Spacer().frame(width: 14)
-                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 12 * z, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : AppleNotesTheme.secondaryText).frame(width: 16)
+                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 12 * z, weight: (isSelected || isSubtleActiveMap) ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? sidebarStore.accessibleAccentColor : (isSubtleActiveMap ? sidebarStore.accessibleAccentColor.opacity(0.8) : AppleNotesTheme.secondaryText)).frame(width: 16)
             }
             if isRenaming {
                 AexusStyledInlineRenameField(
@@ -182,28 +192,34 @@ public struct NoteTopologySidebarPanel: View {
                 )
                 .id(row.id)
             } else {
-                Text(row.title).font(.system(size: 12.5 * z, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? AppleNotesTheme.primaryText : AppleNotesTheme.primaryText.opacity(0.92)).lineLimit(1).truncationMode(.tail)
+                Text(row.title).font(.system(size: 12.5 * z, weight: isSelected ? .semibold : (isSubtleActiveMap ? .medium : .regular)))
+                    .foregroundStyle((isSelected || isSubtleActiveMap) ? AppleNotesTheme.primaryText : AppleNotesTheme.primaryText.opacity(0.92)).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 4)
         }
         .padding(.leading, CGFloat(row.depth) * 14 + 6).padding(.trailing, 8).frame(height: round(28 * z))
         .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(
-            isDropTarget ? sidebarStore.accentColor.opacity(0.18) : (isSelected ? AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor) : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear))
+            isDropTarget
+                ? sidebarStore.accentColor.opacity(0.18)
+                : (isSelected
+                    ? AppleNotesTheme.sidebarSelectedFill(accent: sidebarStore.accentColor)
+                    : (isSubtleActiveMap
+                        ? sidebarStore.accentColor.opacity(0.08)
+                        : (isHovered ? AppleNotesTheme.hoverSurface : Color.clear)))
         ))
         .overlay(RoundedRectangle(cornerRadius: 6.5, style: .continuous).strokeBorder(isDropTarget ? sidebarStore.accentColor.opacity(0.7) : Color.clear, lineWidth: 1))
         .contentShape(Rectangle())
         .onHover { if $0 { hoveredRowId = row.id } else if hoveredRowId == row.id { hoveredRowId = nil } }
         .aexusPointingHand()
         .onTapGesture {
-            if renamingItem != nil && renamingItem != row.id { commitRename() }
+            if renamingItem != nil && renamingItem != row.id { commitActiveRenameIfNeeded() }
             guard !isRenaming else { return }
             switch row.id {
             case .folder(let fid): focusedFolderId = fid; toggleFolder(fid)
             case .map(let mid): focusedFolderId = nil; mapStore.selectMap(id: mid)
             }
+            appState.retainSidebarFocusAfterAction()
         }
-        .draggable(isRenaming ? "" : dragPayload(for: row.id))
         .dropDestination(for: String.self) { items, _ in
             targetedFolderId = nil; guard let payload = items.first else { return false }
             switch row.id {
@@ -214,6 +230,12 @@ public struct NoteTopologySidebarPanel: View {
             if case .folder(let fid) = row.id { targetedFolderId = targeted ? fid : (targetedFolderId == fid ? nil : targetedFolderId) }
         }
         .contextMenu { rowContextMenu(for: row) }
+
+        if isRenaming {
+            rowContent
+        } else {
+            rowContent.draggable(dragPayload(for: row.id))
+        }
     }
 
     @ViewBuilder
@@ -242,21 +264,76 @@ public struct NoteTopologySidebarPanel: View {
 
     private func toggleFolder(_ fid: UUID) { withAnimation(AexusMotion.snappySpring) { if expandedFolders.contains(fid) { expandedFolders.remove(fid) } else { expandedFolders.insert(fid) } } }
 
+    private func selectedDeletionTarget() -> TreeRow? {
+        guard renamingItem == nil, pendingDeleteItem == nil else { return nil }
+        let rows = projectedRows
+        if let fid = focusedFolderId, let row = rows.first(where: { $0.id == .folder(fid) }) { return row }
+        if let mid = mapStore.activeMapId, let row = rows.first(where: { $0.id == .map(mid) }) { return row }
+        return nil
+    }
+
+    private func requestCommandDelete() -> Bool {
+        guard let target = selectedDeletionTarget() else { return false }
+        pendingDeleteItem = target
+        return true
+    }
+
+    private func confirmDelete(_ row: TreeRow) {
+        let rowsBefore = projectedRows
+        let orderedIds = rowsBefore.map(\.id)
+        let mapIdsBefore = rowsBefore.compactMap { item -> UUID? in
+            if case .map(let mid) = item.id { return mid }; return nil
+        }
+        pendingDeleteItem = nil
+        switch row.id {
+        case .folder(let fid):
+            mapStore.deleteFolder(id: fid)
+            let rowsAfter = projectedRows
+            let removed = Set(orderedIds).subtracting(rowsAfter.map(\.id))
+            if focusedFolderId == fid {
+                if let nextId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: removed, anchorId: .folder(fid)) {
+                    switch nextId {
+                    case .folder(let nextFid): focusedFolderId = nextFid
+                    case .map(let nextMid): focusedFolderId = nil; mapStore.selectMap(id: nextMid)
+                    }
+                } else {
+                    focusedFolderId = nil
+                }
+            }
+        case .map(let mid):
+            let preferredNextMapId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: mapIdsBefore, deleting: [mid], anchorId: mid)
+            let nextTreeId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: [.map(mid)], anchorId: .map(mid))
+            mapStore.deleteMap(id: mid, preferredNextId: preferredNextMapId)
+            if case .folder(let nextFid) = nextTreeId, mapStore.folders.contains(where: { $0.id == nextFid }) {
+                focusedFolderId = nextFid
+            }
+        }
+        appState.retainSidebarFocusAfterAction()
+    }
+
+    private func commitActiveRenameIfNeeded() {
+        guard renamingItem != nil else { return }
+        for w in [NSApp.keyWindow, NSApp.mainWindow].compactMap({ $0 }) + NSApp.windows {
+            if let tv = w.firstResponder as? NSTextView, tv.isFieldEditor { w.makeFirstResponder(nil); break }
+        }
+        if renamingItem != nil { renamingItem = nil }
+    }
+
     private func createNewFolder(in parentId: UUID?) {
-        commitRename(); if let parentId { expandedFolders.insert(parentId) }
+        commitActiveRenameIfNeeded(); if let parentId { expandedFolders.insert(parentId) }
         if let created = mapStore.createFolder(name: L10n.t("新建文件夹", "New Folder"), parentId: parentId) {
             focusedFolderId = created.id; expandedFolders.insert(created.id); beginRename(item: .folder(created.id), currentTitle: created.name)
         }
     }
 
     private func createNewMap(in folderId: UUID?) {
-        commitRename(); if let folderId { expandedFolders.insert(folderId) }
+        commitActiveRenameIfNeeded(); if let folderId { expandedFolders.insert(folderId) }
         if let created = mapStore.createMap(title: L10n.t("未命名图谱", "Untitled Map"), folderId: folderId) {
             focusedFolderId = nil; beginRename(item: .map(created.id), currentTitle: created.title)
         }
     }
 
-    private func beginRename(item: TreeItemID, currentTitle: String) { renamingItem = item; renameDraft = currentTitle }
+    private func beginRename(item: TreeItemID, currentTitle: String) { appState.cancelSidebarFocusRetention(); renamingItem = item; renameDraft = currentTitle }
     private func cancelRename() { renamingItem = nil }
 
     private func commitRename() {

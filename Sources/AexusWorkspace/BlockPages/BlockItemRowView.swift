@@ -77,6 +77,7 @@ internal struct BlockItemRowView: View {
         return HStack(spacing: 2) {
             Button {
                 let inserted = PageBlock.paragraph(""); callbacks.onInsertAfter(block.id, inserted)
+                callbacks.onRequestFocus(inserted.id)
                 withAnimation(AexusMotion.snappySpring) { callbacks.onOpenSlashMenu(inserted.id, "") }
             } label: {
                 Image(systemName: "plus").font(.system(size: 11.5, weight: .medium)).foregroundStyle(handleInk)
@@ -273,7 +274,13 @@ internal struct BlockItemRowView: View {
                 if block.type != .paragraph { callbacks.onMutateBlock(block.id) { $0.type = .paragraph } } else { callbacks.onDeleteBlock(block.id) }
             },
             onIndentDelta: { delta in callbacks.onMutateBlock(block.id) { $0.indentLevel = max(0, min(6, $0.indentLevel + delta)) } },
-            onFocusChanged: { focused in if focused && focusedBlockId != block.id { focusedBlockId = block.id } }
+            onFocusChanged: { focused in
+                if focused {
+                    if focusedBlockId != block.id { focusedBlockId = block.id }
+                } else if focusedBlockId == block.id {
+                    focusedBlockId = nil
+                }
+            }
         )
     }
 

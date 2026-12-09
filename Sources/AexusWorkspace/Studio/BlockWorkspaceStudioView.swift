@@ -346,7 +346,12 @@ public struct BlockWorkspaceStudioView: View {
                     onCreateSubpage: { store.createPage(title: L10n.t("无标题子页面", "Untitled Subpage"), icon: "doc.text", parentPageId: $0, selectImmediately: false) },
                     onOpenDatabaseFullScreen: { store.selectDatabase($0) }, onOpenLinkedNote: { store.onOpenNote?($0) },
                     onOpenMindMap: { store.onOpenMindMap?($0) }, onOpenTemplates: { store.templateTargetPageId = pageId; store.isTemplateGalleryPresented = true }
-                ).revealingBlock($store.pendingBlockReveal).id(pageId)
+                )
+                .revealingBlock($store.pendingBlockReveal)
+                .autoFocusingTitle(store.pendingTitleFocusPageId == pageId) {
+                    if store.pendingTitleFocusPageId == pageId { store.pendingTitleFocusPageId = nil }
+                }
+                .id(pageId)
             } else {
                 BlockWorkspaceHomeView(store: store, accentColor: accentColor, uiZoomScale: uiZoomScale, recentNotes: recentNotes(), folder: folder, openFolder: { openDestination?(.folder($0)) })
             }

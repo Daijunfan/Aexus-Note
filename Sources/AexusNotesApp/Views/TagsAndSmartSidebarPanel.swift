@@ -93,6 +93,7 @@ public struct TagsAndSmartSidebarPanel: View {
         return HStack(spacing: 2) {
             rowButton(row.smartFolder.name, icon: row.smartFolder.icon, count: row.matchCount, selected: sel) {
                 if sidebarStore.isSearchActive { appState.clearSearch() }
+                if sidebarStore.centerMode != .noteEditor { appState.sidebarStore.centerMode = .noteEditor }
                 appState.selectedDestination = sel ? .allNotes : .smartFolder(row.id); selectVisibleNote()
             }
             rowActionMenu(label: L10n.t("智能文件夹操作：\(row.smartFolder.name)", "Smart folder actions: \(row.smartFolder.name)")) {
@@ -140,6 +141,7 @@ public struct TagsAndSmartSidebarPanel: View {
                         ForEach(notes) { n in
                             rowButton(n.title.isEmpty ? L10n.t("未命名笔记", "Untitled Note") : n.title, icon: "note.text", count: nil, selected: sidebarStore.selectedNoteId == n.id) {
                                 appState.navigateToNote(id: n.id)
+                                appState.retainSidebarFocusAfterAction()
                             }
                         }
                     }

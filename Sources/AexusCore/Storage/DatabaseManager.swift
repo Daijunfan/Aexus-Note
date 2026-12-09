@@ -50,11 +50,44 @@ public struct SQLiteRow {
         return Data(bytes: pointer, count: count)
     }
     public func uuid(_ column: Int32) throws -> UUID {
-        let raw = string(column)
-        guard let parsed = UUID(uuidString: raw) else { throw DatabaseError.invalidData("Invalid UUID at column \(column): \(raw)") }
-        return parsed
+        if let parsed = optionalUUID(column) { return parsed }
+        throw DatabaseError.invalidData("Invalid UUID at column \(column): \(string(column))")
     }
-    public func optionalUUID(_ column: Int32) -> UUID? { optionalString(column).flatMap(UUID.init(uuidString:)) }
+    public func optionalUUID(_ column: Int32) -> UUID? {
+        guard let ptr = sqlite3_column_text(statement, column) else { return nil }
+        let length = Int(sqlite3_column_bytes(statement, column))
+        if let fast = FastNoteDocumentCodec.parseUUID(base: ptr, count: length) { return fast }
+        guard length > 0 else { return nil }
+        return UUID(uuidString: String(decoding: UnsafeBufferPointer(start: ptr, count: length), as: UTF8.self))
+    }
+    internal func fastStringArray(_ column: Int32) -> [String] {
+        guard let ptr = sqlite3_column_text(statement, column) else { return [] }
+        let length = Int(sqlite3_column_bytes(statement, column))
+        guard length > 2 else { return [] }
+        if let fast = FastNoteDocumentCodec.decodeStringArray(base: ptr, count: length) { return fast }
+        let raw = Data(bytes: ptr, count: length)
+        return (try? AexusJSON.decoder.decode([String].self, from: raw)) ?? []
+    }
+    internal func decodeNoteDocument(_ column: Int32, fallback decoder: JSONDecoder, sharedEmpty: NoteDocument? = nil) -> NoteDocument {
+        guard !isNull(column) else { return sharedEmpty ?? .empty() }
+        let count = Int(sqlite3_column_bytes(statement, column))
+        guard count > 0, let pointer = sqlite3_column_blob(statement, column) else { return .empty() }
+        let bytes = pointer.assumingMemoryBound(to: UInt8.self)
+        if let fast = FastNoteDocumentCodec.decodeDocument(base: bytes, count: count) { return fast }
+        let data = Data(bytes: pointer, count: count)
+        return (try? decoder.decode(NoteDocument.self, from: data)) ?? .empty()
+    }
+    internal func appendTextBytes(_ column: Int32, into slab: inout ByteSlab) -> ByteSlab.SliceRef {
+        guard let ptr = sqlite3_column_text(statement, column) else { return .empty }
+        let count = Int(sqlite3_column_bytes(statement, column))
+        return count > 0 ? slab.append(ptr, count: count) : .empty
+    }
+    internal func appendBlobBytes(_ column: Int32, into slab: inout ByteSlab) -> ByteSlab.SliceRef? {
+        guard !isNull(column) else { return nil }
+        let count = Int(sqlite3_column_bytes(statement, column))
+        guard count > 0, let ptr = sqlite3_column_blob(statement, column) else { return .empty }
+        return slab.append(ptr.assumingMemoryBound(to: UInt8.self), count: count)
+    }
 }
 
 /// A connection valid only within its synchronous writer or read-lease closure.
@@ -70,6 +103,8 @@ public struct DatabaseConnection {
     var statementCacheCapacity: Int { statementCache.capacity }
     var cachedStatementSQLs: [String] { statementCache.cachedSQLs }
     var isInTransaction: Bool { sqlite3_get_autocommit(db) == 0 }
+    var totalChanges: Int { Int(sqlite3_total_changes(db)) }
+    var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(db) }
     public func execute(_ sql: String) throws {
         if sql != "BEGIN IMMEDIATE;" && sql != "BEGIN DEFERRED;" && sql != "COMMIT;" && sql != "ROLLBACK;" {
             statementCache.invalidateAll()
@@ -184,7 +219,7 @@ public final class DatabaseManager: @unchecked Sendable {
         return defaultAppSupportURL().appendingPathComponent("aexus_notes.sqlite")
     }
     public convenience init(databaseURL: URL = DatabaseManager.defaultDatabaseURL()) throws {
-        try self.init(databaseURL: databaseURL, maximumReaderCount: 4)
+        try self.init(databaseURL: databaseURL, maximumReaderCount: min(8, max(4, ProcessInfo.processInfo.activeProcessorCount)))
     }
     public static func inMemoryOrUnavailable() -> DatabaseManager {
         let url = URL(fileURLWithPath: ":memory:")
@@ -213,17 +248,36 @@ public final class DatabaseManager: @unchecked Sendable {
         sqlite3_busy_timeout(openedDB, 5000)
         do {
             let journalMode = try perform { conn in
-                try conn.execute("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000;")
+                let currentMode = try conn.queryOne("PRAGMA journal_mode = WAL;") { $0.string(0) } ?? ""
+                let writerPragmas: String
                 if !isMemory {
-                    let currentMode = try conn.queryOne("PRAGMA journal_mode;") { $0.string(0) } ?? ""
                     let writerMappingLimit = maximumReaderCount > 0 && currentMode.lowercased() == "wal" ? 0 : 268435456
-                    try conn.execute("PRAGMA mmap_size = \(writerMappingLimit); PRAGMA wal_autocheckpoint = 1000;")
+                    writerPragmas = "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000; PRAGMA mmap_size = \(writerMappingLimit); PRAGMA wal_autocheckpoint = 1000;"
+                } else {
+                    writerPragmas = "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000;"
                 }
-                try Self.createSchema(on: conn)
-                try Self.migrateIfNeeded(on: conn)
-                try Self.ensurePerformanceIndexes(on: conn)
-                try Self.ensureTopologyMapTables(on: conn)
-                return try conn.queryOne("PRAGMA journal_mode;") { $0.string(0) } ?? ""
+                try conn.execute(writerPragmas)
+                let existingVersion = try conn.scalarInt("PRAGMA user_version;")
+                let needsBootstrap = try existingVersion < Self.currentSchemaVersion || conn.queryOne(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_notes_folder_deleted_pinned_updated' LIMIT 1;"
+                ) { _ in true } == nil
+                if needsBootstrap {
+                    let isBrandNew = try existingVersion == 0 && conn.queryOne(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes' LIMIT 1;"
+                    ) { _ in true } == nil
+                    try conn.execute("BEGIN IMMEDIATE;")
+                    do {
+                        try Self.createSchema(on: conn, includeV4: !isBrandNew)
+                        try Self.migrateIfNeeded(on: conn, existingVersion: existingVersion, isBrandNew: isBrandNew)
+                        try Self.ensurePerformanceIndexes(on: conn)
+                        try Self.ensureTopologyMapTables(on: conn, isBrandNew: isBrandNew)
+                        try conn.execute("COMMIT;")
+                    } catch {
+                        try? conn.execute("ROLLBACK;")
+                        throw error
+                    }
+                }
+                return currentMode
             }
             let readerCount = max(0, min(16, maximumReaderCount))
             if !isMemory, readerCount > 0, journalMode.lowercased() == "wal" {
@@ -297,34 +351,27 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     // MARK: - Schema & Migrations
-    private static func migrateIfNeeded(on conn: DatabaseConnection) throws {
-        let existingVersion = try conn.scalarInt("PRAGMA user_version;")
+    private static func migrateIfNeeded(on conn: DatabaseConnection, existingVersion: Int, isBrandNew: Bool) throws {
         guard existingVersion < currentSchemaVersion else { return }
-        try conn.execute("BEGIN IMMEDIATE;")
-        do {
-            if existingVersion < 2 { try migrateToV2(on: conn) }
-            if existingVersion < 3 { try migrateToV3(on: conn) }
-            if existingVersion < 4 { try migrateToV4(on: conn) }
-            if existingVersion < 5 { try migrateToV5(on: conn) }
-            if existingVersion < 6 { try migrateToV6(on: conn) }
-            if try conn.scalarInt("PRAGMA user_version;") < 7 { try migrateToV7(on: conn) }
-            try conn.execute("PRAGMA user_version = \(currentSchemaVersion);")
-            try conn.execute("COMMIT;")
-        } catch {
-            try? conn.execute("ROLLBACK;")
-            throw error
-        }
+        if existingVersion < 2 { try migrateToV2(on: conn) }
+        if existingVersion < 3 { try migrateToV3(on: conn) }
+        if existingVersion < 4 { try migrateToV4(on: conn) }
+        if existingVersion < 5 { try migrateToV5(on: conn, ensureV2: existingVersion >= 2, migrateLegacyReminders: !isBrandNew) }
+        if existingVersion < 6 { try migrateToV6(on: conn, ensureV2: existingVersion >= 2) }
+        if try isBrandNew || conn.scalarInt("PRAGMA user_version;") < 7 { try migrateToV7(on: conn) }
+        try conn.execute("PRAGMA user_version = \(currentSchemaVersion);")
     }
     private static func ensurePerformanceIndexes(on conn: DatabaseConnection) throws {
         try conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_notes_deleted_pinned_updated ON notes(is_deleted, is_pinned DESC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notes_folder_deleted_pinned_updated ON notes(folder_id, is_deleted, is_pinned DESC, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_notes_has_links ON notes(is_deleted, is_locked, has_links) WHERE has_links = 1;
         CREATE INDEX IF NOT EXISTS idx_cross_links_source_upper ON entity_cross_links(source_kind, UPPER(source_id));
         CREATE INDEX IF NOT EXISTS idx_cross_links_target_upper ON entity_cross_links(target_kind, UPPER(target_id));
         CREATE INDEX IF NOT EXISTS idx_block_pages_active_sort ON block_pages(is_deleted, is_template, sort_order ASC, created_at ASC);
         """)
     }
-    private static func ensureTopologyMapTables(on conn: DatabaseConnection) throws {
+    private static func ensureTopologyMapTables(on conn: DatabaseConnection, isBrandNew: Bool) throws {
         try conn.execute("""
         CREATE TABLE IF NOT EXISTS topology_folders (
             id TEXT PRIMARY KEY, name TEXT NOT NULL,
@@ -356,9 +403,13 @@ public final class DatabaseManager: @unchecked Sendable {
         );
         CREATE INDEX IF NOT EXISTS idx_drawio_folders_parent ON drawio_folders(parent_id, sort_order ASC);
         """)
-        let drawioCols = try conn.query("PRAGMA table_info(drawio_diagrams);") { $0.string(1) }
-        if !drawioCols.isEmpty && !drawioCols.contains("pad_folder_id") {
+        if isBrandNew {
             try conn.execute("ALTER TABLE drawio_diagrams ADD COLUMN pad_folder_id TEXT REFERENCES drawio_folders(id) ON DELETE SET NULL;")
+        } else {
+            let drawioCols = try conn.query("PRAGMA table_info(drawio_diagrams);") { $0.string(1) }
+            if !drawioCols.isEmpty && !drawioCols.contains("pad_folder_id") {
+                try conn.execute("ALTER TABLE drawio_diagrams ADD COLUMN pad_folder_id TEXT REFERENCES drawio_folders(id) ON DELETE SET NULL;")
+            }
         }
     }
     private static func migrateToV7(on conn: DatabaseConnection) throws {
@@ -373,8 +424,8 @@ public final class DatabaseManager: @unchecked Sendable {
         CREATE INDEX idx_block_pages_parent_note ON block_pages(parent_note_id);
         """)
     }
-    private static func migrateToV6(on conn: DatabaseConnection) throws {
-        try migrateToV2(on: conn)
+    private static func migrateToV6(on conn: DatabaseConnection, ensureV2: Bool = true) throws {
+        if ensureV2 { try migrateToV2(on: conn) }
         try conn.execute("""
         CREATE TABLE IF NOT EXISTS block_pages (
             id TEXT PRIMARY KEY, parent_page_id TEXT REFERENCES block_pages(id) ON DELETE SET NULL,
@@ -416,8 +467,8 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
     }
-    private static func migrateToV5(on conn: DatabaseConnection) throws {
-        try migrateToV2(on: conn)
+    private static func migrateToV5(on conn: DatabaseConnection, ensureV2: Bool = true, migrateLegacyReminders: Bool = true) throws {
+        if ensureV2 { try migrateToV2(on: conn) }
         try conn.execute("""
         CREATE TABLE IF NOT EXISTS task_categories (
             id TEXT PRIMARY KEY, name TEXT NOT NULL,
@@ -440,7 +491,7 @@ public final class DatabaseManager: @unchecked Sendable {
         if !wsCols.isEmpty && !wsCols.contains("folder_id") {
             try conn.execute("ALTER TABLE workspace_databases ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL;")
         }
-        try migrateSystemRemindersToFilesInV5(on: conn)
+        if migrateLegacyReminders { try migrateSystemRemindersToFilesInV5(on: conn) }
     }
     private struct LegacyReminderRow {
         let id: UUID, databaseId: UUID, title: String, notes: String, isCompleted: Bool
@@ -755,7 +806,7 @@ public final class DatabaseManager: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS idx_workspace_items_completed_flagged ON workspace_items(is_completed, is_flagged);
         """)
     }
-    private static func createSchema(on conn: DatabaseConnection) throws {
+    private static func createSchema(on conn: DatabaseConnection, includeV4: Bool = true) throws {
         try conn.execute("""
         CREATE TABLE IF NOT EXISTS folders (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
@@ -809,6 +860,6 @@ public final class DatabaseManager: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_note_id);
         CREATE INDEX IF NOT EXISTS idx_note_versions_note_id ON note_versions(note_id, created_at DESC);
         """)
-        try migrateToV4(on: conn)
+        if includeV4 { try migrateToV4(on: conn) }
     }
 }

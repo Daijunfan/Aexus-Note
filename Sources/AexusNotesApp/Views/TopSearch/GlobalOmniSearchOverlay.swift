@@ -59,18 +59,18 @@ private struct GlobalOmniSearchOverlay: View {
                     appState.createNewNote(isQuickNote: false)
                 },
                 SearchHit(id: "cmd-new-page", icon: "doc.richtext", color: .blue,
-                          title: L10n.t("新建块页面", "New Block Page"), subtitle: "Notes", badge: L10n.t("命令", "Command")) {
-                    let page = appState.blockWorkspaceStore.createPage(title: L10n.t("无标题页面", "Untitled Page"))
-                    appState.openBlockWorkspace(pageId: page.id)
+                          title: L10n.t("新建块页面", "New Block Page"), subtitle: "⌥⌘N", badge: L10n.t("命令", "Command")) {
+                    _ = appState.createPage(.notion)
                 },
                 SearchHit(id: "cmd-new-pad", icon: "rectangle.3.group", color: .teal,
                           title: L10n.t("新建 Pad 节点流图", "New Pad Diagram"), subtitle: "Pad", badge: L10n.t("命令", "Command")) {
-                    appState.selectSidebarTab(.drawio)
-                    _ = appState.drawioStore.createBlankDiagram()
+                    appState.drawioStore.bootstrapIfNeeded()
+                    let created = appState.drawioStore.createBlankDiagram(isDark: appState.resolvedIsDarkAppearance)
+                    appState.openDrawioStudio(diagramId: created?.id)
                 },
                 SearchHit(id: "cmd-new-map", icon: "point.3.connected.trianglepath.dotted", color: .purple,
                           title: L10n.t("新建 Map 拓扑图谱", "New Topology Map"), subtitle: "Map", badge: L10n.t("命令", "Command")) {
-                    appState.selectSidebarTab(.graph)
+                    appState.openNoteTopologyStudio()
                     _ = appState.topologyMapStore.createMap(title: L10n.t("新建图谱", "New Map"))
                 },
                 SearchHit(id: "cmd-shortcuts", icon: "keyboard", color: .secondary,
@@ -79,7 +79,7 @@ private struct GlobalOmniSearchOverlay: View {
                 },
                 SearchHit(id: "cmd-inspector", icon: "sidebar.right", color: .secondary,
                           title: L10n.t("切换右侧检查器", "Toggle Inspector"), subtitle: "⌥⌘I", badge: L10n.t("命令", "Command")) {
-                    appState.isInspectorVisible.toggle()
+                    appState.toggleInspector()
                 }
             ]
             guard !q.isEmpty else { return cmds }
@@ -92,7 +92,7 @@ private struct GlobalOmniSearchOverlay: View {
         // 1. Notes
         if cat == .all || cat == .notes {
             let notes = appState.activeNoteSummaries.filter {
-                q.isEmpty || $0.title.lowercased().contains(q) || $0.snippet.lowercased().contains(q)
+                q.isEmpty || $0.title.lowercased().contains(q) || (!$0.isLocked && $0.snippet.lowercased().contains(q))
             }.prefix(12)
             for n in notes {
                 results.append(SearchHit(
@@ -160,8 +160,36 @@ private struct GlobalOmniSearchOverlay: View {
                     subtitle: L10n.t("\(m.nodes.count) 节点 · \(m.edges.count) 连线", "\(m.nodes.count) nodes · \(m.edges.count) edges"),
                     badge: "Map"
                 ) {
-                    appState.selectSidebarTab(.graph)
+                    appState.openNoteTopologyStudio()
                     appState.topologyMapStore.selectMap(id: m.id)
+                })
+            }
+        }
+
+        // 5. Attachments
+        if cat == .attachments {
+            let visible = appState.sidebarStore.snapshot.attachments.visibleAttachments.filter {
+                q.isEmpty || $0.filename.lowercased().contains(q) || ($0.ocrText?.lowercased().contains(q) ?? false)
+            }.prefix(16)
+            for att in visible {
+                let iconName: String = {
+                    switch att.kind {
+                    case .image: return "photo"
+                    case .sketch: return "scribble.variable"
+                    case .pdf: return "doc.richtext"
+                    case .audio: return "waveform"
+                    case .file: return "doc.fill"
+                    }
+                }()
+                results.append(SearchHit(
+                    id: "att-\(att.id.uuidString)",
+                    icon: iconName,
+                    color: .indigo,
+                    title: att.filename,
+                    subtitle: att.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                    badge: L10n.t("附件", "File")
+                ) {
+                    appState.openAttachmentSource(att)
                 })
             }
         }
@@ -228,59 +256,72 @@ private struct GlobalOmniSearchOverlay: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, hit in
-                                let isSelected = idx == selectedIndex
-                                Button {
-                                    controller.dismiss()
-                                    hit.action()
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: hit.icon)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(hit.color)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 2) {
+                                ForEach(Array(items.enumerated()), id: \.element.id) { idx, hit in
+                                    let isSelected = idx == selectedIndex
+                                    Button {
+                                        controller.dismiss()
+                                        hit.action()
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Group {
+                                                if hit.icon.isEmpty || hit.icon.contains(".") || hit.icon.allSatisfy(\.isASCII) {
+                                                    Image(systemName: (!hit.icon.isEmpty && AexusSymbolCache.isValid(hit.icon)) ? hit.icon : "doc.richtext")
+                                                        .font(.system(size: 13, weight: .medium))
+                                                        .foregroundStyle(hit.color)
+                                                } else {
+                                                    Text(hit.icon).font(.system(size: 13))
+                                                }
+                                            }
                                             .frame(width: 24, height: 24)
                                             .background(hit.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
 
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(hit.title)
-                                                .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(AppleNotesTheme.primaryText)
-                                                .lineLimit(1)
-                                            if !hit.subtitle.isEmpty {
-                                                Text(hit.subtitle)
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(AppleNotesTheme.secondaryText)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(hit.title)
+                                                    .font(.system(size: 13, weight: .medium))
+                                                    .foregroundStyle(AppleNotesTheme.primaryText)
                                                     .lineLimit(1)
+                                                if !hit.subtitle.isEmpty {
+                                                    Text(hit.subtitle)
+                                                        .font(.system(size: 11))
+                                                        .foregroundStyle(AppleNotesTheme.secondaryText)
+                                                        .lineLimit(1)
+                                                }
                                             }
+
+                                            Spacer()
+
+                                            Text(hit.badge)
+                                                .font(.system(size: 10.5, weight: .medium))
+                                                .foregroundStyle(AppleNotesTheme.tertiaryText)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(AppleNotesTheme.secondarySurface, in: Capsule())
                                         }
-
-                                        Spacer()
-
-                                        Text(hit.badge)
-                                            .font(.system(size: 10.5, weight: .medium))
-                                            .foregroundStyle(AppleNotesTheme.tertiaryText)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(AppleNotesTheme.secondarySurface, in: Capsule())
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(isSelected ? appState.sidebarStore.accessibleAccentColor.opacity(0.16) : .clear)
+                                        )
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isSelected ? appState.sidebarStore.accessibleAccentColor.opacity(0.16) : .clear)
-                                    )
-                                    .contentShape(Rectangle())
+                                    .id(hit.id)
+                                    .buttonStyle(.plain)
+                                    .aexusPointingHand()
+                                    .onHover { if $0 { selectedIndex = idx } }
                                 }
-                                .buttonStyle(.plain)
-                                .aexusPointingHand()
-                                .onHover { if $0 { selectedIndex = idx } }
                             }
+                            .padding(8)
                         }
-                        .padding(8)
+                        .frame(maxHeight: 360)
+                        .onChange(of: selectedIndex) { _, newIdx in
+                            guard items.indices.contains(newIdx) else { return }
+                            proxy.scrollTo(items[newIdx].id)
+                        }
                     }
-                    .frame(maxHeight: 360)
                 }
             }
             .frame(width: 580)

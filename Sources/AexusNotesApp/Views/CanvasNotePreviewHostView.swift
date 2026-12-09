@@ -175,8 +175,7 @@ public struct CanvasNotePreviewHostView: View {
 
                     HStack(spacing: 8) {
                         Button {
-                            _ = appState.createNewNote()
-                            if let createdId = sidebarStore.selectedNoteId {
+                            if let createdId = appState.createNoteForDiagram() {
                                 onSwitchPreviewNote(createdId)
                             }
                         } label: {

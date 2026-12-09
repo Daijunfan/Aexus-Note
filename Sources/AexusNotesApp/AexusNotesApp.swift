@@ -10,6 +10,7 @@ import AexusWorkspace
 public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
     private var zoomKeyMonitor: Any?
+    private var pointerMonitor: Any?
     private var termSignalSource: DispatchSourceSignal?
     private var isAwaitingDrawioTerminationFlush = false
 
@@ -74,6 +75,7 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         if let monitor = zoomKeyMonitor { NSEvent.removeMonitor(monitor); zoomKeyMonitor = nil }
+        if let monitor = pointerMonitor { NSEvent.removeMonitor(monitor); pointerMonitor = nil }
         termSignalSource?.cancel(); termSignalSource = nil
         appState?.flushPendingSaves(flushDrawioCanvas: false)
     }
@@ -102,7 +104,7 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
         let keyWindow = NSApp.keyWindow
         if requireNoSheet { guard let keyWindow, keyWindow.attachedSheet == nil else { return false } }
         if let appleTV = keyWindow?.firstResponder as? AppleNotesTextView {
-            if requireNoSheet { guard appleTV.isEditable, !appleTV.hasMarkedText() else { return false } }
+            guard appleTV.isEditable, !appleTV.hasMarkedText() else { return false }
             if isRedo { appleTV.redo(nil) } else { appleTV.undo(nil) }
             return true
         }
@@ -111,7 +113,10 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
             if isRedo { textView.undoManager?.redo() } else { textView.undoManager?.undo() }
             return true
         }
-        if let appState, appState.sidebarStore.centerMode == .topologyStudio {
+        if let appState, appState.hasBlockingModalOverlay { return false }
+        if let appState,
+           appState.sidebarStore.centerMode == .topologyStudio
+            || (appState.sidebarStore.centerMode == .noteEditor && appState.sidebarStore.viewMode == .graph) {
             if isRedo && appState.topologyMapStore.canRedoActiveMap {
                 appState.topologyMapStore.redoActiveMap(); return true
             } else if !isRedo && appState.topologyMapStore.canUndoActiveMap {
@@ -133,11 +138,21 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func installZoomKeyMonitor() {
+        if pointerMonitor == nil {
+            pointerMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                self?.appState?.cancelSidebarFocusRetention()
+                return event
+            }
+        }
         guard zoomKeyMonitor == nil else { return }
         zoomKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let isCmdDeleteKey = flags == [.command] && (event.keyCode == 51 || event.keyCode == 117)
+            if !isCmdDeleteKey {
+                self?.appState?.cancelSidebarFocusRetention()
+            }
             if flags == [.command, .option] && (event.keyCode == 123 || event.keyCode == 124) {
-                guard let appState = self?.appState, NSApp.keyWindow?.attachedSheet == nil else { return event }
+                guard let appState = self?.appState, !appState.hasBlockingModalOverlay, NSApp.keyWindow?.attachedSheet == nil else { return event }
                 if event.keyCode == 123 && appState.sidebarStore.canNavigateBack { DispatchQueue.main.async { appState.navigateBack() }; return nil }
                 if event.keyCode == 124 && appState.sidebarStore.canNavigateForward { DispatchQueue.main.async { appState.navigateForward() }; return nil }
                 return event
@@ -171,22 +186,29 @@ public final class AexusNotesAppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
             guard (event.keyCode == 51 || event.keyCode == 117) && !flags.contains(.shift) else { return event }
-            guard !event.isARepeat, let keyWindow = NSApp.keyWindow, keyWindow.attachedSheet == nil else { return event }
-            if let drawio = AexusDrawioWKWebView.focusedController {
-                guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return event }
-                drawio.performCommand("deleteOrDeleteLine"); return nil
-            }
+            guard let keyWindow = NSApp.keyWindow, keyWindow.attachedSheet == nil else { return event }
             if let textView = keyWindow.firstResponder as? NSTextView, textView.isEditable {
                 if textView.hasMarkedText() { return event }
                 if event.keyCode == 51 { textView.deleteToBeginningOfLine(nil) } else { textView.deleteToEndOfParagraph(nil) }
                 return nil
+            }
+            if self?.appState?.hasBlockingModalOverlay == true { return nil }
+            if let drawio = AexusDrawioWKWebView.focusedController {
+                if drawio.isHtmlTextInputFocused || AexusDrawioWKWebView.isResponderComposingMarkedText { return event }
+                if drawio.selectionCount > 0 {
+                    if !event.isARepeat { drawio.performCommand("deleteOrDeleteLine") }
+                    return nil
+                }
             }
             let isSecondary = keyWindow.identifier?.rawValue == "aexus.secondaryNoteWindow"
                 || keyWindow.title.hasPrefix("Quick Note") || keyWindow.title.hasPrefix("快速笔记")
                 || keyWindow.title == "Settings" || keyWindow.title == "设置"
             if !isSecondary && (keyWindow.title == "Aexus-Note" || keyWindow === NSApp.mainWindow),
                let appState = self?.appState, appState.canHandleCommandDelete {
-                DispatchQueue.main.async { appState.handleCommandDelete() }; return nil
+                if !event.isARepeat {
+                    DispatchQueue.main.async { appState.handleCommandDelete() }
+                }
+                return nil
             }
             return event
         }
@@ -419,7 +441,11 @@ private struct AexusMenuCommands: Commands {
     private func switchNoteViewMode(_ mode: WorkspaceViewMode, resetTab: Bool = true) {
         if sidebarStore.centerMode == .drawioStudio { appState.drawioStore.canvasController.flushSnapshotNow() }
         appState.isFocusMode = false; sidebarStore.centerMode = .noteEditor; sidebarStore.viewMode = mode
-        if resetTab && [.drawio, .workspace, .graph].contains(sidebarStore.activeSidebarTab) { sidebarStore.activeSidebarTab = .explorer }
+        if mode == .attachments {
+            sidebarStore.activeSidebarTab = .attachments
+        } else if resetTab && [.drawio, .workspace, .graph, .trash, .attachments].contains(sidebarStore.activeSidebarTab) {
+            sidebarStore.activeSidebarTab = .explorer
+        }
     }
 
     private static func localizedHighlightName(_ color: HighlightColor) -> String {
@@ -465,9 +491,10 @@ private struct AexusMenuCommands: Commands {
             Divider()
             Button(L10n.t("复制笔记副本", "Duplicate Note")) { if let t = effectiveMenuNote { appState.duplicateNote(noteId: t.id) } }
                 .disabled(effectiveMenuNote == nil || (isMainSceneActive && isDrawioCanvasFocused))
-            Button(sidebarStore.selectedDestination == .recentlyDeleted ? L10n.t("永久删除", "Delete Permanently") : L10n.t("移到废纸篓", "Move to Trash")) {
+            let isPermanentDelete = sidebarStore.selectedDestination == .recentlyDeleted || sidebarStore.canPermanentlyDeletePageLibraryItem?() == true
+            Button(isPermanentDelete ? L10n.t("永久删除", "Delete Permanently") : L10n.t("移到废纸篓", "Move to Trash")) {
                 appState.handleCommandDelete()
-            }.keyboardShortcut(.delete, modifiers: .command).disabled(!isMainSceneActive || !appState.canHandleCommandDelete)
+            }.keyboardShortcut(.delete, modifiers: .command).disabled(!isMainSceneActive || appState.hasBlockingModalOverlay || !appState.canHandleCommandDelete)
             Button(L10n.t("在新窗口中打开笔记", "Open Note in New Window")) {
                 if let t = effectiveMenuNote { openWindow(id: "detached-note", value: t.id) }
                 else if isMainSceneActive, let id = sidebarStore.selectedNoteId { openWindow(id: "detached-note", value: id) }
@@ -620,9 +647,9 @@ private struct AexusMenuCommands: Commands {
         // View Menu
         CommandGroup(after: .sidebar) {
             Divider()
-            Button(L10n.t("列表视图", "as List")) { switchNoteViewMode(.list) }.keyboardShortcut("1", modifiers: .command)
-            Button(L10n.t("画廊视图", "as Gallery")) { switchNoteViewMode(.gallery) }.keyboardShortcut("2", modifiers: .command)
-            Button(L10n.t("附件中心", "Show Attachments Browser")) { switchNoteViewMode(.attachments, resetTab: false) }.keyboardShortcut("3", modifiers: .command)
+            Button(L10n.t("列表视图", "as List")) { switchNoteViewMode(.list) }.keyboardShortcut("1", modifiers: .command).disabled(sidebarStore.isOnboardingPresented)
+            Button(L10n.t("画廊视图", "as Gallery")) { switchNoteViewMode(.gallery) }.keyboardShortcut("2", modifiers: .command).disabled(sidebarStore.isOnboardingPresented)
+            Button(L10n.t("附件中心", "Show Attachments Browser")) { switchNoteViewMode(.attachments, resetTab: false) }.keyboardShortcut("3", modifiers: .command).disabled(sidebarStore.isOnboardingPresented)
             Divider()
             Button(L10n.t("页面与数据库", "Pages & Databases")) { appState.openBlockWorkspace() }.keyboardShortcut("7", modifiers: .command)
             Button(L10n.t("Pad · 节点流图", "Pad · Node Flow")) { appState.openDrawioStudio() }.keyboardShortcut("5", modifiers: .command)
@@ -642,7 +669,7 @@ private struct AexusMenuCommands: Commands {
             let canToggleNoteInspector = sidebarStore.centerMode == .noteEditor && sidebarStore.activeSidebarTab != .trash
                 && sidebarStore.selectedDestination != .recentlyDeleted
                 && (appState.isFocusMode || (sidebarStore.viewMode != .attachments && sidebarStore.viewMode != .graph))
-                && appState.activeNote.map { !$0.isDeleted } == true
+                && appState.activeNote.map { !$0.isDeleted && appState.isNoteUnlocked($0.id) } == true
             Button(isDrawioSplitMode
                 ? (appState.drawioStore.isSplitStudioVisible ? L10n.t("隐藏右侧分屏笔记", "Hide Split Note") : L10n.t("显示右侧分屏笔记", "Show Split Note"))
                 : (appState.isInspectorVisible ? L10n.t("隐藏右侧检查器", "Hide Inspector") : L10n.t("显示右侧检查器", "Show Inspector"))

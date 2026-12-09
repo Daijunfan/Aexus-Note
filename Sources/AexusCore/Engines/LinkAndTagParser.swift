@@ -107,15 +107,33 @@ public enum LinkAndTagParser {
         extractLinks(sourceNoteId: sourceNoteId, document: document, noteTargets: knownNotes.compactMap { $0.isDeleted ? nil : ($0.id, $0.title) })
     }
 
+    /// Reusable normalized lookup index for resolving wiki/quick/inline note links without rebuilding per save.
+    internal struct PrebuiltLinkTargets {
+        let titleLookup: [String: (id: UUID, title: String)]
+        let idLookup: [UUID: String]
+
+        init(targets: [(id: UUID, title: String)]) {
+            var titles: [String: (id: UUID, title: String)] = [:]
+            var ids: [UUID: String] = [:]
+            titles.reserveCapacity(targets.count)
+            ids.reserveCapacity(targets.count)
+            for target in targets {
+                ids[target.id] = target.title
+                let key = target.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !key.isEmpty && titles[key] == nil { titles[key] = target }
+            }
+            self.titleLookup = titles
+            self.idLookup = ids
+        }
+    }
+
     /// Lightweight link resolver operating on `(id, title)` pairs without requiring full `NoteDocument` decodes.
     public static func extractLinks(sourceNoteId: UUID, document: NoteDocument, noteTargets: [(id: UUID, title: String)]) -> [NoteLink] {
-        var titleLookup: [String: (id: UUID, title: String)] = [:], idLookup: [UUID: String] = [:]
-        titleLookup.reserveCapacity(noteTargets.count); idLookup.reserveCapacity(noteTargets.count)
-        for target in noteTargets {
-            idLookup[target.id] = target.title
-            let key = target.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !key.isEmpty && titleLookup[key] == nil { titleLookup[key] = target }
-        }
+        extractLinks(sourceNoteId: sourceNoteId, document: document, prebuiltTargets: PrebuiltLinkTargets(targets: noteTargets))
+    }
+
+    internal static func extractLinks(sourceNoteId: UUID, document: NoteDocument, prebuiltTargets: PrebuiltLinkTargets) -> [NoteLink] {
+        let titleLookup = prebuiltTargets.titleLookup, idLookup = prebuiltTargets.idLookup
 
         var linksByTarget: [UUID: NoteLink] = [:]
         for segment in document.segments {

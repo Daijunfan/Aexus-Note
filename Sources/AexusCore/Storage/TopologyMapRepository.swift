@@ -4,17 +4,8 @@ import Foundation
 public final class TopologyMapRepository: @unchecked Sendable {
     public let db: DatabaseManager
 
-    private let encoder: JSONEncoder = {
-        let enc = JSONEncoder()
-        enc.dateEncodingStrategy = .secondsSince1970
-        return enc
-    }()
-
-    private let decoder: JSONDecoder = {
-        let dec = JSONDecoder()
-        dec.dateDecodingStrategy = .secondsSince1970
-        return dec
-    }()
+    private var encoder: JSONEncoder { AexusJSON.epochEncoder }
+    private var decoder: JSONDecoder { AexusJSON.epochDecoder }
 
     public init(database: DatabaseManager) {
         self.db = database

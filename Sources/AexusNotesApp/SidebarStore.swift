@@ -203,7 +203,17 @@ public final class SidebarStore: ObservableObject {
 
     public var pageLibraryCommandDeleteOwnerId: UUID? = nil
     public var canHandlePageLibraryCommandDelete: (() -> Bool)? = nil
+    public var canPermanentlyDeletePageLibraryItem: (() -> Bool)? = nil
     public var pageLibraryCommandDeleteHandler: (() -> Bool)? = nil
+    public var padSidebarCommandDeleteOwnerId: UUID? = nil
+    public var canHandlePadSidebarCommandDelete: (() -> Bool)? = nil
+    public var padSidebarCommandDeleteHandler: (() -> Bool)? = nil
+    public var mapSidebarCommandDeleteOwnerId: UUID? = nil
+    public var canHandleMapSidebarCommandDelete: (() -> Bool)? = nil
+    public var mapSidebarCommandDeleteHandler: (() -> Bool)? = nil
+    public var notesListVisibleOrderedIds: (() -> [UUID])? = nil
+    public var sidebarFocusRetentionToken: UUID = UUID()
+    public var isRetainingSidebarFocus: Bool = false
     private let smartFolderCache = SidebarSmartFolderCache()
 
     public var uiZoomScale: CGFloat { min(1.50, max(0.80, AppSettings.clampedZoomScale(zoomScale))) }

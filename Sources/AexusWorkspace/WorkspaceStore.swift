@@ -150,10 +150,7 @@ public final class WorkspaceStore: ObservableObject {
         return indexedDatabasesById[id]
     }
 
-    public func requestQuickAddFocus() { quickAddFocusRequestToken &+= 1 }
-    public func requestSearchFocus() { searchFocusRequestToken &+= 1 }
     public func clearActiveUndoOwner() { if isActiveUndoOwner { isActiveUndoOwner = false } }
-    public func clearActiveUndoOwnership() { clearActiveUndoOwner() }
 
     public func setDefaultColumn(databaseId: UUID, columnId: UUID?) {
         lastQuickAddColumnByDatabase.removeValue(forKey: databaseId)
@@ -222,11 +219,6 @@ public final class WorkspaceStore: ObservableObject {
             result = result.filter { matchesPropertyFilter(item: $0, propertyId: propId, filterValue: rawVal, schema: schema) }
         }
         return sortItems(result, by: sortKey, ascending: sortAscending)
-    }
-
-    public func visibleItemsForActiveDatabase() -> [WorkspaceItem] {
-        guard case .database(let databaseId) = selectionMode else { return [] }
-        return items(forDatabase: databaseId, applyCurrentFilters: true)
     }
 
     @discardableResult
@@ -560,10 +552,6 @@ public final class WorkspaceStore: ObservableObject {
                 self.presentUndoBanner(L10n.t("已删除子任务「\(t)」", "Deleted subtask \"\(t)\""))
             }
         }
-    }
-
-    public func syncFromNoteChecklist(noteId: UUID, checklistItemId: UUID, isCompleted: Bool) {
-        _ = try? repository.syncChecklistStateFromNote(noteId: noteId, checklistItemId: checklistItemId, isCompleted: isCompleted); reloadAll()
     }
 
     public func database(for item: WorkspaceItem) -> WorkspaceDatabase? { indexedDatabasesById[item.databaseId] }

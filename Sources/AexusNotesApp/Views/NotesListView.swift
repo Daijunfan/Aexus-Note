@@ -87,6 +87,8 @@ public struct NotesListView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { sidebarStore.notesListVisibleOrderedIds = { [self] in displayedNotes.map(\.id) } }
+        .onDisappear { sidebarStore.notesListVisibleOrderedIds = nil }
     }
 
     private func noteRow(_ note: NoteSummary, accent: Color, z: CGFloat) -> some View {
@@ -95,6 +97,7 @@ public struct NotesListView: View {
 
         return Button {
             appState.navigateToNote(id: note.id)
+            appState.retainSidebarFocusAfterAction()
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {

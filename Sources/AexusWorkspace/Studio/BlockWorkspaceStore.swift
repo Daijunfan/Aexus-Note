@@ -19,6 +19,7 @@ public final class BlockWorkspaceStore: ObservableObject {
     @Published public private(set) var workspaceTodos: [BlockWorkspaceTodoItem] = []
 
     @Published public var activeSurface: BlockWorkspaceActiveSurface = .home; @Published var pendingBlockReveal: UUID?
+    public var pendingTitleFocusPageId: UUID?
     @Published public private(set) var navigationHistory = BlockWorkspaceNavigationHistory(initial: .home)
     @Published public var expandedPageIds: Set<UUID> = [] { didSet { scheduleUIStatePersist() } }
     @Published public private(set) var recentPageIds: [UUID] = []; @Published public private(set) var recentDatabaseIds: [UUID] = []
@@ -162,7 +163,7 @@ public final class BlockWorkspaceStore: ObservableObject {
                 parent.blocks.append(.subpageLink(created.id, title: created.localizedDisplayTitle)); _ = try? pageRepository?.savePage(parent)
             }
         }
-        reloadAll(); if selectImmediately { selectPage(created.id) }
+        reloadAll(); if selectImmediately { if created.title.isEmpty { pendingTitleFocusPageId = created.id }; selectPage(created.id) }
         return created
     }
 

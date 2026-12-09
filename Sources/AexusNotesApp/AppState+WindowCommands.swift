@@ -21,10 +21,12 @@ extension AppState {
         guard sidebarStore.activeSidebarTab != .trash,
               sidebarStore.selectedDestination != .recentlyDeleted else { return false }
         guard isFocusMode || (sidebarStore.viewMode != .attachments && sidebarStore.viewMode != .graph) else { return false }
-        if let id = sidebarStore.selectedNoteId, noteSummary(for: id)?.isDeleted == true {
+        guard let id = sidebarStore.selectedNoteId,
+              noteSummary(for: id)?.isDeleted != true,
+              isNoteUnlocked(id) else {
             return false
         }
-        return sidebarStore.selectedNoteId != nil
+        return true
     }
 
     public func toggleInspector() {
@@ -80,29 +82,102 @@ extension AppState {
         return tv
     }
 
+    public var hasBlockingModalOverlay: Bool {
+        GlobalOmniSearchController.shared.isPresented
+            || sidebarStore.isGlobalSearchPresented
+            || sidebarStore.isShortcutCheatSheetPresented
+            || sidebarStore.isOnboardingPresented
+    }
+
+    public func cancelSidebarFocusRetention() {
+        sidebarStore.isRetainingSidebarFocus = false
+        sidebarStore.sidebarFocusRetentionToken = UUID()
+    }
+
+    public func resignEditorFirstResponderNow(includeFieldEditors: Bool = false) {
+        guard let keyWindow = NSApp.keyWindow ?? NSApp.mainWindow,
+              keyWindow.attachedSheet == nil else { return }
+        if let tv = keyWindow.firstResponder as? NSTextView {
+            if includeFieldEditors || !tv.isFieldEditor {
+                keyWindow.makeFirstResponder(nil)
+            }
+            return
+        }
+        if AexusDrawioWKWebView.focusedController != nil {
+            keyWindow.makeFirstResponder(nil)
+        }
+    }
+
+    /// Keeps focus out of newly mounted editor / WebView controls across asynchronous
+    /// AppKit/SwiftUI view-teardown turns so consecutive `⌘⌫` deletions work without re-clicking.
+    /// Immediately cancelled if the user clicks, types another key, or triggers explicit editor focus.
+    public func retainSidebarFocusAfterAction(onRetain: (@MainActor @Sendable () -> Void)? = nil) {
+        let token = UUID()
+        sidebarStore.sidebarFocusRetentionToken = token
+        sidebarStore.isRetainingSidebarFocus = true
+        resignEditorFirstResponderNow(includeFieldEditors: true)
+        onRetain?()
+        for delay in [0.0, 0.06, 0.16] {
+            let apply: @MainActor @Sendable () -> Void = { [weak self] in
+                guard let self, self.sidebarStore.sidebarFocusRetentionToken == token else { return }
+                self.resignEditorFirstResponderNow(includeFieldEditors: true)
+                onRetain?()
+                if delay >= 0.16 {
+                    self.sidebarStore.isRetainingSidebarFocus = false
+                }
+            }
+            if delay == 0 {
+                DispatchQueue.main.async(execute: apply)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: apply)
+            }
+        }
+    }
+
     public var canHandleCommandDelete: Bool {
+        if hasBlockingModalOverlay {
+            return false
+        }
         if let drawio = AexusDrawioWKWebView.focusedController {
-            return !AexusDrawioWKWebView.isResponderComposingMarkedText && drawio.selectionCount > 0
+            if drawio.isHtmlTextInputFocused { return false }
+            if !AexusDrawioWKWebView.isResponderComposingMarkedText && drawio.selectionCount > 0 {
+                return true
+            }
         }
         if (sidebarStore.activeSidebarTab == .explorer || sidebarStore.activeSidebarTab == .workspace),
            sidebarStore.explorerScope == .tree,
            sidebarStore.canHandlePageLibraryCommandDelete?() == true {
             return true
         }
+        if sidebarStore.activeSidebarTab == .drawio,
+           sidebarStore.canHandlePadSidebarCommandDelete?() == true {
+            return true
+        }
+        if sidebarStore.centerMode == .topologyStudio || (sidebarStore.centerMode == .noteEditor && sidebarStore.viewMode == .graph) {
+            if topologyMapStore.selectedNodeId != nil || topologyMapStore.selectedEdgeId != nil {
+                return true
+            }
+            if sidebarStore.activeSidebarTab == .graph,
+               sidebarStore.canHandleMapSidebarCommandDelete?() == true {
+                return true
+            }
+            return false
+        }
+        if sidebarStore.activeSidebarTab == .graph,
+           sidebarStore.canHandleMapSidebarCommandDelete?() == true {
+            return true
+        }
         if sidebarStore.centerMode == .blockWorkspace, let activePage = blockWorkspaceStore.activePage {
             let ref = PageTreeReference(kind: .notion, id: activePage.id)
             return pageTreeEntry(for: ref)?.isDeleted != true
         }
-        if sidebarStore.centerMode == .topologyStudio {
-            return topologyMapStore.selectedNodeId != nil || topologyMapStore.selectedEdgeId != nil
-        }
         if sidebarStore.centerMode != .noteEditor {
             return false
         }
-        if shouldRouteZoomToDiagramCanvas {
-            return selectedNoteId != nil || !activeNoteSummaries.isEmpty
+        if sidebarStore.viewMode == .attachments || sidebarStore.activeSidebarTab == .trash {
+            return false
         }
-        if sidebarStore.centerMode == .noteEditor && !effectiveActionNoteIds().isEmpty {
+        if !effectiveActionNoteIds().isEmpty {
             return true
         }
         if case .folder(let folderId) = sidebarStore.selectedDestination,
@@ -114,43 +189,61 @@ extension AppState {
     }
 
     public func handleCommandDelete() {
+        guard !hasBlockingModalOverlay else { return }
         if let drawio = AexusDrawioWKWebView.focusedController {
-            guard !AexusDrawioWKWebView.isResponderComposingMarkedText else { return }
-            drawio.performCommand("deleteOrDeleteLine")
-            return
+            guard !AexusDrawioWKWebView.isResponderComposingMarkedText, !drawio.isHtmlTextInputFocused else { return }
+            if drawio.selectionCount > 0 {
+                drawio.performCommand("deleteOrDeleteLine")
+                return
+            }
         }
         if (sidebarStore.activeSidebarTab == .explorer || sidebarStore.activeSidebarTab == .workspace),
            sidebarStore.explorerScope == .tree,
            sidebarStore.pageLibraryCommandDeleteHandler?() == true {
             return
         }
+        if sidebarStore.activeSidebarTab == .drawio,
+           sidebarStore.padSidebarCommandDeleteHandler?() == true {
+            return
+        }
+        if sidebarStore.centerMode == .topologyStudio || (sidebarStore.centerMode == .noteEditor && sidebarStore.viewMode == .graph) {
+            if let nodeId = topologyMapStore.selectedNodeId {
+                topologyMapStore.deleteNode(nodeId: nodeId)
+                return
+            } else if let edgeId = topologyMapStore.selectedEdgeId {
+                topologyMapStore.deleteEdge(edgeId: edgeId)
+                return
+            }
+            if sidebarStore.activeSidebarTab == .graph,
+               sidebarStore.mapSidebarCommandDeleteHandler?() == true {
+                return
+            }
+            return
+        }
+        if sidebarStore.activeSidebarTab == .graph,
+           sidebarStore.mapSidebarCommandDeleteHandler?() == true {
+            return
+        }
         if sidebarStore.centerMode == .blockWorkspace, let activePage = blockWorkspaceStore.activePage {
             let ref = PageTreeReference(kind: .notion, id: activePage.id)
             guard pageTreeEntry(for: ref)?.isDeleted != true else { return }
+            let orderedPageIds = pageTreeEntries.filter { !$0.isDeleted && $0.kind == .notion }.map(\.reference.id)
+            let nextPageId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedPageIds, deleting: [activePage.id], anchorId: activePage.id)
             trashPage(ref)
+            if let nextPageId, blockWorkspaceStore.pagesById[nextPageId] != nil {
+                openBlockWorkspace(pageId: nextPageId, expandSidebar: sidebarStore.isSidebarPanelExpanded)
+            }
             showToast(L10n.t("已移至最近删除", "Moved to Recently Deleted"), icon: "trash")
-            if let keyWindow = NSApp.keyWindow, keyWindow.firstResponder is NSTextView {
-                keyWindow.makeFirstResponder(nil)
-            }
+            retainSidebarFocusAfterAction()
             return
         }
-        if sidebarStore.centerMode == .topologyStudio {
-            if let nodeId = topologyMapStore.selectedNodeId {
-                topologyMapStore.deleteNode(nodeId: nodeId)
-            } else if let edgeId = topologyMapStore.selectedEdgeId {
-                topologyMapStore.deleteEdge(edgeId: edgeId)
-            }
+        if sidebarStore.centerMode != .noteEditor || sidebarStore.viewMode == .attachments || sidebarStore.activeSidebarTab == .trash {
             return
         }
-        if sidebarStore.centerMode != .noteEditor {
-            return
-        }
-        if sidebarStore.centerMode == .noteEditor && !effectiveActionNoteIds().isEmpty {
+        if !effectiveActionNoteIds().isEmpty {
             guard flushPendingSavesReportingOutcome(flushDrawioCanvas: false).isDrained else { return }
             deleteSelectedNotes()
-            if let keyWindow = NSApp.keyWindow, keyWindow.firstResponder is NSTextView {
-                keyWindow.makeFirstResponder(nil)
-            }
+            retainSidebarFocusAfterAction()
             return
         }
         if case .folder(let folderId) = sidebarStore.selectedDestination,
@@ -158,9 +251,7 @@ extension AppState {
            folderId != defaultFolderId {
             guard flushPendingSavesReportingOutcome(flushDrawioCanvas: false).isDrained else { return }
             deleteFolder(id: folderId)
-            if let keyWindow = NSApp.keyWindow, keyWindow.firstResponder is NSTextView {
-                keyWindow.makeFirstResponder(nil)
-            }
+            retainSidebarFocusAfterAction()
         }
     }
 

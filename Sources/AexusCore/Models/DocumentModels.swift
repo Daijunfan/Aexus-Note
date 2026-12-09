@@ -197,7 +197,11 @@ public struct RichParagraph: Codable, Identifiable, Hashable, Sendable {
         try c.encode(alignment, forKey: .alignment); try c.encodeIfPresent(taskMeta, forKey: .taskMeta)
     }
 
-    public var plainText: String { runs.map(\.text).joined() }
+    public var plainText: String {
+        if runs.isEmpty { return "" }
+        if runs.count == 1 { return runs[0].text }
+        return runs.map(\.text).joined()
+    }
 }
 
 /// Embedded grid table data inside a note document.

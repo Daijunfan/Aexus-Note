@@ -347,10 +347,3 @@ public struct VisualCanvasStudioView: View {
         drawioStore.renameDiagram(id: diag.id, newTitle: trimmed)
     }
 }
-
-public struct VisualCanvasStudioHostView: View {
-    @ObservedObject public var appState: AppState
-    public let isWorkspaceActive: Bool
-    public init(appState: AppState, isWorkspaceActive: Bool = true) { self.appState = appState; self.isWorkspaceActive = isWorkspaceActive }
-    public var body: some View { VisualCanvasStudioView(appState: appState, isWorkspaceActive: isWorkspaceActive) }
-}

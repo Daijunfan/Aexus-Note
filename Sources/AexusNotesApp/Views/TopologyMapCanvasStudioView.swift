@@ -28,6 +28,7 @@ public struct TopologyMapCanvasStudioView: View {
     @State private var scrollMonitor: Any? = nil
     @State private var editingNodeTitleId: UUID? = nil; @State private var nodeTitleDraft = ""
     @State private var editingEdgeLabelId: UUID? = nil; @State private var edgeLabelDraft = ""; @State private var edgeLabelDirty = false
+    @State private var suppressSingleTapUntil: CFAbsoluteTime = 0
     @State private var isBindPopoverPresented = false
     @State private var isColorPopoverPresented = false; @State private var isEdgeColorPopoverPresented = false
     @State private var pendingUnbindDetachedNode: TopologyNode? = nil
@@ -264,6 +265,7 @@ public struct TopologyMapCanvasStudioView: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(SpatialTapGesture(count: 2).onEnded { value in
+                    suppressSingleTapUntil = CFAbsoluteTimeGetCurrent() + 0.28
                     commitInlineEdits()
                     if let hitEdge = hitTestEdge(atScreenPoint: value.location, map: map, nodesById: nodesById) {
                         mapStore.selectedEdgeId = hitEdge.id; beginEdgeLabelRename(edge: hitEdge); return
@@ -273,6 +275,7 @@ public struct TopologyMapCanvasStudioView: View {
                     }
                 })
                 .simultaneousGesture(SpatialTapGesture(count: 1).onEnded { value in
+                    guard CFAbsoluteTimeGetCurrent() >= suppressSingleTapUntil else { return }
                     commitInlineEdits()
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     isCanvasFocused = true
@@ -591,12 +594,16 @@ public struct TopologyMapCanvasStudioView: View {
         ))
         .overlay(alignment: .trailing) { if showConnector { singleConnectorHandle(node: node, map: map).offset(x: 11) } }
         .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onTapGesture(count: 2) { beginNodeTitleRename(node: node) }
+        .onTapGesture(count: 2) {
+            suppressSingleTapUntil = CFAbsoluteTimeGetCurrent() + 0.28
+            beginNodeTitleRename(node: node)
+        }
         .simultaneousGesture(TapGesture(count: 1).onEnded {
+            guard CFAbsoluteTimeGetCurrent() >= suppressSingleTapUntil else { return }
             if editingNodeTitleId != nil && editingNodeTitleId != node.id { commitNodeTitleRename() }
-            editingEdgeLabelId = nil
+            if editingEdgeLabelId != nil { commitEdgeLabelRename() }
             mapStore.selectedNodeId = node.id
-            if !isEditingThis {
+            if editingNodeTitleId != node.id {
                 NSApp.keyWindow?.makeFirstResponder(nil)
                 isCanvasFocused = true
             }
@@ -793,6 +800,11 @@ public struct TopologyMapCanvasStudioView: View {
             TextField(L10n.t("输入连线说明…", "Edge label…"), text: Binding(get: { edgeLabelDraft }, set: { edgeLabelDraft = $0; edgeLabelDirty = true }))
                 .textFieldStyle(.plain).font(.system(size: 12)).frame(width: 136)
                 .onAppear { edgeLabelDraft = edge.label; edgeLabelDirty = false }
+                .onChange(of: edge.label) { _, updated in
+                    if !edgeLabelDirty || edgeLabelDraft != updated {
+                        edgeLabelDraft = updated; edgeLabelDirty = false
+                    }
+                }
                 .onSubmit {
                     let trimmed = edgeLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines); edgeLabelDirty = false
                     if trimmed != edge.label { mapStore.updateEdgeLabel(edgeId: edge.id, label: trimmed) }

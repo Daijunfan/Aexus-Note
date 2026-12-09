@@ -216,6 +216,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     }
 
     public func resetForReusedNote() {
+        pendingDocumentEmitWorkItem?.cancel(); pendingDocumentEmitWorkItem = nil
         isUpdatingInternally = true; unmarkText(); isUpdatingInternally = false
         applyFindHighlights(matches: [], activeMatch: nil)
         undoManager?.removeAllActions()
@@ -315,14 +316,17 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             trailingEmptyParagraphAttributes = safeBase; typingAttributes = safeBase
             return
         }
+        let trailingStyle = (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body
+        let trailingTaskMeta = trailingStyle == .checklist ? RichNoteConverter.decodeTaskMetadata(typingAttributes[.aexusTaskMetadataJSON] as? String) : nil
         trailingEmptyParagraphAttributes = RichNoteConverter.baseAttributes(
-            for: (typingAttributes[.aexusParagraphStyle] as? String).flatMap(ParagraphStyle.init(rawValue:)) ?? .body,
+            for: trailingStyle,
             settings: settings, paragraphId: typingId.flatMap(UUID.init(uuidString:)) ?? UUID(),
             isChecked: (typingAttributes[.aexusIsChecked] as? Bool) ?? false,
             indentLevel: (typingAttributes[.aexusIndentLevel] as? Int) ?? 0,
             isCollapsed: (typingAttributes[.aexusIsCollapsed] as? Bool) ?? false,
             codeLanguage: typingAttributes[.aexusCodeLanguage] as? String,
-            alignment: (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading
+            alignment: (typingAttributes[.aexusParagraphAlignment] as? String).flatMap(ParagraphAlignment.init(rawValue:)) ?? .leading,
+            taskMeta: trailingTaskMeta
         )
     }
 
@@ -827,11 +831,12 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        if !hasMarkedText() {
-            if flags == [.command] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)) { undo(nil); return true }
-            if (flags == [.command, .shift] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)))
-                || (flags == [.command] && (chars == "y" || (chars.isEmpty && event.keyCode == 16))) { redo(nil); return true }
+        if hasMarkedText() {
+            return super.performKeyEquivalent(with: event)
         }
+        if flags == [.command] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)) { undo(nil); return true }
+        if (flags == [.command, .shift] && (chars == "z" || (chars.isEmpty && event.keyCode == 6)))
+            || (flags == [.command] && (chars == "y" || (chars.isEmpty && event.keyCode == 16))) { redo(nil); return true }
         if flags == [.command] {
             switch chars {
             case "b": applyCommand(.bold); return true
@@ -975,7 +980,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
     public override func insertNewline(_ sender: Any?) {
         guard !hasMarkedText(), isEditable, let storage = textStorage else { super.insertNewline(sender); return }
 
-        if settings.enableMarkdownShortcuts, let cur = activeParagraphInfo(), cur.style != .monostyled {
+        if settings.enableMarkdownShortcuts, selectedRange().length == 0, let cur = activeParagraphInfo(), cur.style != .monostyled {
             let trimmed = (storage.string as NSString).substring(with: cur.contentRange).trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") {
                 let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
@@ -1105,6 +1110,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         let sel = selectedRange()
         if sel.length == 0 {
             if sel.location > 0 && sel.location <= storage.length && deleteMathOverlayIfPresent(at: sel.location - 1, in: storage, sel: sel) { return }
+            if sel.location > 0 && sel.location <= storage.length && (storage.string as NSString).character(at: sel.location - 1) == 10 && isCharacterIndexHidden(sel.location - 1) { return }
             if let info = activeParagraphInfo(), sel.location == info.contentRange.location {
                 if info.indentLevel > 0 { adjustIndent(delta: -1); return }
                 if info.style.isListStyle || info.style == .blockQuote || info.style == .monostyled {
@@ -1123,7 +1129,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
 
         if !delNL, let preInfo, preInfo.contentRange.length > 0, storage.length > 0, storage.string.hasSuffix("\n"),
            selectedRange().length == 0, selectedRange().location == storage.length, selectedRange().location == preInfo.contentRange.location {
-            let preserved = baseAttrs(for: preInfo)
+            let preserved = baseAttrs(for: preInfo, includeTaskMeta: true)
             trailingEmptyParagraphAttributes = preserved; typingAttributes = preserved
             publishActiveFormattingState(); emitDocumentChange()
         } else {
@@ -1147,6 +1153,17 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
         syncTrailingEmptyParagraphAttributesAfterDirectEdit(); needsDisplay = true
     }
 
+    public override func deleteToEndOfParagraph(_ sender: Any?) {
+        guard !hasMarkedText(), isEditable, let storage = textStorage else { super.deleteToEndOfParagraph(sender); return }
+        let sel = selectedRange()
+        if sel.length == 0 && sel.location < storage.length && (storage.string as NSString).character(at: sel.location) == 10 && sel.location + 1 < storage.length && isCharacterIndexHidden(sel.location + 1) { return }
+        let hadSel = sel.length > 0
+        let delNL = sel.length == 0 && sel.location < storage.length && (storage.string as NSString).character(at: sel.location) == 10
+        super.deleteToEndOfParagraph(sender)
+        if hadSel || delNL { normalizeActiveParagraphAfterMergeIfNeeded() }
+        syncTrailingEmptyParagraphAttributesAfterDirectEdit(); needsDisplay = true
+    }
+
     public override func deleteToBeginningOfLine(_ sender: Any?) {
         guard !hasMarkedText(), isEditable, let storage = textStorage, selectedRange().length == 0, let info = activeParagraphInfo() else {
             super.deleteToBeginningOfLine(sender); return
@@ -1160,7 +1177,7 @@ public final class AppleNotesTextView: NSTextView, NSLayoutManagerDelegate {
             let delRange = NSRange(location: info.contentRange.location, length: sel.location - info.contentRange.location)
             if shouldChangeText(in: delRange, replacementString: "") {
                 storage.beginEditing(); storage.deleteCharacters(in: delRange); storage.endEditing()
-                let preserved = baseAttrs(for: info, includeTaskMeta: false)
+                let preserved = baseAttrs(for: info, includeTaskMeta: true)
                 setSelectedRange(NSRange(location: delRange.location, length: 0))
                 typingAttributes = preserved
                 if storage.string.hasSuffix("\n") && delRange.location == storage.length { trailingEmptyParagraphAttributes = preserved }

@@ -77,8 +77,6 @@ public enum DatabaseFilterOperator: String, Codable, CaseIterable, Hashable, Sen
     }
 }
 
-public typealias FilterOperatorV2 = DatabaseFilterOperator
-
 public enum FilterFieldTarget: Codable, Hashable, Sendable, Identifiable {
     case title, status, priority, dueDate, isCompleted, isFlagged, tags, createdAt, updatedAt
     case property(UUID), formula(UUID), relation(UUID), rollup(UUID)
@@ -331,13 +329,6 @@ public enum DatabaseSummaryFunction: String, Codable, CaseIterable, Hashable, Se
         case .median: return ("Median", "Med"); case .min: return ("Min", "Min")
         case .max: return ("Max", "Max"); case .range: return ("Range", "Range")
         }
-    }
-}
-
-public struct ColumnSummarySpec: Identifiable, Codable, Hashable, Sendable {
-    public var id: UUID, field: FilterFieldTarget, function: DatabaseSummaryFunction
-    public init(id: UUID = UUID(), field: FilterFieldTarget, function: DatabaseSummaryFunction) {
-        self.id = id; self.field = field; self.function = function
     }
 }
 

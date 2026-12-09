@@ -127,8 +127,12 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ textView: AppleNotesTextView, context: Context) {
-        context.coordinator.parent = self
         let noteChanged = context.coordinator.lastSyncedNoteId != noteId
+        let segmentChanged = !noteChanged && context.coordinator.lastSyncedSegmentId != segmentId
+        if noteChanged {
+            textView.flushPendingDocumentChange()
+        }
+        context.coordinator.parent = self
 
         Self.syncSegmentRegistration(for: textView, newSegmentId: segmentId, in: registry)
         textView.noteId = noteId
@@ -151,12 +155,15 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
 
         if noteChanged || ((settingsChanged || contentChanged) && !textView.hasMarkedText()) {
             context.coordinator.lastSyncedNoteId = noteId
+            context.coordinator.lastSyncedSegmentId = segmentId
             context.coordinator.lastSyncedSettings = settings
             context.coordinator.lastSyncedParagraphs = paragraphs
             textView.loadParagraphs(paragraphs, settings: settings, resetSelection: noteChanged)
-            if noteChanged {
+            if noteChanged || segmentChanged {
                 textView.undoManager?.removeAllActions()
             }
+        } else if segmentChanged {
+            context.coordinator.lastSyncedSegmentId = segmentId
         }
     }
 
@@ -248,6 +255,7 @@ struct AppleNotesTextViewRepresentable: NSViewRepresentable {
         var lastSyncedParagraphs: [RichParagraph] = []
         var lastSyncedSettings: AppSettings = AppSettings()
         var lastSyncedNoteId: UUID = UUID()
+        var lastSyncedSegmentId: UUID = UUID()
 
         init(parent: AppleNotesTextViewRepresentable) {
             self.parent = parent

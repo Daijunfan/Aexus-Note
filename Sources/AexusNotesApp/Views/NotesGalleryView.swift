@@ -14,7 +14,7 @@ public struct NotesGalleryView: View {
     public let onDelete: (UUID) -> Void; public let onRestore: (UUID) -> Void
 
     @State private var cachedSections: [GallerySection]
-    private let previewInputGeneration = UUID()
+    @State private var previewInputGeneration = UUID()
     private let gridColumns = [GridItem(.adaptive(minimum: 175, maximum: 235), spacing: 16, alignment: .top)]
 
     public init(

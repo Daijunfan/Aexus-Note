@@ -8,27 +8,21 @@ import Foundation
 /// `Thread.current.threadDictionary`. Callers must not mutate the returned
 /// instances' strategies; create a dedicated instance when custom options are needed.
 public enum AexusJSON {
-    private static let encoderKey = "com.aexus.core.json.encoder.default"
-    private static let decoderKey = "com.aexus.core.json.decoder.default"
-
-    public static var encoder: JSONEncoder {
+    private static func cached<T: AnyObject>(key: String, make: () -> T) -> T {
         let dict = Thread.current.threadDictionary
-        if let existing = dict[encoderKey] as? JSONEncoder {
-            return existing
-        }
-        let created = JSONEncoder()
-        dict[encoderKey] = created
+        if let existing = dict[key] as? T { return existing }
+        let created = make()
+        dict[key] = created
         return created
     }
 
-    public static var decoder: JSONDecoder {
-        let dict = Thread.current.threadDictionary
-        if let existing = dict[decoderKey] as? JSONDecoder {
-            return existing
-        }
-        let created = JSONDecoder()
-        dict[decoderKey] = created
-        return created
+    public static var encoder: JSONEncoder { cached(key: "com.aexus.core.json.encoder.default") { JSONEncoder() } }
+    public static var decoder: JSONDecoder { cached(key: "com.aexus.core.json.decoder.default") { JSONDecoder() } }
+    public static var epochEncoder: JSONEncoder {
+        cached(key: "com.aexus.core.json.encoder.epoch") { let e = JSONEncoder(); e.dateEncodingStrategy = .secondsSince1970; return e }
+    }
+    public static var epochDecoder: JSONDecoder {
+        cached(key: "com.aexus.core.json.decoder.epoch") { let d = JSONDecoder(); d.dateDecodingStrategy = .secondsSince1970; return d }
     }
 
     @inlinable

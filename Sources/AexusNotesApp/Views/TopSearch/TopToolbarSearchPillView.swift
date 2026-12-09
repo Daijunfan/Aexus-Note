@@ -64,6 +64,7 @@ public final class GlobalOmniSearchController: ObservableObject {
             monitoredAppState = resolvedApp
             resolvedApp.blockWorkspaceStore.bootstrapIfNeeded()
             resolvedApp.drawioStore.bootstrapIfNeeded()
+            resolvedApp.topologyMapStore.bootstrapIfNeeded()
             if resolvedApp.sidebarStore.isShortcutCheatSheetPresented {
                 resolvedApp.sidebarStore.isShortcutCheatSheetPresented = false
             }

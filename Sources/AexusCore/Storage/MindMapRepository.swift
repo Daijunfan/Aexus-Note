@@ -92,19 +92,6 @@ public final class MindMapRepository: @unchecked Sendable {
         }
     }
 
-    public func fetchFavoriteDocuments() throws -> [MindMapDocument] {
-        try database.read { conn in
-            let decoder = Self.makeDecoder()
-            return try conn.query(
-                """
-                \(Self.selectColumns)
-                WHERE is_favorite = 1
-                ORDER BY updated_at DESC;
-                """
-            ) { try Self.mapDocument(row: $0, decoder: decoder) }
-        }
-    }
-
     public func fetchDocuments(folderId: UUID?) throws -> [MindMapDocument] {
         try database.read { conn in
             let decoder = Self.makeDecoder()
@@ -126,20 +113,6 @@ public final class MindMapRepository: @unchecked Sendable {
                     """
                 ) { try Self.mapDocument(row: $0, decoder: decoder) }
             }
-        }
-    }
-
-    public func fetchDocuments(linkedStudyDocId: UUID) throws -> [MindMapDocument] {
-        try database.read { conn in
-            let decoder = Self.makeDecoder()
-            return try conn.query(
-                """
-                \(Self.selectColumns)
-                WHERE linked_study_doc_id = ?
-                ORDER BY updated_at DESC;
-                """,
-                params: [.uuid(linkedStudyDocId)]
-            ) { try Self.mapDocument(row: $0, decoder: decoder) }
         }
     }
 
@@ -443,14 +416,6 @@ public final class MindMapRepository: @unchecked Sendable {
     public func toggleFavorite(id: UUID) throws -> MindMapDocument? {
         guard var doc = try fetchDocument(id: id) else { return nil }
         doc.isFavorite.toggle()
-        return try saveDocument(doc)
-    }
-
-    @discardableResult
-    public func renameDocument(id: UUID, title: String) throws -> MindMapDocument? {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, var doc = try fetchDocument(id: id) else { return nil }
-        doc.title = trimmed
         return try saveDocument(doc)
     }
 

@@ -411,9 +411,6 @@ final class WorkspaceEngineTests: XCTestCase {
         XCTAssertEqual(inlineBlock.databaseId, db.id)
         XCTAssertEqual(inlineBlock.preferredViewType, .list)
 
-        let tableView = DatabaseTableView(store: store, database: db, compact: false, accentColor: .accentColor)
-        XCTAssertEqual(tableView.database.id, db.id)
-
         let calendarView = DatabaseCalendarView(store: store, database: db, compact: true, accentColor: .accentColor)
         XCTAssertTrue(calendarView.compact)
 
@@ -422,72 +419,6 @@ final class WorkspaceEngineTests: XCTestCase {
 
         let detailSheet = ItemDetailSheet(store: store, itemId: item.id, availableNotes: [noteTuple], accentColor: .accentColor)
         XCTAssertEqual(detailSheet.itemId, item.id)
-    }
-
-    // MARK: - Regression Tests (CRITICAL-1, HIGH-3, MEDIUM-1)
-
-    @MainActor
-    func testCompactTableDescendingSortStrictWeakOrderingWithEqualFields() throws {
-        let dbId = UUID()
-        let colId = UUID()
-        let sharedDate = Date(timeIntervalSince1970: 1_760_000_000)
-
-        let equalItems: [WorkspaceItem] = (0..<5).map { _ in
-            WorkspaceItem(
-                id: UUID(),
-                databaseId: dbId,
-                title: "Identical Task",
-                columnId: colId,
-                sortOrder: 0,
-                dueDate: sharedDate,
-                priority: .medium,
-                createdAt: sharedDate,
-                updatedAt: sharedDate
-            )
-        }
-
-        let undatedEqualItems: [WorkspaceItem] = (0..<5).map { _ in
-            WorkspaceItem(
-                id: UUID(),
-                databaseId: dbId,
-                title: "Identical Undated",
-                columnId: colId,
-                sortOrder: 0,
-                dueDate: nil,
-                priority: .none,
-                createdAt: sharedDate,
-                updatedAt: sharedDate
-            )
-        }
-
-        for key in WorkspaceSortKey.allCases {
-            let descEqual = DatabaseTableView.sortCompactItems(equalItems, by: key, ascending: false)
-            let descEqualAgain = DatabaseTableView.sortCompactItems(equalItems, by: key, ascending: false)
-            XCTAssertEqual(descEqual.count, 5)
-            XCTAssertEqual(Set(descEqual.map(\.id)), Set(equalItems.map(\.id)))
-            XCTAssertEqual(descEqual.map(\.id), descEqualAgain.map(\.id))
-
-            let ascEqual = DatabaseTableView.sortCompactItems(equalItems, by: key, ascending: true)
-            XCTAssertEqual(ascEqual.count, 5)
-            XCTAssertEqual(Set(ascEqual.map(\.id)), Set(equalItems.map(\.id)))
-
-            let descUndated = DatabaseTableView.sortCompactItems(undatedEqualItems, by: key, ascending: false)
-            XCTAssertEqual(descUndated.count, 5)
-            XCTAssertEqual(Set(descUndated.map(\.id)), Set(undatedEqualItems.map(\.id)))
-        }
-
-        // Mixed dated (with ties) + undated descending: dated items precede undated, newer before older.
-        let earlier = sharedDate.addingTimeInterval(-86_400)
-        let later = sharedDate.addingTimeInterval(86_400)
-        let mixed: [WorkspaceItem] = [
-            WorkspaceItem(databaseId: dbId, title: "Undated 1", columnId: colId, sortOrder: 0, dueDate: nil, createdAt: sharedDate, updatedAt: sharedDate),
-            WorkspaceItem(databaseId: dbId, title: "Earlier", columnId: colId, sortOrder: 1, dueDate: earlier, createdAt: sharedDate, updatedAt: sharedDate),
-            WorkspaceItem(databaseId: dbId, title: "Later A", columnId: colId, sortOrder: 2, dueDate: later, createdAt: sharedDate, updatedAt: sharedDate),
-            WorkspaceItem(databaseId: dbId, title: "Later B", columnId: colId, sortOrder: 3, dueDate: later, createdAt: sharedDate, updatedAt: sharedDate),
-            WorkspaceItem(databaseId: dbId, title: "Undated 2", columnId: colId, sortOrder: 4, dueDate: nil, createdAt: sharedDate, updatedAt: sharedDate)
-        ]
-        let sortedMixed = DatabaseTableView.sortCompactItems(mixed, by: .dueDate, ascending: false)
-        XCTAssertEqual(sortedMixed.map(\.title), ["Later A", "Later B", "Earlier", "Undated 1", "Undated 2"])
     }
 
     @MainActor

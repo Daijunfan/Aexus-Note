@@ -9,6 +9,7 @@ import AppKit
 @MainActor
 private final class SlashMenuKeyboardController: ObservableObject {
     var isMenuActive = false
+    var allowCategoryArrowSwitch = true
     var onMoveSelection: ((Int) -> Void)?
     var onSwitchCategory: ((Int) -> Void)?
     var onConfirmSelection: (() -> Void)?
@@ -26,8 +27,8 @@ private final class SlashMenuKeyboardController: ObservableObject {
             switch event.keyCode {
             case 126: self.onMoveSelection?(-1); return nil
             case 125: self.onMoveSelection?(1); return nil
-            case 123: self.onSwitchCategory?(-1); return nil
-            case 124: self.onSwitchCategory?(1); return nil
+            case 123: guard self.allowCategoryArrowSwitch else { return event }; self.onSwitchCategory?(-1); return nil
+            case 124: guard self.allowCategoryArrowSwitch else { return event }; self.onSwitchCategory?(1); return nil
             case 36, 76: self.onConfirmSelection?(); return nil
             case 53: self.onDismiss?(); return nil
             default: return event
@@ -48,6 +49,8 @@ public struct BlockPageEditorView: View {
     private let externalValue: BlockPage?
     private let externalOnChange: ((BlockPage) -> Void)?
     private var requestedBlock = Binding<UUID?>.constant(nil)
+    private var shouldAutoFocusTitle = false
+    private var onDidConsumeTitleAutoFocus: (() -> Void)?
 
     public let repository: BlockPageRepository?
     public let workspaceStore: WorkspaceStore?
@@ -143,6 +146,9 @@ public struct BlockPageEditorView: View {
 
     private var activePage: BlockPage { externalBinding?.wrappedValue ?? localDraftPage }
     internal func revealingBlock(_ request: Binding<UUID?>) -> Self { var v = self; v.requestedBlock = request; return v }
+    internal func autoFocusingTitle(_ enabled: Bool, onConsume: @escaping () -> Void) -> Self {
+        var v = self; v.shouldAutoFocusTitle = enabled; v.onDidConsumeTitleAutoFocus = onConsume; return v
+    }
 
     private func commitMutation(_ mutate: (inout BlockPage) -> Void) {
         guard !isReadOnly else { return }
@@ -233,6 +239,7 @@ public struct BlockPageEditorView: View {
         .onDisappear { slashKeyboard.tearDown(); highlightTask?.cancel(); flushPendingSaveImmediately() }
         .onChange(of: externalValue) { _, incoming in if let incoming, incoming != localDraftPage { localDraftPage = incoming } }
         .onChange(of: slashAnchorBlockId) { _, anchor in slashKeyboard.isMenuActive = (anchor != nil) }
+        .onChange(of: slashQuery) { _, query in slashKeyboard.allowCategoryArrowSwitch = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private func pageHeroHeader(page: BlockPage, hasCover: Bool, hasHeroIcon: Bool) -> some View {
@@ -274,7 +281,13 @@ public struct BlockPageEditorView: View {
                     .textFieldStyle(.plain).font(.system(size: titleFontSize, weight: .bold, design: page.fontStyle.swiftUIDesign))
                     .tracking(-0.8 * uiZoomScale).foregroundStyle(BlockEditorTheme.notionInk(colorScheme))
                     .focused($isTitleFocused).disabled(isReadOnly).accessibilityLabel(L10n.t("页面标题", "Page Title"))
-                    .task(id: page.id) { if !isReadOnly && page.title.isEmpty { isTitleFocused = true } }
+                    .onChange(of: isTitleFocused) { _, focused in if focused && focusedBlockId != nil { focusedBlockId = nil } }
+                    .task(id: page.id) {
+                        if shouldAutoFocusTitle && !isReadOnly && page.title.isEmpty {
+                            isTitleFocused = true
+                            onDidConsumeTitleAutoFocus?()
+                        }
+                    }
                     .onSubmit {
                         if let first = page.blocks.first { focusedBlockId = first.id }
                         else { let s = PageBlock.paragraph(""); commitMutation { $0.blocks = [s] }; focusedBlockId = s.id }
@@ -520,11 +533,11 @@ public struct BlockPageEditorView: View {
             let idx = min(max(0, slashSelectedIndex), max(0, items.count - 1))
             if idx < items.count { applySlashCommand(items[idx], toBlockId: anchorId) } else { slashAnchorBlockId = nil }
         }
-        slashKeyboard.onDismiss = { slashAnchorBlockId = nil }
+        slashKeyboard.onDismiss = { slashAnchorBlockId = nil; slashQuery = ""; slashCategory = .all }
     }
 
     private func applySlashCommand(_ action: SlashCommandAction, toBlockId blockId: UUID) {
-        slashAnchorBlockId = nil; slashQuery = ""; slashSelectedIndex = 0
+        slashAnchorBlockId = nil; slashQuery = ""; slashCategory = .all; slashSelectedIndex = 0
         if let colCount = action.columnCountOverride {
             commitMutation { p in p.blocks = BlockTreeEngine.updateBlock(id: blockId, in: p.blocks) { $0.text = "" }; p.blocks = BlockTreeEngine.turnIntoColumns(blockId: blockId, columnCount: colCount, in: p.blocks) }
             return
@@ -617,12 +630,47 @@ public struct BlockPageEditorView: View {
             inlineDatabaseBuilder: inlineDatabaseBuilder,
             slashMenuBuilder: { anchorId in
                 AnyView(SlashCommandMenu(query: slashQuery, selectedCategory: $slashCategory, selectedIndex: $slashSelectedIndex, accentColor: accentColor,
-                                         onSelectAction: { applySlashCommand($0, toBlockId: anchorId) }, onDismiss: { slashAnchorBlockId = nil; slashQuery = "" }))
+                                         onSelectAction: { applySlashCommand($0, toBlockId: anchorId) }, onDismiss: { slashAnchorBlockId = nil; slashQuery = ""; slashCategory = .all }))
             },
-            onMutateBlock: { id, transform in commitMutation { $0.blocks = BlockTreeEngine.updateBlock(id: id, in: $0.blocks, transform: transform) } },
+            onMutateBlock: { id, transform in
+                commitMutation { page in
+                    let previous = BlockTreeEngine.findBlock(id: id, in: page.blocks)
+                    var updated = BlockTreeEngine.updateBlock(id: id, in: page.blocks, transform: transform)
+                    if let prev = previous, prev.type == .toggle, !prev.children.isEmpty,
+                       let after = BlockTreeEngine.findBlock(id: id, in: updated), after.type != .toggle, !after.children.isEmpty {
+                        let hoisted = after.children
+                        updated = BlockTreeEngine.updateBlock(id: id, in: updated) { $0.children = [] }
+                        var anchor = id
+                        for child in hoisted {
+                            updated = BlockTreeEngine.insertBlock(child, relativeTo: anchor, position: .after, in: updated)
+                            anchor = child.id
+                        }
+                    }
+                    page.blocks = updated
+                }
+            },
             onInsertAfter: { anchorId, newBlock in commitMutation { $0.blocks = BlockTreeEngine.insertBlock(newBlock, relativeTo: anchorId, position: .after, in: $0.blocks) } },
             onInsertInsideToggle: { toggleId, child in commitMutation { $0.blocks = BlockTreeEngine.insertBlock(child, relativeTo: toggleId, position: .insideEnd, in: $0.blocks) } },
-            onDeleteBlock: { id in commitMutation { $0.blocks = BlockTreeEngine.deleteBlock(id: id, in: $0.blocks) } },
+            onDeleteBlock: { id in
+                let flatBefore = BlockTreeEngine.flattenBlocks(activePage.blocks).map(\.block.id)
+                let deletedIdx = flatBefore.firstIndex(of: id)
+                var remainingFlat: [UUID] = []
+                commitMutation { page in
+                    page.blocks = BlockTreeEngine.deleteBlock(id: id, in: page.blocks)
+                    remainingFlat = BlockTreeEngine.flattenBlocks(page.blocks).map(\.block.id)
+                }
+                let remainingSet = Set(remainingFlat)
+                if let anchor = slashAnchorBlockId, !remainingSet.contains(anchor) {
+                    slashAnchorBlockId = nil; slashQuery = ""; slashCategory = .all
+                }
+                if let deletedIdx, !remainingFlat.isEmpty {
+                    let prevCandidate = flatBefore[..<deletedIdx].last(where: { remainingSet.contains($0) })
+                    let nextCandidate = flatBefore[(deletedIdx + 1)...].first(where: { remainingSet.contains($0) })
+                    focusedBlockId = prevCandidate ?? nextCandidate
+                } else if let currentFocus = focusedBlockId, !remainingSet.contains(currentFocus) {
+                    focusedBlockId = nil
+                }
+            },
             onDuplicateBlock: { id in
                 var newId: UUID?
                 commitMutation { p in let dup = BlockTreeEngine.duplicateBlock(id: id, in: p.blocks); p.blocks = dup.blocks; newId = dup.duplicatedId }
@@ -662,8 +710,11 @@ public struct BlockPageEditorView: View {
                 commitMutation { p in let r = BlockTreeEngine.replacingSyncedMirrors(sourceId: sourceId, updatedBlocks: updatedBlocks, in: p.blocks); if r.didChange { p.blocks = r.blocks } }
                 _ = try? repository?.updateSyncedContent(sourceId: sourceId, blocks: updatedBlocks)
             },
-            onOpenSlashMenu: { anchorId, query in slashAnchorBlockId = anchorId; slashQuery = query; slashSelectedIndex = 0 },
-            onCloseSlashMenu: { if slashAnchorBlockId != nil { slashAnchorBlockId = nil; slashQuery = "" } },
+            onOpenSlashMenu: { anchorId, query in
+                if slashAnchorBlockId != anchorId { slashCategory = .all }
+                slashAnchorBlockId = anchorId; slashQuery = query; slashSelectedIndex = 0
+            },
+            onCloseSlashMenu: { if slashAnchorBlockId != nil { slashAnchorBlockId = nil; slashQuery = ""; slashCategory = .all } },
             onRequestFocus: { nextId in DispatchQueue.main.async { focusedBlockId = nextId } },
             onScrollToHeading: { jumpToHeading($0) },
             onOpenSubpage: onOpenSubpage, onCreateSubpage: onCreateSubpage,

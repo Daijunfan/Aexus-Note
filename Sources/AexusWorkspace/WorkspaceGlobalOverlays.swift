@@ -135,8 +135,6 @@ public extension View {
 
 // MARK: - Floating Undo / Info Toast Banner
 
-public typealias WorkspaceUndoToastView = WorkspaceUndoToastOverlay
-
 public struct WorkspaceUndoToastOverlay: View {
     public let banner: WorkspaceUndoBanner
     public let accentColor: Color

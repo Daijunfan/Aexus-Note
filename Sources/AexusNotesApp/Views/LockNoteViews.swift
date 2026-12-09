@@ -174,42 +174,6 @@ public struct ChangeMasterPasswordSheet: View {
     }
 }
 
-public struct AexusPasswordPromptSheet: View {
-    public let title: String; public let subtitle: String; public let hint: String?
-    public let accentColor: Color; public let accentHex: String
-    public let onSubmit: (String) -> Bool; public let onCancel: () -> Void
-    @State private var password = ""; @State private var revealPassword = false; @State private var showError = false; @State private var shakeTrigger: CGFloat = 0
-
-    public init(request: PasswordPromptRequest, hint: String?, accentColor: Color, accentHex: String = AppleNotesTheme.defaultAccentHex, onSubmit: @escaping (String) -> Bool, onCancel: @escaping () -> Void) {
-        self.title = request.title; self.subtitle = request.subtitle; self.hint = hint; self.accentColor = accentColor; self.accentHex = accentHex; self.onSubmit = onSubmit; self.onCancel = onCancel
-    }
-
-    public var body: some View {
-        VStack(spacing: 0) {
-            AexusModalHeaderBar(title: title, subtitle: subtitle, systemImage: "lock.fill", accentColor: accentColor) {
-                AexusIconToolbarButton(systemImage: revealPassword ? "eye.slash" : "eye", tooltip: revealPassword ? L10n.t("隐藏密码", "Hide password") : L10n.t("显示密码", "Show password"), accentColor: accentColor, size: CGSize(width: 26, height: 26)) { revealPassword.toggle() }
-            }
-            HairlineDivider(axis: .horizontal)
-            VStack(alignment: .leading, spacing: 12) {
-                AexusStyledInputField(L10n.t("输入密码", "Enter password"), text: $password, isSecure: !revealPassword, leadingIcon: "key.fill", accentColor: accentColor, hasError: showError, onSubmit: attemptSubmit)
-                    .modifier(LockShakeEffect(animatableData: shakeTrigger)).onChange(of: password) { _, _ in if showError { showError = false } }
-                if let hint = hint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
-                    HStack(spacing: 5) { Image(systemName: "lightbulb.fill").font(.system(size: 10.5)).foregroundStyle(accentColor); Text(L10n.t("密码提示：\(hint)", "Hint: \(hint)")).font(.system(size: 11.5)).foregroundStyle(AexusTokens.secondaryInk) }
-                }
-                if showError {
-                    HStack(spacing: 5) { Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11.5)); Text(L10n.t("密码不正确，请重试。", "Incorrect password — try again.")).font(.system(size: 11.5, weight: .medium)) }.foregroundStyle(.red)
-                }
-            }.padding(20)
-            LockSheetFooter(cancelTip: L10n.t("取消", "Cancel"), confirmTitle: L10n.t("继续", "Continue"), confirmIcon: "arrow.right.circle.fill", confirmTip: L10n.t("确认密码", "Confirm password"), accent: accentColor, accentHex: accentHex, isDisabled: password.isEmpty, onCancel: onCancel, onConfirm: attemptSubmit)
-        }.frame(width: 400).background(AexusTokens.warmCanvasBackdrop)
-    }
-
-    private func attemptSubmit() {
-        guard !password.isEmpty else { return }
-        if !onSubmit(password) { withAnimation(AexusMotion.snappySpring) { showError = true; shakeTrigger += 1 }; password = "" }
-    }
-}
-
 private struct LockShakeEffect: GeometryEffect {
     var animatableData: CGFloat
     func effectValue(size: CGSize) -> ProjectionTransform { ProjectionTransform(CGAffineTransform(translationX: 7 * sin(animatableData * .pi * 4), y: 0)) }

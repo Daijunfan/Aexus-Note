@@ -246,9 +246,15 @@ public final class AexusDrawioWKWebView: WKWebView {
                 if let cmd = Self.cmdAlways[key] { canvasController?.performCommand(cmd); return true }
                 if let cmd = Self.cmdCanvas[key] {
                     guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                    if cmd == "editLink" && (canvasController?.selectionCount ?? 0) == 0 {
+                        return super.performKeyEquivalent(with: event)
+                    }
                     canvasController?.performCommand(cmd); return true
                 }
-                if event.keyCode == 51 || event.keyCode == 117 { canvasController?.performCommand("deleteOrDeleteLine"); return true }
+                if event.keyCode == 51 || event.keyCode == 117 {
+                    guard !inHtmlInput else { return super.performKeyEquivalent(with: event) }
+                    canvasController?.performCommand("deleteOrDeleteLine"); return true
+                }
             }
         } else if flags == [.command, .shift] {
             if key == "z" { canvasController?.performCommand("redo"); return true }
@@ -570,13 +576,6 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         }
     }
 
-    public func pushStudioPreferences(_ prefs: DrawioStudioPreferences) {
-        cachedStudioPreferences = prefs
-        let nextLang: String = switch prefs.canvasLanguage { case .system: L10n.isEnglish ? "en" : "zh"; case .zh: "zh"; case .en: "en" }
-        if currentLoadedLanguageCode != nextLang { setLanguage(nextLang) }
-        pushPreferences(chromeStyle: prefs.chromeStyle, showGrid: prefs.showGrid, gridSize: prefs.gridSize)
-    }
-
     public func pushPreferences(autoBindNewNodes: Bool? = nil, heatmapMode: Bool? = nil, darkMode: Bool? = nil,
                                 chromeStyle: DrawioEditorChromeStyle? = nil, showGrid: Bool? = nil, gridSize: Int? = nil) {
         guard isEngineReady, webView != nil else { return }
@@ -643,9 +642,6 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         ])
     }
 
-    public func createAndBindNoteForSelectedOrSpecificCell(cellId: String? = nil) {
-        invokeBridge("createAndBindNoteForCell(cellId)", arguments: ["cellId": cellId ?? NSNull()])
-    }
     public func bindCellToExistingNote(cellId: String?, noteId: UUID, noteTitle: String) {
         invokeBridge("bindCellToExistingNote(cellId, noteId, noteTitle)", arguments: ["cellId": cellId ?? NSNull(), "noteId": noteId.uuidString, "noteTitle": noteTitle])
     }
@@ -699,7 +695,6 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
         isAdvancedShapeDrawerVisible = visible
         invokeBridge("setAdvancedShapesDrawerVisible(visible)", arguments: ["visible": visible])
     }
-    public func toggleAdvancedShapeDrawer() { setAdvancedShapeDrawerVisible(!isAdvancedShapeDrawerVisible) }
     public func toggleCanvasGrid() { showCanvasGrid.toggle(); pushPreferences(showGrid: showCanvasGrid) }
     public func performCommand(_ command: String) { invokeBridge("performCommand(cmd)", arguments: ["cmd": command]) }
 
@@ -790,9 +785,6 @@ public final class DrawioCanvasController: NSObject, ObservableObject, WKNavigat
     }
 
     public func restoreSnapshotDirty(diagramId: UUID) { if activeDiagramId == diagramId { invokeBridge("restoreSnapshotDirty(diagramId)", arguments: ["diagramId": diagramId.uuidString]) } }
-    public func flushSnapshotAsync(keepActiveEditor: Bool = false) async {
-        await withCheckedContinuation { cont in flushSnapshotNow(keepActiveEditor: keepActiveEditor) { cont.resume() } }
-    }
 
     // MARK: - 120Hz Topological Walkthrough Controls
 

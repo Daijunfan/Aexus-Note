@@ -26,6 +26,7 @@ public struct VisualCanvasSidebarPanel: View {
     @State private var isRootBottomDropTargeted: Bool = false
     @State private var targetedFolderId: UUID? = nil
     @State private var hoveredRowId: TreeItemID? = nil
+    @State private var commandDeleteOwnerId = UUID()
 
     public init(appState: AppState) {
         self.appState = appState
@@ -63,7 +64,7 @@ public struct VisualCanvasSidebarPanel: View {
         let z = zoom
         VStack(spacing: 0) {
             header
-            createActionButton(icon: "plus", title: L10n.t("新建画板", "New Pad"), tooltip: L10n.t("新建空白画板 (⌘5)", "New Blank Pad (⌘5)")) { createNewPad(in: focusedFolderId) }
+            createActionButton(icon: "plus", title: L10n.t("新建画板", "New Pad"), tooltip: L10n.t("新建空白画板", "New Blank Pad")) { createNewPad(in: focusedFolderId) }
                 .padding(.horizontal, 14).padding(.bottom, round(11 * min(1.2, z)))
             HairlineDivider(axis: .horizontal)
             let rows = projectedRows
@@ -78,7 +79,20 @@ public struct VisualCanvasSidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AppleNotesTheme.sidebarBackground)
-        .onAppear { drawioStore.bootstrapIfNeeded(); drawioStore.reloadPadFolders(); expandAncestorsOfActiveDiagram() }
+        .onAppear {
+            drawioStore.bootstrapIfNeeded(); drawioStore.reloadPadFolders(); expandAncestorsOfActiveDiagram()
+            sidebarStore.padSidebarCommandDeleteOwnerId = commandDeleteOwnerId
+            sidebarStore.canHandlePadSidebarCommandDelete = { [self] in selectedDeletionTarget() != nil }
+            sidebarStore.padSidebarCommandDeleteHandler = { [self] in requestCommandDelete() }
+        }
+        .onDisappear {
+            commitActiveRenameIfNeeded()
+            if sidebarStore.padSidebarCommandDeleteOwnerId == commandDeleteOwnerId {
+                sidebarStore.padSidebarCommandDeleteOwnerId = nil
+                sidebarStore.canHandlePadSidebarCommandDelete = nil
+                sidebarStore.padSidebarCommandDeleteHandler = nil
+            }
+        }
         .onChange(of: drawioStore.activeDiagramId) { _, _ in expandAncestorsOfActiveDiagram() }
         .alert(
             pendingDeletionAlertTitle,
@@ -97,7 +111,7 @@ public struct VisualCanvasSidebarPanel: View {
         } message: { target in
             switch target.id {
             case .folder:
-                Text(L10n.t("确定要永久删除文件夹「\(target.title)」吗？此操作无法撤销。", "Are you sure you want to permanently delete the folder \"\(target.title)\"? This action cannot be undone."))
+                Text(L10n.t("确定删除文件夹「\(target.title)」吗？子文件夹将被移除，其中的画板将移至上一级。", "Delete folder \"\(target.title)\"? Nested subfolders will be removed and pads inside will be moved up."))
             case .diagram:
                 Text(L10n.t("确定要永久删除画板「\(target.title)」吗？此操作无法撤销。", "Are you sure you want to permanently delete the pad \"\(target.title)\"? This action cannot be undone."))
             }
@@ -112,15 +126,63 @@ public struct VisualCanvasSidebarPanel: View {
         }
     }
 
+    private func selectedDeletionTarget() -> PendingDeletion? {
+        guard renamingItem == nil, pendingDeletion == nil else { return nil }
+        let rows = projectedRows
+        if let fid = focusedFolderId, let row = rows.first(where: { $0.id == .folder(fid) }) {
+            return PendingDeletion(id: row.id, title: row.title)
+        }
+        if let did = drawioStore.activeDiagramId, let row = rows.first(where: { $0.id == .diagram(did) }) {
+            return PendingDeletion(id: row.id, title: row.title)
+        }
+        return nil
+    }
+
+    private func requestCommandDelete() -> Bool {
+        guard let target = selectedDeletionTarget() else { return false }
+        pendingDeletion = target
+        return true
+    }
+
+    private func commitActiveRenameIfNeeded() {
+        guard renamingItem != nil else { return }
+        for w in [NSApp.keyWindow, NSApp.mainWindow].compactMap({ $0 }) + NSApp.windows {
+            if let tv = w.firstResponder as? NSTextView, tv.isFieldEditor { w.makeFirstResponder(nil); break }
+        }
+        if renamingItem != nil { renamingItem = nil }
+    }
+
     private func confirmDelete(_ target: PendingDeletion) {
+        let rowsBefore = projectedRows
+        let orderedIds = rowsBefore.map(\.id)
+        let diagramIdsBefore = rowsBefore.compactMap { row -> UUID? in
+            if case .diagram(let did) = row.id { return did }; return nil
+        }
         pendingDeletion = nil
         switch target.id {
         case .folder(let fid):
-            if focusedFolderId == fid { focusedFolderId = nil }
             drawioStore.deletePadFolder(id: fid)
+            let rowsAfter = projectedRows
+            let removed = Set(orderedIds).subtracting(rowsAfter.map(\.id))
+            if focusedFolderId == fid {
+                if let nextId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: removed, anchorId: .folder(fid)) {
+                    switch nextId {
+                    case .folder(let nextFid): focusedFolderId = nextFid
+                    case .diagram(let nextDid): focusedFolderId = nil; appState.openDrawioStudio(diagramId: nextDid)
+                    }
+                } else {
+                    focusedFolderId = nil
+                }
+            }
         case .diagram(let did):
-            drawioStore.deleteDiagram(id: did, isDark: isDarkAppearance)
+            let preferredNextDiagramId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: diagramIdsBefore, deleting: [did], anchorId: did)
+            let nextTreeId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: [.diagram(did)], anchorId: .diagram(did))
+            drawioStore.deleteDiagram(id: did, isDark: isDarkAppearance, preferredNextId: preferredNextDiagramId)
+            if case .folder(let nextFid) = nextTreeId, drawioStore.padFolders.contains(where: { $0.id == nextFid }) {
+                focusedFolderId = nextFid
+            }
         }
+        appState.retainSidebarFocusAfterAction()
     }
 
     private func headerIconButton(_ systemName: String, size: CGFloat, box: CGFloat, help: String, a11y: String, action: @escaping () -> Void) -> some View {
@@ -204,7 +266,7 @@ public struct VisualCanvasSidebarPanel: View {
                     .padding(.horizontal, 12).padding(.top, 8)
                 }
             }
-            .contentShape(Rectangle()).onTapGesture { focusedFolderId = nil }
+            .contentShape(Rectangle()).onTapGesture { commitActiveRenameIfNeeded(); focusedFolderId = nil; appState.retainSidebarFocusAfterAction() }
             .contextMenu {
                 Button(L10n.t("新建画板", "New Pad"), systemImage: "flowchart") { createNewPad(in: nil) }
                 Button(L10n.t("新建文件夹", "New Folder"), systemImage: "folder.badge.plus") { createNewFolder(in: nil) }
@@ -274,11 +336,13 @@ public struct VisualCanvasSidebarPanel: View {
         .onHover { if $0 { hoveredRowId = row.id } else if hoveredRowId == row.id { hoveredRowId = nil } }
         .aexusPointingHand()
         .onTapGesture {
+            if renamingItem != nil && renamingItem != row.id { commitActiveRenameIfNeeded() }
             guard !isRenaming else { return }
             switch row.id {
             case .folder(let fid): focusedFolderId = fid; toggleFolder(fid)
             case .diagram(let did): focusedFolderId = nil; appState.openDrawioStudio(diagramId: did)
             }
+            appState.retainSidebarFocusAfterAction()
         }
         .dropDestination(for: String.self) { items, _ in
             targetedFolderId = nil; guard let payload = items.first else { return false }
@@ -325,6 +389,7 @@ public struct VisualCanvasSidebarPanel: View {
     private func toggleFolder(_ fid: UUID) { withAnimation(AexusMotion.snappySpring) { if expandedFolders.contains(fid) { expandedFolders.remove(fid) } else { expandedFolders.insert(fid) } } }
 
     private func createNewFolder(in parentId: UUID?) {
+        commitActiveRenameIfNeeded()
         if let parentId { expandedFolders.insert(parentId) }
         if let created = drawioStore.createPadFolder(name: L10n.t("新建文件夹", "New Folder"), parentId: parentId) {
             focusedFolderId = created.id; expandedFolders.insert(created.id); beginRename(item: .folder(created.id))
@@ -332,6 +397,7 @@ public struct VisualCanvasSidebarPanel: View {
     }
 
     private func createNewPad(in folderId: UUID?) {
+        commitActiveRenameIfNeeded()
         if let folderId { expandedFolders.insert(folderId) }
         if let created = drawioStore.createBlankDiagram(title: L10n.t("未命名画板", "Untitled Pad"), folderId: nil, isDark: isDarkAppearance) {
             if let folderId { drawioStore.moveDiagram(id: created.id, toPadFolder: folderId) }
@@ -339,7 +405,7 @@ public struct VisualCanvasSidebarPanel: View {
         }
     }
 
-    private func beginRename(item: TreeItemID) { renamingItem = item }
+    private func beginRename(item: TreeItemID) { appState.cancelSidebarFocusRetention(); renamingItem = item }
     private func cancelRename() { renamingItem = nil }
 
     private func commitRename(item: TreeItemID, newTitle: String) {

@@ -24,7 +24,6 @@ extension NoteRepository {
 
         return try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
             try database.readTransaction { conn in
-                let decoder = AexusJSON.decoder
                 var summaries: [NoteSummary] = []
                 summaries.reserveCapacity(uniqueIds.count)
                 var start = 0
@@ -36,7 +35,7 @@ extension NoteRepository {
                     let rows = try conn.query(
                         Self.noteSummarySelectionSQL + " WHERE n.id IN (\(placeholders))\(deletedFilter);",
                         params: batch.map { SQLiteValue.uuid($0) }
-                    ) { try Self.mapNoteSummary($0, decoder: decoder) }
+                    ) { try Self.mapNoteSummary($0) }
                     summaries.append(contentsOf: rows)
                     start = end
                 }
@@ -51,20 +50,18 @@ extension NoteRepository {
 
     public func fetchRecentlyDeletedNoteSummaries() throws -> [NoteSummary] {
         try database.read { conn in
-            let decoder = AexusJSON.decoder
-            return try conn.query(
+            try conn.query(
                 Self.noteSummarySelectionSQL + " WHERE n.is_deleted = 1 ORDER BY n.deleted_at DESC, n.updated_at DESC;"
-            ) { try Self.mapNoteSummary($0, decoder: decoder) }
+            ) { try Self.mapNoteSummary($0) }
         }
     }
 
     public func fetchNoteSummary(id: UUID) throws -> NoteSummary? {
         try database.read { conn in
-            let decoder = AexusJSON.decoder
-            return try conn.queryOne(
+            try conn.queryOne(
                 Self.noteSummarySelectionSQL + " WHERE n.id = ?;",
                 params: [.uuid(id)]
-            ) { try Self.mapNoteSummary($0, decoder: decoder) }
+            ) { try Self.mapNoteSummary($0) }
         }
     }
 
@@ -74,11 +71,10 @@ extension NoteRepository {
     ) throws -> [NoteSummary] {
         try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
             try database.read { conn in
-                let decoder = AexusJSON.decoder
-                return try conn.query(
+                try conn.query(
                     Self.noteSummarySelectionSQL + " WHERE \(whereClause) ORDER BY n.is_pinned DESC, n.updated_at DESC;",
                     params: params
-                ) { try Self.mapNoteSummary($0, decoder: decoder) }
+                ) { try Self.mapNoteSummary($0) }
             }
         }
     }
@@ -96,65 +92,56 @@ extension NoteRepository {
     internal static func fetchNoteSummaryRows(
         whereClause: String, params: [SQLiteValue], on conn: DatabaseConnection
     ) throws -> [(rawID: String, summary: NoteSummary)] {
-        let decoder = AexusJSON.decoder
-        return try conn.query(
+        try conn.query(
             noteSummarySelectionSQL + " WHERE \(whereClause) ORDER BY n.is_pinned DESC, n.updated_at DESC;",
             params: params
-        ) { (rawID: $0.string(0), summary: try mapNoteSummary($0, decoder: decoder)) }
+        ) { (rawID: $0.string(0), summary: try mapNoteSummary($0)) }
     }
 
     internal static func fetchRecentlyDeletedNoteSummaryRows(
         on conn: DatabaseConnection
     ) throws -> [(rawID: String, summary: NoteSummary)] {
-        let decoder = AexusJSON.decoder
-        return try conn.query(
+        try conn.query(
             noteSummarySelectionSQL + " WHERE n.is_deleted = 1 ORDER BY n.deleted_at DESC, n.updated_at DESC;"
-        ) { (rawID: $0.string(0), summary: try mapNoteSummary($0, decoder: decoder)) }
+        ) { (rawID: $0.string(0), summary: try mapNoteSummary($0)) }
     }
 
-    private static let noteSummarySelectionSQL = """
-    SELECT n.id, n.folder_id, n.title, n.snippet,
-           n.is_pinned, n.is_locked, n.is_quick_note, n.is_deleted, n.deleted_at,
-           n.created_at, n.updated_at, n.tags_json,
-           n.has_checklist, n.has_attachments, n.has_tables, n.has_sketches,
-           n.has_links, n.has_math, n.word_count, n.character_count, n.thumbnail_attachment_id,
-           n.sort_order
-    FROM notes n
+    internal static let noteSummaryColumnsSQL = """
+    n.id, n.folder_id, n.title, n.snippet,
+    n.is_pinned, n.is_locked, n.is_quick_note, n.is_deleted, n.deleted_at,
+    n.created_at, n.updated_at, n.tags_json,
+    n.has_checklist, n.has_attachments, n.has_tables, n.has_sketches,
+    n.has_links, n.has_math, n.word_count, n.character_count, n.thumbnail_attachment_id,
+    n.sort_order
     """
+    private static let noteSummarySelectionSQL = "SELECT \(noteSummaryColumnsSQL) FROM notes n"
 
-    private static func mapNoteSummary(_ row: SQLiteRow, decoder: JSONDecoder) throws -> NoteSummary {
-        let isLocked = row.bool(5)
-        let tagsRaw = row.string(11)
-        let tags: [String]
-        if isLocked || tagsRaw.isEmpty || tagsRaw == "[]" {
-            tags = []
-        } else {
-            tags = (try? decoder.decode([String].self, from: Data(tagsRaw.utf8))) ?? []
-        }
-
+    internal static func mapNoteSummary(_ row: SQLiteRow, offset o: Int32 = 0) throws -> NoteSummary {
+        let isLocked = row.bool(o + 5)
+        let tags = isLocked ? [] : row.fastStringArray(o + 11)
         return NoteSummary(
-            id: try row.uuid(0),
-            folderId: try row.uuid(1),
-            title: row.string(2),
-            snippet: row.string(3),
-            isPinned: row.bool(4),
+            id: try row.uuid(o),
+            folderId: try row.uuid(o + 1),
+            title: row.string(o + 2),
+            snippet: row.string(o + 3),
+            isPinned: row.bool(o + 4),
             isLocked: isLocked,
-            isQuickNote: row.bool(6),
-            isDeleted: row.bool(7),
-            deletedAt: row.optionalDate(8),
-            createdAt: row.date(9),
-            updatedAt: row.date(10),
+            isQuickNote: row.bool(o + 6),
+            isDeleted: row.bool(o + 7),
+            deletedAt: row.optionalDate(o + 8),
+            createdAt: row.date(o + 9),
+            updatedAt: row.date(o + 10),
             tags: tags,
-            hasChecklist: row.bool(12),
-            hasAttachments: row.bool(13),
-            hasTables: row.bool(14),
-            hasSketches: row.bool(15),
-            hasLinks: row.bool(16),
-            hasMath: row.bool(17),
-            wordCount: row.int(18),
-            characterCount: row.int(19),
-            thumbnailAttachmentId: row.optionalUUID(20),
-            sortOrder: row.int(21)
+            hasChecklist: row.bool(o + 12),
+            hasAttachments: row.bool(o + 13),
+            hasTables: row.bool(o + 14),
+            hasSketches: row.bool(o + 15),
+            hasLinks: row.bool(o + 16),
+            hasMath: row.bool(o + 17),
+            wordCount: row.int(o + 18),
+            characterCount: row.int(o + 19),
+            thumbnailAttachmentId: row.optionalUUID(o + 20),
+            sortOrder: row.int(o + 21)
         )
     }
 }

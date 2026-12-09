@@ -92,7 +92,7 @@ public final class DrawioRepository: @unchecked Sendable {
         return try database.inTransaction { conn in
             let nextOrder = try conn.scalarInt("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM drawio_diagrams;")
             let copy = DrawioDiagram(
-                id: UUID(), folderId: source.folderId, title: "\(source.title) Copy", xmlContent: sanitizedCopyXML,
+                id: UUID(), folderId: source.folderId, padFolderId: source.padFolderId, title: "\(source.title) Copy", xmlContent: sanitizedCopyXML,
                 svgPreview: source.svgPreview, icon: source.icon, accentHex: source.accentHex, isPinned: false,
                 autoBindNewNodes: source.autoBindNewNodes, syncEdgesToNoteLinks: source.syncEdgesToNoteLinks,
                 nodeCount: source.nodeCount, edgeCount: source.edgeCount, pageCount: source.pageCount,

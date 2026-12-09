@@ -56,6 +56,30 @@ public final class TopologyMapStore: ObservableObject {
         let title: String
         let nodes: [TopologyNode]
         let edges: [TopologyEdge]
+        let detachedNotes: [UUID: TopologyDetachedNote]
+    }
+    private func captureUndoSnapshot(for map: TopologyMapDocument) -> MapUndoSnapshot {
+        var detached: [UUID: TopologyDetachedNote] = [:]
+        for node in map.nodes {
+            if case .detachedMapNote(let id) = node.noteBinding, let note = detachedNote(for: id) {
+                detached[id] = note
+            }
+        }
+        return MapUndoSnapshot(title: map.title, nodes: map.nodes, edges: map.edges, detachedNotes: detached)
+    }
+    private func restoreDetachedNotes(from snapshot: MapUndoSnapshot, previousMap: TopologyMapDocument, restoredMap: TopologyMapDocument) {
+        let neededIds = Set(restoredMap.nodes.compactMap(\.noteBinding.detachedMapNoteId))
+        for id in neededIds {
+            if detachedNotesCache[id] == nil, (try? repository.fetchDetachedNote(id: id)) == nil,
+               let saved = snapshot.detachedNotes[id] {
+                let persisted = (try? repository.saveDetachedNote(saved)) ?? saved
+                detachedNotesCache[id] = persisted
+            }
+        }
+        let previousIds = Set(previousMap.nodes.compactMap(\.noteBinding.detachedMapNoteId))
+        for removedId in previousIds.subtracting(neededIds) {
+            purgeDetachedNoteIfUnreferenced(removedId, excludingMap: restoredMap)
+        }
     }
     private var undoStacks: [UUID: [MapUndoSnapshot]] = [:]
     private var redoStacks: [UUID: [MapUndoSnapshot]] = [:]
@@ -77,27 +101,31 @@ public final class TopologyMapStore: ObservableObject {
 
     public func undoActiveMap() {
         guard var current = activeMap, var stack = undoStacks[current.id], let prev = stack.popLast() else { return }
+        let before = current
         undoStacks[current.id] = stack
-        redoStacks[current.id, default: []].append(MapUndoSnapshot(title: current.title, nodes: current.nodes, edges: current.edges))
+        redoStacks[current.id, default: []].append(captureUndoSnapshot(for: current))
         current.title = prev.title
         current.nodes = prev.nodes
         current.edges = prev.edges
         if let selId = selectedNodeId, !current.nodes.contains(where: { $0.id == selId }) { selectedNodeId = nil }
         if let selEdgeId = selectedEdgeId, !current.edges.contains(where: { $0.id == selEdgeId }) { selectedEdgeId = nil }
         if let openId = openNoteNodeId, !current.nodes.contains(where: { $0.id == openId }) { openNoteNodeId = nil }
+        restoreDetachedNotes(from: prev, previousMap: before, restoredMap: current)
         persistActiveMap(current, recordUndo: false)
     }
 
     public func redoActiveMap() {
         guard var current = activeMap, var stack = redoStacks[current.id], let next = stack.popLast() else { return }
+        let before = current
         redoStacks[current.id] = stack
-        undoStacks[current.id, default: []].append(MapUndoSnapshot(title: current.title, nodes: current.nodes, edges: current.edges))
+        undoStacks[current.id, default: []].append(captureUndoSnapshot(for: current))
         current.title = next.title
         current.nodes = next.nodes
         current.edges = next.edges
         if let selId = selectedNodeId, !current.nodes.contains(where: { $0.id == selId }) { selectedNodeId = nil }
         if let selEdgeId = selectedEdgeId, !current.edges.contains(where: { $0.id == selEdgeId }) { selectedEdgeId = nil }
         if let openId = openNoteNodeId, !current.nodes.contains(where: { $0.id == openId }) { openNoteNodeId = nil }
+        restoreDetachedNotes(from: next, previousMap: before, restoredMap: current)
         persistActiveMap(current, recordUndo: false)
     }
 
@@ -315,13 +343,23 @@ public final class TopologyMapStore: ObservableObject {
         }
     }
 
-    public func deleteMap(id: UUID) {
+    public func deleteMap(id: UUID, preferredNextId: UUID? = nil) {
         flushPendingDetachedNoteSaves()
+        let fallbackNextId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: maps.map(\.id), deleting: [id], anchorId: activeMapId == id ? id : nil)
+        let ownedDetachedIds = detachedNotesCache.values.filter { $0.mapId == id }.map(\.id)
         do {
             try repository.deleteMap(id: id)
+            undoStacks.removeValue(forKey: id)
+            redoStacks.removeValue(forKey: id)
+            for detachedId in ownedDetachedIds {
+                pendingDetachedSaveTasks[detachedId]?.cancel()
+                pendingDetachedSaveTasks.removeValue(forKey: detachedId)
+                dirtyDetachedNoteIds.remove(detachedId)
+                detachedNotesCache.removeValue(forKey: detachedId)
+            }
             maps = try repository.fetchAllMaps()
             if activeMapId == id {
-                activeMapId = maps.first?.id
+                activeMapId = [preferredNextId, fallbackNextId, maps.first?.id].compactMap { $0 }.first { cid in maps.contains(where: { $0.id == cid }) }
                 selectedNodeId = nil
                 selectedEdgeId = nil
                 openNoteNodeId = nil
@@ -329,6 +367,34 @@ public final class TopologyMapStore: ObservableObject {
             }
         } catch {
             showError(error)
+        }
+    }
+
+    public func handleNotesChanged(trashedIds: [UUID] = [], permanentlyDeletedIds: [UUID] = []) {
+        guard hasBootstrapped else { return }
+        let removedSet = Set(trashedIds).union(permanentlyDeletedIds)
+        guard !removedSet.isEmpty else { return }
+        if let openId = openNoteNodeId,
+           let openNode = activeMap?.nodes.first(where: { $0.id == openId }),
+           case .linkedNote(let linkedId) = openNode.noteBinding,
+           removedSet.contains(linkedId) {
+            openNoteNodeId = nil
+        }
+        let permanentSet = Set(permanentlyDeletedIds)
+        guard !permanentSet.isEmpty else { return }
+        for idx in maps.indices {
+            var updated = maps[idx]
+            var changed = false
+            for nIdx in updated.nodes.indices {
+                if case .linkedNote(let linkedId) = updated.nodes[nIdx].noteBinding, permanentSet.contains(linkedId) {
+                    updated.nodes[nIdx].noteBinding = .none
+                    changed = true
+                }
+            }
+            if changed {
+                let saved = (try? repository.saveMap(updated)) ?? updated
+                maps[idx] = saved
+            }
         }
     }
 
@@ -419,17 +485,15 @@ public final class TopologyMapStore: ObservableObject {
         let removed = map.nodes.remove(at: idx)
         map.edges.removeAll { $0.sourceNodeId == nodeId || $0.targetNodeId == nodeId }
 
-        if case .detachedMapNote(let detachedId) = removed.noteBinding {
-            pendingDetachedSaveTasks[detachedId]?.cancel()
-            pendingDetachedSaveTasks.removeValue(forKey: detachedId)
-            dirtyDetachedNoteIds.remove(detachedId)
-            detachedNotesCache.removeValue(forKey: detachedId)
-            try? repository.deleteDetachedNote(id: detachedId)
+        if let removedDetachedId = removed.noteBinding.detachedMapNoteId {
+            flushDetachedNote(id: removedDetachedId)
         }
-
         if selectedNodeId == nodeId { selectedNodeId = nil }
         if openNoteNodeId == nodeId { openNoteNodeId = nil }
         persistActiveMap(map)
+        if case .detachedMapNote(let detachedId) = removed.noteBinding {
+            purgeDetachedNoteIfUnreferenced(detachedId, excludingMap: map)
+        }
     }
 
     @discardableResult
@@ -787,7 +851,7 @@ public final class TopologyMapStore: ObservableObject {
             let prev = maps[idx]
             if prev.nodes != map.nodes || prev.edges != map.edges || prev.title != map.title {
                 var stack = undoStacks[map.id] ?? []
-                stack.append(MapUndoSnapshot(title: prev.title, nodes: prev.nodes, edges: prev.edges))
+                stack.append(captureUndoSnapshot(for: prev))
                 if stack.count > maxUndoDepth { stack.removeFirst(stack.count - maxUndoDepth) }
                 undoStacks[map.id] = stack
                 redoStacks[map.id] = []

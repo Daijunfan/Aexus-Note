@@ -16,16 +16,8 @@ public enum BlockPageRepositoryError: Error, LocalizedError, Sendable {
 public final class BlockPageRepository: @unchecked Sendable {
     public let database: DatabaseManager
     private static let selectColumns = "id, parent_page_id, folder_id, title, icon, cover_style, is_favorite, is_template, is_full_width, is_deleted, blocks_json, properties_json, linked_note_id, sort_order, created_at, updated_at"
-    private static let epochEncoderKey = "com.aexus.core.blockpage.json.encoder.epoch"
-    private static let epochDecoderKey = "com.aexus.core.blockpage.json.decoder.epoch"
-    private static func makeEncoder() -> JSONEncoder {
-        if let cached = Thread.current.threadDictionary[epochEncoderKey] as? JSONEncoder { return cached }
-        let e = JSONEncoder(); e.dateEncodingStrategy = .secondsSince1970; Thread.current.threadDictionary[epochEncoderKey] = e; return e
-    }
-    private static func makeDecoder() -> JSONDecoder {
-        if let cached = Thread.current.threadDictionary[epochDecoderKey] as? JSONDecoder { return cached }
-        let d = JSONDecoder(); d.dateDecodingStrategy = .secondsSince1970; Thread.current.threadDictionary[epochDecoderKey] = d; return d
-    }
+    private static func makeEncoder() -> JSONEncoder { AexusJSON.epochEncoder }
+    private static func makeDecoder() -> JSONDecoder { AexusJSON.epochDecoder }
     public init(database: DatabaseManager) { self.database = database }
 
     // MARK: - Queries (Hierarchy, Breadcrumbs, Favorites, Templates, Search)
@@ -35,15 +27,6 @@ public final class BlockPageRepository: @unchecked Sendable {
             return includeSyncedSources ? rows : rows.filter { !$0.isSyncedSource }
         }
     }
-    public func fetchRootPages(folderId: UUID? = nil) throws -> [BlockPage] {
-        let activePages = try fetchAllPages(includeDeleted: false, includeTemplates: false, includeSyncedSources: false)
-        let activeIds = Set(activePages.map(\.id))
-        return activePages.filter { page in
-            if let folderId, page.folderId != folderId { return false }
-            return page.parentPageId.map { !activeIds.contains($0) } ?? true
-        }
-    }
-    public func fetchChildPages(parentPageId: UUID) throws -> [BlockPage] { try queryPages("WHERE parent_page_id = ? AND is_deleted = 0 AND is_template = 0 ORDER BY sort_order ASC, created_at ASC;", params: [.uuid(parentPageId)], excludeSyncedSources: true) }
     public func fetchPageTree() throws -> [BlockPageTreeNode] { Self.buildPageTree(from: try fetchAllPages(includeDeleted: false, includeTemplates: false, includeSyncedSources: false)) }
     public static func buildPageTree(from pages: [BlockPage]) -> [BlockPageTreeNode] {
         let sorted = pages.sorted { $0.sortOrder != $1.sortOrder ? $0.sortOrder < $1.sortOrder : $0.createdAt < $1.createdAt }
@@ -93,7 +76,6 @@ public final class BlockPageRepository: @unchecked Sendable {
             return chain.reversed()
         }
     }
-    public func fetchDescendantIds(rootPageId: UUID) throws -> Set<UUID> { try database.read { try Self.descendantIds(of: rootPageId, on: $0) } }
     public func searchPages(query: String) throws -> [BlockPage] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let candidates = try fetchAllPages(includeDeleted: false, includeTemplates: false, includeSyncedSources: false)
@@ -163,18 +145,6 @@ public final class BlockPageRepository: @unchecked Sendable {
         }
         return updated
     }
-    @discardableResult public func updateBlocks(pageId: UUID, blocks: [PageBlock]) throws -> BlockPage {
-        try database.inTransaction { conn in
-            guard var page = try Self.fetchPage(id: pageId, on: conn) else { throw BlockPageRepositoryError.pageNotFound(pageId) }
-            page.blocks = blocks.isEmpty ? [.paragraph("")] : blocks
-            page.updatedAt = Date()
-            try Self.upsertPage(page, on: conn)
-            if page.isSyncedSource {
-                _ = try Self.propagateSyncedMirrors(sourceId: page.id, blocks: page.blocks, excludingPageId: page.id, on: conn)
-            }
-            return page
-        }
-    }
     @discardableResult internal func updateWorkspacePage(id: UUID, _ update: (inout BlockPage) -> Void) throws -> BlockPage {
         try database.inTransaction { conn in
             guard var page = try Self.fetchPage(id: id, on: conn), !page.isDeleted else { throw BlockPageRepositoryError.pageNotFound(id) }
@@ -197,14 +167,6 @@ public final class BlockPageRepository: @unchecked Sendable {
         try PageTreeRepository(notes: notes).move(.init(kind: .notion, id: id), to: destination, sortOrder: sortOrder)
         guard let updated = try fetchPage(id: id) else { throw BlockPageRepositoryError.pageNotFound(id) }
         return updated
-    }
-    public func reorderPages(parentPageId: UUID?, orderedIds: [UUID]) throws {
-        try database.inTransaction { conn in
-            let now = Date()
-            for (index, id) in orderedIds.enumerated() {
-                try conn.run("UPDATE block_pages SET sort_order = ?, updated_at = ? WHERE id = ?;", params: [.int(Int64(index)), .date(now), .uuid(id)])
-            }
-        }
     }
     @discardableResult public func toggleFavorite(id: UUID) throws -> BlockPage {
         try database.inTransaction { conn in
@@ -307,9 +269,6 @@ public final class BlockPageRepository: @unchecked Sendable {
             try Self.upsertPage(hostPage, on: conn)
             return (updatedPage: hostPage, sourcePage: sourcePage, syncedBlockId: syncedWrapper.id)
         }
-    }
-    public func fetchSyncedSources() throws -> [BlockPage] {
-        try database.read { try Self.queryAllRawPages(includeDeleted: false, on: $0).filter(\.isSyncedSource) }
     }
     public func fetchSyncedBlockReferences(sourceId: UUID) throws -> [SyncedBlockReference] {
         try database.read { conn in

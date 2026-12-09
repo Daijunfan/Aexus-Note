@@ -120,7 +120,7 @@ public struct ItemDetailSheet: View {
                     .contentShape(RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous))
             }.buttonStyle(.plain).workspacePointingHand().onHover(perform: hover("flag")).help(item.isFlagged ? L10n.t("取消标旗", "Remove flag") : L10n.t("标旗项目", "Flag item"))
 
-            Button { flushDraftsIfNeeded(); dismiss() } label: {
+            Button { resignFocus(); flushDraftsIfNeeded(); dismiss() } label: {
                 Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(isHovered("close") ? .primary : .secondary)
                     .frame(width: WorkspaceDesignTokens.headerIconButtonSize, height: WorkspaceDesignTokens.headerIconButtonSize)
                     .background(RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous).fill(isHovered("close") ? WorkspaceDesignTokens.hoverFill(colorScheme) : WorkspaceDesignTokens.subtleFill(colorScheme)))
@@ -314,7 +314,7 @@ public struct ItemDetailSheet: View {
             }.buttonStyle(.plain).workspacePointingHand().onHover(perform: hover("delete"))
             Spacer()
             Text(L10n.t("更新于 \(Self.formattedTimestamp(item.updatedAt))", "Updated \(Self.formattedTimestamp(item.updatedAt))")).font(WorkspaceDesignTokens.pillBadgeFont(weight: .regular)).foregroundStyle(.secondary)
-            Button { flushDraftsIfNeeded(); dismiss() } label: {
+            Button { resignFocus(); flushDraftsIfNeeded(); dismiss() } label: {
                 HStack(spacing: 5) { Text(L10n.t("完成", "Done")).font(WorkspaceDesignTokens.bodySecondaryFont(weight: .semibold)); Text("⌘↩").font(.system(size: 11, weight: .medium)).opacity(0.82) }
                     .foregroundStyle(.white).padding(.horizontal, 13).frame(height: WorkspaceDesignTokens.controlHeight)
                     .background(isHovered("done") ? accent.opacity(0.88) : accent, in: RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: WorkspaceDesignTokens.controlCornerRadius, style: .continuous))
@@ -354,11 +354,11 @@ public struct ItemDetailSheet: View {
         let tv = win.firstResponder as? NSTextView; if tv?.hasMarkedText() == true { return event }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control]), key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if key == "z" && mods == [.command] {
-            if let tv, !(tv.string.isEmpty && tv.undoManager?.canUndo != true) { return event }
+            if tv != nil { return event }
             if store.canUndo { withAnimation(WorkspaceDesignTokens.microSpring) { store.undoLastAction() } }; return nil
         }
         if (key == "z" && mods == [.command, .shift]) || (key == "y" && mods == [.command]) {
-            if let tv, !(tv.string.isEmpty && tv.undoManager?.canRedo != true) { return event }
+            if tv != nil { return event }
             if store.canRedo { withAnimation(WorkspaceDesignTokens.microSpring) { store.redoLastAction() } }; return nil
         }
         return event
@@ -374,6 +374,7 @@ public struct ItemDetailSheet: View {
     private func applyPendingDrafts(to target: inout WorkspaceItem) -> Bool {
         pendingDraftCommitTask?.cancel(); pendingDraftCommitTask = nil; guard didLoadInitialDrafts else { return false }
         let t = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines), resolved = t.isEmpty ? target.title : t
+        if t.isEmpty && titleDraft != target.title { titleDraft = target.title }
         let changed = target.title != resolved || target.notes != notesDraft
         if changed { target.title = resolved; target.notes = notesDraft }; return changed
     }
@@ -551,7 +552,7 @@ private struct DetailCustomPropertyEditor: View {
 
     private func commitDraft(restoreOnInvalidNumber: Bool) {
         pendingCommitTask?.cancel(); pendingCommitTask = nil; guard didSyncDraft else { return }
-        var u = store.allItems.first(where: { $0.id == item.id }) ?? item; let ex = u.propertyValues[schema.id]
+        guard var u = store.allItems.first(where: { $0.id == item.id }) else { return }; let ex = u.propertyValues[schema.id]
         switch schema.type {
         case .text:
             let old = { if case .text(let v) = ex { return v }; return "" }(); guard textDraft != old else { return }

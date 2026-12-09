@@ -8,21 +8,54 @@ public enum DatabaseV2QueryEngine {
         let database: WorkspaceDatabase, config: DatabaseAdvancedConfig
         let allDatabasesById: [UUID: WorkspaceDatabase], allItemsByDatabase: [UUID: [WorkspaceItem]]
         let now: Date, calendar = Calendar.current
-        private let propertiesById: [UUID: DatabasePropertySchema], columnNamesById: [UUID: String]
+        let propertiesById: [UUID: DatabasePropertySchema]
+        private let columnNamesById: [UUID: String]
+        private let optionLabelsByPropId: [UUID: [UUID: String]]
+        private let itemTitlesByDbId: [UUID: [UUID: String]]
 
         init(database: WorkspaceDatabase, config: DatabaseAdvancedConfig, allDatabasesById: [UUID: WorkspaceDatabase], allItemsByDatabase: [UUID: [WorkspaceItem]], now: Date) {
             self.database = database; self.config = config
             self.allDatabasesById = allDatabasesById; self.allItemsByDatabase = allItemsByDatabase; self.now = now
             self.propertiesById = Dictionary(database.properties.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             self.columnNamesById = Dictionary(database.columns.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            var optLabels: [UUID: [UUID: String]] = [:]
+            for (id, prop) in self.propertiesById where !prop.options.isEmpty {
+                optLabels[id] = Dictionary(prop.options.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+            }
+            self.optionLabelsByPropId = optLabels
+            if config.relations.isEmpty {
+                self.itemTitlesByDbId = [:]
+            } else {
+                var titles: [UUID: [UUID: String]] = [:]
+                for (dbId, dbItems) in allItemsByDatabase {
+                    titles[dbId] = Dictionary(dbItems.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+                }
+                self.itemTitlesByDbId = titles
+            }
         }
 
         func value(for field: FilterFieldTarget, item: WorkspaceItem) -> FormulaResultValue {
             switch field {
-            case .property(let id): return DatabaseV2QueryEngine.extractPropertyValue(item.propertyValues[id], schema: propertiesById[id])
+            case .property(let id):
+                let rawValue = item.propertyValues[id]
+                if case .select(let optionId?) = rawValue {
+                    return .text(optionLabelsByPropId[id]?[optionId] ?? optionId.uuidString)
+                }
+                if case .multiSelect(let optionIds) = rawValue {
+                    guard !optionIds.isEmpty else { return .null }
+                    let labels = optionLabelsByPropId[id]
+                    return .list(optionIds.map { .text(labels?[$0] ?? $0.uuidString) })
+                }
+                return DatabaseFormulaEvaluator.formulaValue(from: rawValue, schema: propertiesById[id])
             case .status:
                 let name = columnNamesById[item.columnId] ?? ""
                 return name.isEmpty ? .null : .text(name)
+            case .relation(let relId):
+                let targetIds = config.relatedItemIds(forItem: item.id, relationPropertyId: relId)
+                guard !targetIds.isEmpty else { return .null }
+                let targetDbId = config.relations.first { $0.id == relId }?.targetDatabaseId ?? database.id
+                let lookup = itemTitlesByDbId[targetDbId]
+                return .list(targetIds.map { .text(lookup?[$0] ?? $0.uuidString) })
             default:
                 return DatabaseV2QueryEngine.extractFieldValue(field: field, item: item, database: database, config: config, allDatabasesById: allDatabasesById, allItemsByDatabase: allItemsByDatabase, now: now)
             }
@@ -70,6 +103,18 @@ public enum DatabaseV2QueryEngine {
 
         func matches(_ item: WorkspaceItem, context: PreparedQueryContext) -> Bool {
             guard rule.isEnabled else { return true }
+            if case .property(let propId) = rule.field, let expected = expectedNumber,
+               case .number(let actual)? = item.propertyValues[propId] {
+                switch rule.op {
+                case .equals: return abs(actual - expected) < 1e-9
+                case .notEquals: return abs(actual - expected) >= 1e-9
+                case .greaterThan: return actual > expected
+                case .greaterThanOrEqual: return actual >= expected
+                case .lessThan: return actual < expected
+                case .lessThanOrEqual: return actual <= expected
+                default: break
+                }
+            }
             let extracted = context.value(for: rule.field, item: item)
             switch rule.op {
             case .isEmpty: return extracted.isEmptyValue
@@ -135,19 +180,27 @@ public enum DatabaseV2QueryEngine {
         }
     }
 
-    private final class PreparedSortValue {
-        let isEmpty: Bool, date: Date?, number: Double?
-        private let value: FormulaResultValue
-        private var cachedText: String?
+    private enum PreparedSortColumn {
+        case priority
+        case status([UUID: Int])
+        case isCompleted
+        case isFlagged
+        case dueDate
+        case numbers([Double]) // NaN sentinel represents empty values
+        case values([PreparedSortValue])
+    }
+
+    private enum PreparedSortValue {
+        case empty
+        case date(Date)
+        case number(Double)
+        case text(String)
 
         init(_ value: FormulaResultValue) {
-            self.value = value; self.isEmpty = value.isEmptyValue; self.number = value.numberValue
-            if case .date(let d) = value { self.date = d } else { self.date = nil }
-        }
-
-        var text: String {
-            if let cachedText { return cachedText }
-            let result = value.displayText; cachedText = result; return result
+            if value.isEmptyValue { self = .empty; return }
+            if case .date(let d) = value { self = .date(d); return }
+            if let n = value.numberValue { self = .number(n); return }
+            self = .text(value.displayText)
         }
     }
 
@@ -243,13 +296,19 @@ public enum DatabaseV2QueryEngine {
         let context = PreparedQueryContext(database: database, config: config, allDatabasesById: allDatabasesById, allItemsByDatabase: allItemsByDatabase, now: now)
         let filter = config.filterGroup.isEmpty ? nil : PreparedFilterGroup(config.filterGroup)
         let search = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = items.filter { item in
-            item.databaseId == database.id
+        var matchingIndices: [Int] = []
+        matchingIndices.reserveCapacity(items.count)
+        let dbId = database.id
+        for idx in items.indices {
+            let item = items[idx]
+            if item.databaseId == dbId
                 && (showCompleted || !item.isCompleted)
                 && (search.isEmpty || matchesSearch(search, item: item, database: database))
-                && (filter?.matches(item, context: context) ?? true)
+                && (filter?.matches(item, context: context) ?? true) {
+                matchingIndices.append(idx)
+            }
         }
-        return sortPreparedItems(filtered, rules: config.sortRules, context: context)
+        return sortPreparedItems(items, indices: &matchingIndices, rules: config.sortRules, context: context)
     }
 
     private static func matchesSearch(_ search: String, item: WorkspaceItem, database: WorkspaceDatabase) -> Bool {
@@ -265,51 +324,127 @@ public enum DatabaseV2QueryEngine {
         allDatabasesById: [UUID: WorkspaceDatabase] = [:], allItemsByDatabase: [UUID: [WorkspaceItem]] = [:],
         now: Date = Date()
     ) -> [WorkspaceItem] {
-        sortPreparedItems(items, rules: rules, context: PreparedQueryContext(database: database, config: config, allDatabasesById: allDatabasesById, allItemsByDatabase: allItemsByDatabase, now: now))
+        var indices = Array(items.indices)
+        return sortPreparedItems(items, indices: &indices, rules: rules, context: PreparedQueryContext(database: database, config: config, allDatabasesById: allDatabasesById, allItemsByDatabase: allItemsByDatabase, now: now))
     }
 
-    private static func sortPreparedItems(_ items: [WorkspaceItem], rules: [SortRule], context: PreparedQueryContext) -> [WorkspaceItem] {
+    private static func sortPreparedItems(_ items: [WorkspaceItem], indices: inout [Int], rules: [SortRule], context: PreparedQueryContext) -> [WorkspaceItem] {
+        guard indices.count > 1 else { return indices.map { items[$0] } }
         guard !rules.isEmpty else {
-            return items.sorted { $0.sortOrder != $1.sortOrder ? $0.sortOrder < $1.sortOrder : $0.createdAt < $1.createdAt }
+            indices.sort { l, r in
+                let lhs = items[l], rhs = items[r]
+                return lhs.sortOrder != rhs.sortOrder ? lhs.sortOrder < rhs.sortOrder : lhs.createdAt < rhs.createdAt
+            }
+            return indices.map { items[$0] }
         }
+        if rules.count == 1, case .property(let propId) = rules[0].field, context.propertiesById[propId]?.type == .number {
+            var pairs: [(idx: Int, value: Double)] = []
+            pairs.reserveCapacity(indices.count)
+            var allPureNumbersOrNil = true
+            for idx in indices {
+                switch items[idx].propertyValues[propId] {
+                case .number(let n)?: pairs.append((idx, n))
+                case nil: pairs.append((idx, .nan))
+                default: allPureNumbersOrNil = false
+                }
+                if !allPureNumbersOrNil { break }
+            }
+            if allPureNumbersOrNil {
+                let ascending = rules[0].ascending
+                pairs.sort { left, right in
+                    let l = left.value, r = right.value
+                    let lEmpty = l.isNaN, rEmpty = r.isNaN
+                    let c: Int
+                    if lEmpty || rEmpty { c = lEmpty == rEmpty ? 0 : (lEmpty ? 1 : -1) }
+                    else { c = abs(l - r) < 1e-9 ? 0 : (l < r ? -1 : 1) }
+                    if c != 0 { return ascending ? c < 0 : c > 0 }
+                    let lhs = items[left.idx], rhs = items[right.idx]
+                    return lhs.sortOrder != rhs.sortOrder ? lhs.sortOrder < rhs.sortOrder : lhs.createdAt < rhs.createdAt
+                }
+                return pairs.map { items[$0.idx] }
+            }
+        }
+        let filtered = indices.map { items[$0] }
         let colOrderById = Dictionary(uniqueKeysWithValues: context.database.sortedColumns.enumerated().map { ($0.element.id, $0.offset) })
-        var columns: [[PreparedSortValue?]?] = Array(repeating: nil, count: rules.count)
-        func resolvedValue(_ row: Int, rule: Int) -> PreparedSortValue {
-            if let value = columns[rule]?[row] { return value }
-            let value = PreparedSortValue(context.value(for: rules[rule].field, item: items[row]))
-            if columns[rule] == nil { columns[rule] = Array(repeating: nil, count: items.count) }
-            columns[rule]?[row] = value
-            return value
+        let preparedColumns: [(column: PreparedSortColumn, ascending: Bool)] = rules.map { rule in
+            let col: PreparedSortColumn
+            switch rule.field {
+            case .priority: col = .priority
+            case .status: col = .status(colOrderById)
+            case .isCompleted: col = .isCompleted
+            case .isFlagged: col = .isFlagged
+            case .dueDate: col = .dueDate
+            case .property(let propId) where context.propertiesById[propId]?.type == .number:
+                var nums: [Double] = []
+                nums.reserveCapacity(filtered.count)
+                var allPure = true
+                for item in filtered {
+                    switch item.propertyValues[propId] {
+                    case .number(let n)?: nums.append(n)
+                    case nil: nums.append(.nan)
+                    default: allPure = false
+                    }
+                    if !allPure { break }
+                }
+                col = allPure ? .numbers(nums) : .values(filtered.map { PreparedSortValue(context.value(for: rule.field, item: $0)) })
+            default:
+                col = .values(filtered.map { PreparedSortValue(context.value(for: rule.field, item: $0)) })
+            }
+            return (col, rule.ascending)
         }
-        return items.indices.sorted { left, right in
-            let lhs = items[left], rhs = items[right]
-            for (index, rule) in rules.enumerated() {
+        return filtered.indices.sorted { left, right in
+            let lhs = filtered[left], rhs = filtered[right]
+            for entry in preparedColumns {
                 let c: Int
-                switch rule.field {
+                switch entry.column {
                 case .priority: c = cmp(lhs.priority, rhs.priority)
-                case .status: c = cmp(colOrderById[lhs.columnId] ?? .max, colOrderById[rhs.columnId] ?? .max)
+                case .status(let order): c = cmp(order[lhs.columnId] ?? .max, order[rhs.columnId] ?? .max)
                 case .isCompleted: c = lhs.isCompleted == rhs.isCompleted ? 0 : (lhs.isCompleted ? 1 : -1)
                 case .isFlagged: c = lhs.isFlagged == rhs.isFlagged ? 0 : (lhs.isFlagged ? 1 : -1)
                 case .dueDate:
                     if let l = lhs.dueDate, let r = rhs.dueDate { c = cmp(l, r) }
                     else { c = lhs.dueDate == nil && rhs.dueDate == nil ? 0 : (lhs.dueDate == nil ? 1 : -1) }
-                default: c = comparePreparedSortValues(resolvedValue(left, rule: index), resolvedValue(right, rule: index))
+                case .numbers(let nums):
+                    let l = nums[left], r = nums[right]
+                    let lEmpty = l.isNaN, rEmpty = r.isNaN
+                    if lEmpty || rEmpty { c = lEmpty == rEmpty ? 0 : (lEmpty ? 1 : -1) }
+                    else { c = abs(l - r) < 1e-9 ? 0 : (l < r ? -1 : 1) }
+                case .values(let vals):
+                    c = comparePreparedSortValues(vals[left], vals[right])
                 }
-                if c != 0 { return rule.ascending ? c < 0 : c > 0 }
+                if c != 0 { return entry.ascending ? c < 0 : c > 0 }
             }
             return lhs.sortOrder != rhs.sortOrder ? lhs.sortOrder < rhs.sortOrder : lhs.createdAt < rhs.createdAt
-        }.map { items[$0] }
+        }.map { filtered[$0] }
     }
 
     @inline(__always)
     private static func cmp<T: Comparable>(_ a: T, _ b: T) -> Int { a == b ? 0 : (a < b ? -1 : 1) }
 
     private static func comparePreparedSortValues(_ lhs: PreparedSortValue, _ rhs: PreparedSortValue) -> Int {
-        if lhs.isEmpty || rhs.isEmpty { return lhs.isEmpty == rhs.isEmpty ? 0 : (lhs.isEmpty ? 1 : -1) }
-        if let l = lhs.date, let r = rhs.date { return cmp(l, r) }
-        if let l = lhs.number, let r = rhs.number { return abs(l - r) < 1e-9 ? 0 : (l < r ? -1 : 1) }
-        let order = lhs.text.localizedStandardCompare(rhs.text)
-        return order == .orderedSame ? 0 : (order == .orderedAscending ? -1 : 1)
+        switch (lhs, rhs) {
+        case (.empty, .empty): return 0
+        case (.empty, _): return 1
+        case (_, .empty): return -1
+        case (.date(let l), .date(let r)): return cmp(l, r)
+        case (.number(let l), .number(let r)): return abs(l - r) < 1e-9 ? 0 : (l < r ? -1 : 1)
+        case (.text(let l), .text(let r)):
+            let order = l.localizedStandardCompare(r)
+            return order == .orderedSame ? 0 : (order == .orderedAscending ? -1 : 1)
+        default:
+            let lt = sortFallbackText(lhs), rt = sortFallbackText(rhs)
+            let order = lt.localizedStandardCompare(rt)
+            return order == .orderedSame ? 0 : (order == .orderedAscending ? -1 : 1)
+        }
+    }
+
+    private static func sortFallbackText(_ value: PreparedSortValue) -> String {
+        switch value {
+        case .empty: return ""
+        case .date(let d): return FormulaResultValue.date(d).displayText
+        case .number(let n): return FormulaResultValue.number(n).displayText
+        case .text(let s): return s
+        }
     }
 
     // MARK: Grouping Engine

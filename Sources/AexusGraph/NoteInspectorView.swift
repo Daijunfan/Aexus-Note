@@ -24,6 +24,7 @@ public struct NoteInspectorView: View {
     public let onCompileNoteToDrawio: (() -> Void)?
     public let onOpenCrossLink: ((ResolvedCrossLinkSummary) -> Void)?
     public let onConvertToBlockPage: (() -> Void)?
+    private let explicitLockedRedacted: Bool?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isOutlineExpanded = true
@@ -58,7 +59,8 @@ public struct NoteInspectorView: View {
         onLocateInDrawio: ((DrawioNoteBacklink) -> Void)? = nil,
         onCompileNoteToDrawio: (() -> Void)? = nil,
         onOpenCrossLink: ((ResolvedCrossLinkSummary) -> Void)? = nil,
-        onConvertToBlockPage: (() -> Void)? = nil
+        onConvertToBlockPage: (() -> Void)? = nil,
+        isLockedRedacted: Bool? = nil
     ) {
         self.note = note
         self.backlinks = backlinks
@@ -79,6 +81,7 @@ public struct NoteInspectorView: View {
         self.onCompileNoteToDrawio = onCompileNoteToDrawio
         self.onOpenCrossLink = onOpenCrossLink
         self.onConvertToBlockPage = onConvertToBlockPage
+        self.explicitLockedRedacted = isLockedRedacted
     }
 
     // MARK: - Derived Data
@@ -91,7 +94,8 @@ public struct NoteInspectorView: View {
         note.plainText.isEmpty ? LinkAndTagParser.renderPlainText(from: note.document) : note.plainText
     }
     private var isLockedRedacted: Bool {
-        note.isLocked && currentPlainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let explicitLockedRedacted { return explicitLockedRedacted }
+        return note.isLocked && currentPlainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     nonisolated internal static func filterVisibleOutgoingLinks(_ links: [NoteLink], notesById: [UUID: Note]) -> [NoteLink] {
@@ -156,6 +160,12 @@ public struct NoteInspectorView: View {
             .padding(12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: note.id) { _, _ in
+            isAddingTag = false
+            newTagDraft = ""
+            isTagInputFocused = false
+            expandedDiffVersionIds = []
+        }
     }
 
     // MARK: - Header & Quick Actions
@@ -330,6 +340,7 @@ public struct NoteInspectorView: View {
                         .font(.system(size: 11.5))
                         .focused($isTagInputFocused)
                         .onSubmit(commitNewTag)
+                        .onExitCommand { newTagDraft = ""; isAddingTag = false; isTagInputFocused = false }
                     Button(L10n.t("添加", "Add"), action: commitNewTag)
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
@@ -337,7 +348,7 @@ public struct NoteInspectorView: View {
             } else {
                 Button {
                     isAddingTag = true
-                    isTagInputFocused = true
+                    DispatchQueue.main.async { isTagInputFocused = true }
                 } label: {
                     Label(L10n.t("添加标签", "Add Tag"), systemImage: "plus")
                         .font(.system(size: 11, weight: .medium))

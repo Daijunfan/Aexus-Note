@@ -54,6 +54,7 @@ extension AppState {
                 lastPagesCenterMode = .noteEditor; sidebarStore.centerMode = .noteEditor
                 selectedNoteId = created.id; selectedNoteIds = [created.id]
                 if viewMode == .attachments || viewMode == .graph { viewMode = .list }
+                cancelSidebarFocusRetention()
                 DispatchQueue.main.async { [weak self] in self?.editorCommandController.send(.focusEditor) }
             }
             return created
@@ -179,16 +180,24 @@ extension AppState {
                 try withNativeWriteBarrier { markNoteCatalogMutation(for: noteId); try repo.softDeleteNote(id: noteId); unlockedNoteCache.removeValue(forKey: noteId) }
                 showToast(L10n.t("已移至最近删除", "Moved to Recently Deleted"), icon: "trash")
             }
-            let nextNoteId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: displayedNoteRows.map(\.id), deleting: [noteId], anchorId: selectedNoteId == noteId ? noteId : nil)
+            let orderedIds = (sidebarStore.explorerScope != .tree ? sidebarStore.notesListVisibleOrderedIds?() : nil) ?? displayedNoteRows.map(\.id)
+            let nextNoteId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: [noteId], anchorId: selectedNoteId == noteId ? noteId : nil)
+            topologyMapStore.handleNotesChanged(trashedIds: isAlreadyDeleted ? [] : [noteId], permanentlyDeletedIds: isAlreadyDeleted ? [noteId] : [])
             if selectedNoteId == noteId { selectedNoteId = nil }
             selectedNoteIds.remove(noteId); reloadAll()
-            if selectedNoteId == nil { applyNextSelectionAfterDelete(nextNoteId) }
+            if selectedNoteId == nil {
+                let remaining = (sidebarStore.explorerScope != .tree ? sidebarStore.notesListVisibleOrderedIds?() : nil) ?? displayedNoteRows.map(\.id)
+                let resolved = nextNoteId.flatMap { remaining.contains($0) ? $0 : nil } ?? remaining.first
+                selectedNoteId = resolved
+                if let resolved { selectedNoteIds = [resolved] }
+            }
         } catch { reloadAll(); showActionError(L10n.t("删除失败：\(error.localizedDescription)", "Delete failed: \(error.localizedDescription)")) }
     }
 
     public func deleteSelectedNotes() {
         let targets = effectiveActionNoteIds(); guard !targets.isEmpty else { return }
-        let nextNoteId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: displayedNoteRows.map(\.id), deleting: Set(targets), anchorId: selectedNoteId ?? targets.first)
+        let orderedIds = (sidebarStore.explorerScope != .tree ? sidebarStore.notesListVisibleOrderedIds?() : nil) ?? displayedNoteRows.map(\.id)
+        let nextNoteId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: Set(targets), anchorId: selectedNoteId ?? targets.first)
         let deletedIds = Set(recentlyDeletedNoteSummaries.map(\.id))
         var permanentlyDeletedIds: [UUID] = [], softDeletedCount = 0
         do {
@@ -202,7 +211,13 @@ extension AppState {
                 }
             }
             if !permanentlyDeletedIds.isEmpty { drawioStore.handleNotesPermanentlyDeleted(permanentlyDeletedIds) }
-            selectedNoteIds.removeAll(); selectedNoteId = nil; reloadAll(); applyNextSelectionAfterDelete(nextNoteId)
+            let trashedIds = targets.filter { !deletedIds.contains($0) }
+            topologyMapStore.handleNotesChanged(trashedIds: trashedIds, permanentlyDeletedIds: permanentlyDeletedIds)
+            selectedNoteIds.removeAll(); selectedNoteId = nil; reloadAll()
+            let remaining = (sidebarStore.explorerScope != .tree ? sidebarStore.notesListVisibleOrderedIds?() : nil) ?? displayedNoteRows.map(\.id)
+            if let resolved = nextNoteId.flatMap({ remaining.contains($0) ? $0 : nil }) ?? remaining.first {
+                selectedNoteId = resolved; selectedNoteIds = [resolved]
+            }
             let perm = permanentlyDeletedIds.count
             if perm > 0 && softDeletedCount == 0 { showToast(L10n.t("已永久删除 \(perm) 篇笔记", "Permanently deleted \(perm) note\(perm == 1 ? "" : "s")"), icon: "trash.fill") }
             else if softDeletedCount > 0 && perm == 0 { showToast(L10n.t("已将 \(softDeletedCount) 篇笔记移至最近删除", "Moved \(softDeletedCount) note\(softDeletedCount == 1 ? "" : "s") to Recently Deleted"), icon: "trash") }
@@ -246,7 +261,10 @@ extension AppState {
                 markNoteCatalogMutation()
                 for id in purgedIds { try permanentlyDeleteNoteAndDiscardDraft(id: id, repository: repo); unlockedNoteCache.removeValue(forKey: id); confirmedDeletedIds.append(id) }
             }
-            if !purgedIds.isEmpty { drawioStore.handleNotesPermanentlyDeleted(purgedIds) }
+            if !purgedIds.isEmpty {
+                drawioStore.handleNotesPermanentlyDeleted(purgedIds)
+                topologyMapStore.handleNotesChanged(permanentlyDeletedIds: purgedIds)
+            }
             if selectedDestination == .recentlyDeleted { selectedNoteId = nil; selectedNoteIds.removeAll() }
             reloadAll()
             showToast(L10n.t("已永久删除 \(purgedIds.count) 篇笔记", "Permanently deleted \(purgedIds.count) note\(purgedIds.count == 1 ? "" : "s")"), icon: "trash.fill")

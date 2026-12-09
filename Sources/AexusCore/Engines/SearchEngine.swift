@@ -146,57 +146,76 @@ public final class SearchEngine: Sendable {
 
         return try AexusPerfMetrics.shared.measure(subsystem) {
             try Task.checkCancellation()
-            // Nested synchronous repository/read calls reuse this committed reader snapshot.
-            return try database.readTransaction { _ in
+            let displayTerms = !terms.isEmpty ? terms : (hasTextQuery ? [trimmedQuery] : [])
+            let normalizedTagFilters = Self.extractNormalizedTagFilters(from: filters)
+            struct StagedSearchPayload {
+                let winners: [(rawID: String, id: UUID, score: Double, rowID: Int64?)]
+                let rawRows: [(rawID: String, row: NoteRepository.RawNoteRow)]
+                let slab: ByteSlab
+                let snippets: [Int64: String]
+            }
+            // Release the WAL reader slot before CPU decoding of winning NoteDocument blobs.
+            let payload: StagedSearchPayload? = try database.readTransaction { conn in
                 try Task.checkCancellation()
                 let sqlPredicates = Self.buildSQLFilterPredicates(
                     hasTextQuery: hasTextQuery, filters: filters, folderId: folderId
                 )
                 let ftsQuery = Self.prefixFTSQuery(terms)
                 let ftsMatches: [UUID: FTSMatch]
-                if !terms.isEmpty {
+                var inlineSnippets: [Int64: String]?
+                let candidates: [(rawID: String, summary: NoteSummary)]
+
+                if !terms.isEmpty && !needsSubstringCheck {
                     let candidateLimit = limit > Int.max / 2 ? Int.max : max(limit * 2, 100)
-                    ftsMatches = try queryFTS(
+                    let joined = try queryFTSWithSummaries(
                         ftsQuery: ftsQuery,
                         noteWhereClause: sqlPredicates.whereSQL,
                         noteParams: sqlPredicates.params,
                         isGlobalSearch: filters.isEmpty && folderId == nil,
-                        limit: candidateLimit
+                        limit: candidateLimit,
+                        on: conn
                     )
-                    if ftsMatches.isEmpty && !needsSubstringCheck { return [] }
+                    if joined.candidates.isEmpty { return nil }
+                    ftsMatches = joined.matches
+                    inlineSnippets = joined.snippets
+                    candidates = joined.candidates
                 } else {
-                    ftsMatches = [:]
+                    if !terms.isEmpty {
+                        let candidateLimit = limit > Int.max / 2 ? Int.max : max(limit * 2, 100)
+                        ftsMatches = try queryFTS(
+                            ftsQuery: ftsQuery,
+                            noteWhereClause: sqlPredicates.whereSQL,
+                            noteParams: sqlPredicates.params,
+                            isGlobalSearch: filters.isEmpty && folderId == nil,
+                            limit: candidateLimit
+                        )
+                        if ftsMatches.isEmpty && !needsSubstringCheck { return nil }
+                    } else {
+                        ftsMatches = [:]
+                    }
+                    if !hasTextQuery {
+                        candidates = try repository.fetchNoteSummaryRowsMatchingSQLWhere(
+                            whereClause: sqlPredicates.whereSQL, params: sqlPredicates.params
+                        )
+                    } else {
+                        let queryChunks = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+                        let matchedIds = try findSubstringCandidateNoteIds(
+                            queryChunks: queryChunks,
+                            termsCount: terms.count,
+                            ftsMatches: ftsMatches,
+                            normalizedTagFilters: normalizedTagFilters,
+                            whereClause: sqlPredicates.whereSQL,
+                            params: sqlPredicates.params
+                        )
+                        if matchedIds.isEmpty { return nil }
+                        candidates = try repository.fetchNoteSummaries(ids: matchedIds, includeDeleted: false)
+                            .map { (rawID: $0.id.uuidString, summary: $0) }
+                    }
                 }
-
-                let displayTerms = !terms.isEmpty ? terms : (hasTextQuery ? [trimmedQuery] : [])
-                let normalizedTagFilters = Self.extractNormalizedTagFilters(from: filters)
-                let candidates: [(rawID: String, summary: NoteSummary)]
-                if !hasTextQuery {
-                    candidates = try repository.fetchNoteSummaryRowsMatchingSQLWhere(
-                        whereClause: sqlPredicates.whereSQL, params: sqlPredicates.params
-                    )
-                } else if !needsSubstringCheck {
-                    candidates = try repository.fetchNoteSummaries(
-                        ids: Array(ftsMatches.keys), includeDeleted: false
-                    ).map { (rawID: $0.id.uuidString, summary: $0) }
-                } else {
-                    let queryChunks = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
-                    let matchedIds = try findSubstringCandidateNoteIds(
-                        queryChunks: queryChunks,
-                        termsCount: terms.count,
-                        ftsMatches: ftsMatches,
-                        normalizedTagFilters: normalizedTagFilters,
-                        whereClause: sqlPredicates.whereSQL,
-                        params: sqlPredicates.params
-                    )
-                    if matchedIds.isEmpty { return [] }
-                    candidates = try repository.fetchNoteSummaries(ids: matchedIds, includeDeleted: false)
-                        .map { (rawID: $0.id.uuidString, summary: $0) }
-                }
-                guard !candidates.isEmpty else { return [] }
+                guard !candidates.isEmpty else { return nil }
 
                 let now = Date()
-                var ranked: [(rawID: String, summary: NoteSummary, score: Double)] = []
+                var ranked: [(rawID: String, id: UUID, updatedAt: Date, score: Double)] = []
                 ranked.reserveCapacity(candidates.count)
                 for candidate in candidates {
                     try Task.checkCancellation()
@@ -212,52 +231,106 @@ public final class SearchEngine: Sendable {
                     let ftsScore = ftsMatches[note.id].map { max(0.1, -$0.rank) } ?? (hasTextQuery ? 1.0 : 0.0)
                     let recencyBoost = max(0, 1.0 / (1.0 + now.timeIntervalSince(note.updatedAt) / 86_400.0))
                     let totalScore = ftsScore + titleBoost + recencyBoost + (note.isPinned ? 0.5 : 0.0)
-                    ranked.append((candidate.rawID, note, totalScore))
+                    ranked.append((candidate.rawID, note.id, note.updatedAt, totalScore))
                 }
                 ranked.sort { lhs, rhs in
                     if lhs.score != rhs.score { return lhs.score > rhs.score }
-                    return lhs.summary.updatedAt > rhs.summary.updatedAt
+                    return lhs.updatedAt > rhs.updatedAt
                 }
                 try Task.checkCancellation()
-                let winners = ranked.prefix(limit)
-                guard !winners.isEmpty else { return [] }
-                let notesByRawID = try repository.fetchNotesByRawIDs(
-                    winners.map { $0.rawID }, includeDeleted: false
-                )
-
+                let winnersSlice = ranked.prefix(limit)
+                guard !winnersSlice.isEmpty else { return nil }
+                let winners = winnersSlice.map { (rawID: $0.rawID, id: $0.id, score: $0.score, rowID: ftsMatches[$0.id]?.rowID) }
+                let staged = try NoteRepository.fetchRawNotesByRawIDs(winners.map(\.rawID), on: conn, includeDeleted: false)
                 let snippets: [Int64: String]
                 if terms.isEmpty {
                     snippets = [:]
+                } else if let inlineSnippets {
+                    snippets = inlineSnippets
                 } else {
-                    snippets = try queryFTSSnippets(
-                        ftsQuery: ftsQuery,
-                        rowIDs: winners.compactMap { ftsMatches[$0.summary.id]?.rowID }
-                    )
+                    snippets = try queryFTSSnippets(ftsQuery: ftsQuery, rowIDs: winners.compactMap(\.rowID))
                 }
-
-                var results: [SearchResult] = []
-                results.reserveCapacity(winners.count)
-                for winner in winners {
-                    try Task.checkCancellation()
-                    guard let note = notesByRawID[winner.rawID] else { continue }
-                    let snippetText: String
-                    if let rowID = ftsMatches[note.id]?.rowID,
-                       let matchSnippet = snippets[rowID], !matchSnippet.isEmpty {
-                        snippetText = matchSnippet
-                    } else {
-                        snippetText = Self.buildSnippet(for: note, terms: displayTerms)
-                    }
-                    results.append(SearchResult(
-                        note: note, highlightedSnippet: snippetText,
-                        matchedTerms: displayTerms, score: winner.score
-                    ))
-                }
-                return results
+                return StagedSearchPayload(winners: winners, rawRows: staged.rows, slab: staged.slab, snippets: snippets)
             }
+            guard let payload else { return [] }
+            let notesByRawID = try NoteRepository.decodeRawNotesByRawIDs(payload.rawRows, slab: payload.slab)
+            var results: [SearchResult] = []
+            results.reserveCapacity(payload.winners.count)
+            for winner in payload.winners {
+                try Task.checkCancellation()
+                guard let note = notesByRawID[winner.rawID] else { continue }
+                let snippetText: String
+                if let rowID = winner.rowID, let matchSnippet = payload.snippets[rowID], !matchSnippet.isEmpty {
+                    snippetText = matchSnippet
+                } else {
+                    snippetText = Self.buildSnippet(for: note, terms: displayTerms)
+                }
+                results.append(SearchResult(
+                    note: note, highlightedSnippet: snippetText,
+                    matchedTerms: displayTerms, score: winner.score
+                ))
+            }
+            return results
         }
     }
 
     // MARK: - SQLite FTS5 & Lightweight Substring Pre-Filtering
+
+    private func queryFTSWithSummaries(
+        ftsQuery: String,
+        noteWhereClause: String,
+        noteParams: [SQLiteValue],
+        isGlobalSearch: Bool,
+        limit: Int,
+        on conn: DatabaseConnection
+    ) throws -> (matches: [UUID: FTSMatch], snippets: [Int64: String], candidates: [(rawID: String, summary: NoteSummary)]) {
+        try Task.checkCancellation()
+        var allParams: [SQLiteValue] = [.text(ftsQuery)]
+        allParams.append(contentsOf: noteParams)
+        allParams.append(.int(Int64(limit)))
+        let joinKeyword = isGlobalSearch ? "CROSS JOIN" : "JOIN"
+        var matches: [UUID: FTSMatch] = [:]
+        var snippets: [Int64: String] = [:]
+        var indexById: [UUID: Int] = [:]
+        var candidates: [(rawID: String, summary: NoteSummary)] = []
+        let initialCap = min(limit, 256)
+        matches.reserveCapacity(initialCap)
+        snippets.reserveCapacity(initialCap)
+        indexById.reserveCapacity(initialCap)
+        candidates.reserveCapacity(initialCap)
+        try conn.visitRows(
+            """
+            SELECT notes_fts.rowid, bm25(notes_fts), snippet(notes_fts, 2, '<mark>', '</mark>', '…', 18),
+                   \(NoteRepository.noteSummaryColumnsSQL)
+            FROM notes_fts
+            \(joinKeyword) notes n ON n.id = notes_fts.note_id
+            WHERE notes_fts MATCH ?
+              AND n.is_deleted = 0
+              AND \(noteWhereClause)
+            ORDER BY bm25(notes_fts)
+            LIMIT ?;
+            """,
+            params: allParams
+        ) { row in
+            try Task.checkCancellation()
+            let rowID = row.int64(0)
+            let rank = row.double(1)
+            let snippet = row.string(2)
+            let rawID = row.string(3)
+            let summary = try NoteRepository.mapNoteSummary(row, offset: 3)
+            // Duplicate index entries retain the last row's rank and snippet.
+            matches[summary.id] = FTSMatch(rowID: rowID, rank: rank)
+            snippets[rowID] = snippet
+            if let existing = indexById[summary.id] {
+                candidates[existing] = (rawID: rawID, summary: summary)
+            } else {
+                indexById[summary.id] = candidates.count
+                candidates.append((rawID: rawID, summary: summary))
+            }
+            return true
+        }
+        return (matches, snippets, candidates)
+    }
 
     private func queryFTS(
         ftsQuery: String,

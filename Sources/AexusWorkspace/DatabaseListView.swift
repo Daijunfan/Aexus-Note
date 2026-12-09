@@ -94,7 +94,7 @@ public struct DatabaseListView: View {
         return ordered
     }
     private var selectedVisibleItem: WorkspaceItem? {
-        store.selectedItemId.flatMap { id in navigableItems.first(where: { $0.id == id }) ?? displayedItems.first(where: { $0.id == id }) }
+        store.selectedItemId.flatMap { id in navigableItems.first(where: { $0.id == id }) }
     }
 
     public var body: some View {
@@ -279,7 +279,11 @@ public struct DatabaseListView: View {
 
     private func finishEditingAndBlur(_ action: () -> Void) { commitInlineEditIfNeeded(); resignActiveTextInputFocus(); action() }
     private func mutateItem(_ item: WorkspaceItem, _ transform: (inout WorkspaceItem) -> Void) {
-        finishEditingAndBlur { var updated = item; transform(&updated); withAnimation(WorkspaceDesignTokens.microSpring) { store.saveItem(updated) } }
+        finishEditingAndBlur {
+            guard var updated = store.allItems.first(where: { $0.id == item.id }) else { return }
+            transform(&updated)
+            withAnimation(WorkspaceDesignTokens.microSpring) { store.saveItem(updated) }
+        }
     }
 
     // MARK: - Quick Add Composer
@@ -459,7 +463,9 @@ public struct DatabaseListView: View {
     private func handleLocalKeyDown(_ event: NSEvent) -> NSEvent? {
         guard !compact, let window = hostWindow ?? keyMonitorController.hostWindow, NSApp.keyWindow === window, window.isKeyWindow, window.attachedSheet == nil else { return event }
         if let activeTV = window.firstResponder as? NSTextView, activeTV.hasMarkedText() { return event }
-        guard !(window.firstResponder is NSTextView), event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+        guard !(window.firstResponder is NSTextView),
+              window.childWindows?.contains(where: { $0.isVisible && $0.level == .popUpMenu }) != true,
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
         switch event.keyCode {
         case 126: moveRowSelection(delta: -1); return nil
         case 125: moveRowSelection(delta: 1); return nil

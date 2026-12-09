@@ -60,10 +60,6 @@ public final class DrawioStudioStore: ObservableObject {
         if let tv = r as? NSTextView, tv.isFieldEditor, let dv = tv.delegate as? NSView { return dv === host || dv.isDescendant(of: host) }
         return (r as? NSView).map { $0 === host || $0.isDescendant(of: host) } ?? false
     }
-    public func presentNotePickerForSelectedCell() {
-        guard canvasController.isSelectedVertex, let id = canvasController.selectedCellId else { return }
-        pendingCellIdForBinding = id; pendingCellTitleForBinding = canvasController.selectedCellTitle; isNotePickerPresented = true
-    }
     private var resolvedDarkAppearance: Bool {
         if let appState { switch appState.settings.appearance { case .dark: return true; case .light: return false; case .system: break } }
         return NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -294,7 +290,13 @@ public final class DrawioStudioStore: ObservableObject {
         autoBindImportedVertices: Bool = false, forceReload: Bool = false, skipPreFlush: Bool = false
     ) {
         if !skipPreFlush, let currentLoadedId = canvasController.activeDiagramId, currentLoadedId != id { canvasController.flushSnapshotNow() }
-        if activeDiagramId != id { activeDiagramId = id }
+        if activeDiagramId != id {
+            if floatingNoteWindow != nil {
+                flushPendingDetachedNoteSaves()
+                floatingNoteWindow = nil
+            }
+            activeDiagramId = id
+        }
         refreshActiveDiagramBindings()
         guard let target = diagrams.first(where: { $0.id == id }) else { return }
         if previousDirectedEdgesByDiagram[target.id] == nil {
@@ -410,29 +412,12 @@ public final class DrawioStudioStore: ObservableObject {
         _ = mutateDiagram(id: id) { guard trimmed != $0.title else { return false }; $0.title = trimmed; return true }
     }
 
-    public func togglePinDiagram(id: UUID) {
-        if let t = mutateDiagram(id: id, { $0.isPinned.toggle(); return true }) {
-            appState?.showToast(t.isPinned ? L10n.t("已置顶节点流图", "Pinned Node Flow") : L10n.t("已取消置顶", "Unpinned Node Flow"), icon: t.isPinned ? "pin.fill" : "pin.slash")
-        }
-    }
-
     public func toggleAutoBindNewNodes(id: UUID) {
         if let t = mutateDiagram(id: id, { $0.autoBindNewNodes.toggle(); return true }) {
             if activeDiagram?.id == id { canvasController.pushPreferences(autoBindNewNodes: t.autoBindNewNodes) }
             appState?.showToast(t.autoBindNewNodes ? L10n.t("新建形状自动绑定笔记：开启", "Auto-Bind Note on New Shapes: ON")
                                 : L10n.t("新建形状自动绑定笔记：关闭", "Auto-Bind Note on New Shapes: OFF"), icon: t.autoBindNewNodes ? "link.badge.plus" : "link")
         }
-    }
-
-    public func toggleSyncEdgesToNoteLinks(id: UUID) {
-        if let t = mutateDiagram(id: id, { $0.syncEdgesToNoteLinks.toggle(); return true }) {
-            appState?.showToast(t.syncEdgesToNoteLinks ? L10n.t("连线自动同步双链：开启", "Edge → Note WikiLink Sync: ON")
-                                : L10n.t("连线自动同步双链：关闭", "Edge → Note WikiLink Sync: OFF"), icon: "arrow.triangle.branch")
-        }
-    }
-
-    public func updateDiagramAppearance(id: UUID, icon: String? = nil, accentHex: String? = nil) {
-        _ = mutateDiagram(id: id) { if let icon { $0.icon = icon }; if let accentHex { $0.accentHex = accentHex }; return true }
     }
 
     public func duplicateDiagram(id: UUID, isDark: Bool) {
@@ -449,14 +434,32 @@ public final class DrawioStudioStore: ObservableObject {
         appState?.showToast(L10n.t("已复制节点流图", "Duplicated Node Flow"), icon: "doc.on.doc")
     }
 
-    public func deleteDiagram(id: UUID, isDark: Bool) {
+    public func deleteDiagram(id: UUID, isDark: Bool, preferredNextId: UUID? = nil) {
         guard let repository else { return }
+        let orderedIds = diagrams.map(\.id)
+        let fallbackNextId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: [id], anchorId: activeDiagramId == id ? id : nil)
+        let ownedDetachedIds = detachedNotesCache.values.filter { $0.diagramId == id }.map(\.id)
+        let shouldCloseFloating = floatingNoteWindow.map { target in
+            ownedDetachedIds.contains(target.noteId) || activeDiagramId == id
+        } ?? false
         do {
             try repository.deleteDiagram(id: id)
+            for detachedId in ownedDetachedIds {
+                pendingDetachedSaveTasks[detachedId]?.cancel()
+                pendingDetachedSaveTasks.removeValue(forKey: detachedId)
+                dirtyDetachedNoteIds.remove(detachedId)
+                detachedNotesCache.removeValue(forKey: detachedId)
+            }
+            if shouldCloseFloating { floatingNoteWindow = nil }
             acknowledgeDiagramReplacement(id: id); confirmedDeletedDiagramIds.insert(id)
-            previousDirectedEdgesByDiagram.removeValue(forKey: id); reloadDiagramsAndBindings()
+            previousDirectedEdgesByDiagram.removeValue(forKey: id)
+            let wasActive = (activeDiagramId == id)
+            reloadDiagramsAndBindings()
             if diagrams.isEmpty { _ = createBlankDiagram(title: L10n.t("未命名节点流图", "Untitled Node Flow"), isDark: isDark) }
-            else if let nextId = activeDiagram?.id { selectDiagram(id: nextId, isDark: isDark) }
+            else if wasActive {
+                let candidate = [preferredNextId, fallbackNextId, activeDiagram?.id].compactMap { $0 }.first { cid in diagrams.contains(where: { $0.id == cid }) }
+                if let nextId = candidate { selectDiagram(id: nextId, isDark: isDark, skipPreFlush: true) }
+            }
             appState?.refreshActiveNoteContext()
             appState?.showToast(L10n.t("已删除节点流图（关联笔记已保留）", "Deleted Node Flow (linked notes preserved)"), icon: "trash")
         } catch {
@@ -518,32 +521,6 @@ public final class DrawioStudioStore: ObservableObject {
         }
     }
 
-    @discardableResult
-    public func compileFolderSubgraphToDiagram(folderId: UUID?, direction: DrawioFlowDirection = .leftToRight, isDark: Bool = false) -> DrawioDiagram? {
-        guard let repository, let appState else { return nil }
-        canvasController.flushSnapshotNow()
-        let resolvedFolder = folderId.flatMap { appState.foldersById[$0] }
-        guard let candidates = try? readableNotesForCanvasAction(folderId: resolvedFolder?.id) else { return nil }
-        let diagTitle = resolvedFolder.map { "\($0.name) — \(L10n.t("节点流图", "Node Flow"))" } ?? L10n.t("知识库节点流图", "Workspace Node Flow")
-        guard !candidates.isEmpty else {
-            appState.showToast(L10n.t("没有可编译的未锁定笔记", "No unlocked notes found to compile"), icon: "exclamationmark.circle", isError: true); return nil
-        }
-        let compiled = DrawioCompilerEngine.compileNotesSubgraphToXML(notes: candidates, links: appState.allLinks, diagramTitle: diagTitle, direction: direction)
-        do {
-            let saved = try saveCompiledDiagram(
-                repository: repository, title: diagTitle, folderId: folderId, pageName: diagTitle,
-                xml: compiled.xml, rawBindings: compiled.bindings.map { ($0.cellId, $0.label, $0.noteId) },
-                edgeCount: compiled.edgeCount, icon: "point.3.connected.trianglepath.dotted", accentHex: "#7C3AED"
-            )
-            reloadDiagramsAndBindings(); appState.openDrawioStudio(diagramId: saved.diagram.id)
-            appState.showToast(L10n.t("已将 \(saved.bindings.count) 篇笔记生成节点流图", "Compiled \(saved.bindings.count) notes into Node Flow"), icon: "sparkles")
-            return saved.diagram
-        } catch {
-            appState.showToast(L10n.t("子图生成失败：\(error.localizedDescription)", "Subgraph compile failed: \(error.localizedDescription)"), icon: "exclamationmark.triangle.fill", isError: true)
-            return nil
-        }
-    }
-
     public func requestSynthesizeDiagramToNote(id: UUID? = nil) {
         appState?.flushPendingSaves(flushDrawioCanvas: false)
         let targetId = id ?? activeDiagram?.id
@@ -551,8 +528,6 @@ public final class DrawioStudioStore: ObservableObject {
             canvasController.flushSnapshotNow { [weak self] in _ = self?.synthesizeDiagramToNote(id: targetId) }
         } else { _ = synthesizeDiagramToNote(id: targetId) }
     }
-
-    @discardableResult public func synthesizeActiveDiagramToNote() -> Note? { synthesizeDiagramToNote(id: nil) }
 
     @discardableResult
     public func synthesizeDiagramToNote(id: UUID? = nil) -> Note? {
@@ -639,6 +614,7 @@ public final class DrawioStudioStore: ObservableObject {
         for nid in noteIds {
             permanentlyDeletedNoteIds.insert(nid); autoSpawnedNoteIds.remove(nid)
             if splitStudioNoteId == nid { splitStudioNoteId = nil }
+            if floatingNoteWindow?.noteId == nid { floatingNoteWindow = nil }
         }
         try? repository?.stripDeletedNotesFromAllDiagrams(noteIds: noteIds)
         canvasController.unbindNotesFromAllPages(noteIds)

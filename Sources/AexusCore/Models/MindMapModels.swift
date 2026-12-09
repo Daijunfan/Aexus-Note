@@ -259,20 +259,6 @@ public struct MindMapAnnotationsPayload: Codable, Equatable, Hashable, Sendable 
     }
 }
 
-public struct MindMapExcerptImportItem: Equatable, Hashable, Sendable {
-    public var excerptId: UUID, parentExcerptId: UUID?, title: String, quoteText: String, commentText: String
-    public var pageIndex: Int?, colorHex: String?, tags: [String], linkedNoteId: UUID?
-
-    public init(
-        excerptId: UUID = UUID(), parentExcerptId: UUID? = nil, title: String, quoteText: String = "",
-        commentText: String = "", pageIndex: Int? = nil, colorHex: String? = nil, tags: [String] = [], linkedNoteId: UUID? = nil
-    ) {
-        self.excerptId = excerptId; self.parentExcerptId = parentExcerptId; self.title = title
-        self.quoteText = quoteText; self.commentText = commentText; self.pageIndex = pageIndex
-        self.colorHex = colorHex; self.tags = tags; self.linkedNoteId = linkedNoteId
-    }
-}
-
 // MARK: - Standalone MindMap Workbook Document (Maps 1:1 to `mindmap_documents`)
 
 public struct MindMapDocument: Identifiable, Codable, Equatable, Hashable, Sendable {

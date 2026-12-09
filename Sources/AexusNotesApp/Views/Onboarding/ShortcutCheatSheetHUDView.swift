@@ -78,6 +78,7 @@ public struct ShortcutCheatSheetHUDView: View {
                     }
                     .buttonStyle(.plain)
                     .aexusPointingHand()
+                    .keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
@@ -120,5 +121,6 @@ public struct ShortcutCheatSheetHUDView: View {
             )
             .shadow(color: .black.opacity(0.18), radius: 24, y: 12)
         }
+        .onExitCommand { appState.sidebarStore.isShortcutCheatSheetPresented = false }
     }
 }

@@ -170,6 +170,7 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
         private var localClickMonitor: Any?
         private var globalClickMonitor: Any?
         private var keyMonitor: Any?
+        private var resizeObserver: NSObjectProtocol?
 
         init(parent: WorkspaceCustomFloatingMenuAnchor) {
             self.parent = parent
@@ -191,6 +192,9 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
             )
 
             if let panel, let hostingView {
+                let appearance = NSAppearance(named: parent.colorScheme == .dark ? .darkAqua : .aqua)
+                hostingView.appearance = appearance
+                panel.appearance = appearance
                 hostingView.rootView = root
                 let fit = hostingView.fittingSize
                 if fit.width > 10 && fit.height > 10 {
@@ -290,7 +294,10 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
             removeDismissMonitors()
             localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
                 guard let self, let panel = self.panel else { return event }
-                if event.window === panel { return event }
+                if event.window === panel {
+                    let cardRect = panel.contentView?.bounds.insetBy(dx: 14, dy: 14) ?? .zero
+                    if cardRect.contains(event.locationInWindow) { return event }
+                }
                 if let win = event.window, let anchor = self.anchorView, win === anchor.window {
                     let ptInAnchor = anchor.convert(event.locationInWindow, from: nil)
                     if anchor.bounds.contains(ptInAnchor) { return event }
@@ -312,12 +319,22 @@ private struct WorkspaceCustomFloatingMenuAnchor: NSViewRepresentable {
                 if self.parent.isPresented { self.parent.isPresented = false }
                 return nil
             }
+            if let parentWindow = anchor.window {
+                resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: parentWindow, queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.panel != nil else { return }
+                        self.closePanel()
+                        if self.parent.isPresented { self.parent.isPresented = false }
+                    }
+                }
+            }
         }
 
         private func removeDismissMonitors() {
             if let m = localClickMonitor { NSEvent.removeMonitor(m); localClickMonitor = nil }
             if let m = globalClickMonitor { NSEvent.removeMonitor(m); globalClickMonitor = nil }
             if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+            if let o = resizeObserver { NotificationCenter.default.removeObserver(o); resizeObserver = nil }
         }
 
         func closePanel() {

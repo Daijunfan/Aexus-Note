@@ -26,25 +26,24 @@ public final class NoteRepository: @unchecked Sendable {
     private static let folderColumns = "id, name, parent_id, icon, color_hex, sort_order, sort_preference, created_at, updated_at"
     private static let attachmentColumns = "id, note_id, kind, filename, mime_type, ut_type_identifier, byte_size, relative_path, ocr_text, created_at"
     private static let versionColumns = "id, note_id, title, document_json, plain_text, reason, created_at"
-    private static let epochEncoderKey = "com.aexus.core.note.json.encoder.epoch"
-    private static let epochDecoderKey = "com.aexus.core.note.json.decoder.epoch"
+    private struct WriterIndexCache {
+        var dataVersion: Int
+        var totalChanges: Int
+        var linkTargets: LinkAndTagParser.PrebuiltLinkTargets?
+        var ftsRowIDs: [UUID: Int64] = [:]
+        func matches(dataVersion: Int, totalChanges: Int) -> Bool {
+            self.dataVersion == dataVersion && self.totalChanges == totalChanges
+        }
+    }
+    private static let emptyGraphPlaceholder = NoteDocument.empty()
+    private static let emptyLockedDocument = NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: [])
     private let defaultFolderLock = NSLock()
     private var cachedDefaultFolderId: UUID?
+    private let writerIndexCacheLock = NSLock()
+    private var writerIndexCache: WriterIndexCache?
     internal let incomingLinkRepairState = IncomingLinkRepairState()
-    internal static func makeEncoder() -> JSONEncoder {
-        let dict = Thread.current.threadDictionary
-        if let cached = dict[epochEncoderKey] as? JSONEncoder { return cached }
-        let enc = JSONEncoder(); enc.dateEncodingStrategy = .secondsSince1970
-        dict[epochEncoderKey] = enc
-        return enc
-    }
-    internal static func makeDecoder() -> JSONDecoder {
-        let dict = Thread.current.threadDictionary
-        if let cached = dict[epochDecoderKey] as? JSONDecoder { return cached }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .secondsSince1970
-        dict[epochDecoderKey] = dec
-        return dec
-    }
+    internal static func makeEncoder() -> JSONEncoder { AexusJSON.epochEncoder }
+    internal static func makeDecoder() -> JSONDecoder { AexusJSON.epochDecoder }
     public init(database: DatabaseManager, attachmentStore: AttachmentStore = AttachmentStore(), cryptoService: NoteCryptoService? = nil) {
         self.database = database
         self.attachmentStore = attachmentStore
@@ -197,11 +196,8 @@ public final class NoteRepository: @unchecked Sendable {
     }
     public func fetchAllNotes(includeDeleted: Bool = false) throws -> [Note] {
         try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
-            try database.read { conn in
-                let decoder = Self.makeDecoder()
-                let tail = includeDeleted ? " ORDER BY is_pinned DESC, updated_at DESC;" : " WHERE is_deleted = 0 ORDER BY is_pinned DESC, updated_at DESC;"
-                return try conn.query(Self.selectNotesSQL + tail) { try Self.mapNote($0, decoder: decoder) }
-            }
+            let tail = includeDeleted ? " ORDER BY is_pinned DESC, updated_at DESC;" : " WHERE is_deleted = 0 ORDER BY is_pinned DESC, updated_at DESC;"
+            return try fetchNotesParallel(sql: Self.selectNotesSQL + tail)
         }
     }
     public func fetchNotesForGraph() throws -> [Note] {
@@ -210,72 +206,48 @@ public final class NoteRepository: @unchecked Sendable {
                 let decoder = Self.makeDecoder()
                 let sql = Self.noteSelectionSQL(document: "CASE WHEN has_checklist != 0 THEN document_json END", plainText: "''")
                     + " WHERE is_deleted = 0 AND is_locked = 0 ORDER BY is_pinned DESC, updated_at DESC;"
-                return try conn.query(sql) { try Self.mapNote($0, decoder: decoder) }
+                return try conn.query(sql) { try Self.mapNote($0, decoder: decoder, sharedEmpty: Self.emptyGraphPlaceholder) }
             }
         }
     }
     public func fetchNotes(inFolder folderId: UUID, includeDeleted: Bool = false) throws -> [Note] {
         try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
-            try database.read { conn in
-                let decoder = Self.makeDecoder()
-                let condition = includeDeleted ? "folder_id = ?" : "folder_id = ? AND is_deleted = 0"
-                return try conn.query(Self.selectNotesSQL + " WHERE \(condition) ORDER BY is_pinned DESC, updated_at DESC;", params: [.uuid(folderId)]) {
-                    try Self.mapNote($0, decoder: decoder)
-                }
-            }
+            let condition = includeDeleted ? "folder_id = ?" : "folder_id = ? AND is_deleted = 0"
+            return try fetchNotesParallel(sql: Self.selectNotesSQL + " WHERE \(condition) ORDER BY is_pinned DESC, updated_at DESC;", params: [.uuid(folderId)])
         }
     }
     public func fetchNotes(ids: [UUID], includeDeleted: Bool = false) throws -> [Note] {
         guard !ids.isEmpty else { return [] }
         return try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
-            try database.readTransaction { conn in
-                let decoder = Self.makeDecoder()
-                var seen = Set<UUID>()
-                let uniqueIds = ids.filter { seen.insert($0).inserted }
-                var collected: [Note] = []; collected.reserveCapacity(uniqueIds.count)
-                let deletedFilter = includeDeleted ? "" : " AND is_deleted = 0"
-                for start in stride(from: 0, to: uniqueIds.count, by: 450) {
-                    let slice = uniqueIds[start..<min(start + 450, uniqueIds.count)]
-                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
-                    collected.append(contentsOf: try conn.query(Self.selectNotesSQL + " WHERE id IN (\(placeholders))\(deletedFilter);", params: slice.map { .uuid($0) }) {
-                        try Self.mapNote($0, decoder: decoder)
-                    })
-                }
-                return collected.sorted { $0.isPinned != $1.isPinned ? $0.isPinned : $0.updatedAt > $1.updatedAt }
-            }
+            var seen = Set<UUID>()
+            let uniqueIds = ids.filter { seen.insert($0).inserted }
+            let encoded = try AexusJSON.encodeString(uniqueIds.map(\.uuidString))
+            let deletedFilter = includeDeleted ? "" : " AND is_deleted = 0"
+            let sql = Self.selectNotesSQL + " WHERE id IN (SELECT value FROM json_each(?))\(deletedFilter) ORDER BY is_pinned DESC, updated_at DESC;"
+            return try fetchNotesParallel(sql: sql, params: [.text(encoded)])
         }
     }
     internal func fetchNotesByRawIDs(_ rawIDs: [String], includeDeleted: Bool = false) throws -> [String: Note] {
         try Task.checkCancellation()
         guard !rawIDs.isEmpty else { return [:] }
-        var seen = Set<String>()
-        let uniqueIDs = rawIDs.filter { seen.insert($0).inserted }
         return try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
-            try database.readTransaction { conn in
-                var notesByRawID: [String: Note] = [:]; notesByRawID.reserveCapacity(uniqueIDs.count)
-                for start in stride(from: 0, to: uniqueIDs.count, by: 450) {
-                    try Task.checkCancellation()
-                    let rows = try Self.fetchNotesWithRawIdentity(rawIDs: Array(uniqueIDs[start..<min(start + 450, uniqueIDs.count)]), on: conn, includeDeleted: includeDeleted)
-                    for row in rows { notesByRawID[row.rawID] = row.note }
-                }
-                return notesByRawID
+            let staged = try database.read { conn in
+                try Self.fetchRawNotesByRawIDs(rawIDs, on: conn, includeDeleted: includeDeleted)
             }
+            return try Self.decodeRawNotesByRawIDs(staged.rows, slab: staged.slab)
         }
     }
     internal func fetchNotesMatchingSQLWhere(whereClause: String, params: [SQLiteValue]) throws -> [Note] {
         try AexusPerfMetrics.shared.measure(.noteBatchFetch) {
-            try database.read { conn in
-                let decoder = Self.makeDecoder()
-                let sql = """
-                SELECT n.id, n.folder_id, n.title, n.snippet, n.document_json, n.plain_text,
-                       n.is_pinned, n.is_locked, n.is_quick_note, n.is_deleted, n.deleted_at,
-                       n.created_at, n.updated_at, n.tags_json, n.has_checklist, n.has_attachments,
-                       n.has_tables, n.has_sketches, n.has_links, n.has_math, n.word_count,
-                       n.character_count, n.thumbnail_attachment_id, n.sort_order
-                FROM notes n WHERE \(whereClause) ORDER BY n.is_pinned DESC, n.updated_at DESC;
-                """
-                return try conn.query(sql, params: params) { try Self.mapNote($0, decoder: decoder) }
-            }
+            let sql = """
+            SELECT n.id, n.folder_id, n.title, n.snippet, n.document_json, n.plain_text,
+                   n.is_pinned, n.is_locked, n.is_quick_note, n.is_deleted, n.deleted_at,
+                   n.created_at, n.updated_at, n.tags_json, n.has_checklist, n.has_attachments,
+                   n.has_tables, n.has_sketches, n.has_links, n.has_math, n.word_count,
+                   n.character_count, n.thumbnail_attachment_id, n.sort_order
+            FROM notes n WHERE \(whereClause) ORDER BY n.is_pinned DESC, n.updated_at DESC;
+            """
+            return try fetchNotesParallel(sql: sql, params: params)
         }
     }
     internal func fetchActiveNoteLinkTargets() throws -> [(id: UUID, title: String)] {
@@ -338,7 +310,23 @@ public final class NoteRepository: @unchecked Sendable {
             if !preserveUpdatedAt { updated.updatedAt = Date() }
             let encoder = Self.makeEncoder()
             var titleChangedOrNewlyActive = true
+            let useWriterCache = transactionConnection == nil
+            var pendingCache: WriterIndexCache?
             let persist: (DatabaseConnection) throws -> Void = { conn in
+                var workingCache: WriterIndexCache?
+                if useWriterCache {
+                    let startDataVersion = try conn.scalarInt("PRAGMA data_version;")
+                    let startTotalChanges = conn.totalChanges
+                    self.writerIndexCacheLock.lock()
+                    let existingCache = self.writerIndexCache
+                    self.writerIndexCache = nil
+                    self.writerIndexCacheLock.unlock()
+                    if let existingCache, existingCache.matches(dataVersion: startDataVersion, totalChanges: startTotalChanges) {
+                        workingCache = existingCache
+                    } else {
+                        workingCache = WriterIndexCache(dataVersion: startDataVersion, totalChanges: startTotalChanges)
+                    }
+                }
                 let noteAttachments = try attachmentCopies ?? Self.fetchAttachments(for: updated.id, on: conn)
                 let metrics = LinkAndTagParser.analyze(document: updated.document, attachments: noteAttachments)
                 updated.title = metrics.title; updated.snippet = metrics.snippet; updated.plainText = metrics.plainText
@@ -346,7 +334,7 @@ public final class NoteRepository: @unchecked Sendable {
                 updated.hasTables = metrics.hasTables; updated.hasSketches = metrics.hasSketches; updated.hasLinks = metrics.hasLinks
                 updated.hasMath = metrics.hasMath; updated.wordCount = metrics.wordCount; updated.characterCount = metrics.characterCount
                 if updated.thumbnailAttachmentId == nil { updated.thumbnailAttachmentId = metrics.thumbnailAttachmentId }
-                let docData = try encoder.encode(updated.document)
+                let docData = try FastNoteDocumentCodec.encodeDocument(updated.document) ?? encoder.encode(updated.document)
                 let tagsJSON = (try? AexusJSON.encodeString(updated.tags)) ?? "[]"
                 let combinedOCR = noteAttachments.compactMap(\.ocrText).joined(separator: "\n")
                 if duringEditing {
@@ -408,20 +396,59 @@ public final class NoteRepository: @unchecked Sendable {
                     if let placedFolder = placed.folderId { updated.folderId = placedFolder }
                 }
                 for attachment in attachmentCopies ?? [] { try Self.upsertAttachment(attachment, on: conn) }
-                try Self.syncFTS(on: conn, note: updated, ocrText: combinedOCR)
-                if transactionConnection == nil || indexOutgoingLinksInTransaction {
+                if var cache = workingCache {
+                    let nextRowID = try Self.syncFTS(on: conn, note: updated, ocrText: combinedOCR, cachedRowID: cache.ftsRowIDs[updated.id])
+                    if let nextRowID { cache.ftsRowIDs[updated.id] = nextRowID } else { cache.ftsRowIDs.removeValue(forKey: updated.id) }
+                    if titleChangedOrNewlyActive || updated.isDeleted { cache.linkTargets = nil }
                     if metrics.hasLinks {
-                        let targets = try Self.fetchActiveNoteLinkTargets(on: conn)
-                        try Self.replaceOutgoingLinks(LinkAndTagParser.extractLinks(sourceNoteId: updated.id, document: updated.document, noteTargets: targets), for: updated.id, on: conn)
+                        let prebuilt: LinkAndTagParser.PrebuiltLinkTargets
+                        if let cached = cache.linkTargets {
+                            prebuilt = cached
+                        } else {
+                            prebuilt = LinkAndTagParser.PrebuiltLinkTargets(targets: try Self.fetchActiveNoteLinkTargets(on: conn))
+                            cache.linkTargets = prebuilt
+                        }
+                        try Self.replaceOutgoingLinks(LinkAndTagParser.extractLinks(sourceNoteId: updated.id, document: updated.document, prebuiltTargets: prebuilt), for: updated.id, on: conn)
                     } else {
                         try conn.run("DELETE FROM note_links WHERE source_note_id = ?;", params: [.uuid(updated.id)])
+                    }
+                    workingCache = cache
+                } else {
+                    _ = try Self.syncFTS(on: conn, note: updated, ocrText: combinedOCR)
+                    if transactionConnection == nil || indexOutgoingLinksInTransaction {
+                        if metrics.hasLinks {
+                            let targets = try Self.fetchActiveNoteLinkTargets(on: conn)
+                            try Self.replaceOutgoingLinks(LinkAndTagParser.extractLinks(sourceNoteId: updated.id, document: updated.document, noteTargets: targets), for: updated.id, on: conn)
+                        } else {
+                            try conn.run("DELETE FROM note_links WHERE source_note_id = ?;", params: [.uuid(updated.id)])
+                        }
                     }
                 }
                 if let removingLegacyTargetId { _ = try Self.removeLegacyNoteConnection(from: updated.id, to: removingLegacyTargetId, on: conn) }
                 try Self.syncNoteTasksIndexOnConnection(conn, noteId: updated.id, document: updated.document, isDeleted: updated.isDeleted, isLocked: updated.isLocked)
+                if var cache = workingCache {
+                    cache.totalChanges = conn.totalChanges
+                    pendingCache = cache
+                }
             }
             if let transactionConnection { try persist(transactionConnection); return updated }
-            try database.inTransaction(persist)
+            try database.perform { conn in
+                try conn.execute("BEGIN IMMEDIATE;")
+                do {
+                    try persist(conn)
+                    try conn.execute("COMMIT;")
+                } catch {
+                    try? conn.execute("ROLLBACK;")
+                    throw error
+                }
+                // Stamp totalChanges AFTER COMMIT because FTS5 flushes shadow-table writes during COMMIT.
+                if var cache = pendingCache {
+                    cache.totalChanges = conn.totalChanges
+                    writerIndexCacheLock.lock()
+                    writerIndexCache = cache
+                    writerIndexCacheLock.unlock()
+                }
+            }
             onCommit?(updated)
             if titleChangedOrNewlyActive { try refreshIncomingLinks(for: updated) }
             return updated
@@ -1420,13 +1447,22 @@ public final class NoteRepository: @unchecked Sendable {
             current = parent
         }
     }
-    internal static func syncFTS(on conn: DatabaseConnection, note: Note, ocrText: String) throws {
-        try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(note.id)])
-        guard !note.isLocked && !note.isDeleted else { return }
+    @discardableResult
+    internal static func syncFTS(on conn: DatabaseConnection, note: Note, ocrText: String, cachedRowID: Int64? = nil) throws -> Int64? {
+        if let cachedRowID {
+            let deleted = try conn.run("DELETE FROM notes_fts WHERE rowid = ?;", params: [.int(cachedRowID)])
+            if deleted == 0 {
+                try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(note.id)])
+            }
+        } else {
+            try conn.run("DELETE FROM notes_fts WHERE note_id = ?;", params: [.uuid(note.id)])
+        }
+        guard !note.isLocked && !note.isDeleted else { return nil }
         try conn.run(
             "INSERT INTO notes_fts (note_id, title, plain_text, tags, ocr_text) VALUES (?, ?, ?, ?, ?);",
             params: [.uuid(note.id), .text(note.title), .text(note.plainText), .text(note.tags.joined(separator: " ")), .text(ocrText)]
         )
+        return conn.lastInsertRowID
     }
     private static func deleteUUIDsInBatches(table: String, column: String, ids: [UUID], on conn: DatabaseConnection) throws {
         for start in stride(from: 0, to: ids.count, by: 450) {
@@ -1464,14 +1500,144 @@ public final class NoteRepository: @unchecked Sendable {
     private static func mapFolder(_ row: SQLiteRow) throws -> Folder {
         Folder(id: try row.uuid(0), name: row.string(1), parentId: row.optionalUUID(2), icon: row.string(3), colorHex: row.optionalString(4), sortOrder: row.int(5), sortPreference: row.optionalString(6).flatMap(NoteSortOption.init(rawValue:)), createdAt: row.date(7), updatedAt: row.date(8))
     }
-    private static func mapNote(_ row: SQLiteRow) throws -> Note { try mapNote(row, decoder: makeDecoder()) }
-    private static func mapNote(_ row: SQLiteRow, decoder: JSONDecoder) throws -> Note {
+    internal struct RawNoteRow {
+        let id: UUID, folderId: UUID
+        let title: ByteSlab.SliceRef, snippet: ByteSlab.SliceRef, document: ByteSlab.SliceRef?, plainText: ByteSlab.SliceRef
+        let isPinned: Bool, isLocked: Bool, isQuickNote: Bool, isDeleted: Bool
+        let deletedAt: Date?, createdAt: Date, updatedAt: Date
+        let tags: ByteSlab.SliceRef
+        let hasChecklist: Bool, hasAttachments: Bool, hasTables: Bool, hasSketches: Bool, hasLinks: Bool, hasMath: Bool
+        let wordCount: Int, characterCount: Int
+        let thumbnailAttachmentId: UUID?
+        let sortOrder: Int
+    }
+    private static func stageRawNote(_ row: SQLiteRow, into slab: inout ByteSlab) throws -> RawNoteRow {
         let isLocked = row.bool(7)
-        let doc: NoteDocument = if isLocked { NoteDocument(schemaVersion: NoteDocument.currentSchemaVersion, segments: []) }
-        else if let blob = row.blob(4), let decoded = try? decoder.decode(NoteDocument.self, from: blob) { decoded }
-        else { .empty() }
-        let tagsRaw = row.string(13)
-        let tags = (isLocked || tagsRaw.isEmpty || tagsRaw == "[]") ? [] : ((try? AexusJSON.decode([String].self, from: tagsRaw)) ?? [])
+        return RawNoteRow(
+            id: try row.uuid(0), folderId: try row.uuid(1),
+            title: row.appendTextBytes(2, into: &slab),
+            snippet: isLocked ? .empty : row.appendTextBytes(3, into: &slab),
+            document: isLocked ? nil : row.appendBlobBytes(4, into: &slab),
+            plainText: isLocked ? .empty : row.appendTextBytes(5, into: &slab),
+            isPinned: row.bool(6), isLocked: isLocked, isQuickNote: row.bool(8), isDeleted: row.bool(9),
+            deletedAt: row.optionalDate(10), createdAt: row.date(11), updatedAt: row.date(12),
+            tags: isLocked ? .empty : row.appendTextBytes(13, into: &slab),
+            hasChecklist: row.bool(14), hasAttachments: row.bool(15), hasTables: row.bool(16),
+            hasSketches: row.bool(17), hasLinks: row.bool(18), hasMath: row.bool(19),
+            wordCount: row.int(20), characterCount: row.int(21),
+            thumbnailAttachmentId: row.optionalUUID(22), sortOrder: row.int(23)
+        )
+    }
+    private static func decodeRawNote(_ raw: RawNoteRow, slab: ByteSlab, decoder: JSONDecoder, useSharedEmptyDocument: Bool) -> Note {
+        let doc: NoteDocument
+        if raw.isLocked {
+            doc = emptyLockedDocument
+        } else if let docRef = raw.document {
+            if docRef.length == 0 {
+                doc = .empty()
+            } else {
+                doc = slab.withBytes(docRef) { ptr, count in
+                    if let fast = FastNoteDocumentCodec.decodeDocument(base: ptr, count: count) { return fast }
+                    return (try? decoder.decode(NoteDocument.self, from: Data(bytes: ptr, count: count))) ?? .empty()
+                }
+            }
+        } else {
+            doc = useSharedEmptyDocument ? emptyGraphPlaceholder : .empty()
+        }
+        let tags: [String]
+        if raw.isLocked || raw.tags.length <= 2 {
+            tags = []
+        } else {
+            tags = slab.withBytes(raw.tags) { ptr, count in
+                if let fast = FastNoteDocumentCodec.decodeStringArray(base: ptr, count: count) { return fast }
+                return (try? AexusJSON.decoder.decode([String].self, from: Data(bytes: ptr, count: count))) ?? []
+            }
+        }
+        return Note(
+            id: raw.id, folderId: raw.folderId, title: slab.decodeString(raw.title),
+            snippet: raw.isLocked ? "" : slab.decodeString(raw.snippet), document: doc,
+            plainText: raw.isLocked ? "" : slab.decodeString(raw.plainText),
+            isPinned: raw.isPinned, isLocked: raw.isLocked, isQuickNote: raw.isQuickNote, isDeleted: raw.isDeleted,
+            deletedAt: raw.deletedAt, createdAt: raw.createdAt, updatedAt: raw.updatedAt, tags: tags,
+            hasChecklist: raw.hasChecklist, hasAttachments: raw.hasAttachments, hasTables: raw.hasTables,
+            hasSketches: raw.hasSketches, hasLinks: raw.hasLinks, hasMath: raw.hasMath,
+            wordCount: raw.wordCount, characterCount: raw.characterCount,
+            thumbnailAttachmentId: raw.thumbnailAttachmentId, sortOrder: raw.sortOrder
+        )
+    }
+    private static func decodeRawNotes(_ rawRows: [RawNoteRow], slab: ByteSlab, useSharedEmptyDocument: Bool) -> [Note] {
+        let count = rawRows.count
+        guard count > 0 else { return [] }
+        if count < 64 {
+            let decoder = makeDecoder()
+            return rawRows.map { decodeRawNote($0, slab: slab, decoder: decoder, useSharedEmptyDocument: useSharedEmptyDocument) }
+        }
+        let workerCount = max(1, min(ProcessInfo.processInfo.activeProcessorCount, (count + 31) / 32))
+        let chunkSize = (count + workerCount - 1) / workerCount
+        return [Note](unsafeUninitializedCapacity: count) { buffer, initializedCount in
+            let base = buffer.baseAddress!
+            rawRows.withUnsafeBufferPointer { source in
+                DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
+                    let start = worker * chunkSize
+                    let end = min(count, start + chunkSize)
+                    guard start < end else { return }
+                    let decoder = makeDecoder()
+                    for index in start..<end {
+                        base.advanced(by: index).initialize(
+                            to: decodeRawNote(source[index], slab: slab, decoder: decoder, useSharedEmptyDocument: useSharedEmptyDocument)
+                        )
+                    }
+                }
+            }
+            initializedCount = count
+        }
+    }
+    private func fetchNotesParallel(sql: String, params: [SQLiteValue] = [], useSharedEmptyDocument: Bool = false) throws -> [Note] {
+        let (rawRows, slab): ([RawNoteRow], ByteSlab) = try database.read { conn in
+            var rows: [RawNoteRow] = []
+            var slab = ByteSlab()
+            try conn.visitRows(sql, params: params) { row in
+                rows.append(try Self.stageRawNote(row, into: &slab))
+                return true
+            }
+            return (rows, slab)
+        }
+        return Self.decodeRawNotes(rawRows, slab: slab, useSharedEmptyDocument: useSharedEmptyDocument)
+    }
+    internal static func fetchRawNotesByRawIDs(
+        _ rawIDs: [String], on conn: DatabaseConnection, includeDeleted: Bool
+    ) throws -> (rows: [(rawID: String, row: RawNoteRow)], slab: ByteSlab) {
+        try Task.checkCancellation()
+        guard !rawIDs.isEmpty else { return ([], ByteSlab()) }
+        var seen = Set<String>()
+        seen.reserveCapacity(rawIDs.count)
+        let uniqueIDs = rawIDs.filter { seen.insert($0).inserted }
+        let encoded = try AexusJSON.encodeString(uniqueIDs)
+        let deletedFilter = includeDeleted ? "" : " AND is_deleted = 0"
+        var rows: [(rawID: String, row: RawNoteRow)] = []
+        rows.reserveCapacity(uniqueIDs.count)
+        var slab = ByteSlab(chunkCapacity: min(512 * 1024, max(32 * 1024, uniqueIDs.count * 4096)))
+        try conn.visitRows(selectNotesSQL + " WHERE id IN (SELECT value FROM json_each(?))\(deletedFilter);", params: [.text(encoded)]) { row in
+            try Task.checkCancellation()
+            rows.append((rawID: row.string(0), row: try stageRawNote(row, into: &slab)))
+            return true
+        }
+        return (rows, slab)
+    }
+    internal static func decodeRawNotesByRawIDs(_ rows: [(rawID: String, row: RawNoteRow)], slab: ByteSlab) throws -> [String: Note] {
+        guard !rows.isEmpty else { return [:] }
+        try Task.checkCancellation()
+        let decoded = decodeRawNotes(rows.map(\.row), slab: slab, useSharedEmptyDocument: false)
+        var byRawID: [String: Note] = [:]
+        byRawID.reserveCapacity(rows.count)
+        for index in rows.indices { byRawID[rows[index].rawID] = decoded[index] }
+        return byRawID
+    }
+    private static func mapNote(_ row: SQLiteRow) throws -> Note { try mapNote(row, decoder: makeDecoder()) }
+    private static func mapNote(_ row: SQLiteRow, decoder: JSONDecoder, sharedEmpty: NoteDocument? = nil) throws -> Note {
+        let isLocked = row.bool(7)
+        let doc = isLocked ? emptyLockedDocument : row.decodeNoteDocument(4, fallback: decoder, sharedEmpty: sharedEmpty)
+        let tags = isLocked ? [] : row.fastStringArray(13)
         return Note(
             id: try row.uuid(0), folderId: try row.uuid(1), title: row.string(2),
             snippet: isLocked ? "" : row.string(3), document: doc, plainText: isLocked ? "" : row.string(5),

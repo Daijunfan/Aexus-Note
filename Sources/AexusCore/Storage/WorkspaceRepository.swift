@@ -20,24 +20,10 @@ public enum WorkspaceRepositoryError: Error, LocalizedError, Sendable {
 /// Thread-safe SQLite repository powering multi-view Workspace Databases (Board, Table, List, Calendar, Gallery).
 public final class WorkspaceRepository: @unchecked Sendable {
     public let database: DatabaseManager
-    private static let epochEncoderKey = "com.aexus.core.workspace.json.encoder.epoch"
-    private static let epochDecoderKey = "com.aexus.core.workspace.json.decoder.epoch"
     private static let dbSelectColumns = "id, title, icon, color_hex, folder_id, columns_json, properties_json, views_json, default_view, created_at, updated_at"
     private static let itemSelectColumns = "id, database_id, title, notes, column_id, sort_order, is_completed, completed_at, due_date, has_time, priority, is_flagged, tags_json, cover_color_hex, subtasks_json, property_values_json, linked_note_id, linked_checklist_item_id, created_at, updated_at"
-    private static func makeEncoder() -> JSONEncoder {
-        let dict = Thread.current.threadDictionary
-        if let cached = dict[epochEncoderKey] as? JSONEncoder { return cached }
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .secondsSince1970
-        dict[epochEncoderKey] = encoder
-        return encoder
-    }
-    private static func makeDecoder() -> JSONDecoder {
-        let dict = Thread.current.threadDictionary
-        if let cached = dict[epochDecoderKey] as? JSONDecoder { return cached }
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
-        dict[epochDecoderKey] = decoder
-        return decoder
-    }
+    private static func makeEncoder() -> JSONEncoder { AexusJSON.epochEncoder }
+    private static func makeDecoder() -> JSONDecoder { AexusJSON.epochDecoder }
     public init(database: DatabaseManager) {
         self.database = database
     }

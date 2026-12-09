@@ -93,6 +93,7 @@ struct PageLibrarySidebarPanel: View {
             refreshProjectedRows(); consumePendingFolderRenameIfNeeded()
             sidebar.pageLibraryCommandDeleteOwnerId = commandDeleteOwnerId
             sidebar.canHandlePageLibraryCommandDelete = { [self] in canDeleteSelectedOrFocusedItem() }
+            sidebar.canPermanentlyDeletePageLibraryItem = { [self] in showsTrash && canDeleteSelectedOrFocusedItem() }
             sidebar.pageLibraryCommandDeleteHandler = { [self] in deleteSelectedOrFocusedItem() }
         }
         .onDisappear {
@@ -100,6 +101,7 @@ struct PageLibrarySidebarPanel: View {
             if sidebar.pageLibraryCommandDeleteOwnerId == commandDeleteOwnerId {
                 sidebar.pageLibraryCommandDeleteOwnerId = nil
                 sidebar.canHandlePageLibraryCommandDelete = nil
+                sidebar.canPermanentlyDeletePageLibraryItem = nil
                 sidebar.pageLibraryCommandDeleteHandler = nil
             }
         }
@@ -618,9 +620,15 @@ struct PageLibrarySidebarPanel: View {
 
     private func select(_ row: Row, toggleChildren: Bool = true) {
         commitActiveRenameIfNeeded()
-        if let w = NSApp.keyWindow, w.firstResponder is NSTextView { w.makeFirstResponder(nil) }
         focused = row.id; treeFocused = true
-        if showsTrash { if case .page(let ref) = row.id, ref.kind == .notes { appState.openPage(ref) }; return }
+        let keepTreeFocus: @MainActor @Sendable () -> Void = {
+            if renaming == nil && !treeFocused { treeFocused = true }
+        }
+        if showsTrash {
+            if case .page(let ref) = row.id, ref.kind == .notes { appState.openPage(ref) }
+            appState.retainSidebarFocusAfterAction(onRetain: keepTreeFocus)
+            return
+        }
         switch row.id {
         case .folder(let id):
             SidebarTreeDisclosureEngine.applyRowSelection(itemId: row.id, hasChildren: row.hasChildren, willChangeOpenSelection: false, toggleChildren: toggleChildren, expanded: &expanded, suppressedSelfExpand: &suppressSelfExpandForItem)
@@ -630,10 +638,18 @@ struct PageLibrarySidebarPanel: View {
             if let page = appState.pageTreeEntry(for: ref) { appState.pageTreeCreationDestination = page.parent.map(PageTreeDestination.page) ?? .folder(page.folderId) }
             appState.openPage(ref)
         }
+        appState.retainSidebarFocusAfterAction(onRetain: keepTreeFocus)
+    }
+
+    private var commandDeleteTarget: ItemID? {
+        if treeFocused, let focused, projectedRows.contains(where: { $0.id == focused }) {
+            return focused
+        }
+        return selectedItem ?? focused
     }
 
     private func canDeleteSelectedOrFocusedItem() -> Bool {
-        guard renaming == nil, let target = selectedItem ?? focused else { return false }
+        guard renaming == nil, let target = commandDeleteTarget else { return false }
         if showsTrash {
             guard case .page(let ref) = target else { return false }
             return appState.pageTreeEntry(for: ref)?.isDeleted == true
@@ -648,7 +664,7 @@ struct PageLibrarySidebarPanel: View {
     }
 
     @discardableResult private func deleteSelectedOrFocusedItem() -> Bool {
-        guard canDeleteSelectedOrFocusedItem(), let target = selectedItem ?? focused else { return false }
+        guard canDeleteSelectedOrFocusedItem(), let target = commandDeleteTarget else { return false }
         return deleteItem(target)
     }
 
@@ -671,12 +687,14 @@ struct PageLibrarySidebarPanel: View {
         if let nextId = SidebarDeletionSelection.nextItemAfterDeleting(orderedIds: orderedIds, deleting: removedIds, anchorId: target),
            let nextRow = updatedRows.first(where: { $0.id == nextId }) {
             switch nextRow.id {
-            case .folder(let fid): focused = nextRow.id; treeFocused = true; appState.pageTreeCreationDestination = .folder(fid)
+            case .folder(let fid):
+                focused = nextRow.id; treeFocused = true; appState.pageTreeCreationDestination = .folder(fid)
+                appState.retainSidebarFocusAfterAction { if renaming == nil && !treeFocused { treeFocused = true } }
             case .page: select(nextRow, toggleChildren: false)
             }
         } else {
             focused = nil; appState.pageTreeCreationDestination = nil
-            if let w = NSApp.keyWindow, w.firstResponder is NSTextView { w.makeFirstResponder(nil) }
+            appState.retainSidebarFocusAfterAction { if renaming == nil && !treeFocused { treeFocused = true } }
         }
         return true
     }
@@ -706,6 +724,7 @@ struct PageLibrarySidebarPanel: View {
         if let folder = appState.createFolder(name: L10n.t("未命名文件夹", "Untitled Folder"), parentId: parent, showToast: false) { beginInlineRename(forFolderId: folder.id) }
     }
     private func beginInlineRename(forFolderId folderId: UUID) {
+        appState.cancelSidebarFocusRetention()
         showsTrash = false
         if let pid = appState.foldersById[folderId]?.parentId, pid != appState.defaultFolderId { expandFolderAncestors(startingAt: pid) }
         projectedRows = visibleRows(); let itemId = ItemID.folder(folderId)
@@ -715,7 +734,7 @@ struct PageLibrarySidebarPanel: View {
         guard let folderId = sidebar.pendingFolderRenameId else { return }; sidebar.pendingFolderRenameId = nil
         guard appState.foldersById[folderId] != nil else { return }; commitActiveRenameIfNeeded(); beginInlineRename(forFolderId: folderId)
     }
-    private func startRename(_ row: Row) { commitActiveRenameIfNeeded(); focused = row.id; renaming = row.id }
+    private func startRename(_ row: Row) { commitActiveRenameIfNeeded(); appState.cancelSidebarFocusRetention(); focused = row.id; renaming = row.id }
     private func commitActiveRenameIfNeeded() {
         guard renaming != nil else { return }
         for w in [NSApp.keyWindow, NSApp.mainWindow].compactMap({ $0 }) + NSApp.windows {

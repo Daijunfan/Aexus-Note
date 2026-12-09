@@ -43,9 +43,12 @@ internal struct BlockRichTextView: NSViewRepresentable {
     @available(macOS 13.0, *)
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: BlockRichNSTextView, context: Context) -> CGSize? {
         let targetWidth = max(40, proposal.width ?? nsView.bounds.width)
-        nsView.textContainer?.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
-        nsView.layoutManager?.ensureLayout(for: nsView.textContainer!)
-        let usedRect = nsView.layoutManager?.usedRect(for: nsView.textContainer!) ?? .zero
+        guard let textContainer = nsView.textContainer else {
+            return CGSize(width: targetWidth, height: max(ceil(fontSize * 1.45), 22))
+        }
+        textContainer.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
+        nsView.layoutManager?.ensureLayout(for: textContainer)
+        let usedRect = nsView.layoutManager?.usedRect(for: textContainer) ?? .zero
         return CGSize(width: targetWidth, height: max(ceil(fontSize * 1.45), ceil(usedRect.height) + 4))
     }
 

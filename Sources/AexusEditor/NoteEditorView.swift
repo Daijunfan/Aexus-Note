@@ -159,6 +159,12 @@ public struct NoteEditorView: View {
                     .onChange(of: commandController.scrollToParagraphId) { _, targetId in
                         if let targetId { scrollToParagraph(targetId, proxy: scrollProxy) }
                     }
+                    .onChange(of: noteId) { _, newNoteId in
+                        if commandController.scrollToParagraphId == nil && commandController.segmentScrollTarget?.noteId != newNoteId,
+                           let firstId = document.segments.first?.id {
+                            scrollProxy.scrollTo(firstId, anchor: .top)
+                        }
+                    }
                     .onChange(of: segmentToScrollTo, initial: true) { _, target in
                         guard let target else { return }
                         DispatchQueue.main.async {
@@ -179,6 +185,8 @@ public struct NoteEditorView: View {
             clearFindHighlights()
         }
         .onChange(of: noteId) { _, newNoteId in handleNoteChange(newNoteId) }
+        .onChange(of: isReadOnly) { _, _ in wireCommandHandler() }
+        .onChange(of: document) { _, _ in if showFindBar && !findQuery.isEmpty { recomputeFindMatches() } }
         .onChange(of: settings.zoomScale) { _, _ in refreshRegisteredTextViewHeights() }
         .onChange(of: settings.defaultFontSize) { _, _ in refreshRegisteredTextViewHeights() }
         .onChange(of: findQuery) { _, _ in recomputeFindMatches() }
@@ -196,7 +204,7 @@ public struct NoteEditorView: View {
         segmentHeights = segmentHeights.filter { validIds.contains($0.key) }
         activeSegmentId = nil; commandController.activeSegmentId = nil; commandController.activeParagraphIndex = nil
         smartTrigger = nil; triggerSelectedIndex = 0; activeTaskInspector = nil
-        findMatches = []; activeMatchIndex = 0; findQuery = ""; showFindBar = false; showReplaceRow = false
+        findMatches = []; activeMatchIndex = 0; findQuery = ""; replaceQuery = ""; showFindBar = false; showReplaceRow = false; showAddLinkSheet = false
         ensureAtLeastOneSegment(); wireCommandHandler()
         let refreshedIds = Set(document.segments.map(\.id))
         let resetSel = commandController.scrollToParagraphId == nil
@@ -732,7 +740,17 @@ public struct NoteEditorView: View {
         case .insertLink(let target): guard !isReadOnly else { return }; if target.isEmpty { showAddLinkSheet = true } else { activeOrFirstTextView()?.applyCommand(.insertLink(targetTitle: target)) }
         case .collapseAllHeadings: for (_, tv) in registry.allTextViews() { tv.setAllHeadingsCollapsed(true) }
         case .expandAllHeadings: for (_, tv) in registry.allTextViews() { tv.setAllHeadingsCollapsed(false) }
-        case .focusEditor: if let tv = activeOrFirstTextView() { (tv.window ?? NSApp.keyWindow)?.makeFirstResponder(tv) }
+        case .focusEditor:
+            if let tv = activeOrFirstTextView() ?? registry.allTextViews().first?.1, tv.isEditable {
+                (tv.window ?? NSApp.keyWindow)?.makeFirstResponder(tv)
+            } else {
+                let targetNoteId = noteId
+                DispatchQueue.main.async {
+                    guard noteId == targetNoteId, !isReadOnly,
+                          let tv = activeOrFirstTextView() ?? registry.allTextViews().first?.1, tv.isEditable else { return }
+                    (tv.window ?? NSApp.keyWindow)?.makeFirstResponder(tv)
+                }
+            }
         default: activeOrFirstTextView()?.applyCommand(command)
         }
     }

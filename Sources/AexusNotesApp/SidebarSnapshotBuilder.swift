@@ -261,14 +261,17 @@ enum SidebarSnapshotBuilder {
         return "\(count) 条规则 · \(folder.matchMode == .all ? "满足全部" : "满足任一")"
     }
 
+    private struct EdgeKey: Hashable { let source: UUID; let target: UUID }
+
     private static func makeGraphSnapshot<Item: SidebarSnapshotMetadata>(
         unlockedActiveNotes: [Item], folders: [Folder], allLinks: [NoteLink],
         resolvedFolderColorById: [UUID: String], unlockedCountByFolder: [UUID: Int]
     ) -> GraphSidebarSnapshot {
         let validIds = Set(unlockedActiveNotes.map(\.id))
-        var seenEdges: Set<String> = [], degreeByNoteId: [UUID: Int] = [:]
+        var seenEdges: Set<EdgeKey> = [], degreeByNoteId: [UUID: Int] = [:]
+        seenEdges.reserveCapacity(allLinks.count)
         for link in allLinks where link.sourceNoteId != link.targetNoteId && validIds.contains(link.sourceNoteId) && validIds.contains(link.targetNoteId) {
-            if seenEdges.insert("\(link.sourceNoteId.uuidString)->\(link.targetNoteId.uuidString)").inserted {
+            if seenEdges.insert(EdgeKey(source: link.sourceNoteId, target: link.targetNoteId)).inserted {
                 degreeByNoteId[link.sourceNoteId, default: 0] += 1; degreeByNoteId[link.targetNoteId, default: 0] += 1
             }
         }

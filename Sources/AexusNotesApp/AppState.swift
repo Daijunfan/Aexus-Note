@@ -600,7 +600,10 @@ public final class AppState: ObservableObject {
         do {
             try flushPendingSavesForTransition()
             let ref = try pageTreeRepository.create(kind: .notion, in: dest)
-            blockWorkspaceStore.bootstrapIfNeeded(seedSamplesIfEmpty: false); blockWorkspaceStore.reloadAll(); openPage(ref)
+            cancelSidebarFocusRetention()
+            blockWorkspaceStore.bootstrapIfNeeded(seedSamplesIfEmpty: false); blockWorkspaceStore.reloadAll()
+            blockWorkspaceStore.pendingTitleFocusPageId = ref.id
+            openPage(ref)
             return ref
         } catch { showToast(error.localizedDescription, icon: "exclamationmark.triangle.fill", isError: true); return nil }
     }
@@ -624,9 +627,13 @@ public final class AppState: ObservableObject {
     }
 
     public func trashPage(_ reference: PageTreeReference) {
-        if changePageTree({ try $0.trash(reference) }), let selectedNoteId,
-           pageTreeEntries.contains(where: { $0.kind == .notes && $0.reference.id == selectedNoteId && $0.isDeleted }) {
-            self.selectedNoteId = nil; selectedNoteIds = []
+        let affectedNotes = Array(nativeNoteIDs(inPageSubtree: reference))
+        if changePageTree({ try $0.trash(reference) }) {
+            if !affectedNotes.isEmpty { topologyMapStore.handleNotesChanged(trashedIds: affectedNotes) }
+            if let selectedNoteId,
+               pageTreeEntries.contains(where: { $0.kind == .notes && $0.reference.id == selectedNoteId && $0.isDeleted }) {
+                self.selectedNoteId = nil; selectedNoteIds = []
+            }
         }
     }
 
@@ -639,7 +646,7 @@ public final class AppState: ObservableObject {
 
     func permanentlyDeletePage(_ reference: PageTreeReference) {
         let noteIDs = nativeNoteIDs(inPageSubtree: reference)
-        changePageTree(allowingPendingNoteIDs: noteIDs) { repo in
+        if changePageTree(allowingPendingNoteIDs: noteIDs, { repo in
             if try repo.fetchEntries(deleted: true).contains(where: { $0.reference == reference }) {
                 switch reference.kind {
                 case .notes: try permanentlyDeleteNoteAndDiscardDraft(id: reference.id, repository: repo.notes)
@@ -647,6 +654,10 @@ public final class AppState: ObservableObject {
                 }
             }
             for id in noteIDs where try repo.notes.fetchNote(id: id) == nil { try discardConfirmedNativeNoteDraft(noteId: id) }
+        }), !noteIDs.isEmpty {
+            let deletedIds = Array(noteIDs)
+            drawioStore.handleNotesPermanentlyDeleted(deletedIds)
+            topologyMapStore.handleNotesChanged(permanentlyDeletedIds: deletedIds)
         }
     }
 

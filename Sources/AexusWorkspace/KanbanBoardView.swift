@@ -588,6 +588,7 @@ private struct KanbanItemDropDelegate: DropDelegate {
             for id in allIds where id != droppedId && !orderedIds.contains(id) { orderedIds.append(id) }
             if let idx = orderedIds.firstIndex(of: targetId) { orderedIds.insert(droppedId, at: idx) } else { orderedIds.append(droppedId) }
             if store.sortKey != .manual || !store.sortAscending { store.sortKey = .manual; store.sortAscending = true }
+            DatabaseV2Controller.shared(for: store).clearSorts(databaseId: databaseId)
             store.reorderItems(databaseId: databaseId, columnId: columnId, orderedItemIds: orderedIds)
         } else {
             store.moveItemToColumn(itemId: droppedId, columnId: columnId)

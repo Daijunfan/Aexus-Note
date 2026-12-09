@@ -182,7 +182,7 @@ public struct MainWorkspaceView: View {
             && sidebarStore.activeSidebarTab != .trash
             && sidebarStore.selectedDestination != .recentlyDeleted
             && (appState.isFocusMode || (sidebarStore.viewMode != .attachments && sidebarStore.viewMode != .graph))
-            && appState.activeNote.map { !$0.isDeleted } == true
+            && appState.activeNote.map { !$0.isDeleted && appState.isNoteUnlocked($0.id) } == true
     }
 
     private var isNoteInspectorApplicable: Bool {
@@ -313,7 +313,7 @@ public struct MainWorkspaceView: View {
                         selectedNoteId: $sidebarStore.selectedNoteId, selectedNoteIds: $sidebarStore.selectedNoteIds,
                         foldersById: sidebarStore.snapshot.foldersById, attachmentStore: appState.attachmentStore,
                         groupByDate: appState.settings.groupByDate, accentColor: sidebarStore.accentColor,
-                        onSelectNote: { sidebarStore.selectedNoteId = $0; sidebarStore.selectedNoteIds = [$0] },
+                        onSelectNote: { sidebarStore.selectedNoteId = $0 },
                         onOpenNoteInEditor: { appState.navigateToNote(id: $0) },
                         onOpenInNewWindow: { openWindow(id: "detached-note", value: $0) },
                         onTogglePin: { appState.togglePin(noteId: $0) }, onToggleLock: { appState.toggleLock(noteId: $0) },
@@ -363,7 +363,8 @@ public struct MainWorkspaceView: View {
                     _ = appState.drawioStore.compileNoteToDiagram(note: active, direction: .leftToRight, splitHeadingsIntoSubNotes: true, isDark: appState.resolvedIsDarkAppearance)
                 },
                 onOpenCrossLink: { appState.openCrossLink($0) },
-                onConvertToBlockPage: active.isDeleted ? nil : { appState.convertNoteToBlockPage(active) }
+                onConvertToBlockPage: active.isDeleted ? nil : { appState.convertNoteToBlockPage(active) },
+                isLockedRedacted: appState.isNoteRedactedLocked(active)
             )
         }
     }
@@ -482,7 +483,7 @@ public struct MainWorkspaceView: View {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            if canShowNoteInspectorToggle {
+            if sidebarStore.centerMode == .drawioStudio || canShowNoteInspectorToggle {
                 ToolbarRightPaneToggleButton(
                     centerMode: sidebarStore.centerMode, isNoteInspectorVisible: isNoteInspectorApplicable,
                     drawioStore: drawioStore, accentColor: workspaceAccentColor
@@ -526,10 +527,10 @@ public struct MainWorkspaceView: View {
 
             WorkspaceDropdownDivider(); WorkspaceDropdownSectionHeader(L10n.t("Pad 与跨空间联动", "Pad & Studios"))
             dropdownRow(L10n.t("嵌入节点流图", "Embed Node Flow"), icon: "square.on.circle", badge: "/pad", dismiss: dismiss) { toolbarEditorController.send(.insertDrawioDiagram(nil)) }
-            dropdownRow(L10n.t("转为块页面…", "Convert to Block Page…"), icon: "square.grid.2x2", badge: "⌘7", dismiss: dismiss) {
+            dropdownRow(L10n.t("转为块页面…", "Convert to Block Page…"), icon: "square.grid.2x2", dismiss: dismiss) {
                 if let active = editableTargetNote { appState.convertNoteToBlockPage(active) } else { appState.openBlockWorkspace() }
             }
-            dropdownRow(L10n.t("编译为节点流图…", "Compile to Node Flow…"), icon: "flowchart", badge: "⌘5", dismiss: dismiss) {
+            dropdownRow(L10n.t("编译为节点流图…", "Compile to Node Flow…"), icon: "flowchart", dismiss: dismiss) {
                 if let active = editableTargetNote {
                     _ = appState.drawioStore.compileNoteToDiagram(note: active, direction: .leftToRight, splitHeadingsIntoSubNotes: true, isDark: appState.resolvedIsDarkAppearance)
                 } else { appState.openDrawioStudio() }
@@ -594,23 +595,38 @@ public struct MainWorkspaceView: View {
                     if appState.hasMasterPassword { appState.isChangeMasterPasswordPresented = true } else { appState.isSetMasterPasswordPresented = true }
                 }
 
+                let canExportOrPrint = (scenePrintableNote != nil)
                 WorkspaceDropdownDivider(); WorkspaceDropdownSectionHeader(L10n.t("分享与操作", "Share & Actions"))
-                dropdownRow(L10n.t("复制为 Markdown", "Copy as Markdown"), icon: "doc.on.clipboard", dismiss: dismiss) { appState.copyNoteAsMarkdown(active) }
+                if canExportOrPrint {
+                    dropdownRow(L10n.t("复制为 Markdown", "Copy as Markdown"), icon: "doc.on.clipboard", dismiss: dismiss) { appState.copyNoteAsMarkdown(active) }
+                }
                 dropdownRow(L10n.t("复制深层链接", "Copy Deep Link"), icon: "link", dismiss: dismiss) { appState.copyDeepLink(for: active.id) }
                 dropdownRow(L10n.t("在新窗口中打开", "Open in New Window"), icon: "macwindow.badge.plus", dismiss: dismiss) { openWindow(id: "detached-note", value: active.id) }
-                dropdownRow(L10n.t("打印 / 存储为 PDF…", "Print / Save as PDF…"), icon: "printer", badge: "⌘P", dismiss: dismiss) { appState.printActiveNote(explicitNote: active) }
+                if canExportOrPrint {
+                    dropdownRow(L10n.t("打印 / 存储为 PDF…", "Print / Save as PDF…"), icon: "printer", badge: "⌘P", dismiss: dismiss) { appState.printActiveNote(explicitNote: active) }
 
-                WorkspaceDropdownDivider(); WorkspaceDropdownSectionHeader(L10n.t("导出笔记", "Export Note"))
-                ForEach(NoteExportFormat.allCases) { format in
-                    dropdownRow(format.displayName, icon: Self.exportFormatIcon(for: format), badge: ".\(format.fileExtension)", dismiss: dismiss) {
-                        appState.exportNote(active, format: format)
+                    WorkspaceDropdownDivider(); WorkspaceDropdownSectionHeader(L10n.t("导出笔记", "Export Note"))
+                    ForEach(NoteExportFormat.allCases) { format in
+                        dropdownRow(format.displayName, icon: Self.exportFormatIcon(for: format), badge: ".\(format.fileExtension)", dismiss: dismiss) {
+                            appState.exportNote(active, format: format)
+                        }
                     }
                 }
 
                 WorkspaceDropdownDivider()
                 dropdownRow(active.isDeleted ? L10n.t("永久删除", "Delete Permanently") : L10n.t("删除笔记", "Move to Trash"),
                             icon: "trash", badge: "⌘⌫", isDestructive: true, dismiss: dismiss) {
-                    if usesListOrGallery { appState.deleteSelectedNotes() } else { appState.deleteNote(noteId: active.id) }
+                    if (sidebarStore.activeSidebarTab == .explorer || sidebarStore.activeSidebarTab == .workspace),
+                       sidebarStore.explorerScope == .tree,
+                       sidebarStore.canHandlePageLibraryCommandDelete?() == true {
+                        appState.handleCommandDelete()
+                    } else if usesListOrGallery {
+                        appState.deleteSelectedNotes()
+                        appState.retainSidebarFocusAfterAction()
+                    } else {
+                        appState.deleteNote(noteId: active.id)
+                        appState.retainSidebarFocusAfterAction()
+                    }
                 }
             }
         }
