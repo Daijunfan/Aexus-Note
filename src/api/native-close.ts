@@ -4,7 +4,7 @@ import { acquireWorkspaceInert, useWorkspaceStore, withWorkspaceWriteBarrier } f
 export interface NativeCloseRequest {
   requestId: string;
   quit: boolean;
-  action: 'close' | 'quit' | 'lock' | 'replace';
+  action: 'close' | 'quit' | 'lock' | 'replace' | 'snapshot';
 }
 
 interface ActiveRequest {
@@ -76,7 +76,7 @@ export function createNativeCloseCoordinator(
           }
         } finally {
           const shouldFocus = queued.length === 0
-            && (!approved || request.action === 'lock' || request.action === 'replace');
+            && (!approved || (request.action !== 'close' && request.action !== 'quit'));
           restore(entry, shouldFocus && !disposed);
           if (active === entry) active = undefined;
         }

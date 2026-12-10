@@ -16,6 +16,29 @@
   --form-divider: #2a2a2c;
   --form-knob: #e0e0e1;
 }
+.ax-dialog.ax-settings-window {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+.ax-settings-window-notice {
+  position: fixed;
+  inset: auto 24px 24px;
+  width: fit-content;
+  max-width: calc(100% - 48px);
+  margin-inline: auto;
+  padding: 8px 12px;
+  border: .5px solid var(--aexus-hairline);
+  border-radius: 10px;
+  background: var(--aexus-card);
+  color: var(--ax-text);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 14%);
+  font-size: 12px;
+  pointer-events: none;
+}
 /* Retain the accessible dialog name and close action without a second title bar. */
 .ax-settings-dialog > .ax-dialog-header {
   position: absolute;

@@ -36,6 +36,12 @@
 .pad-empty-state > svg { color: var(--pad-tertiary); }
 .pad-empty-state h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .pad-empty-state p { margin: 0 0 4px; max-width: 350px; font-size: 12.5px; color: var(--pad-secondary); line-height: 1.6; }
+.pad-blank-guide { position: absolute; z-index: 2; left: 50%; top: calc(50% - 26px); translate: -50% -50%; scale: .95; max-width: calc(100% - 32px); display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 16px; border-radius: 11px; color: var(--pad-secondary); background: color-mix(in srgb, var(--pad-paper) 86%, transparent); backdrop-filter: blur(16px); text-align: center; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity var(--duration-snappy) var(--ease-snappy), scale var(--duration-snappy) var(--ease-snappy), visibility var(--duration-snappy) allow-discrete; }
+.pad-blank-guide[data-visible="true"] { scale: 1; opacity: 1; visibility: visible; }
+.pad-blank-guide button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: .75px solid var(--pad-line); border-radius: 5px; background: var(--pad-surface); color: var(--pad-ink); font-size: 12px; transition: scale var(--duration-snappy) var(--ease-snappy); }
+.pad-blank-guide[data-visible="true"] button { pointer-events: auto; }
+.pad-blank-guide button:hover { background: color-mix(in srgb, var(--pad-surface), var(--pad-ink) 5%); }
+.pad-blank-guide button:active { scale: .97; }
 .pad-primary-button, button.pad-primary-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 12px; border-radius: 7px; background: color-mix(in srgb, var(--pad-accent) 18%, transparent); color: var(--pad-accent-ink); font-size: 12px; font-weight: 600; }
 .pad-primary-button:hover:not(:disabled) { background: color-mix(in srgb, var(--pad-accent) 26%, transparent); }
 .pad-text-button { font-size: 12px !important; color: var(--pad-secondary) !important; }

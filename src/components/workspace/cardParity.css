@@ -1,5 +1,5 @@
 /* KanbanBoardView and DatabaseGalleryView use intrinsic card heights. */
-.ax-workspace :is(.ax-board, .ax-gallery) {
+.ax-workspace:where(:not(.ax-shell-client)) :is(.ax-board, .ax-gallery) {
   --card-ink: var(--native-label, var(--ws-ink));
   --card-secondary: var(--native-label-secondary, var(--ws-muted));
   --card-chip: var(--workspace-chip, color-mix(in srgb, var(--card-ink) 5%, transparent));

@@ -1,6 +1,7 @@
 import { workspaceRequest } from './api';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
 import { normalizeBlock, normalizeDatabase, normalizePage, object } from './domain';
+import { afterWrites, token } from './persistence';
 
 export interface PageTemplate {
   id: string; title: string; subtitle: string; icon: string; category: string; tintHex: string;
@@ -24,7 +25,10 @@ function normalizeTemplate(value: unknown): PageTemplate {
 export async function listPageTemplates(): Promise<PageTemplate[]> {
   return (await workspaceRequest<unknown[]>('pages.template.list')).map(normalizeTemplate);
 }
-export async function applyPageTemplate(templateId: string, options: { folderId?: string | null; parentPageId?: string | null } = {}): Promise<AppliedPageTemplate> {
-  const raw = object(await workspaceRequest('pages.template.apply', { templateId, ...options }));
+export async function applyPageTemplate(templateId: string, options: { folderId?: string | null; parentPageId?: string | null; title?: string; targetPageId?: string } = {}): Promise<AppliedPageTemplate> {
+  const payload = { templateId, ...options };
+  const raw = object(options.targetPageId
+    ? await afterWrites('page', options.targetPageId, current => workspaceRequest('pages.template.apply', { ...payload, expectedUpdatedAt: token(current.updatedAt) }))
+    : await workspaceRequest('pages.template.apply', payload));
   return Array.isArray(raw.columns) ? { kind: 'database', entity: normalizeDatabase(raw) } : { kind: 'page', entity: normalizePage(raw) };
 }

@@ -21,7 +21,7 @@ interface OpenMenu { anchor: MenuAnchor; row: TreeRow | null; quickAdd?: boolean
 
 interface TreeSidebarProps extends SidebarProps { createFolderRequest?: number | null; onCreateFolderRequestConsumed?: () => void; viewState?: TreeSidebarViewState; onViewStateChange?: (state: TreeSidebarViewState) => void }
 
-export function TreeSidebar({ section, selectedId, revision, defaultSort = 'dateEdited', sortDirection = 'descending', newNoteStartsWith = 'title', onSelect, onSectionChange, onError, onChanged, onBeforeMutation, onCreationDestinationChange, onVisibleNotesChange, createFolderRequest, onCreateFolderRequestConsumed, viewState, onViewStateChange }: TreeSidebarProps) {
+export function TreeSidebar({ section, selectedId, revision, defaultSort = 'dateEdited', sortDirection = 'descending', newNoteStartsWith = 'title', noteQuery: query, noteSearchIds, onNoteQueryChange: setQuery, onNoteDestinationChange, onSelect, onSectionChange, onError, onChanged, onBeforeMutation, onCreationDestinationChange, onVisibleNotesChange, createFolderRequest, onCreateFolderRequestConsumed, viewState, onViewStateChange }: TreeSidebarProps) {
   const l = useSidebarLabels();
   const treeId = useId();
   const [data, setData] = useState<LibraryData>(emptyLibrary);
@@ -32,13 +32,12 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
   const busyRef = useRef(false);
   const [scope, setScope] = useState<NoteScope>(viewState?.scope ?? 'tree');
   const [noteScope, setNoteScope] = useState<Exclude<NoteScope, 'tree'>>(viewState?.noteScope ?? (viewState?.scope && viewState.scope !== 'tree' ? viewState.scope : 'all'));
-  const [query, setQuery] = useState(viewState?.query ?? '');
   const [showTreeSearch, setShowTreeSearch] = useState(viewState?.showTreeSearch ?? false);
   const quickTarget = useWorkspaceStore(state => state.activeTarget.noteScope === 'quick' ? state.activeTarget : null);
   useEffect(() => {
     if (section !== 'notes' || !quickTarget) return;
     setScope('quick'); setNoteScope('quick'); setQuery(''); setShowTreeSearch(false);
-  }, [section, quickTarget]);
+  }, [section, quickTarget, setQuery]);
   // Only deliberate disclosure is retained between sidebar mounts. An
   // externally selected page contributes a temporary reveal path of its own.
   const [explicit, setExplicit] = useState<Set<string>>(() => new Set(viewState?.expanded ?? []));
@@ -47,7 +46,7 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
   const branches = useMemo(() => indexBranches(data), [data]);
   const [focused, setFocused] = useState<string | null>(viewState?.focused ?? null);
   const viewCallback = useRef(onViewStateChange); viewCallback.current = onViewStateChange;
-  const viewKey = JSON.stringify({ scope, noteScope, query, showTreeSearch, expanded: [...explicit], focused });
+  const viewKey = JSON.stringify({ scope, noteScope, showTreeSearch, expanded: [...explicit], focused });
   useEffect(() => { viewCallback.current?.(JSON.parse(viewKey) as TreeSidebarViewState); }, [viewKey]);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -61,6 +60,7 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
   const expandTimer = useRef<number | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const rows = useMemo(() => projectTree(data, expanded, showTreeSearch ? query : ''), [data, expanded, query, showTreeSearch]);
+  const focusedRowId = scope === 'tree' && focused && rows.some(row => row.key === focused) ? treeId + focused : undefined;
   const isCurrent: () => boolean = useSidebarProjection(detail => {
     const ids = detail?.noteIds && new Set(detail.noteIds.map(id => id.toLowerCase()));
     const affected = (row: { id: string; isLocked: boolean }) =>
@@ -131,8 +131,8 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
     if (section === 'pages') { setScope('tree'); setShowTreeSearch(false); }
   }, [section]);
   useEffect(() => {
-    if (focused) document.getElementById(treeId + focused)?.scrollIntoView({ block: 'nearest' });
-  }, [focused, treeId]);
+    if (focusedRowId) document.getElementById(focusedRowId)?.scrollIntoView({ block: 'nearest' });
+  }, [focusedRowId]);
   useEffect(() => () => { if (expandTimer.current !== null) window.clearTimeout(expandTimer.current); }, []);
 
   const run = async (action: () => Promise<void>) => {
@@ -337,7 +337,7 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
       { label: l('快速笔记', 'Quick Notes'), icon: <Zap size={15} />, onSelect: () => setScopeAndClear('quick') },
       { label: l('锁定笔记', 'Locked Notes'), icon: <LockKeyhole size={15} />, onSelect: () => setScopeAndClear('locked') },
       { type: 'separator' },
-      { label: l('数据库', 'Databases'), icon: <Table2 size={15} />, onSelect: () => onSectionChange('pages') },
+      { label: l('数据库', 'Databases'), icon: <Table2 size={15} />, onSelect: () => onSelect('', 'database') },
       { label: l('最近删除', 'Recently Deleted'), icon: <Trash2 size={15} />, onSelect: () => onSectionChange('trash') },
       ];
     }
@@ -377,9 +377,11 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
     items.push({ type: 'separator' }, { label: row.kind === 'folder' ? l('删除文件夹', 'Delete Folder') : l('移到最近删除', 'Move to Recently Deleted'), icon: <Trash2 size={15} />, destructive: true, onSelect: () => deleteRow(row) });
     return items;
   };
-  const visibleNotes = data.notes.filter(note => !note.isDeleted && (noteScope !== 'quick' || note.isQuickNote) && (noteScope !== 'locked' || note.isLocked)
-    && (!query.trim() || (note.title + (note.isLocked ? '' : '\n' + note.snippet)).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
-  const visibleIdsKey = JSON.stringify(visibleNotes.map(note => note.id));
+  const scopeNotes = data.notes.filter(note => !note.isDeleted && (noteScope !== 'quick' || note.isQuickNote) && (noteScope !== 'locked' || note.isLocked));
+  const visibleNotes = noteSearchIds ? data.notes.filter(note => !note.isDeleted && noteSearchIds.has(note.id)) : scopeNotes;
+  const destination = noteScope === 'quick' ? l('快速笔记', 'Quick Notes') : noteScope === 'locked' ? l('已锁定', 'Locked') : l('全部笔记', 'All Notes');
+  useEffect(() => { if (section === 'notes') onNoteDestinationChange(destination); }, [destination, onNoteDestinationChange, section]);
+  const visibleIdsKey = JSON.stringify(scopeNotes.map(note => note.id));
   useEffect(() => {
     if (isCurrent() && !loading && !error) visibleCallback.current?.(JSON.parse(visibleIdsKey) as string[]);
   }, [loading, error, visibleIdsKey]);
@@ -409,7 +411,7 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
     {(scope !== 'tree' || showTreeSearch) && searchField}
     {displayError && <div className="ax-sidebar-error" role="alert"><span>{displayError}</span><button type="button" disabled={renameSession.saving} onClick={() => { if (renameSession.failed) { void renameSession.retry(); } else setEpoch(value => value + 1); }}>{renameSession.failed ? l('保留名称并重试', 'Retry Name Change') : l('重试', 'Retry')}</button>{renameSession.failed && <button type="button" onClick={() => { setRenaming(null); setError(null); setEpoch(value => value + 1); }}>{l('取消重命名', 'Cancel Rename')}</button>}</div>}
     {loading && data.entries.length === 0 && <div className="ax-sidebar-loading" role="status"><LoaderCircle size={16} />{l('正在读取…', 'Loading…')}</div>}
-    {scope === 'tree' ? <div ref={treeRef} className="ax-sidebar-tree" role="tree" aria-label={l('笔记与页面目录', 'Notes and Pages Tree')} tabIndex={0} aria-activedescendant={focused && rows.some(row => row.key === focused) ? treeId + focused : undefined} onKeyDown={keyboard}>
+    {scope === 'tree' ? <div ref={treeRef} className="ax-sidebar-tree" role="tree" aria-label={l('笔记与页面目录', 'Notes and Pages Tree')} tabIndex={0} aria-activedescendant={focusedRowId} onKeyDown={keyboard}>
       {rows.map(row => {
         const selected = renaming ? renaming.row.key === row.key : focused?.startsWith('folder:') ? focused === row.key : row.kind === (section === 'pages' ? 'notion' : 'notes') && row.id === selectedId;
         const target = dropTarget?.key === row.key ? dropTarget.placement : null;

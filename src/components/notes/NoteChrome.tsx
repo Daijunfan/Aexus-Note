@@ -44,12 +44,15 @@ export function NodeFlowReturnBanner({ origin, previousTitle, onError }: { origi
 export function NoteTimestamp({ note, zoomScale, onError, folder }: ChromeProps & { folder?: string }) {
   const t = useLanguage();
   const focus = useWorkspaceStore((state) => state.focusMode);
-  const [created, setCreated] = useState(false);
+  const [timestamp, setTimestamp] = useState<'initial' | 'created' | 'edited'>('initial');
+  const created = timestamp === 'created';
   const date = dateValue(created ? note.createdAt : note.updatedAt);
   const formatted = date ? new Intl.DateTimeFormat(t('zh-CN', 'en-US'), { dateStyle: 'medium', timeStyle: 'short' }).format(date) : '';
   return <div className="ax-note-date" style={{ fontSize: 12 * Math.max(.85, Math.min(1.25, zoomScale)) }}>
     <button type="button" title={t('切换创建时间与编辑时间', 'Toggle created / edited timestamp')}
-      onClick={() => setCreated((previous) => !previous)}>{created ? t('创建于 ', 'Created ') : t('编辑于 ', 'Edited ')}{formatted}</button>
+      onClick={() => setTimestamp(created ? 'edited' : 'created')}>
+      <span key={timestamp} data-changed={timestamp !== 'initial' || undefined}>{created ? t('创建于 ', 'Created ') : t('编辑于 ', 'Edited ')}{formatted}</span>
+    </button>
     {focus && folder && <span className="ax-note-folder"><Folder size={12} />{folder}</span>}
     {note.isLocked && note.isUnlocked && <span className="ax-note-unlocked"><UnlockKeyhole size={12} />{t('已解锁', 'Unlocked')}
       <button type="button" onClick={() => invokeCommand('file.closeLocked', onError)}>{t('立即锁定', 'Lock Now')}</button>

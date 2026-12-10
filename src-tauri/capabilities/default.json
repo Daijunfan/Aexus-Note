@@ -1,8 +1,9 @@
 {
   "identifier": "main-window",
-  "description": "Local main, detached note and quick-note workspace windows",
+  "description": "Local main, settings, detached note and quick-note workspace windows",
   "windows": [
     "main",
+    "settings",
     "note-*",
     "quick-note"
   ],

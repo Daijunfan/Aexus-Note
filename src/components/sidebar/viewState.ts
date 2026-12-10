@@ -4,7 +4,6 @@ import type { NoteScope } from './model';
 export interface TreeSidebarViewState {
   scope: NoteScope;
   noteScope: Exclude<NoteScope, 'tree'>;
-  query: string;
   showTreeSearch: boolean;
   /** User-opened branches only. An external reveal is local to the current selection. */
   expanded: string[];

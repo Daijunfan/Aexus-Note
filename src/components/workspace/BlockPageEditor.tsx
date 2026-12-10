@@ -3,7 +3,8 @@ import type { CSSProperties } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
-import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, Smile, Star, Trash2, Type, X } from 'lucide-react';
+import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, RefreshCw, Smile, Sparkles, Star, Table2, Trash2, Type, X } from 'lucide-react';
+import { writeClipboardText } from '../common/clipboard';
 import { workspaceRequest as request } from './api';
 import { workspaceApi } from './api';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
@@ -42,10 +43,11 @@ function coverImage(value: string | null | undefined): CSSProperties | undefined
   if (/^#[\da-f]{6}$/i.test(value)) return { backgroundImage: `linear-gradient(135deg, ${value}59, ${value}24)` };
   return undefined;
 }
-export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage, onOpenNote, onOpenMap, onSaved, onCatalogChange, onDelete, onDuplicate, onConvert, onError }: {
+export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage, onOpenNote, onOpenMap, onSaved, onCatalogChange, onDelete, onDuplicate, onConvert, onApplyTemplate, onEmbedDatabase, onNotice, onError }: {
   page: BlockPage; navigation: PageNavigationProps; pages: BlockPage[]; databases: WorkspaceDatabase[]; onOpenPage: (id: string) => void; onOpenNote?: (id: string) => void;
   onOpenMap: (id: string) => void; onSaved: (page: BlockPage) => void; onCatalogChange: () => void;
   onDelete: () => void; onDuplicate: () => void; onConvert: () => void; onError: (error: unknown) => void;
+  onApplyTemplate: () => void; onEmbedDatabase: () => void; onNotice: (message: string) => void;
 }) {
   const saver = async (value: BlockPage) => { const saved = await workspaceApi.savePage(value); onSaved(saved); return saved; };
   const { draft, change, status, flush } = useDurableDraft(page, saver, onError);
@@ -116,18 +118,27 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     .replace(/^(amber|yellow)$/, 'sand').replace(/^pink$/, 'rose').replace(/^teal$/, 'aurora').replace(/^gray$/, 'graphite') || 'paper';
   const hasIcon = !!draft.icon && !['doc', 'doc.text', 'doc.richtext', 'note.text'].includes(draft.icon);
   const propertyEntries = Object.entries(draft.properties).filter(([key]) => !key.startsWith('_') && key !== 'layoutAlign' && key !== 'isLocked');
+  const markdown = async () => {
+    await flush(); assertWorkspaceGeneration(owner.current);
+    return (await request<{ content: string }>('pages.export', { id: draft.id })).content;
+  };
   const exportMarkdown = async () => {
-    await flush(); assertWorkspaceGeneration(owner.current); const result = await request<{ content: string }>('pages.export', { id: draft.id });
+    const content = await markdown();
     const name = (draft.title || 'Untitled').replace(/[\\/:*?"<>|]/g, '_') + '.md';
     if ('__TAURI_INTERNALS__' in window) {
       const path = await save({ defaultPath: name, filters: [{ name: 'Markdown', extensions: ['md'] }] });
       assertWorkspaceGeneration(owner.current);
-      if (path) await writeTextFile(path, result.content);
+      if (path) await writeTextFile(path, content);
     } else {
-      const url = URL.createObjectURL(new Blob([result.content], { type: 'text/markdown;charset=utf-8' }));
+      const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
       const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); URL.revokeObjectURL(url);
     }
   };
+  const copyMarkdown = async () => {
+    await writeClipboardText(await markdown());
+    onNotice(t('已复制 Markdown 到剪贴板', 'Copied Markdown to clipboard'));
+  };
+  const linkedNoteId = draft.linkedNoteId;
   const chooseImage = async () => {
     if (!('__TAURI_INTERNALS__' in window)) return;
     const path = await open({ multiple: false, filters: [{ name: t('图片', 'Images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic'] }] });
@@ -167,10 +178,17 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
           <label className="ax-control-line">{t('缩放', 'Zoom')}<input type="range" min=".8" max="1.4" step=".05" value={zoom} onChange={event => setPageScale(Number(event.target.value))} /><span>{Math.round(zoom * 100)}%</span></label></div>
         <MenuRow icon={centered ? AlignLeft : AlignCenter} onClick={() => { updateProperties({ layoutAlign: centered ? 'full' : 'centered' }); change(value => ({ ...value, isFullWidth: false })); close(); }}>{centered ? t('左对齐', 'Align Left') : t('居中排版', 'Center Layout')}</MenuRow>
         <MenuRow icon={Pin} selected={outlinePinned} disabled={!headings.length} onClick={() => { setOutlinePinned(value => !value); close(); }}>{t('固定展开大纲', 'Pin Outline Open')}</MenuRow>
-        <MenuRow icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild(); close(); }}>{t('新建子页面', 'New Subpage')}</MenuRow>
-        <MenuRow icon={Copy} onClick={() => { void flush().then(onDuplicate).catch(onError); close(); }}>{t('复制页面', 'Duplicate Page')}</MenuRow>
-        <MenuRow icon={FileText} onClick={() => { void flush().then(onConvert).catch(onError); close(); }}>{t('同步为笔记', 'Sync to Note')}</MenuRow>
+        {linkedNoteId && onOpenNote && <MenuRow icon={FileText} onClick={() => { void flush().then(() => onOpenNote(linkedNoteId)).catch(onError); close(); }}>{t('打开关联笔记', 'Open Linked Note')}</MenuRow>}
+        <MenuRow icon={RefreshCw} onClick={() => { void flush().then(onConvert).catch(onError); close(); }}>{linkedNoteId
+          ? t('重新同步内容至关联笔记', 'Re-sync Content to Linked Note') : t('转为传统笔记', 'Convert to Note')}</MenuRow>
+        <MenuRow icon={Sparkles} disabled={readOnly} onClick={() => { onApplyTemplate(); close(); }}>{t('从模板库套用…', 'Apply Template…')}</MenuRow>
+        <div className="ax-menu-divider" />
         <MenuRow icon={FileText} onClick={() => { void exportMarkdown().catch(onError); close(); }}>{t('导出 Markdown', 'Export Markdown')}</MenuRow>
+        <MenuRow icon={Copy} onClick={() => { void copyMarkdown().catch(onError); close(); }}>{t('复制 Markdown 到剪贴板', 'Copy Markdown to Clipboard')}</MenuRow>
+        <div className="ax-menu-divider" />
+        <MenuRow icon={Table2} disabled={readOnly} onClick={() => { onEmbedDatabase(); close(); }}>{t('嵌入新建 6 视图数据库', 'Embed New 6-View Database')}</MenuRow>
+        <MenuRow icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild(); close(); }}>{t('新建子页面', 'New Subpage')}</MenuRow>
+        <MenuRow icon={Copy} onClick={() => { void flush().then(onDuplicate).catch(onError); close(); }}>{t('复制页面及子页', 'Duplicate with Subpages')}</MenuRow>
         <MenuRow icon={Star} selected={draft.isTemplate} onClick={() => { change(value => ({ ...value, isTemplate: !value.isTemplate })); close(); }}>{t('保存为模板', 'Save as Template')}</MenuRow>
         <div className="ax-menu-divider" /><MenuRow icon={Trash2} danger onClick={() => { setDeleteOpen(true); close(); }}>{t('删除页面', 'Delete Page')}</MenuRow>
       </>}</Popover>

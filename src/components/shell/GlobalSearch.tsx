@@ -13,6 +13,7 @@ import './global-search.css';
 
 interface Props {
   onClose: () => void; onOpen: (id: string, kind: string, subId?: string) => void; folderId?: string;
+  query: string; onQueryChange: (query: string) => void;
   onNew: (kind: 'notes' | 'pages' | 'pad' | 'map') => void;
   onShortcuts: () => void; onInspector: () => void;
   closing: boolean; onExit: AnimationEventHandler;
@@ -44,9 +45,8 @@ function useWorkspaceBounds() {
   return ref;
 }
 
-export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector, folderId, closing, onExit }: Props) {
+export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector, folderId, query, onQueryChange, closing, onExit }: Props) {
   const t = useLanguage();
-  const [query, setQuery] = useState('');
   const [category, setCategory] = useState<OmniCategory>('all');
   const [selected, setSelected] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -96,7 +96,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   };
   const placeholder = folderId ? t('搜索当前文件夹…', 'Search this folder…')
     : t('搜索笔记、页面、Pad、Map，或输入 > 执行命令…', 'Search Notes, Pages, Pad, Map, or type > for commands…');
-  const changeQuery = (value: string) => { setSelected(0); setQuery(value); };
+  const changeQuery = (value: string) => { setSelected(0); onQueryChange(value); };
   return <Dialog title={t('全局搜索', 'Global Search')} onClose={onClose} className="ax-search-dialog" closing={closing} onExit={onExit}>
     <div ref={host} className="ax-omni-search" data-workspace-focus="search" data-category={category} data-mode={mode}>
       <div className="ax-omni-input">

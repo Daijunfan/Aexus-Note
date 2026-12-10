@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { dispatchWorkspaceCommand } from '../../store';
 import { initializeDesktopIntegration } from '../../api/native';
 import { message, record, text } from '../common/models';
@@ -13,6 +12,7 @@ interface Routes {
   onSelectTag: (tag: string) => void | Promise<void>;
   onNew: () => Promise<void>;
   onQuickNote: () => Promise<void>;
+  onOpenPassword: () => void;
   onError: (message: string) => void;
 }
 
@@ -28,15 +28,16 @@ export function useMainWindowNavigation(routes: Routes) {
     const receive = async (payload: unknown) => {
       if (!live) return;
       const detail = record(payload), id = text(detail.id), tag = text(detail.tag), command = text(detail.command);
-      if (tag) await current.current.onSelectTag(tag);
+      if (detail.openPassword === true) current.current.onOpenPassword();
+      else if (tag) await current.current.onSelectTag(tag);
       else if (id) await current.current.onOpen(id, text(detail.kind) || 'notes', text(detail.subId) || undefined);
       else if (command) {
         await dispatchWorkspaceCommand(command);
-        if (command === 'file.newQuickNote' || command === 'window.quickNote') return;
+        if (command === 'file.newQuickNote' || command === 'window.quickNote' || command === 'app.settings') return;
       }
       else return;
-      const main = getCurrentWindow();
-      await main.show(); await main.setFocus();
+      if (detail.reveal === false) return;
+      await invoke('show_main_workspace');
     };
     void listen<unknown>('aexus://open-in-main', (event) => {
       void receive(event.payload).catch(report);

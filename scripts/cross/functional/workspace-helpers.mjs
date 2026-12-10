@@ -10,8 +10,10 @@ export const configTab = (db, type) => db.advancedConfig.viewTabs.find(view => v
 export async function newDatabase(t) {
   const page = await t.newPage(); await t.navigate(page, 'pages', null);
   const before = new Set(array(await t.rpc('workspace.database.list')).map(value => value.id));
-  await t.action('Create database with the actual Pages home New Database button', () =>
-    page.locator('.ax-pages-home-tools').getByRole('button', { name: '新建数据库', exact: true }).click());
+  await t.action('Create database from the actual Pages home create menu', async () => {
+    await page.getByRole('button', { name: '创建页面或数据库', exact: true }).click();
+    await page.getByRole('menuitem', { name: '新建数据库', exact: true }).click();
+  });
   const id = await t.until(() => t.selected(page), value => typeof value === 'string' && !before.has(value), 'New Database UI did not select a new ID');
   await page.locator('.ax-database-title').waitFor();
   await rename(t, page, id, t.prefix);

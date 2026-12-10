@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, CalendarDays, Check, ChevronDown, Columns3, Copy, LayoutGrid, List, MoreHorizontal, Pencil, Plus, Table2, Trash2, X } from 'lucide-react';
 import type { CSSProperties } from 'react';
-import { InlineDatabaseActions } from './InlineDatabaseActions';
+import { InlineDatabaseActions, RecordTitlePopover } from './InlineDatabaseActions';
 import type { InlineDatabaseOptions } from './InlineDatabaseActions';
 import type { LucideIcon } from 'lucide-react';
 import type { DatabaseViewProps, RowTemplate, SavedView, ViewType, WorkspaceDatabase, WorkspaceItem } from './domain';
@@ -90,7 +90,8 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
     }
     return item ? data.currentItem(item.id) ?? item : undefined;
   };
-  const createAndOpen = (template?: RowTemplate | null) => { void create({}, template).then(item => { if (item) setEditing(item); }).catch(onError); };
+  const defaultTemplate = config.templates.find(template => template.id === config.defaultTemplateId);
+  const createFromTemplate = (template: RowTemplate | null) => { void create({}, template).catch(onError); };
   const props: DatabaseViewProps = {
     database, items: data.items, config, compact, onOpenNote, groups: data.result ? projectedGroups(data.result.groups, data.items, config) : undefined, onOpen: item => { if (!readOnly) setEditing(item); },
     onSave: readOnly ? async () => undefined : data.onSave, onCreate: readOnly ? async () => undefined : create,
@@ -132,10 +133,15 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       {data.saving > 0 && <span className="ax-save-status" role="status">{t('保存中…', 'Saving…')}</span>}
       {compact ? <InlineDatabaseActions database={database} count={data.allItems.length} options={inline}
         readOnly={readOnly} onRename={() => setEditingTitle(true)} onError={onError}
-        onCreate={async value => { await create({ title: value }, null); }} /> : !readOnly && <div className="ax-new-split"><button className="ax-primary-button" onClick={() => createAndOpen()}><Plus size={13} />{t('新建', 'New')}</button>
+        onCreate={async value => { await create({ title: value }, null); }} /> : !readOnly && <div className="ax-new-split">
+        {defaultTemplate ? <button className="ax-primary-button" onClick={() => createFromTemplate(defaultTemplate)}><Plus size={13} />{t('新建', 'New')}</button>
+          : <RecordTitlePopover className="ax-primary-button" triggerTitle={t('新建', 'New')} databaseTitle={database.title}
+            onCreate={async value => { await create({ title: value }, null); }} onError={onError} />}
         <Popover align="end" className="ax-primary-button ax-new-chevron" title={t('新建方式', 'New Record Options')} label={<ChevronDown size={12} />}>
-          {close => <><MenuRow icon={Plus} onClick={() => { createAndOpen(null); close(); }}>{t('空白记录', 'Blank Record')}</MenuRow>
-            {config.templates.map(template => <MenuRow key={template.id} onClick={() => { createAndOpen(template); close(); }}><EntityIcon icon={template.icon} size={14} />{template.name}</MenuRow>)}</>}
+          {close => <><MenuRow icon={Plus} onClick={() => { createFromTemplate(null); close(); }}>{t('空白记录', 'Blank Record')}</MenuRow>
+            {config.templates.length > 0 && <><div className="ax-menu-divider" /><div className="ax-menu-heading">{t('行模板', 'Row Templates')}</div>
+              {config.templates.map(template => <MenuRow key={template.id} onClick={() => { createFromTemplate(template); close(); }}><EntityIcon icon={template.icon} size={14} />{template.name}</MenuRow>)}</>}
+          </>}
         </Popover></div>}
       {!compact && !readOnly && onDeleteDatabase && <Popover align="end" label={<MoreHorizontal size={16} />} title={t('数据库选项', 'Database Options')}>
         {close => <><MenuRow icon={Pencil} onClick={() => { setEditingTitle(true); close(); }}>{t('重命名', 'Rename')}</MenuRow>

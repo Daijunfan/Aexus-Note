@@ -252,29 +252,32 @@ pub(crate) fn start_deadline(app: &AppHandle) -> Result<(), String> {
 }
 
 pub(crate) fn on_page_load(webview: &Webview, payload: &PageLoadPayload<'_>) {
-    if webview.label() != "main" || !matches!(payload.event(), PageLoadEvent::Finished) {
+    let label = webview.label();
+    if !matches!(label, "main" | crate::settings_window::LABEL)
+        || !matches!(payload.event(), PageLoadEvent::Finished)
+    {
         return;
     }
     let state = webview.state::<AuditState>();
     let Some(configuration) = &state.configuration else { return; };
     if state.reported.load(Ordering::Acquire)
-        || state.script_started.swap(true, Ordering::AcqRel)
+        || (label == "main" && state.script_started.swap(true, Ordering::AcqRel))
     {
         return;
     }
     let script = configuration.script.clone();
     #[cfg(target_os = "macos")]
     if scheduling::supported() {
-        let main = webview.clone();
+        let audit_window = webview.clone();
         // with_webview may dispatch asynchronously. Keep script evaluation in
         // the callback so the first probe observes the verified policy.
         if let Err(error) = webview.with_webview(move |native| {
-            if main.state::<AuditState>().reported.load(Ordering::Acquire) {
+            if audit_window.state::<AuditState>().reported.load(Ordering::Acquire) {
                 return;
             }
             match scheduling::prepare(native) {
-                Ok(()) => run_script(&main, script),
-                Err(error) => page_failure(&main, "native-scheduling", error),
+                Ok(()) => run_script(&audit_window, script),
+                Err(error) => page_failure(&audit_window, "native-scheduling", error),
             }
         }) {
             page_failure(webview, "native-scheduling", error);

@@ -13,6 +13,10 @@ export interface SidebarProps {
   defaultSort?: string;
   sortDirection?: string;
   newNoteStartsWith?: string;
+  noteQuery: string;
+  noteSearchIds: ReadonlySet<string> | null;
+  onNoteQueryChange: (query: string) => void;
+  onNoteDestinationChange: (title: string) => void;
   onSelect: (id: string, kind?: string) => void;
   onSectionChange: (section: WorkspaceSection) => void;
   onError?: (message: string) => void;

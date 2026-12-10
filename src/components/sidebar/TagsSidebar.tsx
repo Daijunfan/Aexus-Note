@@ -12,7 +12,7 @@ import { anchorAt, SidebarConfirmDialog, SidebarMenu, SidebarTextDialog, useSide
 import type { MenuAnchor, SidebarMenuItem, TextDialogState } from './ui';
 
 interface TagsSidebarProps extends SidebarProps { selectTagRequest?: string | null; onSelectTagRequestConsumed?: () => void; createSmartFolderRequest?: number | null; onCreateSmartFolderRequestConsumed?: () => void; viewState?: TagsSidebarViewState; onViewStateChange?: (state: TagsSidebarViewState) => void }
-export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', sortDirection = 'descending', onSelect, onError, onChanged, onBeforeMutation, onVisibleNotesChange, selectTagRequest, onSelectTagRequestConsumed, createSmartFolderRequest, onCreateSmartFolderRequestConsumed, viewState, onViewStateChange }: TagsSidebarProps) {
+export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', sortDirection = 'descending', onSelect, onError, onChanged, onBeforeMutation, onVisibleNotesChange, onNoteDestinationChange, selectTagRequest, onSelectTagRequestConsumed, createSmartFolderRequest, onCreateSmartFolderRequestConsumed, viewState, onViewStateChange }: TagsSidebarProps) {
   const l = useSidebarLabels();
   const [tags, setTags] = useState<SidebarTag[]>([]);
   const [folders, setFolders] = useState<SidebarSmartFolder[]>([]);
@@ -85,6 +85,8 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
   }, [selectTagRequest]);
 
   const selectedFolder = folders.find(folder => folder.id === selectedFolderId);
+  const destination = selectedFolder?.name ?? l('全部笔记', 'All Notes');
+  useEffect(() => { onNoteDestinationChange(destination); }, [destination, onNoteDestinationChange]);
   const hasFilters = selectedTags.size > 0 || selectedFolderId !== null;
   const filteredNotes = useMemo(() => {
     const smartIds = selectedFolderId ? new Set((matches.get(selectedFolderId) ?? []).map(note => note.id)) : null;

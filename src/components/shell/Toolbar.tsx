@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ChevronLeft, CircleEllipsis, ListChecks, PanelLeft, PanelRight, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Grid2X2, Undo2 } from 'lucide-react';
+import { ChevronLeft, CircleEllipsis, CircleX, ListChecks, PanelLeft, PanelRight, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Grid2X2, Undo2 } from 'lucide-react';
 import { IconButton } from '../common/IconButton';
 import { Dropdown } from '../common/Dropdown';
 import type { MenuItem } from '../common/Dropdown';
@@ -12,6 +12,7 @@ interface Props {
   sidebarVisible: boolean; inspectorVisible: boolean; canEdit: boolean; showEditorTools: boolean; canGoBack: boolean;
   canConvertToPage: boolean; onConvertToPage: () => void; onCompileToPad: () => void;
   showInspectorToggle?: boolean; showNewNote: boolean; zoomScale?: number; searchOpen?: boolean;
+  searchQuery: string; searchCount: number; onClearSearch: () => void;
   nodeFlowLabel?: string;
   onSidebar: () => void; onInspector: () => void; onBack: () => void; onNew: () => void; onSearch: () => void;
   onEditorCommand: (command: EditorCommandName, value?: unknown) => void; moreItems: MenuItem[];
@@ -20,7 +21,7 @@ type SearchSize = 'full' | 'compact' | 'minimal';
 
 export function Toolbar({
   sidebarVisible, inspectorVisible, canEdit, showEditorTools, canGoBack, canConvertToPage,
-  onConvertToPage, onCompileToPad, showInspectorToggle = showEditorTools, showNewNote, zoomScale = 1, searchOpen = false, nodeFlowLabel,
+  onConvertToPage, onCompileToPad, showInspectorToggle = showEditorTools, showNewNote, zoomScale = 1, searchOpen = false, searchQuery, searchCount, onClearSearch, nodeFlowLabel,
   onSidebar, onInspector, onBack, onNew, onSearch, onEditorCommand, moreItems,
 }: Props) {
   const t = useLanguage(), modifier = modifierLabel(), mac = isMac();
@@ -76,6 +77,7 @@ export function Toolbar({
     : searchLayout.size === 'compact' ? t('搜索…', 'Search…') : t('搜索', 'Search');
   const searchHint = t('搜索笔记、画板与图谱', 'Search notes, Pad & Map')
     + ' (' + modifier + 'K / ' + modifier + 'O / ' + shift + modifier + 'F)';
+  const clearSearchLabel = t('清除当前搜索与筛选', 'Clear search and filters');
   return <header ref={toolbar} className="ax-toolbar" data-tauri-drag-region>
     <div ref={navigation} className="ax-toolbar-navigation">
       <IconButton label={(sidebarVisible ? t('隐藏侧边栏', 'Hide Sidebar') : t('显示侧边栏', 'Show Sidebar')) + ' (' + option + modifier + 'S)'}
@@ -85,13 +87,16 @@ export function Toolbar({
       <span className="ax-toolbar-window-title" data-tauri-drag-region>Aexus-Note</span>
     </div>
     <div className="ax-toolbar-search-slot">
-      <button type="button" data-size={searchLayout.size} className={'ax-toolbar-search' + (searchOpen ? ' is-active' : '')}
-        style={{ minWidth: searchLayout.minWidth, maxWidth: searchLayout.maxWidth, height: Math.round(28 * scale), '--ax-search-scale': scale } as CSSProperties}
-        onClick={onSearch} title={searchHint} aria-label={t('全局搜索', 'Global Search')} aria-haspopup="dialog" aria-expanded={searchOpen}
-        aria-keyshortcuts={mac ? 'Meta+K Meta+O Meta+Shift+F' : 'Control+K Control+O Control+Shift+F'}>
-        <Search size={12.5 * scale} aria-hidden="true" /><span>{searchLabel}</span>
-        {searchLayout.size !== 'minimal' && <kbd>{modifier}K</kbd>}
-      </button>
+      <div data-size={searchLayout.size} className={'ax-toolbar-search' + (searchOpen ? ' is-active' : '') + (searchQuery ? ' has-query' : '')}
+        style={{ minWidth: searchLayout.minWidth, maxWidth: searchLayout.maxWidth, height: Math.round(28 * scale), '--ax-search-scale': scale } as CSSProperties}>
+        <button type="button" className="ax-toolbar-search-trigger" onClick={onSearch} title={searchHint}
+          aria-label={t('全局搜索', 'Global Search')} aria-haspopup="dialog" aria-expanded={searchOpen}
+          aria-keyshortcuts={mac ? 'Meta+K Meta+O Meta+Shift+F' : 'Control+K Control+O Control+Shift+F'}>
+          <Search size={12.5 * scale} aria-hidden="true" /><span>{searchQuery || searchLabel}</span>
+          {searchQuery ? <output>{searchCount}</output> : searchLayout.size !== 'minimal' && <kbd>{modifier}K</kbd>}
+        </button>
+        {searchQuery && <button type="button" className="ax-toolbar-search-clear" title={clearSearchLabel} aria-label={clearSearchLabel} onClick={onClearSearch}><CircleX size={12.5 * scale} /></button>}
+      </div>
     </div>
     <div ref={actions} className="ax-toolbar-actions">
       {showNewNote && <IconButton label={t('新建笔记', 'New Note') + ' (' + modifier + 'N)'} onClick={onNew}><SquarePen size={15.5} /></IconButton>}

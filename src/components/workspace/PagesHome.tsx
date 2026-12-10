@@ -1,0 +1,118 @@
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import { ChevronDown, ChevronRight, CircleEllipsis, LayoutTemplate, ListChecks, Square, SquareCheck, Sun } from 'lucide-react';
+import { formatForDisplay } from '../common/formulaDisplay';
+import { useWorkspaceStore } from '../../store';
+import { workspaceApi } from './api';
+import { walkBlocks } from './blockTreeModel';
+import { object } from './domain';
+import type { BlockPage } from './domain';
+import { PageBadge } from './PageNavigation';
+import { MenuRow, Popover, t } from './ui';
+
+interface RecentNote { id: string; title: string; updatedAt?: number; isDeleted?: boolean }
+interface Props {
+  pages: BlockPage[];
+  notes: RecentNote[];
+  createMenu: ReactNode;
+  onOpenPage: (id: string) => void;
+  onOpenNote: (id: string) => void;
+  onDailyBrief: () => void;
+  onTemplates: () => void;
+  onToggleTodo: (pageId: string, blockId: string) => Promise<void>;
+  onError: (error: unknown) => void;
+}
+const compareUpdated = (a: { updatedAt: number }, b: { updatedAt: number }) => b.updatedAt - a.updatedAt;
+const twoDigits = (number: number) => String(number).padStart(2, '0');
+
+export function localDayKey(date: Date) {
+  return [date.getFullYear(), twoDigits(date.getMonth() + 1), twoDigits(date.getDate())].join('-');
+}
+
+function relativeEdited(seconds: number, now: Date) {
+  const date = new Date(seconds * 1000), age = Math.max(0, now.getTime() / 1000 - seconds);
+  if (age < 60) return t('刚刚', 'Just now');
+  const minutes = Math.floor(age / 60);
+  if (minutes < 60) return t(`${minutes} 分钟前`, `${minutes}m ago`);
+  const time = twoDigits(date.getHours()) + ':' + twoDigits(date.getMinutes());
+  if (localDayKey(date) === localDayKey(now)) return t('今天 ' + time, 'Today ' + time);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (localDayKey(date) === localDayKey(yesterday)) return t('昨天 ' + time, 'Yesterday ' + time);
+  return new Intl.DateTimeFormat(t('zh-CN', 'en-US'), { month: t('numeric', 'short') as 'numeric' | 'short', day: 'numeric' }).format(date);
+}
+
+export function PagesHome({ pages, notes, createMenu, onOpenPage, onOpenNote, onDailyBrief, onTemplates, onToggleTodo, onError }: Props) {
+  const history = useWorkspaceStore(state => state.navigationHistory);
+  const [showsTasks, setShowsTasks] = useState(false);
+  const [todoPages, setTodoPages] = useState<BlockPage[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!showsTasks) return;
+    let current = true;
+    const candidates = pages.filter(page => Number(object(page.stats).todoTotal) > 0);
+    void Promise.all(candidates.map(page => workspaceApi.page(page.id))).then(result => {
+      if (current) setTodoPages(result.filter(page => !page.isDeleted && !page.isTemplate));
+    }).catch(error => { if (current) onError(error); });
+    return () => { current = false; };
+  }, [pages, showsTasks, onError]);
+
+  const sortedPages = pages.slice().sort(compareUpdated);
+  const pageById = new Map(sortedPages.map(page => [page.id, page]));
+  const recentIds = new Set(history.slice().reverse().flatMap(entry => entry.section === 'pages' && entry.id && pageById.has(entry.id) ? [entry.id] : []));
+  sortedPages.forEach(page => recentIds.add(page.id));
+  const recent = [
+    ...Array.from(recentIds).slice(0, 8).map(id => ({ ...pageById.get(id)!, kind: 'page' as const })),
+    ...notes.filter(note => !note.isDeleted).map(note => ({ ...note, kind: 'note' as const, icon: 'note.text', updatedAt: note.updatedAt ?? 0 }))
+      .sort(compareUpdated).slice(0, 8),
+  ].sort(compareUpdated).slice(0, 8);
+  const todos = (todoPages ?? []).flatMap(page => walkBlocks(page.blocks).flatMap(block => {
+    if (block.type !== 'todo') return [];
+    const text = (block.text || block.richRuns.map(run => run.text).join('')).replace(/\s+/g, ' ').trim();
+    return text ? [{ pageId: page.id, id: block.id, text, checked: block.isChecked, updatedAt: page.updatedAt }] : [];
+  })).sort((a, b) => Number(a.checked) - Number(b.checked) || compareUpdated(a, b) || a.id.localeCompare(b.id));
+  const now = new Date();
+
+  return <main className="ax-pages-home ax-pages-overview">
+    <div className="ax-pages-overview-body">
+      <header>
+        <h1>{t('页面', 'Pages')}</h1>
+        <div className="ax-pages-overview-actions">
+          {createMenu}
+          <Popover title={t('页面工具', 'Page Tools')} label={<><CircleEllipsis size={13} /><span>{t('页面工具', 'Page Tools')}</span><ChevronDown size={9} /></>}
+            className="ax-page-tools-trigger" align="end" width={198}>
+            {close => <>
+              <MenuRow icon={Sun} onClick={() => { close(); onDailyBrief(); }}>{t('今日手记', 'Daily Brief')}</MenuRow>
+              <MenuRow icon={LayoutTemplate} onClick={() => { close(); onTemplates(); }}>{t('页面模板', 'Templates')}</MenuRow>
+              <div className="ax-menu-divider" />
+              <MenuRow icon={ListChecks} selected={showsTasks} onClick={() => { close(); setShowsTasks(!showsTasks); }}>{t('显示页面待办', 'Show Page To-dos')}</MenuRow>
+            </>}
+          </Popover>
+        </div>
+      </header>
+      <section aria-label={t('最近编辑', 'Recently Edited')}>
+        <h2>{t('最近编辑', 'Recently Edited')}</h2>
+        {recent.length ? recent.map(entry => <button className="ax-pages-recent-row" key={entry.kind + ':' + entry.id} type="button"
+          onClick={() => entry.kind === 'note' ? onOpenNote(entry.id) : onOpenPage(entry.id)}>
+          <span className="ax-pages-recent-icon"><PageBadge icon={entry.icon} size={13} /></span>
+          <strong>{formatForDisplay(entry.title.trim() || t('无标题页面', 'Untitled Page'))}</strong>
+          <small>{entry.kind === 'note' ? t('笔记', 'Notes') : t('块页面', 'Page')} · {relativeEdited(entry.updatedAt, now)}</small>
+          <ChevronRight size={10} strokeWidth={2.5} />
+        </button>) : <p>{t('新建笔记或块页面后会显示在这里。', 'New notes or block pages will appear here.')}</p>}
+      </section>
+      {showsTasks && <section aria-label={t('页面待办', 'Page To-dos')}>
+        <h2>{t('页面待办', 'Page To-dos')}</h2>
+        {todoPages === null ? <p role="status">{t('正在载入待办…', 'Loading to-dos…')}</p>
+          : !todos.length ? <p>{t('暂无页面待办。', 'No page to-dos yet.')}</p>
+          : todos.slice(0, 12).map(todo => <div className={'ax-pages-todo-row' + (todo.checked ? ' is-checked' : '')} key={todo.pageId + ':' + todo.id}>
+            <button type="button" disabled={saving} aria-label={todo.checked ? t('标为未完成', 'Mark as Incomplete') : t('标为已完成', 'Mark as Completed')}
+              onClick={() => {
+                setSaving(true);
+                void onToggleTodo(todo.pageId, todo.id).catch(onError).finally(() => setSaving(false));
+              }}>{todo.checked ? <SquareCheck size={15} /> : <Square size={15} />}</button>
+            <button type="button" onClick={() => onOpenPage(todo.pageId)}>{todo.text}</button>
+          </div>)}
+      </section>}
+    </div>
+  </main>;
+}

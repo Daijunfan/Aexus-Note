@@ -18,6 +18,7 @@ mod rich_text;
 mod rich_text_service;
 mod routing;
 mod session_monitor;
+mod settings_window;
 mod speech;
 mod ui_bootstrap;
 mod workspace;
@@ -92,6 +93,7 @@ pub fn run() {
         .manage(routing::Store::new(store))
         .manage(selector)
         .manage(workspace::Picker::default())
+        .manage(settings_window::ImportDestination::default())
         .manage(workspace::retention::RetentionState::default())
         .manage(auth_service::AuthScope::new(native_auth))
         .manage(pdf::PdfExportState::default())
@@ -178,6 +180,9 @@ pub fn run() {
             note_output::print_note,
             note_output::open_note_window,
             note_output::open_quick_note_window,
+            settings_window::open_settings_window,
+            settings_window::set_settings_import_folder,
+            settings_window::get_settings_import_folder,
             note_output::pending_quick_note_opens,
             note_output::complete_quick_note_open,
             note_output::current_quick_note_owner,
@@ -220,6 +225,9 @@ pub fn run() {
         note_output::print_note,
         note_output::open_note_window,
         note_output::open_quick_note_window,
+        settings_window::open_settings_window,
+        settings_window::set_settings_import_folder,
+        settings_window::get_settings_import_folder,
         note_output::pending_quick_note_opens,
         note_output::complete_quick_note_open,
         note_output::current_quick_note_owner,

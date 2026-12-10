@@ -1,5 +1,22 @@
+.ax-gallery-header { display: flex; flex: none; align-items: center; gap: 10px; min-width: 0; padding: 10px 14px; border-bottom: .5px solid var(--ax-divider); background: var(--ax-list-bg); container-type: inline-size; }
+.ax-gallery-header > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
+.ax-gallery-header > span { flex: none; color: var(--ax-text-secondary); font-size: 12px; }
+.ax-gallery-search { display: flex; align-items: center; flex: 0 1 246px; gap: 6px; min-width: 0; margin-left: auto; padding: 5px 8px; border-radius: 7px; background: var(--aexus-control); color: var(--ax-text-secondary); }
+.ax-gallery-search > svg { flex: none; }
+.ax-gallery-search input { flex: 1; min-width: 0; width: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--ax-text); font: inherit; font-size: 12.5px; }
+.ax-gallery-search input::placeholder { color: var(--ax-text); opacity: .85; }
+.ax-gallery-search:focus-within { outline: 1px solid var(--ax-accent); }
+.ax-gallery-search > button { display: inline-flex; padding: 0; border: 0; background: transparent; color: var(--ax-text-tertiary); cursor: pointer; }
+.ax-gallery-open { flex: none; padding: 3px 8px; border: .75px solid var(--ax-divider); border-radius: 5px; background: var(--aexus-control); color: var(--ax-text); font: inherit; font-size: 11px; cursor: pointer; transition: background var(--duration-hover) ease-out, transform var(--duration-press) var(--ease-press); }
+.ax-gallery-open:hover { background: var(--aexus-hover); }
+.ax-gallery-open:active { transform: scale(.975); }
+.ax-gallery-open > span + span { display: none; }
+@container (max-width: 390px) {
+  .ax-gallery-open > span:first-child { display: none; }
+  .ax-gallery-open > span + span { display: inline; }
+}
 .ax-gallery, .ax-gallery-empty {
-  width: 100%; height: 100%; min-width: 0; box-sizing: border-box;
+  width: 100%; flex: 1 1 0; min-width: 0; min-height: 0; box-sizing: border-box;
   background: var(--ax-list-bg, #fdfdfb); color: var(--ax-text, #000000d8);
 }
 .ax-gallery { overflow: auto; padding: 18px; display: flex; flex-direction: column; gap: 24px; overscroll-behavior: contain; }

@@ -186,4 +186,51 @@ export const workspaceDataCases = [
     const secondReload = await reloadDatabase(t, id, 'table'); await tableRow(secondReload, final.title).waitFor();
     t.evidence('CAS_external_conflicted_recovered_final', { external, conflicted, recovered, final });
   }},
+  { id: 'W11', title: 'Database New waits for submission and honors the default row template', async run(t) {
+    const { page, id } = await newDatabase(t);
+    const newRecord = () => page.locator('.ax-new-split').getByRole('button', { name: '新建', exact: true }).click();
+    const quick = page.getByRole('dialog', { name: '新建', exact: true });
+    const titleInput = quick.getByRole('textbox', { name: '记录标题', exact: true });
+    const recordTitle = t.prefix + '-title-first';
+    await t.action('Cancel a draft record and then submit a new title using the header popover', async () => {
+      await newRecord();
+      await titleInput.fill('Unsubmitted draft');
+      t.assert((await items(t, id)).length === 0, 'Opening the record form inserted an unsubmitted record');
+      await titleInput.press('Escape');
+      await quick.waitFor({ state: 'hidden' });
+      t.assert((await items(t, id)).length === 0, 'Cancelling the record form inserted a record');
+      await newRecord();
+      await titleInput.fill('  ' + recordTitle + '  ');
+      await titleInput.press('Enter');
+      await quick.waitFor({ state: 'hidden' });
+    });
+    const saved = await t.until(() => items(t, id), values => values.length === 1 && values[0].title === recordTitle, 'Header record form did not persist one trimmed title');
+    const templateTitle = t.prefix + '-from-default';
+    const schema = await openSchema(t, page);
+    await t.action('Create an actual default row template through the database schema editor', async () => {
+      await schema.getByRole('button', { name: '行模板', exact: true }).click();
+      await schema.getByRole('button', { name: '添加行模板', exact: true }).click();
+      const card = schema.locator('.ax-schema-card');
+      await card.getByRole('textbox', { name: '记录标题', exact: true }).fill(templateTitle);
+      await card.getByRole('textbox', { name: '备注', exact: true }).fill('Default note body');
+      await card.getByRole('checkbox', { name: '设为默认模板', exact: true }).check();
+      await schema.getByRole('button', { name: '保存', exact: true }).click();
+    });
+    await t.until(() => database(t, id), value => value.advancedConfig.templates.some(template =>
+      template.id === value.advancedConfig.defaultTemplateId && template.defaultTitle === templateTitle), 'Template did not become the saved default');
+    await schema.waitFor({ state: 'hidden' });
+    await t.action('Use the default template directly from the primary header button', newRecord);
+    const templated = await t.until(() => items(t, id), values => values.length === 2 && values.some(value =>
+      value.title === templateTitle && value.notes === 'Default note body'), 'Default template did not create its title and notes');
+    t.assert(!await quick.isVisible() && !await page.locator('.ax-item-detail').isVisible(), 'Default template opened a title or detail dialog');
+    await tableRow(page, templateTitle).waitFor();
+    await t.navigate(page, 'notes', null);
+    await t.action('Return from Notes to the last standalone database via the actual sidebar menu', async () => {
+      await page.getByRole('region', { name: '笔记与页面', exact: true }).getByRole('button', { name: '页面选项', exact: true }).click();
+      await page.getByRole('menuitem', { name: '数据库', exact: true }).click();
+      await t.until(() => t.selected(page), selected => selected === id, 'Notes sidebar did not reopen the most recently used database');
+      await tableRow(page, templateTitle).waitFor();
+    });
+    t.evidence('title_first_and_default_template_records', { saved, templated });
+  }},
 ];

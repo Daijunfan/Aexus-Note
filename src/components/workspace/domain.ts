@@ -108,6 +108,7 @@ export interface BlockPage {
 }
 export interface PagesWorkspaceProps {
   selectedId?: string | null; folderId?: string | null; onSelect?: (id: string | null) => void; onOpenNote?: (id: string) => void;
+  onNotice?: (message: string) => void;
 }
 
 export const newId = () => crypto.randomUUID().toUpperCase();

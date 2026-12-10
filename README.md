@@ -1,6 +1,6 @@
 # Aexus-Note-cross
 
-A cross-platform desktop workspace for macOS and Windows, built with Tauri v2, Rust, React/TypeScript, and SQLite WAL/FTS5. This worktree is the cross-platform port of Aexus-Note at Schema v7. The original macOS repository and installed application are separate.
+A cross-platform desktop workspace for macOS and Windows, built with Tauri v2, Rust, React/TypeScript, and SQLite WAL/FTS5. The port preserves the Schema v7 storage format. The original Swift implementation remains available in Git history.
 
 ## Architecture
 

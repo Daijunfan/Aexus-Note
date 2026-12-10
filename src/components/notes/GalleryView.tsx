@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { ArrowUpRight, CheckCircle2, Circle, Copy, Folder, Grid2X2, ListChecks, LockKeyhole, Paperclip, Pin, Sigma, Spline, Table2, Trash2, UnlockKeyhole } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, Circle, CircleX, Copy, Folder, Grid2X2, ListChecks, LockKeyhole, Paperclip, Pin, Search, Sigma, Spline, Table2, Trash2, UnlockKeyhole } from 'lucide-react';
 import { request } from '../../api';
 import { registerWorkspaceCommand, withWorkspaceWriteBarrier } from '../../store';
 import { ConfirmDialog } from '../common/Dialog';
@@ -21,7 +21,8 @@ export interface GalleryViewProps {
   revision: number; selectedId: string | null; onSelect: (id: string | null) => void; onOpen: (id: string) => void;
   onChanged?: () => void; onBeforeMutation?: () => Promise<void>; onError?: (message: string) => void;
   onLock?: (id: string, mode?: 'lock' | 'remove' | 'unlock') => void; onOpenInNewWindow?: (id: string) => void;
-  noteIds?: string[]; folderId?: string | null; groupByDate?: boolean; sort?: string; direction?: string;
+  noteIds?: Iterable<string>; folderId?: string | null; groupByDate?: boolean; sort?: string; direction?: string;
+  destination: string; query: string; onQueryChange: (query: string) => void;
 }
 
 function previewLines(value: unknown, title: string): PreviewLine[] {
@@ -199,8 +200,9 @@ export function GalleryView(props: GalleryViewProps) {
   return session === null ? null : <GallerySession key={session} {...props} />;
 }
 
-function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onError, onLock, onOpenInNewWindow, noteIds, folderId, groupByDate, sort, direction }: GalleryViewProps) {
+function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onError, onLock, onOpenInNewWindow, noteIds, folderId, groupByDate, sort, direction, destination, query, onQueryChange }: GalleryViewProps) {
   const t = useLanguage(), host = useRef<HTMLDivElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState<Set<string>>(() => new Set(selectedId ? [selectedId] : []));
   const [columns, setColumns] = useState(1);
   const [context, setContext] = useState<{ note: GalleryTarget; x: number; y: number } | null>(null);
@@ -350,10 +352,26 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
     { id: 'divider-2', separator: true },
     { id: 'delete', label: t('删除', 'Delete'), icon: <Trash2 size={15} />, danger: true, disabled: busy, onSelect: () => { if (valid(context.note)) setDeleting([context.note]); } },
   ] : [];
-  if (projection.error) return <ErrorState error={projection.error} onRetry={projection.reload} />;
-  if (!data) return <LoadingState label={t('正在载入画廊…', 'Loading Gallery…')} />;
-  if (!notes.length) return <div className="ax-gallery-empty"><EmptyState title={t('当前视图暂无笔记', 'No Notes in This View')} description={t('新建一篇笔记或选择其他文件夹，即可在此浏览纸质卡片预览。', 'Create a new note or choose another folder to browse rich paper cards here.')} icon={<Grid2X2 size={26} strokeWidth={1.3} />}><p><kbd>{modifierLabel()}N</kbd> {t('新建笔记', 'to create a note')}</p></EmptyState></div>;
-  return <div ref={host} className="ax-gallery" data-workspace-focus="tree" role="listbox" aria-multiselectable="true" aria-label={t('笔记画廊', 'Notes Gallery')} onKeyDown={keydown}>
+  const searchLabel = t('搜索画廊', 'Search Gallery');
+  const editLabel = t('在编辑器中打开', 'Open in Editor');
+  const selectionVisible = selectedId !== null && ids.includes(selectedId);
+  return <>
+    <header className="ax-gallery-header">
+      <strong>{destination}</strong>
+      <span>{t(`${notes.length} 篇笔记`, `${notes.length} ${notes.length === 1 ? 'Note' : 'Notes'}`)}</span>
+      <label className="ax-gallery-search"><Search size={12} aria-hidden="true" />
+        <input ref={searchField} value={query} aria-label={searchLabel} placeholder={searchLabel} onChange={event => onQueryChange(event.currentTarget.value)}
+          onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) onQueryChange(''); }} />
+        {query.trim() && <button type="button" aria-label={t('清除搜索', 'Clear Search')} onClick={() => { onQueryChange(''); searchField.current?.focus(); }}><CircleX size={12} /></button>}
+      </label>
+      {selectionVisible && <button type="button" className="ax-gallery-open" aria-label={editLabel} onClick={() => onOpen(selectedId)}>
+        <span>{editLabel}</span><span>{t('编辑', 'Edit')}</span>
+      </button>}
+    </header>
+    {projection.error ? <ErrorState error={projection.error} onRetry={projection.reload} />
+      : !data ? <LoadingState label={t('正在载入画廊…', 'Loading Gallery…')} />
+      : !notes.length ? <div className="ax-gallery-empty"><EmptyState title={t('当前视图暂无笔记', 'No Notes in This View')} description={t('新建一篇笔记或选择其他文件夹，即可在此浏览纸质卡片预览。', 'Create a new note or choose another folder to browse rich paper cards here.')} icon={<Grid2X2 size={26} strokeWidth={1.3} />}><p><kbd>{modifierLabel()}N</kbd> {t('新建笔记', 'to create a note')}</p></EmptyState></div>
+      : <div ref={host} className="ax-gallery" data-workspace-focus="tree" role="listbox" aria-multiselectable="true" aria-label={t('笔记画廊', 'Notes Gallery')} onKeyDown={keydown}>
     {actionError && <div className="ax-gallery-action-error" role="alert">{actionError}</div>}
     {sections.map((section) => <section className="ax-gallery-section" key={section.id} aria-label={section.title || t('笔记', 'Notes')}>
       {section.title && <h2>{section.pinned && <Pin size={11} />}<span>{section.title}</span><small>{section.notes.length}</small></h2>}
@@ -370,7 +388,7 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
     {context && <ContextMenu point={{ x: context.x, y: context.y }} entries={menu} onClose={() => setContext(null)} />}
     {deleting.length > 0 && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t(`将 ${deleting.length} 篇笔记及其子页面移到最近删除。`, `Move ${deleting.length} notes and their subpages to Recently Deleted.`)} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting([])}
       onConfirm={() => mutate('tree.delete', deleting)} />}
-  </div>;
+  </div>}</>;
 }
 
 export default GalleryView;

@@ -21,6 +21,7 @@ export default defineConfig({
   },
   envPrefix: ['VITE_', 'TAURI_'],
   build: {
+    outDir: 'dist/app',
     target: 'es2022',
     sourcemap: process.env.AEXUS_BUILD_SOURCEMAPS === '1',
     rollupOptions: {

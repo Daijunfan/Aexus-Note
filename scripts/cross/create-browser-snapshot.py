@@ -25,8 +25,8 @@ def main() -> None:
     args = parser.parse_args()
     source = args.source.resolve()
     output = args.output.parent.resolve() / args.output.name
-    if source.name != 'Aexus-Note-cross' or not (source / 'src/App.tsx').is_file():
-        parser.error('Source must be the cross application working tree.')
+    if not all((source / file).is_file() for file in ('src/App.tsx', 'src-tauri/tauri.conf.json', 'crates/aexus-note-core/Cargo.toml')):
+        parser.error('Source must be an Aexus Note cross-platform checkout.')
     if not any(part.startswith('aexus-cross-manager-') for part in output.parts):
         parser.error('Output must be in an explicitly Manager-owned isolated directory.')
     if output.exists() or output.is_symlink():

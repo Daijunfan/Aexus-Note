@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { Check, FileText, HardDrive, Lock, Settings as SettingsIcon } from 'lucide-react';
 import { Dialog, ConfirmDialog } from '../common/Dialog';
@@ -19,6 +20,7 @@ import { SettingsPicker, SettingsSlider } from './SettingsControls';
 import './settings.css';
 
 interface Props {
+  standalone?: boolean;
   authentication: {
     status: NativeAuthStatus | null;
     error: string | null;
@@ -35,6 +37,7 @@ interface Props {
   onReload: () => Promise<void>;
   onImportFiles: () => Promise<string[]>;
   onImportFolder: () => Promise<string | null>;
+  onOpenPassword?: () => Promise<void>;
 }
 
 function Row({ title, children }: { title: string; children: ReactNode }) {
@@ -73,7 +76,7 @@ function Segmented({ label, value, options, onChange }: {
   </div>;
 }
 
-export function SettingsPanel({ authentication, value, error, onChange, onClose, onChanged, onNotice, onBeforeMutation, onReload, onImportFiles, onImportFolder }: Props) {
+export function SettingsPanel({ standalone = false, authentication, value, error, onChange, onClose, onChanged, onNotice, onBeforeMutation, onReload, onImportFiles, onImportFolder, onOpenPassword }: Props) {
   const t = useLanguage();
   const panelId = useId();
   const [tab, setTab] = useState(0);
@@ -89,16 +92,25 @@ export function SettingsPanel({ authentication, value, error, onChange, onClose,
     return () => window.removeEventListener('aexus:store-replaced', replaced);
   }, []);
   useEffect(() => {
+    const select = (index: number) => {
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'));
+      if (standalone ? dialogs.length > 0 : !dialogs.at(-1)?.classList.contains('ax-settings-dialog')) return false;
+      if (!Number.isInteger(index) || index < 0 || index > 3) return false;
+      setTab(index);
+      return true;
+    };
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !primaryKey(event)) return;
-      const dialogs = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'));
-      if (!dialogs.at(-1)?.classList.contains('ax-settings-dialog')) return;
-      const index = Number(event.key) - 1;
-      if (index >= 0 && index < 4) { event.preventDefault(); setTab(index); }
+      if (select(Number(event.key) - 1)) event.preventDefault();
     };
     window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, []);
+    const unlisten = standalone ? listen<number>('aexus://settings-tab', ({ payload }) => select(payload)) : undefined;
+    void unlisten?.catch((failure: unknown) => setActionError(message(failure)));
+    return () => {
+      window.removeEventListener('keydown', key);
+      void unlisten?.then(release => release(), () => undefined);
+    };
+  }, [standalone]);
   const change = (patch: Record<string, unknown>) => {
     setActionError('');
     void onChange(patch).catch((failure: unknown) => setActionError(message(failure)));
@@ -169,8 +181,7 @@ export function SettingsPanel({ authentication, value, error, onChange, onClose,
       onChanged();
     });
   };
-  return <>
-    <Dialog title={t('设置', 'Settings')} onClose={onClose} className="ax-settings-dialog" busy={busy}>
+  const content = <>
       <div className="ax-settings-tabbar">
         <div className="ax-settings-tabs" role="tablist" aria-label={t('设置', 'Settings')}
           style={{ '--ax-settings-tab-index': tab } as CSSProperties}>
@@ -275,7 +286,10 @@ export function SettingsPanel({ authentication, value, error, onChange, onClose,
             </div> : master.configured !== null && <div className="ax-setting-row">
               <div className="ax-setting-control">
                 <button type="button" className="ax-button" disabled={busy}
-                  onClick={() => setPasswordMode(master.configured ? 'change' : 'set')}>
+                  onClick={() => {
+                    if (onOpenPassword) void onOpenPassword().catch((failure: unknown) => setActionError(message(failure)));
+                    else setPasswordMode(master.configured ? 'change' : 'set');
+                  }}>
                   {master.configured ? t('更改密码…', 'Change Password…') : t('设置密码…', 'Set Password…')}
                 </button>
               </div>
@@ -331,7 +345,12 @@ export function SettingsPanel({ authentication, value, error, onChange, onClose,
           <Section title={t('工作区导入', 'Workspace Import')}>{databaseCopy.entry}</Section>
         </>}
       </div>
-    </Dialog>
+  </>;
+  const title = t('设置', 'Settings');
+  return <>
+    {standalone ? <main className="ax-dialog ax-settings-dialog ax-settings-window" aria-label={title}>
+      <div className="ax-dialog-content">{content}</div>
+    </main> : <Dialog title={title} onClose={onClose} className="ax-settings-dialog" busy={busy}>{content}</Dialog>}
     {databaseCopy.dialog}
     {passwordMode && <PasswordDialog mode={passwordMode} passwordHint={master.hint} onClose={() => setPasswordMode(null)} onSubmit={savePassword} />}
     {restore && <ConfirmDialog title={t('恢复工作区备份', 'Restore Workspace Backup')}

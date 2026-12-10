@@ -1,6 +1,6 @@
 use tauri::AppHandle;
 
-use super::{apply_effects, audit_active, coordinator::{Action, CANCELLED}, is_editor_window, update};
+use super::{apply_effects, audit_active, coordinator::{Action, CANCELLED}, is_workspace_window, update};
 
 /// Holds other editors quiescent while the caller performs a durable core write.
 ///
@@ -38,7 +38,7 @@ async fn prepare(
     caller_label: &str,
     action: Action,
 ) -> Result<WorkspaceWritePermit, String> {
-    if !is_editor_window(caller_label) {
+    if !is_workspace_window(caller_label) {
         return Err("Only an editable workspace can coordinate a durable write.".to_owned());
     }
     if audit_active(app) {
@@ -75,4 +75,12 @@ pub(crate) async fn prepare_session_close(
     caller_label: &str,
 ) -> Result<WorkspaceWritePermit, String> {
     prepare(app, caller_label, Action::Lock).await
+}
+
+/// Flushes each editor before the settings window reads the workspace for export.
+pub(crate) async fn prepare_workspace_snapshot(
+    app: &AppHandle,
+    caller_label: &str,
+) -> Result<WorkspaceWritePermit, String> {
+    prepare(app, caller_label, Action::Snapshot).await
 }

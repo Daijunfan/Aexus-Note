@@ -86,7 +86,10 @@ export const workspaceViewCases = [
   { id: 'W09', title: 'Pages block edits and Convert to Note', async run(t) {
     const page = await t.newPage(); await t.navigate(page, 'pages', null);
     const before = new Set(array(await t.rpc('pages.list', { includeTemplates: false })).map(value => value.id));
-    await t.action('Create actual block Page from Pages home', () => page.locator('.ax-pages-home-tools').getByRole('button', { name: '新建页面', exact: true }).click());
+    await t.action('Create actual block Page from the Pages home create menu', async () => {
+      await page.getByRole('button', { name: '创建页面或数据库', exact: true }).click();
+      await page.getByRole('menuitem', { name: '新建页面', exact: true }).click();
+    });
     const id = await t.until(() => t.selected(page), value => typeof value === 'string' && !before.has(value), 'New Page UI did not select new record');
     t.h.created.push({ case: t.result.id, engine: t.engine, kind: 'page', id });
     await page.getByRole('textbox', { name: '页面标题', exact: true }).fill(t.prefix + '-Page');
@@ -117,12 +120,12 @@ export const workspaceViewCases = [
     const fresh = await t.newPage(); await t.navigate(fresh, 'pages', id);
     await fresh.locator('.ax-block-row.block-columnList').waitFor();
     t.assert((await fresh.locator('.ax-block-page').innerText()).includes('第二列正文'), 'Fresh Page lost nested content');
-    const sync = async (currentPage) => {
+    const sync = async (currentPage, label) => {
       await currentPage.locator('.ax-detail').getByRole('button', { name: '页面选项', exact: true }).click();
-      await currentPage.getByRole('menuitem', { name: '同步为笔记', exact: true }).click();
+      await currentPage.getByRole('menuitem', { name: label, exact: true }).click();
       return t.until(() => t.rpc('pages.get', { id }), value => !!value.linkedNoteId, 'Convert to Note did not persist link');
     };
-    await t.action('Convert actual block Page to linked Note through Page Options', async () => { saved = await sync(fresh); });
+    await t.action('Convert actual block Page to linked Note through Page Options', async () => { saved = await sync(fresh, '转为传统笔记'); });
     const noteId = saved.linkedNoteId;
     let note = await t.rpc('note.get', { id: noteId });
     t.assert(noteText(note).includes('页面章节中文') && noteText(note).includes('第一列正文') && noteText(note).includes('第二列正文'), 'Converted Note omitted actual block or nested column content');
@@ -130,11 +133,114 @@ export const workspaceViewCases = [
     const reopened = await t.newPage(); await t.navigate(reopened, 'pages', id);
     await reopened.locator('.ax-block-row.block-heading1 [contenteditable="true"]').fill('页面章节二次更新');
     await t.flush(reopened);
-    await t.action('Synchronize edited actual Page into existing linked Note again', () => sync(reopened));
+    await t.action('Synchronize edited actual Page into existing linked Note again', () => sync(reopened, '重新同步内容至关联笔记'));
     note = await t.until(() => t.rpc('note.get', { id: noteId }), value => noteText(value).includes('页面章节二次更新'), 'Second Convert to Note did not update existing linked Note');
     saved = await t.rpc('pages.get', { id });
     t.assert(saved.linkedNoteId === noteId && same(array(await t.rpc('note.list')).map(value => value.id).sort(), originalNoteIds), 'Repeat conversion created duplicate linked Note');
+    await t.action('Open the same linked Note using the Page Options action', async () => {
+      await reopened.locator('.ax-detail').getByRole('button', { name: '页面选项', exact: true }).click();
+      await reopened.getByRole('menuitem', { name: '打开关联笔记', exact: true }).click();
+      await t.until(() => t.selected(reopened), value => value === noteId, 'Page Options did not open the exact linked Note');
+    });
     await t.reloadNote(noteId, '页面章节二次更新');
     t.evidence('converted_page_and_note', { page: saved, noteId, document: note.document });
+  }},
+  { id: 'W10', title: 'Pages home recent items, daily brief reuse and a nested to-do toggle', async run(t) {
+    const note = await t.rpc('note.create', { title: t.prefix + '-Note', text: t.prefix + '-Note\nRecent Notes item' });
+    const taskText = t.prefix + '-Nested Page Task';
+    const source = await t.rpc('pages.create', { title: t.prefix + '-Page', blocks: [
+      { type: 'toggle', text: 'Audit', children: [{ type: 'todo', text: taskText, isChecked: false }] },
+    ] });
+    const taskId = source.blocks[0].children[0].id;
+    const page = await t.newPage();
+    await t.navigate(page, 'pages', null);
+    const openTools = () => page.getByRole('button', { name: '页面工具', exact: true }).click();
+    const goHome = () => page.getByRole('navigation', { name: '页面导航', exact: true }).getByRole('button', { name: '页面主页', exact: true }).click();
+    const dailyBrief = () => page.getByRole('menuitem', { name: '今日手记', exact: true }).click();
+    const recent = page.getByRole('region', { name: '最近编辑', exact: true });
+    const recentRow = entry => recent.locator('.ax-pages-recent-row').filter({ hasText: entry.title });
+    await t.action('Open the genuine recent Note and Page using their home rows', async () => {
+      await recentRow(note).waitFor();
+      await recentRow(source).waitFor();
+      t.assert(await recent.locator('.ax-pages-recent-row').count() <= 8, 'Recently Edited exceeded the Swift limit');
+      await recentRow(note).click();
+      await t.until(() => t.selected(page), id => id === note.id, 'Recent Note row selected the wrong entity');
+      await t.navigate(page, 'pages', null);
+      await recentRow(source).click();
+      await t.until(() => t.selected(page), id => id === source.id, 'Recent Page row selected the wrong entity');
+      await goHome();
+    });
+    const dailyTitle = await page.evaluate(() => {
+      const date = new Date();
+      const key = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((value, index) => index ? String(value).padStart(2, '0') : value).join('-');
+      return key + ' · 今日情报与行动手记';
+    });
+    await t.action('Open today’s brief twice through Page Tools', async () => {
+      await openTools(); await dailyBrief();
+      await t.until(() => page.getByRole('textbox', { name: '页面标题', exact: true }).inputValue(),
+        value => value === dailyTitle, 'Daily Brief did not open the local-date starter page');
+      const dailyId = await t.selected(page);
+      const created = await t.rpc('pages.get', { id: dailyId });
+      t.assert(created.blocks.filter(block => block.type === 'todo').length === 3, 'Daily Brief starter lost its three priority blocks');
+      await goHome();
+      await openTools(); await dailyBrief();
+      await t.until(() => t.selected(page), id => id === dailyId, 'Opening the brief again did not reuse its exact ID');
+      t.assert(array(await t.rpc('pages.list')).filter(value => value.title === dailyTitle).length === 1, 'Repeated Daily Brief created a duplicate');
+      await goHome();
+    });
+    await t.action('Complete a nested todo from the Pages home checklist', async () => {
+      await openTools();
+      await page.getByRole('menuitem', { name: '显示页面待办', exact: true }).click();
+      const row = page.getByRole('region', { name: '页面待办', exact: true }).locator('.ax-pages-todo-row').filter({ hasText: taskText });
+      await row.getByRole('button', { name: '标为已完成', exact: true }).click();
+      await row.getByRole('button', { name: '标为未完成', exact: true }).waitFor();
+      const persisted = await t.rpc('pages.get', { id: source.id });
+      const task = persisted.blocks[0].children.find(block => block.id === taskId);
+      t.assert(task?.isChecked === true && task.text === taskText, 'Home checklist did not persist the exact nested block');
+      await row.getByRole('button', { name: taskText, exact: true }).click();
+      await t.until(() => t.selected(page), id => id === source.id, 'Home to-do text opened the wrong source Page');
+    });
+  }},
+  { id: 'W12', title: 'Page Options copy Markdown, apply template in place and embed six views', async run(t) {
+    const source = await t.rpc('pages.create', { title: t.prefix, blocks: [{ type: 'paragraph', text: 'Original page' }] });
+    const templateTitle = t.prefix + '-template';
+    const templateBody = t.prefix + '-template-body';
+    await t.rpc('pages.create', { title: templateTitle, isTemplate: true, blocks: [{ type: 'heading1', text: templateBody }] });
+    const page = await t.newPage();
+    await t.navigate(page, 'pages', source.id);
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async content => { window.copiedPageMarkdown = content; },
+    } }));
+    const chooseOption = async name => {
+      await page.locator('.ax-detail').getByRole('button', { name: '页面选项', exact: true }).click();
+      await page.getByRole('menuitem', { name, exact: true }).click();
+    };
+    await t.action('Copy Markdown after an unsaved Page block edit using a page-local clipboard sink', async () => {
+      const marker = t.prefix + '-clipboard';
+      await page.locator('.ax-block-page [contenteditable="true"]').first().fill(marker);
+      await chooseOption('复制 Markdown 到剪贴板');
+      await t.until(() => page.evaluate(() => window.copiedPageMarkdown), value => typeof value === 'string' && value.includes(marker), 'Copy omitted the latest Page draft');
+    });
+    await t.action('Apply a saved template to the same open Page', async () => {
+      await chooseOption('从模板库套用…');
+      const gallery = page.getByRole('dialog', { name: '页面模板', exact: true });
+      await gallery.locator('.ax-page-card').filter({ hasText: templateTitle }).click();
+      await gallery.getByRole('button', { name: '套用到当前页', exact: true }).click();
+      await gallery.waitFor({ state: 'hidden' });
+      await t.until(() => page.getByRole('textbox', { name: '页面标题', exact: true }).inputValue(),
+        value => value === templateTitle, 'Applying the template did not refresh the current editor');
+      t.assert(await t.selected(page) === source.id, 'Applying the template changed the active Page ID');
+      const updated = await t.rpc('pages.get', { id: source.id });
+      t.assert(updated.blocks[0].type === 'heading1' && updated.blocks[0].text === templateBody, 'The accepted template did not replace the stored blocks');
+    });
+    await t.action('Embed a database without leaving the Page and verify its six persisted views', async () => {
+      await chooseOption('嵌入新建 6 视图数据库');
+      const updated = await t.until(() => t.rpc('pages.get', { id: source.id }), value => value.blocks.some(block => block.type === 'inlineDatabase'), 'Embedded database block never persisted');
+      const embedded = updated.blocks.find(block => block.type === 'inlineDatabase');
+      const saved = await database(t, embedded.inlineDatabaseId);
+      t.assert(saved.parentPageId === source.id && same(saved.advancedConfig.viewTabs.map(view => view.viewType).sort(), ['board', 'calendar', 'gallery', 'list', 'table', 'timeline']), 'The database did not retain its Page parent and all six views');
+      await page.locator('.ax-block-row.block-inlineDatabase').waitFor();
+      t.assert(await t.selected(page) === source.id, 'Embedding the database switched away from its parent');
+    });
   }},
 ];

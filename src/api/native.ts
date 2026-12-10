@@ -17,6 +17,7 @@ import { notifyNoteVisibilityInvalidated } from './visibility-events';
 import { createNativeCloseCoordinator } from './native-close';
 import type { NativeCloseRequest } from './native-close';
 import { installNativeActivity } from './native-activity';
+import { openSettingsWindow } from './settings-window';
 
 export interface DesktopIntegrationOptions {
   onError?: (error: Error) => void;
@@ -46,13 +47,14 @@ async function routeMenuCommand(id: string): Promise<void> {
   const sections: Record<string, WorkspaceSection> = {
     'view.notes': 'notes', 'view.pad': 'pad', 'view.map': 'map',
     'view.pages': 'pages', 'view.tags': 'tags', 'view.attachments': 'attachments',
-    'view.trash': 'trash', 'app.settings': 'settings', 'file.fromTemplate': 'templates',
+    'view.trash': 'trash', 'file.fromTemplate': 'templates',
   };
   if (sections[id]) {
     await withWorkspaceWriteBarrier(() => useWorkspaceStore.getState().setSection(sections[id]));
     return;
   }
   switch (id) {
+    case 'app.settings': await openSettingsWindow(document.documentElement.lang.startsWith('en') ? 'Settings' : '设置'); return;
     case 'view.sidebar': state.toggleSidebar(); return;
     case 'view.inspector': state.toggleInspector(); return;
     case 'view.focus': state.setFocusMode(!state.focusMode); return;
@@ -120,6 +122,9 @@ async function installIntegration(): Promise<() => void> {
       notifyNoteVisibilityInvalidated(payload.operation, payload.id, payload.revokedNoteIds);
       if (payload.operation === 'settings.update' || payload.operation === 'gui.reload') {
         window.dispatchEvent(new CustomEvent('aexus:settings-changed'));
+      }
+      if (['native.auth.changed', 'security.setPassword', 'security.changePassword'].includes(payload.operation)) {
+        window.dispatchEvent(new Event('aexus:auth-changed'));
       }
       if (refreshFrame !== null) return;
       refreshFrame = requestAnimationFrame(() => {

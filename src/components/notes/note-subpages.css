@@ -72,8 +72,20 @@
 .ax-note-subpages .ax-subpages-add:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ax-workspace-accent) 20%, transparent);
 }
-.ax-subpages-list[hidden] { display: none; }
+.ax-subpages-content {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  transition: grid-template-rows 180ms var(--ease-snappy), opacity 180ms var(--ease-snappy), visibility 0s;
+}
+.ax-subpages-content[data-collapsed] {
+  grid-template-rows: minmax(0, 0fr);
+  opacity: 0;
+  visibility: hidden;
+  transition-delay: 0s, 0s, 180ms;
+}
 .ax-subpages-list {
+  min-height: 0;
   margin: 0;
   padding: 0 0 2px;
   list-style: none;
@@ -128,6 +140,7 @@
 .ax-subpages-row:active { transform: scale(.99); }
 .ax-note-subpages button:focus-visible { outline: 2px solid var(--ax-workspace-accent); outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) {
+  .ax-subpages-content, .ax-subpages-content[data-collapsed] { transition: none; }
   .ax-subpages-disclosure, .ax-note-subpages .ax-subpages-row { transition: none; }
   .ax-subpages-row:active { transform: none; }
 }

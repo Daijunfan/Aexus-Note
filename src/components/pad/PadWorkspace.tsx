@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, FileText, Link2, LoaderCircle, LockKeyhole, Plus, RefreshCw, Shapes, Unlink, X } from 'lucide-react';
 import { renderVectorPdf } from '../../api';
+import { isDrawioIdentifierDropEvent } from '../../api/drawio';
 import type { NoteVisibilityInvalidation } from '../../api/visibility-events';
 import { assertPadStore, padRequest as request, padStoreVersion } from './padStore';
 import { useWorkspaceStore } from '../../store';
@@ -329,6 +330,9 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     const selection = controller.getSnapshot().selection;
     if (selection.noteId && selection.cellId) controller.handleEvent({ type, payload: { noteId: selection.noteId, cellId: selection.cellId } });
   };
+  const showBlankGuide = Boolean(state.diagram && state.diagram.nodeCount === 0 && !unavailable &&
+    state.visualReady && !state.loading && !state.error && !state.liveCanvasHasNodes &&
+    state.selection.selectionCount === 0 && !steps.length);
 
   return <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram?.accentHex || '#C68A12', '--pad-accent-ink': state.diagram?.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas" onKeyDown={(event) => {
     if (!active || event.nativeEvent.isComposing || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
@@ -351,6 +355,25 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
             ? t('无法安全显示此画布。原始内容已保留，当前不可编辑。', 'This canvas cannot be displayed safely. The original is preserved and editing is disabled.')
             : t('无法读取此画布的 XML。原始内容已保留，当前不可编辑。', 'This canvas XML could not be read. The original is preserved and editing is disabled.')}</span></div>
             : <PadFrame key={`${frameKey}:${state.frameRevision}`} controller={controller}/>}
+          {state.diagram && !unavailable && <div className="pad-blank-guide" data-visible={showBlankGuide} inert={!showBlankGuide}>
+            <span>{t('拖入笔记，或添加形状', 'Drop a note, or add a shape')}</span>
+            <button type="button" onClick={() => run('insertQuickShape', ['roundedCard', {}])}
+              onDragOver={event => {
+                const transfer = event.dataTransfer;
+                if (transfer.types.includes('text/plain') && !transfer.types.includes('Files') && transfer.effectAllowed !== 'none') event.preventDefault();
+              }}
+              onDrop={event => {
+                const transfer = event.dataTransfer, bounds = canvas.current?.getBoundingClientRect();
+                if (!bounds || transfer.files.length || !state.diagram) return;
+                const drop = { type: 'dropIdentifierString', payload: {
+                  diagramId: state.diagram.id, token: transfer.getData('text/plain').trim(),
+                  dropPoint: { x: event.clientX - bounds.left, y: event.clientY - bounds.top },
+                } };
+                if (!isDrawioIdentifierDropEvent(drop)) return;
+                event.preventDefault();
+                controller.handleEvent(drop);
+              }}><Plus size={13} />{t('添加形状', 'Add Shape')}</button>
+          </div>}
           {state.diagram && !unavailable && (!state.visualReady || state.loading) && <div className="pad-loading-cover" role="status"><LoaderCircle size={21} className="pad-spinner"/>{t('正在载入画布…', 'Loading canvas…')}</div>}
           {state.diagram && !unavailable && state.visualReady && <>
             {state.tool === 'connect' && steps.length === 0 && <div className="pad-binding-pill pad-connect-hint">

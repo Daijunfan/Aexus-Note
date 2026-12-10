@@ -8,7 +8,12 @@
 .ax-note-date > button {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
   padding: 3.5px 10px; border-radius: 6px;
+  transition: background var(--duration-hover), transform var(--duration-press) var(--ease-snappy);
 }
+.ax-note-date > button:active { transform: scale(.97); }
+.ax-note-date > button > span[data-changed] { animation: ax-note-date-change var(--duration-snappy) var(--ease-snappy); }
+@keyframes ax-note-date-change { from { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .ax-note-date > button:active { transform: none; } }
 .ax-note-date button:hover, .ax-note-zoom button:hover { background: var(--ax-hover); }
 .ax-note-folder, .ax-note-unlocked { display: flex; align-items: center; gap: 6px; font-size: 11px; white-space: nowrap; }
 .ax-note-folder { min-width: 0; overflow: hidden; color: var(--ax-text-secondary); }

@@ -90,6 +90,7 @@ pub(crate) async fn enable_native_auth(
             return Err(error);
         }
         events::changed(&app, "settings.update", None);
+        events::changed(&app, "native.auth.changed", None);
         // Both durable steps succeeded. A later availability probe must not undo that result.
         enrolled.enabled = true;
         Ok(enrolled)
@@ -124,6 +125,7 @@ pub(crate) async fn disable_native_auth(app: AppHandle) -> Result<DisableNativeA
                 false
             }
         };
+        events::changed(&app, "native.auth.changed", None);
         Ok(DisableNativeAuthResult { enabled: false, credential_removed })
     })
     .await.map_err(|error| error.to_string())?

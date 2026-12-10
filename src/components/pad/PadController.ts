@@ -23,6 +23,7 @@ export interface PadState {
   showGrid: boolean;
   engineReady: boolean;
   visualReady: boolean;
+  liveCanvasHasNodes: boolean;
   loading: boolean;
   saving: boolean;
   error: string;
@@ -96,7 +97,7 @@ export class PadController {
   private state: PadState = {
     catalog: [], diagram: null, selection: emptySelection, pages: [], pageId: '', zoom: 100,
     privacyPending: false, visibilityRevision: 0, frameRevision: 0,
-    tool: 'select', advancedShapesOpen: false, showGrid: true, engineReady: false, visualReady: false, loading: false,
+    tool: 'select', advancedShapesOpen: false, showGrid: true, engineReady: false, visualReady: false, liveCanvasHasNodes: false, loading: false,
     saving: false, error: '', failure: null, noteReveal: 0, floatingNote: null, noteId: null, noteDetached: false, pickCellId: null, metadataRevision: 0,
   };
 
@@ -261,7 +262,7 @@ export class PadController {
     const bridge = this.bridge;
     if (!this.isCurrent || !diagram || isPadUnavailable(diagram) || !bridge || !this.state.engineReady) return;
     this.acceptingSnapshots = false;
-    this.patch({ visualReady: false });
+    this.patch({ visualReady: false, liveCanvasHasNodes: diagram.nodeCount > 0 || diagram.edgeCount > 0 });
     const epoch = this.visibilityEpoch;
     const projected = await this.notes.refresh(diagram.id, null, diagram.xmlContent);
     if (this.bridge !== bridge || this.state.diagram?.id !== diagram.id || epoch !== this.visibilityEpoch) return;
@@ -323,7 +324,11 @@ export class PadController {
 
   private capture(value: unknown, diagramId: string): PadSnapshot | null {
     const snapshot = readPadSnapshot(value, diagramId);
-    if (snapshot) this.unconfirmedSnapshot = snapshot;
+    if (snapshot) {
+      this.unconfirmedSnapshot = snapshot;
+      const liveCanvasHasNodes = snapshot.nodeCount > 0 || snapshot.edgeCount > 0;
+      if (!this.state.privacyPending && liveCanvasHasNodes !== this.state.liveCanvasHasNodes) this.patch({ liveCanvasHasNodes });
+    }
     return snapshot;
   }
 

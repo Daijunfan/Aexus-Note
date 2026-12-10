@@ -38,7 +38,8 @@ async function galleryOrder(t, page, entities, pinnedId = null) {
 export const U03 = {
   id: 'U03', title: 'Nested folder, move, pin, title sort and list/gallery identity',
   async run(t) {
-    const z = await fixtureNote(t, 'Zulu'), b = await fixtureNote(t, 'Bravo'), a = await fixtureNote(t, 'Alpha');
+    const keyword = title(t, 'gallerybody');
+    const z = await fixtureNote(t, 'Zulu', 'Filler text. '.repeat(25) + keyword), b = await fixtureNote(t, 'Bravo'), a = await fixtureNote(t, 'Alpha');
     const old = await t.rpc('settings.get');
     try {
       const page = await t.reloadNote(z.id, z.title);
@@ -59,6 +60,29 @@ export const U03 = {
         await button(dialog, '关闭').click();
       });
       await t.action('Switch to Gallery through More Actions', () => more(page, /^切换到画廊视图/));
+      await galleryOrder(t, page, [a, b, z]);
+      await t.action('Search the full note body, sync the toolbar and return through Open in Editor', async () => {
+        const header = page.locator('.ax-gallery-header');
+        const search = header.getByRole('textbox', { name: '搜索画廊' });
+        await search.fill(keyword);
+        const card = page.locator('.ax-gallery [data-gallery-id]');
+        await t.until(() => card.evaluateAll(rows => rows.map(row => row.dataset.galleryId)), ids => ids.length === 1 && ids[0] === z.id,
+          'Gallery text search did not isolate the full body match');
+        await header.getByText('搜索结果', { exact: true }).waitFor();
+        await header.getByText('1 篇笔记', { exact: true }).waitFor();
+        await page.locator('.ax-toolbar-search').getByText(keyword, { exact: true }).waitFor();
+        await button(page, '全局搜索').click();
+        const omni = page.locator('.ax-search-dialog').getByRole('combobox');
+        await t.until(() => omni.inputValue(), value => value === keyword, 'Gallery query did not seed the global search');
+        await omni.press('Escape');
+        await page.locator('.ax-search-dialog').waitFor({ state: 'hidden' });
+        await button(page, '清除当前搜索与筛选').click();
+        t.assert(await search.inputValue() === '', 'Toolbar did not clear the shared Gallery search');
+        await card.filter({ has: page.getByText(z.title, { exact: true }) }).waitFor();
+        await button(header, '在编辑器中打开').click();
+        await noteEditor(page, z.id).waitFor();
+        await more(page, /^切换到画廊视图/);
+      });
       await galleryOrder(t, page, [a, b, z]);
       await t.action('Right-click the Zulu card and pin it', async () => {
         await page.locator('[data-gallery-id="' + z.id + '"]').click({ button: 'right' });

@@ -38,7 +38,7 @@ async function query(t, page, key, shortcut = false) {
   const from = t.result.rpc.length;
   await t.action('Open real global search and type a rapidly replaced query', async () => {
     if (shortcut) await page.keyboard.press(await primary(page) + '+Shift+F');
-    else await button(page, '全局搜索').click();
+    else await t.clickVisibleCenter(page, button(page, '全局搜索'));
     const input = modal(page).getByRole('combobox');
     await input.fill(key + 'discarded'); await input.fill(key);
   });
@@ -51,9 +51,9 @@ async function category(t, page, label, entities) {
   const from = t.result.rpc.length;
   const term = await modal(page).getByRole('combobox').inputValue();
   await t.action('Choose the real search scope ' + label, async () => {
-    await button(modal(page), '搜索范围').click();
+    await t.clickVisibleCenter(page, button(modal(page), '搜索范围'));
     const menu = page.getByRole('menu', { name: '搜索范围', exact: true });
-    await menu.getByRole('menuitemcheckbox', { name: label, exact: true }).click();
+    await t.clickVisibleCenter(page, menu.getByRole('menuitemcheckbox', { name: label, exact: true }));
     await modal(page).locator('.ax-omni-search[data-category="' + kind + '"]').waitFor();
   });
   await uiRPC(t, 'search', event => event.payload.query === term, from);
@@ -93,7 +93,7 @@ export const U08 = {
     await category(t, page, 'Pad', [all.canvas]); await category(t, page, 'Map', [all.topology]);
     await category(t, page, '附件', [all.attachment]);
     await t.action('Open the matching attachment from its real category',
-      () => candidates(page).filter({ hasText: all.attachment.title }).click());
+      () => t.clickVisibleCenter(page, candidates(page).filter({ hasText: all.attachment.title })));
     const owner = noteEditor(page, fileHit.noteId);
     await owner.locator('[data-segment-id="' + fileHit.segmentId + '"]').filter({ hasText: all.attachment.title }).waitFor();
     const target = await page.evaluate(async () => (await import('/src/store/index.ts')).useWorkspaceStore.getState().activeTarget);
@@ -116,9 +116,9 @@ export const U08 = {
     const commandPage = await t.newPage();
     await query(t, commandPage, key);
     await t.action('Choose the exact matching note, then execute >快捷键速查 in command mode', async () => {
-      await candidates(commandPage).filter({ hasText: all.note.title }).click();
+      await t.clickVisibleCenter(commandPage, candidates(commandPage).filter({ hasText: all.note.title }));
       await noteEditor(commandPage, all.note.id).waitFor();
-      await button(commandPage, '全局搜索').click();
+      await t.clickVisibleCenter(commandPage, button(commandPage, '全局搜索'));
       const input = modal(commandPage).getByRole('combobox');
       await input.fill('>快捷键速查');
       await candidates(commandPage).filter({ hasText: '快捷键速查' }).waitFor();

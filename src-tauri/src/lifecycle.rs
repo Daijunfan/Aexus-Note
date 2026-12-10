@@ -1,7 +1,7 @@
 mod coordinator;
 mod external_write;
 
-pub(crate) use external_write::{prepare_session_close, prepare_store_replacement, WorkspaceWritePermit};
+pub(crate) use external_write::{prepare_session_close, prepare_store_replacement, prepare_workspace_snapshot, WorkspaceWritePermit};
 
 use std::sync::Mutex;
 
@@ -15,6 +15,10 @@ pub(crate) struct LifecycleState(Mutex<Coordinator>);
 
 pub(crate) fn is_editor_window(label: &str) -> bool {
     label == "main" || label == "quick-note" || label.starts_with("note-")
+}
+
+pub(crate) fn is_workspace_window(label: &str) -> bool {
+    is_editor_window(label) || label == crate::settings_window::LABEL
 }
 
 fn audit_active(app: &AppHandle) -> bool {
@@ -157,7 +161,7 @@ pub(crate) fn cancel_session_lock_for_activity(app: &AppHandle) -> Result<(), St
 }
 
 fn require_editor(window: &WebviewWindow) -> Result<(), String> {
-    if is_editor_window(window.label()) {
+    if is_workspace_window(window.label()) {
         Ok(())
     } else {
         Err("This window is not an editable workspace.".to_owned())
@@ -237,7 +241,7 @@ pub(crate) async fn complete_close(
 
 pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
     let app = window.app_handle();
-    if !is_editor_window(window.label()) || audit_active(app) {
+    if !is_workspace_window(window.label()) || audit_active(app) {
         return;
     }
     match event {

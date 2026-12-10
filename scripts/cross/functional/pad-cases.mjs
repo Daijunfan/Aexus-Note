@@ -25,12 +25,17 @@ async function addShape(t, page, kind = '圆角卡片') {
   });
 }
 export const padCases = [
-  { id: 'P01', title: 'Real offline Draw.io insert, XML snapshot and DSL projection', async run(t) {
+  { id: 'P01', title: 'Blank Pad quick start, real Draw.io insert, XML snapshot and DSL projection', async run(t) {
     const { page, id, value } = await newPad(t);
-    await addShape(t, page); await t.flush(page);
+    const guide = page.locator('.pad-blank-guide');
+    await guide.getByText('拖入笔记，或添加形状', { exact: true }).waitFor();
+    await t.action('Insert a real rounded card using the blank canvas guide', () => guide.getByRole('button', { name: '添加形状', exact: true }).click());
+    await guide.waitFor({ state: 'hidden' });
+    await t.flush(page);
     const saved = await t.until(() => canvas(t, id), value => value.nodeCount === 1 && value.updatedAt > 0, 'Actual shape insert did not persist one node');
     const facts = await xmlFacts(page, saved.xmlContent), nodes = vertices(facts);
     t.assert(nodes.length === 1 && facts.length === saved.pageCount && edges(facts).length === saved.edgeCount, 'Independent XML shape/page/edge counts differ from stored metadata');
+    t.assert(/(?:^|;)arcSize=16;/.test(nodes[0].style), 'The blank canvas guide did not insert the rounded card preset');
     const geometry = nodes[0].geometry;
     t.assert(geometry && Number.isFinite(Number(geometry.x)) && Number.isFinite(Number(geometry.y)) &&
       Number(geometry.width) > 0 && Number(geometry.height) > 0, 'Actual shape geometry did not persist');
@@ -38,6 +43,7 @@ export const padCases = [
     const code = await editor.inputValue();
     t.assert((code.match(/^\s*node\s/gm) ?? []).length === 1, 'Actual Canvas insertion did not project one DSL node');
     const fresh = await reloadPad(t, id), freshCode = await codePanel(t, fresh);
+    t.assert(!await fresh.locator('.pad-blank-guide').isVisible(), 'The blank canvas guide reappeared after loading a nonempty Pad');
     t.assert((await freshCode.inputValue()).includes(nodes[0].id), 'Fresh actual DSL pane lost persisted cell identity');
     t.evidence('offline_canvas_snapshot', { beforeUpdatedAt: value.updatedAt, saved, independentXML: facts, actualDSL: code });
     t.result.scope = 'Actual offline iframe interaction and persistence; no native graphics FPS or pixel equivalence claim.';

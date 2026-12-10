@@ -15,6 +15,7 @@ pub(super) enum Action {
     Quit,
     Lock,
     Replace,
+    Snapshot,
 }
 
 #[derive(Clone, Serialize)]

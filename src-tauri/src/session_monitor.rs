@@ -166,8 +166,8 @@ pub(crate) fn record_activity(app: &AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn record_user_activity(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    if !lifecycle::is_editor_window(window.label()) {
-        return Err("Only an editor window can report user activity.".to_owned());
+    if !lifecycle::is_workspace_window(window.label()) {
+        return Err("Only a workspace window can report user activity.".to_owned());
     }
     record_activity(&app)
 }

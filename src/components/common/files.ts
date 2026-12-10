@@ -61,7 +61,7 @@ export async function importNotePath(path: string, folderId?: string): Promise<s
   return importNote({ path, ...conversion }, folderId);
 }
 
-export async function importNoteFiles(folderId?: string, onImported?: (lastId: string) => void): Promise<string[]> {
+export async function importNoteFiles(folderId?: string, onImported?: (lastId: string) => void | Promise<void>): Promise<string[]> {
   const english = document.documentElement.lang.startsWith('en');
   const imported: string[] = [], failures: string[] = [];
   const importOne = async (payload: Record<string, unknown>, filename: string) => {
@@ -85,7 +85,7 @@ export async function importNoteFiles(folderId?: string, onImported?: (lastId: s
     }
   }
   const last = imported.at(-1);
-  if (last) onImported?.(last);
+  if (last) await onImported?.(last);
   if (failures.length) {
     const summary = english
       ? `Imported ${imported.length} notes. Failed to import ${failures.length} files.`
@@ -190,4 +190,14 @@ export async function importNoteFolder(parentFolderId?: string): Promise<Record<
   if (typeof path !== 'string') return null;
   const convertedDocuments = await decodeRichTextFolder(path);
   return record(await request('note.importFolder', { path, convertedDocuments, ...(parentFolderId ? { parentFolderId } : {}) }));
+}
+
+export async function importNoteFolderSummary(): Promise<string | null> {
+  const result = await importNoteFolder();
+  if (!result) return null;
+  const notes = result.notesImported, folders = result.foldersCreated;
+  if (typeof notes !== 'number' || typeof folders !== 'number') throw new Error('导入响应缺少文件夹和笔记计数。');
+  return document.documentElement.lang.startsWith('en')
+    ? `Imported ${notes} note${notes === 1 ? '' : 's'} in ${folders} folder${folders === 1 ? '' : 's'}`
+    : `已导入 ${notes} 篇笔记与 ${folders} 个文件夹`;
 }

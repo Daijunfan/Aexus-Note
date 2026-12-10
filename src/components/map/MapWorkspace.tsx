@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CodeXml, FilePlus2, Link, Pencil, Plus, Redo2, StickyNote, Trash2, Undo2, X } from 'lucide-react';
+import { CodeXml, FilePlus2, FileText, Link, Link2Off, Pencil, Plus, Redo2, StickyNote, Trash2, Undo2, X } from 'lucide-react';
 import { MapFitSymbol, MapLayoutSymbol, TopologySymbol } from './MapSymbols';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { primaryModifier } from '../../api';
@@ -207,6 +207,9 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   };
   const toggleNote = (nodeId: string) => {
     run(flush().then(() => setOpenNodeId(current => current === nodeId ? null : nodeId)));
+  };
+  const revealBoundNote = (nodeId: string) => {
+    run(flush().then(() => setOpenNodeId(nodeId)));
   };
   const bind = async (nodeId: string, choice: BindingChoice) => {
     const node = map?.nodes.find(item => item.id === nodeId);
@@ -428,19 +431,34 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         {canRenameNode(contextNode) && <button className="map-menu-row" onClick={() => { editSelection({ kind: 'node', id: contextNode.id }); setMenu(null); }}>
           <Pencil size={14} /><span>{t('重命名节点', 'Rename Node')}</span>
         </button>}
-        {contextNode.noteBinding.kind !== 'none' && <button className="map-menu-row" onClick={() => { toggleNote(contextNode.id); setMenu(null); }}><StickyNote size={14} /><span>{t('打开绑定笔记', 'Open Bound Note')}</span></button>}
-        <button className="map-menu-row" onClick={() => setMenu({ kind: 'binding', anchor: menu.anchor, nodeId: contextNode.id })}><Link size={14} /><span>{t('笔记绑定…', 'Note Binding…')}</span></button>
+        {contextNode.noteBinding.kind === 'none' ? <>
+          <button className="map-menu-row" disabled={busy} onClick={() => { setMenu(null); void bind(contextNode.id, { kind: 'detached' }); }}><StickyNote size={14} /><span>{t('创建独立 Map 笔记（与 Notes 解耦）', 'Create Decoupled Map Note')}</span></button>
+          <button className="map-menu-row" disabled={busy} onClick={() => { setMenu(null); void bind(contextNode.id, { kind: 'notes' }); }}><FilePlus2 size={14} /><span>{t('在 Notes 中新建笔记并绑定', 'Create & Bind Note in Notes')}</span></button>
+          <button className="map-menu-row" onClick={() => setMenu({ kind: 'binding', anchor: menu.anchor, nodeId: contextNode.id })}><Link size={14} /><span>{t('绑定已有 Notes 笔记…', 'Bind Existing Note…')}</span></button>
+        </> : <>
+          <button className="map-menu-row" onClick={() => { revealBoundNote(contextNode.id); setMenu(null); }}><FileText size={14} /><span>{t('打开绑定笔记', 'Open Bound Note')}</span></button>
+          <button className={'map-menu-row' + (contextNode.noteBinding.kind === 'detachedMapNote' ? ' is-destructive' : '')} disabled={busy}
+            onClick={() => { setMenu(null); void bind(contextNode.id, { kind: 'none' }); }}><Link2Off size={14} /><span>{contextNode.noteBinding.kind === 'detachedMapNote'
+              ? t('解除绑定并删除 Map 笔记…', 'Unbind & Delete Map Note…') : t('解除笔记绑定', 'Unbind Note')}</span></button>
+        </>}
         <div className="map-menu-divider" /><button className="map-menu-row is-destructive" onClick={() => run(removeSelection({ kind: 'node', id: contextNode.id }))}><Trash2 size={14} /><span>{t('删除节点', 'Delete Node')}</span></button>
       </> : <>
-        <button className="map-menu-row" onClick={() => { addAtCenter(); setMenu(null); }}><Plus size={14} /><span>{t('新建节点', 'New Node')}</span></button>
-        <button className="map-menu-row" onClick={() => { setMenu(null); void createMap(); }}><FilePlus2 size={14} /><span>{t('新建图谱', 'New Map')}</span></button>
-        {menu.kind === 'overflow' && <button className="map-menu-row" onClick={() => { setRenamingMap(true); setMenu(null); }}><Pencil size={14} /><span>{t('重命名图谱', 'Rename Map')}</span></button>}
+        <button className="map-menu-row" onClick={() => {
+          if (menu.kind === 'context' && canvas.current) createNode(canvas.current.center());
+          else addAtCenter();
+          setMenu(null);
+        }}><Plus size={14} /><span>{t('新建节点', 'New Node')}</span></button>
+        {menu.kind === 'overflow' && <>
+          <button className="map-menu-row" onClick={() => { setMenu(null); void createMap(); }}><FilePlus2 size={14} /><span>{t('新建图谱', 'New Map')}</span></button>
+          <button className="map-menu-row" onClick={() => { setRenamingMap(true); setMenu(null); }}><Pencil size={14} /><span>{t('重命名图谱', 'Rename Map')}</span></button>
+          <div className="map-menu-divider" />
+          <button className="map-menu-row" disabled={!state.canUndo} onClick={() => { run(travelHistory('undo')); setMenu(null); }}><Undo2 size={14} /><span>{t('撤销', 'Undo')}</span></button>
+          <button className="map-menu-row" disabled={!state.canRedo} onClick={() => { run(travelHistory('redo')); setMenu(null); }}><Redo2 size={14} /><span>{t('重做', 'Redo')}</span></button>
+        </>}
         <div className="map-menu-divider" />
-        <button className="map-menu-row" disabled={!state.canUndo} onClick={() => { run(travelHistory('undo')); setMenu(null); }}><Undo2 size={14} /><span>{t('撤销', 'Undo')}</span></button>
-        <button className="map-menu-row" disabled={!state.canRedo} onClick={() => { run(travelHistory('redo')); setMenu(null); }}><Redo2 size={14} /><span>{t('重做', 'Redo')}</span></button>
-        <div className="map-menu-divider" />
-        <button className="map-menu-row" onClick={() => run(autoLayout())}><MapLayoutSymbol size={14} /><span>{t('自动整理布局', 'Auto Layout')}</span></button>
+        <button className="map-menu-row" onClick={() => { run(autoLayout()); setMenu(null); }}><MapLayoutSymbol size={14} /><span>{t('自动整理布局', 'Auto Layout')}</span></button>
         <button className="map-menu-row" onClick={() => { canvas.current?.fit(); setMenu(null); }}><MapFitSymbol size={14} /><span>{t('适应画布', 'Fit to View')}</span></button>
+        {menu.kind === 'context' && <div className="map-menu-divider" />}
         <button className="map-menu-row" onClick={() => { run(openCode()); setMenu(null); }}><CodeXml size={14} /><span>{t('拓扑代码…', 'Topology Code…')}</span></button>
       </>}
     </MapPopover>}

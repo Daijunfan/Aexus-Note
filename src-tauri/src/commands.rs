@@ -12,6 +12,8 @@ pub(crate) async fn request(
     payload: Value,
 ) -> Result<Value, String> {
     let store = state.snapshot();
+    let settings_snapshot = window.label() == crate::settings_window::LABEL
+        && matches!(operation.as_str(), "backup.create" | "note.exportAll");
     let permit: Option<lifecycle::WorkspaceWritePermit> = match operation.as_str() {
         "backup.restore" | "database.import" => {
             Some(lifecycle::prepare_store_replacement(&app, window.label()).await?)
@@ -19,6 +21,7 @@ pub(crate) async fn request(
         "note.close" | "note.lock" | "security.changePassword" => {
             Some(lifecycle::prepare_session_close(&app, window.label()).await?)
         }
+        _ if settings_snapshot => Some(lifecycle::prepare_workspace_snapshot(&app, window.label()).await?),
         _ => None,
     };
     let requested_id = payload.get("id")
@@ -35,7 +38,7 @@ pub(crate) async fn request(
             "backup.restore" | "database.import" | "security.changePassword" => Some(scope.acquire()?),
             _ => None,
         };
-        if permit.is_some() {
+        if permit.is_some() && !settings_snapshot {
             app.state::<crate::speech::SpeechState>().cancel_all();
         }
         let outcome = store.execute(&operation, payload);

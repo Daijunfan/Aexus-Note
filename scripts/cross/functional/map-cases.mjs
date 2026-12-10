@@ -231,4 +231,57 @@ export const mapCases = [
     await mapNode(fresh, editable.id).getByText(renamed, { exact: true }).waitFor();
     t.evidence('keyboard_delete_and_retained_note', { saved, retained });
   }},
+  { id: 'G05', title: 'Map context menus create, bind, open and unbind notes directly', async run(t) {
+    const { page, id, nodes } = await mapFixture(t);
+    const menu = page.getByRole('dialog', { name: '图谱操作', exact: true });
+    const context = node => mapNode(page, node.id).locator('.map-node-title').click({ button: 'right' });
+    const action = name => menu.getByRole('button', { name, exact: true }).click();
+    const readBinding = node => async () => (await topology(t, id)).nodes.find(item => item.id === node.id)?.noteBinding;
+    const pane = page.locator('.map-note-container');
+    await t.action('Verify the empty canvas opens the Swift action list', async () => {
+      await page.locator('.map-canvas').click({ button: 'right', position: { x: 46, y: 70 } });
+      await menu.waitFor();
+      t.assert(same(await menu.getByRole('button').allTextContents(), ['新建节点', '自动整理布局', '适应画布', '拓扑代码…']),
+        'Blank canvas context menu differs from the Swift action order');
+      await page.keyboard.press('Escape');
+    });
+    await t.action('Create a regular Note straight from the first node context menu', async () => {
+      await context(nodes[0]); await action('在 Notes 中新建笔记并绑定');
+    });
+    const linked = await t.until(readBinding(nodes[0]), value => value?.kind === 'linkedNote', 'Direct create did not bind a regular Note');
+    const note = await t.rpc('note.get', { id: linked.noteId });
+    t.assert(note.title === nodes[0].title, 'Context creation did not use the current node title');
+    await pane.waitFor();
+    await t.action('Open the already open note and then unbind it from the context menu', async () => {
+      await context(nodes[0]); await action('打开绑定笔记');
+      t.assert(await pane.isVisible(), 'Open Bound Note closed the already open split');
+      await context(nodes[0]); await action('解除笔记绑定');
+    });
+    await t.until(readBinding(nodes[0]), value => value?.kind === 'none', 'Regular note context unbind did not persist');
+    t.assert(!(await t.rpc('note.get', { id: note.id })).isDeleted, 'Regular Notes unbind deleted the note');
+    await t.action('Use Bind Existing Note from the same context menu', async () => {
+      await context(nodes[0]); await action('绑定已有 Notes 笔记…');
+      const picker = page.getByRole('dialog', { name: '节点笔记绑定', exact: true });
+      await picker.getByRole('textbox', { name: '搜索 Notes 笔记', exact: true }).fill(note.title);
+      await picker.getByRole('button', { name: note.title, exact: true }).click();
+    });
+    await t.until(readBinding(nodes[0]), value => value?.noteId === note.id, 'Existing Note picker did not persist the selected Note ID');
+    await t.action('Create a detached Map note directly on the other node', async () => {
+      await context(nodes[1]); await action('创建独立 Map 笔记（与 Notes 解耦）');
+    });
+    const detached = await t.until(readBinding(nodes[1]), value => value?.kind === 'detachedMapNote', 'Detached note creation did not bind the second node');
+    t.assert((await t.rpc('topology.detached.get', { id: detached.mapNoteId })).title === nodes[1].title,
+      'Detached note was not created with the second node title');
+    await t.action('Confirm the detached note deletion from its node context menu', async () => {
+      await context(nodes[1]); await action('解除绑定并删除 Map 笔记…');
+      await page.getByRole('button', { name: '解除绑定并删除', exact: true }).click();
+    });
+    const cleared = await t.until(readBinding(nodes[1]), value => value?.kind === 'none', 'Confirmed detached note unbind did not persist');
+    await pane.waitFor({ state: 'hidden' });
+    await t.action('Undo the detached note unbind from the actual Map canvas', async () => {
+      await page.locator('.map-canvas').focus(); await page.keyboard.press('ControlOrMeta+z');
+    });
+    const restored = await t.until(readBinding(nodes[1]), value => value?.mapNoteId === detached.mapNoteId, 'Undo did not restore the same detached note identity');
+    t.evidence('node_context_bindings', { linked, detached, cleared, restored });
+  }},
 ];

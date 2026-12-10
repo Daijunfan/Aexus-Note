@@ -89,6 +89,9 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
     case 'nodesRemovedFromDiagram': {
       const bridge = controller.bridge;
       if (!diagram || !bridge) return;
+      if ((type === 'nodesCreated' || type === 'nodesRestored') && Array.isArray(payload.nodes) && payload.nodes.length && !state.liveCanvasHasNodes) {
+        controller.patch({ liveCanvasHasNodes: true });
+      }
       await controller.writes.enqueue(() => controller.notes.handle(type, payload, diagram, bridge));
       controller.patch({ metadataRevision: state.metadataRevision + 1 });
       controller.options.onChanged();

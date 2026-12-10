@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { request, unlockNoteWithNativeAuth } from '../../api';
 import type { NoteVisibilityInvalidation } from '../../api';
+import { openSettingsWindow, setSettingsImportFolder } from '../../api/settings-window';
 import { useNotePassword } from '../notes/useNotePassword';
 import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import type { WorkspaceSection } from '../../types';
@@ -18,7 +20,7 @@ import { useInitialNoteSelection } from './useInitialNoteSelection';
 import type { ShellCommand } from './useShellCommands';
 import type { EditorCommandName } from '../editor/types';
 import { makeRichText, TEXT_COLORS } from '../editor/model';
-import { backupWorkspace, exportAllNotes, importNoteFiles, importNoteFolder, importNotePath } from '../common/files';
+import { backupWorkspace, exportAllNotes, importNoteFiles, importNoteFolderSummary, importNotePath } from '../common/files';
 import { isTextInput, message, record, text } from '../common/models';
 import type { NoteActionTarget } from '../common/models';
 
@@ -65,9 +67,19 @@ export function useAppController() {
   }, []);
   const [searchFolderId, setSearchFolderId] = useState<string | undefined>(undefined);
   const destination = useRef<CreationDestination>({});
-  const setCreationDestination = useCallback((value: CreationDestination) => { destination.current = value; }, []);
   const onError = useCallback((value: string) => setNotice({ text: value, error: true }), []);
   const notify = useCallback((value: string) => setNotice({ text: value, error: false }), []);
+  const setCreationDestination = useCallback((value: CreationDestination) => {
+    const folderChanged = destination.current.folderId !== value.folderId;
+    destination.current = value;
+    if (folderChanged && isTauri()) void setSettingsImportFolder(value.folderId).catch((failure: unknown) => onError(message(failure)));
+  }, [onError]);
+  const openSettings = () => {
+    if (!isTauri()) { setSettingsOpen(true); return; }
+    const title = document.documentElement.lang.startsWith('en') ? 'Settings' : '设置';
+    return setSettingsImportFolder(destination.current.folderId).then(() => openSettingsWindow(title))
+      .catch((failure: unknown) => onError(message(failure)));
+  };
   const session = useNoteSession(notesActive ? selectedId : null, state.revision, state.refresh);
   const [padActionNote, setPadActionNote] = useState<NoteActionTarget | null>(null);
   const [mapActionNote, setMapActionNote] = useState<NoteActionTarget | null>(null);
@@ -89,16 +101,16 @@ export function useAppController() {
   }), [flush]);
   const beforeMutation = useCallback(async () => { await flushWorkspaceChanges(); }, []);
   const retireReplacedWorkspace = useCallback(() => {
-    setVisibleNoteIds(undefined); setViewMode('list'); destination.current = {};
+    setVisibleNoteIds(undefined); setViewMode('list'); setCreationDestination({});
     setSearchFolderId(undefined); replaceFilter({}); setAttachmentQuery(''); setTemplatesOpen(false);
     storeGeneration.current += 1;
     initializedStudios.current.clear();
     setDeleting(null); setRestoreOpen(false); setPadActionNote(null); setMapActionNote(null);
-  }, []);
+  }, [setCreationDestination]);
   useInitialNoteSelection(retireReplacedWorkspace, onError);
   useEffect(() => {
-    if (!notice || notice.error) return;
-    const timer = setTimeout(() => setNotice(null), 4500); return () => clearTimeout(timer);
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 2200); return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
     if (typeof preferences.value.sidebarWidth === 'number') state.setSidebarWidth(preferences.value.sidebarWidth);
@@ -138,6 +150,14 @@ export function useAppController() {
     const normalized = ({ note: 'notes', page: 'notion', blockPage: 'notion', workspaceDatabase: 'database', workspaceItem: 'item', drawioDiagram: 'drawio', canvas: 'drawio', topologyMap: 'map', topology: 'map' } as Record<string, string>)[kind] ?? kind;
     if (normalized === 'mindMap' || normalized === 'mindmap' || normalized === 'mindMapNode') throw new Error(document.documentElement.lang.startsWith('en') ? 'The mind map feature has been removed.' : '思维导图功能已移除。');
     let targetId = id || null;
+    if (normalized === 'database' && !targetId) {
+      const databases = await request<Array<{ id: string; parentPageId?: string | null }>>('workspace.database.list');
+      if (storeGeneration.current !== generation) return;
+      const ids = new Set(databases.map(database => database.id));
+      const recent = useWorkspaceStore.getState().navigationHistory.slice().reverse().find(entry =>
+        entry.section === 'pages' && entry.id !== null && ids.has(entry.id));
+      targetId = recent?.id ?? databases.find(database => !database.parentPageId)?.id ?? databases[0]?.id ?? null;
+    }
     if (normalized === 'item') {
       const item = record(await request('workspace.item.get', { id }));
       if (storeGeneration.current !== generation) return;
@@ -280,15 +300,7 @@ export function useAppController() {
       if (generation === storeGeneration.current) state.navigateTo('notes', lastId);
     });
   };
-  const importFolder = async () => {
-    const result = await importNoteFolder();
-    if (!result) return null;
-    const notes = result.notesImported, folders = result.foldersCreated;
-    if (typeof notes !== 'number' || typeof folders !== 'number') throw new Error('导入响应缺少文件夹和笔记计数。');
-    return document.documentElement.lang.startsWith('en')
-      ? `Imported ${notes} note${notes === 1 ? '' : 's'} in ${folders} folder${folders === 1 ? '' : 's'}`
-      : `已导入 ${notes} 篇笔记与 ${folders} 个文件夹`;
-  };
+  const importFolder = importNoteFolderSummary;
   const createFolder = async (smart: boolean) => {
     const generation = storeGeneration.current;
     const target = smart ? 'tags' : 'notes';
@@ -305,7 +317,7 @@ export function useAppController() {
   const handlers: Record<string, ShellCommand> = {
     'file.newNote': () => create('notes'), 'file.newPage': () => create('pages'), 'file.newQuickNote': openQuickNote, 'window.quickNote': openQuickNote,
     'file.newFolder': () => createFolder(false), 'file.newSmartFolder': () => createFolder(true),
-    'file.fromTemplate': () => setTemplatesOpen(true), 'app.settings': () => setSettingsOpen(true),
+    'file.fromTemplate': () => setTemplatesOpen(true), 'app.settings': openSettings,
     'file.quickOpen': toggleSearch, 'edit.searchNotes': () => openSearch(true), 'edit.searchEverything': toggleSearch,
     'edit.link': () => {
       if (!state.isGlobalSearchOpen && isTextInput(document.activeElement) && window.getSelection()?.isCollapsed === false && command('link')) return;
@@ -396,6 +408,7 @@ export function useAppController() {
       });
     },
     onNew: () => create('notes'),
+    onOpenPassword: openMasterPassword,
     onQuickNote: () => withWorkspaceWriteBarrier(async () => {
       const id = await ensureQuickNote(preferences.value, state.refresh);
       if (id) {
@@ -406,7 +419,7 @@ export function useAppController() {
   });
   return { state, preferences, authentication, nativeUnlockBusy, unlockWithNativeAuth, submitPassword, master, openMasterPassword, welcome, welcomeOpen, setWelcomeOpen, section, selectedId, notesActive, viewMode, setViewMode, session, notice, setNotice, onError, notify, run, navigate, onOpen, openEntity, openNote, openNoteFromNodeFlow, openAttachmentNote, changeSection, selectRail, create, command, mutateNote, duplicate, noteActions, exportActive, openWindow, beforeMutation,
     importFiles, importFolder, sceneActionNote, setPadActionNote, setMapActionNote,
-    settingsOpen: settingsOpen || state.section === 'settings', openSettings: () => setSettingsOpen(true), closeSettings: () => { setSettingsOpen(false); closeModalSection(); },
+    settingsOpen: !isTauri() && (settingsOpen || state.section === 'settings'), openSettings, closeSettings: () => { setSettingsOpen(false); closeModalSection(); },
     templatesOpen: templatesOpen || state.section === 'templates', openTemplates: () => setTemplatesOpen(true), closeTemplates: () => { setTemplatesOpen(false); closeModalSection(); },
     openSearch, searchFolderId, goBack, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
     restoreBackup: async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(true)) notify('工作区已恢复'); }); },

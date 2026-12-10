@@ -154,18 +154,20 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, onOpen, onChanged
           { id: 'subpage', label: t('新建子页面', 'New Subpage'), icon: <PageBadge kind="notion" />, onSelect: () => void create('notion') },
         ]} />}
     </header>
-    <ul id={listId} hidden={!expanded} className="ax-subpages-list">
-      {children.map(child => {
-        const title = formatForDisplay(child.title) || t('无标题页面', 'Untitled Page');
-        return <li key={child.kind + ':' + child.id}>
-          <button type="button" className="ax-subpages-row" aria-label={title} onClick={() => onOpen(child.id, child.kind)}>
-            <span className="ax-subpages-badge" aria-hidden="true"><PageBadge kind={child.kind} icon={child.icon} locked={child.isLocked} /></span>
-            <span className="ax-subpages-name" style={{ fontSize: 12.5 * scale }}>{title}</span>
-            <span className="ax-subpages-kind">{child.kind === 'notes' ? t('笔记', 'Note') : t('页面', 'Page')}</span>
-            <ChevronRight size={11} strokeWidth={2.5} aria-hidden="true" />
-          </button>
-        </li>;
-      })}
-    </ul>
+    <div className="ax-subpages-content" data-collapsed={!expanded || undefined} inert={!expanded} aria-hidden={!expanded || undefined}>
+      <ul id={listId} className="ax-subpages-list">
+        {children.map(child => {
+          const title = formatForDisplay(child.title) || t('无标题页面', 'Untitled Page');
+          return <li key={child.kind + ':' + child.id}>
+            <button type="button" className="ax-subpages-row" aria-label={title} onClick={() => onOpen(child.id, child.kind)}>
+              <span className="ax-subpages-badge" aria-hidden="true"><PageBadge kind={child.kind} icon={child.icon} locked={child.isLocked} /></span>
+              <span className="ax-subpages-name" style={{ fontSize: 12.5 * scale }}>{title}</span>
+              <span className="ax-subpages-kind">{child.kind === 'notes' ? t('笔记', 'Note') : t('页面', 'Page')}</span>
+              <ChevronRight size={11} strokeWidth={2.5} aria-hidden="true" />
+            </button>
+          </li>;
+        })}
+      </ul>
+    </div>
   </section>;
 }

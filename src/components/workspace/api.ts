@@ -88,6 +88,10 @@ export const workspaceApi = {
     }));
   },
   async deletePage(id: string): Promise<void> { await afterWrites('page', id, current => request('pages.delete', { id, expectedUpdatedAt: token(current.updatedAt) })); },
+  async embedDatabase(id: string, title: string): Promise<BlockPage> {
+    await afterWrites('page', id, current => request('pages.embedDatabase', { pageId: id, title, expectedUpdatedAt: token(current.updatedAt) }));
+    return trackPage(await readPage(id));
+  },
   async convertPage(id: string): Promise<{ id: string }> { return afterWrites('page', id, current => request('pages.convertToNote', { id, expectedUpdatedAt: token(current.updatedAt) })); },
   async duplicatePage(id: string): Promise<BlockPage> { return trackPage(normalizePage(await afterWrites('page', id, current => request('tree.duplicate', { id, kind: 'notion', expectedUpdatedAt: token(current.updatedAt) })))); },
   async databases(): Promise<WorkspaceDatabase[]> { return (await request<unknown[]>('workspace.database.list')).map(value => trackDatabase(normalizeDatabase(value))); },
