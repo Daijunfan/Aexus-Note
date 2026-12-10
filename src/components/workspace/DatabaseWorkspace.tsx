@@ -1,0 +1,200 @@
+import { useEffect, useState } from 'react';
+import { BarChart3, CalendarDays, Check, ChevronDown, Columns3, Copy, LayoutGrid, List, MoreHorizontal, Pencil, Plus, Table2, Trash2, X } from 'lucide-react';
+import type { CSSProperties } from 'react';
+import { InlineDatabaseActions } from './InlineDatabaseActions';
+import type { InlineDatabaseOptions } from './InlineDatabaseActions';
+import type { LucideIcon } from 'lucide-react';
+import type { DatabaseViewProps, RowTemplate, SavedView, ViewType, WorkspaceDatabase, WorkspaceItem } from './domain';
+import { activeView, makeView, newId, retainActiveView, selectView, swatches, viewTypes } from './domain';
+import { addDays, startOfDay } from './dates';
+import { useDatabase } from './useDatabase';
+import { projectedGroups } from './query';
+import { QueryControls } from './QueryControls';
+import { TableView } from './TableView';
+import { BoardView, GalleryView } from './CardViews';
+import { ListView } from './ListView';
+import { CalendarView } from './CalendarView';
+import { TimelineView } from './TimelineView';
+import { ItemDetail } from './ItemDetail';
+import { ComputedValuesProvider } from './ComputedCell';
+import { consumeDatabaseLocation, useNavigationHandoff } from './navigation';
+import { EntityIcon, IconButton, MenuRow, Modal, Popover, Select, t } from './ui';
+
+export const viewIcons: Record<ViewType, LucideIcon> = { table: Table2, board: Columns3, timeline: BarChart3, list: List, calendar: CalendarDays, gallery: LayoutGrid };
+export function viewName(type: ViewType): string {
+  return ({ table: t('表格', 'Table'), board: t('看板', 'Board'), timeline: t('时间轴', 'Timeline'),
+    list: t('列表', 'List'), calendar: t('日历', 'Calendar'), gallery: t('画廊', 'Gallery') })[type];
+}
+function tabLabel(tab: SavedView): string {
+  const builtInName = tab.viewType[0].toUpperCase() + tab.viewType.slice(1);
+  return tab.name === builtInName || !tab.name ? viewName(tab.viewType) : tab.name;
+}
+
+export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpenNote, onDeleteDatabase, onTitle, inline, refreshRevision }: {
+  id: string; compact?: boolean; readOnly?: boolean; onOpenNote?: (id: string) => void; onDeleteDatabase?: (id: string) => void;
+  onTitle?: (title: string) => void; inline?: InlineDatabaseOptions; refreshRevision?: number;
+}) {
+  const data = useDatabase(id, refreshRevision);
+  const { database, loading, error, setError, onError } = data;
+  const [editing, setEditing] = useState<WorkspaceItem | null>(null);
+  const [renaming, setRenaming] = useState<SavedView | null>(null);
+  const [tabName, setTabName] = useState('');
+  const [menuTab, setMenuTab] = useState<string | null>(null);
+  const [newTabType, setNewTabType] = useState<ViewType>('timeline');
+  const [newTabName, setNewTabName] = useState('');
+  const [editingTitle, setEditingTitle] = useState(false), [title, setTitle] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [previewConfig, setPreviewConfig] = useState<WorkspaceDatabase['advancedConfig'] | null>(null);
+  const location = useNavigationHandoff().database;
+  useEffect(() => {
+    if (readOnly) {
+      setEditingTitle(false); setMenuTab(null); setRenaming(null); setConfirmDelete(false); setEditing(null);
+    } else setPreviewConfig(null);
+  }, [readOnly]);
+  useEffect(() => {
+    if (compact || readOnly || !location || location.databaseId !== id || loading || !database) return;
+    if (location.itemId) {
+      const target = data.allItems.find(item => item.id === location.itemId);
+      if (!target) { onError(t('找不到此数据库记录。', 'This database record could not be found.')); consumeDatabaseLocation(location); return; }
+      setEditing(target);
+    }
+    consumeDatabaseLocation(location);
+  }, [location, id, loading, database, data.allItems, compact, readOnly, onError]);
+  useEffect(() => { if (database) { setTitle(database.title); onTitle?.(database.title); } }, [database?.title, onTitle]);
+  if (loading && !database) return <div className="ax-loading" role="status">{t('正在载入数据库…', 'Loading database…')}</div>;
+  if (!database) return <div className="ax-workspace-error" role="alert">{error || t('数据库不存在。', 'Database not found.')}</div>;
+  const config = readOnly && previewConfig ? previewConfig : database.advancedConfig;
+  const current = activeView(config);
+  const saveConfig = (next: typeof config) => {
+    if (readOnly) { setPreviewConfig(next); void data.preview(next).catch(onError); }
+    else void data.onConfig(next).catch(onError);
+  };
+  const create = async (values: Partial<WorkspaceItem>, template?: RowTemplate | null) => {
+    const selected = template === undefined ? config.templates.find(value => value.id === config.defaultTemplateId) : template;
+    const defaults: Partial<WorkspaceItem> = selected ? {
+      title: selected.defaultTitle, notes: selected.defaultNotes, columnId: selected.defaultColumnId ?? undefined,
+      priority: selected.defaultPriority, isFlagged: selected.defaultIsFlagged, tags: [...selected.defaultTags],
+      propertyValues: structuredClone(selected.defaultPropertyValuesByKey),
+      subtasks: selected.defaultSubtasks.map((text, index) => ({ id: newId(), title: text, isCompleted: false, sortOrder: index })),
+      dueDate: selected.dueDateOffsetDays == null ? null : addDays(startOfDay(), selected.dueDateOffsetDays),
+    } : {};
+    const merged = { ...defaults, ...values, propertyValues: { ...defaults.propertyValues, ...values.propertyValues } };
+    merged.title = merged.title?.trim() || t('无标题', 'Untitled');
+    if (!merged.columnId) merged.columnId = database.columns.find(column => column.isDefaultNewItemStage && !column.isCompletedStage)?.id
+      ?? [...database.columns].sort((a, b) => a.sortOrder - b.sortOrder).find(column => !column.isCompletedStage)?.id
+      ?? database.columns[0]?.id;
+    const item = await data.onCreate(merged);
+    if (item && selected?.defaultDurationDays) {
+      const startDate = item.dueDate ?? startOfDay();
+      await data.onTimeline(item, { startDate, endDate: addDays(startDate, Math.max(1, selected.defaultDurationDays) - 1) });
+    }
+    return item ? data.currentItem(item.id) ?? item : undefined;
+  };
+  const createAndOpen = (template?: RowTemplate | null) => { void create({}, template).then(item => { if (item) setEditing(item); }).catch(onError); };
+  const props: DatabaseViewProps = {
+    database, items: data.items, config, compact, onOpenNote, groups: data.result ? projectedGroups(data.result.groups, data.items, config) : undefined, onOpen: item => { if (!readOnly) setEditing(item); },
+    onSave: readOnly ? async () => undefined : data.onSave, onCreate: readOnly ? async () => undefined : create,
+    onDelete: readOnly ? async () => undefined : data.onDelete, onConfig: readOnly ? async next => { saveConfig(next); } : data.onConfig,
+    onMove: readOnly ? async () => undefined : data.onMove, onTimeline: readOnly ? async () => undefined : data.onTimeline, onDatabase: readOnly ? async () => undefined : data.onDatabase, onError,
+  };
+  const addView = (type: ViewType) => {
+    const saved = retainActiveView(config), tab = makeView(type, newTabName.trim() || undefined);
+    saveConfig(selectView({ ...saved, viewTabs: [...saved.viewTabs, tab] }, tab.id));
+  };
+  const duplicateView = (tab: SavedView) => {
+    const saved = retainActiveView(config);
+    const source = saved.viewTabs.find(value => value.id === tab.id) ?? tab;
+    const copy = { ...structuredClone(source), id: newId(), name: tabLabel(source) + t(' 副本', ' Copy') };
+    saveConfig(selectView({ ...saved, viewTabs: [...saved.viewTabs, copy] }, copy.id));
+  };
+  const removeView = (tab: SavedView) => {
+    if (config.viewTabs.length <= 1) return;
+    const remaining = config.viewTabs.filter(value => value.id !== tab.id);
+    saveConfig(selectView({ ...config, viewTabs: remaining }, tab.id === config.activeViewTabId ? remaining[0].id : config.activeViewTabId ?? remaining[0].id));
+  };
+  const hex = database.colorHex?.trim().replace(/^#/, '');
+  const tint = /^[0-9a-f]{6}$/i.test(hex) && hex.toLowerCase() !== '007aff' ? '#' + hex : 'var(--ws-accent)';
+  return <section style={{ '--db-tint': tint } as CSSProperties} className={`ax-database ${compact ? 'is-compact' : ''}`} aria-label={database.title || t('数据库', 'Database')}>
+    <header className={`ax-database-header ${readOnly ? 'is-readonly' : ''}`}>
+      <Popover disabled={readOnly} title={t('数据库图标与颜色', 'Database Icon and Color')} className="ax-database-icon"
+        label={<EntityIcon icon={database.icon} database size={compact ? 15 : 16} />} width={230}>
+        <div className="ax-control-popover"><label>{t('图标', 'Icon')}<input aria-label={t('数据库图标', 'Database icon')} value={database.icon}
+          onChange={event => { void data.onDatabase({ ...database, icon: event.target.value }).catch(onError); }} /></label>
+          <div className="ax-swatch-row">{swatches.map(color => <button key={color} style={{ background: color }} aria-label={color}
+            onClick={() => { void data.onDatabase({ ...database, colorHex: color }).catch(onError); }} />)}</div></div>
+      </Popover>
+      {editingTitle && !readOnly ? <input className="ax-database-title-input" autoFocus value={title} onChange={event => setTitle(event.target.value)}
+        onBlur={() => { setEditingTitle(false); if (title !== database.title) void data.onDatabase({ ...database, title: title.trim() || t('无标题数据库', 'Untitled Database') }).catch(onError); }}
+        onKeyDown={event => { if (!event.nativeEvent.isComposing && event.key === 'Enter') event.currentTarget.blur();
+          if (!event.nativeEvent.isComposing && event.key === 'Escape') { setTitle(database.title); setEditingTitle(false); } }} />
+        : <button className="ax-database-title" title={t('重命名数据库', 'Rename database')} onClick={() => { if (!readOnly) setEditingTitle(true); }}>{database.title || t('无标题数据库', 'Untitled Database')}</button>}
+      <span className="ax-count-badge">{compact || data.items.length === data.allItems.length ? data.allItems.length : data.items.length + '/' + data.allItems.length}</span><span className="ax-header-spacer" />
+      {data.saving > 0 && <span className="ax-save-status" role="status">{t('保存中…', 'Saving…')}</span>}
+      {compact ? <InlineDatabaseActions database={database} count={data.allItems.length} options={inline}
+        readOnly={readOnly} onRename={() => setEditingTitle(true)} onError={onError}
+        onCreate={async value => { await create({ title: value }, null); }} /> : !readOnly && <div className="ax-new-split"><button className="ax-primary-button" onClick={() => createAndOpen()}><Plus size={13} />{t('新建', 'New')}</button>
+        <Popover align="end" className="ax-primary-button ax-new-chevron" title={t('新建方式', 'New Record Options')} label={<ChevronDown size={12} />}>
+          {close => <><MenuRow icon={Plus} onClick={() => { createAndOpen(null); close(); }}>{t('空白记录', 'Blank Record')}</MenuRow>
+            {config.templates.map(template => <MenuRow key={template.id} onClick={() => { createAndOpen(template); close(); }}><EntityIcon icon={template.icon} size={14} />{template.name}</MenuRow>)}</>}
+        </Popover></div>}
+      {!compact && !readOnly && onDeleteDatabase && <Popover align="end" label={<MoreHorizontal size={16} />} title={t('数据库选项', 'Database Options')}>
+        {close => <><MenuRow icon={Pencil} onClick={() => { setEditingTitle(true); close(); }}>{t('重命名', 'Rename')}</MenuRow>
+          <MenuRow icon={Trash2} danger onClick={() => { setConfirmDelete(true); close(); }}>{t('删除数据库', 'Delete Database')}</MenuRow></>}
+      </Popover>}
+    </header>
+    <nav className="ax-view-tabs" aria-label={t('数据库视图', 'Database views')}>
+      {config.viewTabs.map(tab => { const Icon = viewIcons[tab.viewType] ?? Table2; return <div key={tab.id}
+        onContextMenu={event => { if (!readOnly) { event.preventDefault(); event.stopPropagation(); setMenuTab(tab.id); } }}
+        className={`ax-view-tab ${current?.id === tab.id ? 'is-selected' : ''}`}>
+        <button aria-current={current?.id === tab.id ? 'page' : undefined} onClick={() => saveConfig(selectView(config, tab.id))}><Icon size={15} strokeWidth={current?.id === tab.id ? 2.2 : 1.9} />{tabLabel(tab)}</button>
+        <Popover open={menuTab === tab.id} onOpenChange={open => setMenuTab(open ? tab.id : null)}
+          disabled={readOnly} label={<ChevronDown size={10} />} title={t('视图选项', 'View Options')} width={230}>{close => <>
+          <MenuRow icon={Pencil} onClick={() => { setRenaming(tab); setTabName(tabLabel(tab)); close(); }}>{t('重命名视图', 'Rename View')}</MenuRow>
+          <MenuRow icon={Copy} onClick={() => { duplicateView(tab); close(); }}>{t('复制视图', 'Duplicate View')}</MenuRow><div className="ax-menu-divider" />
+          {viewTypes.map(type => <MenuRow key={type} icon={viewIcons[type]} selected={tab.viewType === type} onClick={() => {
+            const selected = selectView(config, tab.id);
+            saveConfig({ ...selected, activeViewType: type }); close();
+          }}>{viewName(type)}</MenuRow>)}
+          <div className="ax-menu-divider" /><MenuRow icon={Trash2} danger disabled={config.viewTabs.length < 2}
+            onClick={() => { removeView(tab); close(); }}>{t('删除视图', 'Delete View')}</MenuRow>
+        </>}</Popover></div>; })}
+      {!readOnly && <Popover className="ax-add-view" width={280} title={t('新建自定义数据库视图', 'Create a new custom database view')}
+        label={<><Plus size={12} strokeWidth={2.8} />{t('视图', 'View')}</>}
+        onOpenChange={open => { if (open) { setNewTabName(''); setNewTabType('timeline'); } }}>
+        {close => <div className="ax-control-popover ax-add-view-menu">
+          <strong>{t('新建自定义数据库视图', 'New Saved Database View')}</strong>
+          <input autoFocus placeholder={t('视图名称（如 迭代时间轴）', 'View Name (e.g. Sprint Timeline)')}
+            aria-label={t('视图名称', 'View Name')} value={newTabName} onChange={event => setNewTabName(event.target.value)} />
+          <div className="ax-control-line">{t('布局', 'Layout')}<Select value={newTabType} label={t('布局', 'Layout')}
+            options={viewTypes.map(value => ({ value, label: viewName(value) }))} onChange={value => setNewTabType(value as ViewType)} /></div>
+          <button type="button" className="ax-primary-button" onClick={() => { addView(newTabType); close(); }}>{t('创建视图', 'Create View')}</button>
+        </div>}
+      </Popover>}
+    </nav>
+    {!readOnly && <QueryControls database={database} config={config} query={data.query} onQuery={data.setQuery}
+      onConfig={data.onConfig} onDatabase={data.onDatabase} onError={onError} compact={compact} />}
+    {error && <div className="ax-error-banner" role="alert"><span>{error}</span><button className="ax-secondary-button" onClick={() => void data.retry().catch(onError)}>{t('重新载入并重试编辑', 'Reload and Retry Edits')}</button><IconButton icon={X} label={t('关闭', 'Dismiss')} onClick={() => setError('')} /></div>}
+    <ComputedValuesProvider value={data.result?.computedByItem ?? {}}><fieldset disabled={readOnly} className={`ax-database-content view-${config.activeViewType} ${readOnly ? 'is-readonly' : ''}`} aria-busy={loading}>
+      {config.activeViewType === 'table' && <TableView {...props} summaries={data.result?.summaries} />}
+      {config.activeViewType === 'board' && <BoardView {...props} />}
+      {config.activeViewType === 'list' && <ListView {...props} />}
+      {config.activeViewType === 'gallery' && <GalleryView {...props} />}
+      {config.activeViewType === 'calendar' && <CalendarView {...props} />}
+      {config.activeViewType === 'timeline' && <TimelineView {...props} />}
+    </fieldset></ComputedValuesProvider>
+    {!readOnly && editing && <ItemDetail key={editing.id} item={data.allItems.find(item => item.id === editing.id) ?? editing} database={database}
+      onSave={async item => { await data.onSave(item); return data.currentItem(item.id); }} onDelete={data.onDelete} onError={onError} onRetry={data.retry} onClose={() => setEditing(null)} onOpenNote={onOpenNote} />}
+    {!readOnly && renaming && <Modal title={t('重命名视图', 'Rename View')} onClose={() => setRenaming(null)} footer={<>
+      <button className="ax-secondary-button" onClick={() => setRenaming(null)}>{t('取消', 'Cancel')}</button>
+      <button className="ax-primary-button" onClick={() => {
+        saveConfig({ ...config, viewTabs: config.viewTabs.map(tab => tab.id === renaming.id ? { ...tab, name: tabName.trim() || viewName(tab.viewType) } : tab) }); setRenaming(null);
+      }}><Check size={13} />{t('保存', 'Save')}</button></>}>
+      <input autoFocus value={tabName} aria-label={t('视图名称', 'View name')} onChange={event => setTabName(event.target.value)} />
+    </Modal>}
+    {!readOnly && confirmDelete && onDeleteDatabase && <Modal title={t('删除数据库？', 'Delete Database?')} onClose={() => setConfirmDelete(false)} footer={<>
+      <button className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
+      <button className="ax-danger-button" onClick={() => { setConfirmDelete(false); onDeleteDatabase(database.id); }}>{t('删除', 'Delete')}</button></>}>
+      <p>{t('此数据库中的所有记录也会被删除。', 'All records in this database will also be deleted.')}</p><strong>{database.title}</strong>
+    </Modal>}
+  </section>;
+}

@@ -1,0 +1,145 @@
+/* DrawioStyleInspectorPopover.swift; adaptive fills from AexusDesignSystem.swift. */
+.pad-style-inspector {
+  --pad-style-accent: var(--pad-accent, var(--accent));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 364px;
+  max-width: calc(100vw - 24px);
+  padding: 14px;
+  color: var(--aexus-ink);
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif);
+  font-size: 11px;
+  line-height: 1.2;
+}
+.pad-style-inspector *, .pad-style-inspector *::before, .pad-style-inspector *::after { box-sizing: border-box; }
+.pad-style-inspector button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--aexus-ink);
+  font: inherit;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color var(--duration-hover, 120ms) ease-out, box-shadow var(--duration-hover, 120ms) ease-out, transform var(--duration-press, 180ms) var(--ease-snappy, ease-out);
+}
+.pad-style-inspector button:disabled { opacity: 1; cursor: default; }
+.pad-style-inspector button:not(:disabled):active { transform: scale(var(--pad-style-press-scale, .95)); }
+.pad-style-inspector button:focus-visible { outline: 2px solid color-mix(in srgb, var(--pad-style-accent) 70%, transparent); outline-offset: 2px; }
+.pad-style-inspector svg { flex: 0 0 auto; }
+.pad-style-inspector hr { flex: 0 0 auto; width: 100%; height: 1px; border: 0; margin: 0; background: var(--native-separator); opacity: .45; }
+
+.pad-style-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pad-style-heading > svg { color: var(--pad-style-accent); }
+.pad-style-heading > strong { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad-style-heading > span { flex: 0 0 auto; margin-left: 4px; color: var(--aexus-ink-tertiary); font-size: 10.5px; white-space: nowrap; }
+.pad-style-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pad-style-section > h3 { margin: 0; font-size: 11px; font-weight: 600; color: var(--aexus-ink-secondary); }
+.pad-style-palette-section { gap: 7px; }
+.pad-style-palette-section[data-disabled="true"], .pad-style-stroke-section[data-disabled="true"] { opacity: .55; }
+
+.pad-style-palettes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.pad-style-inspector .pad-style-swatch {
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  border-radius: 8.5px;
+  font-size: 10.5px;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--aexus-control) 45%, transparent);
+  box-shadow: inset 0 0 0 .7px var(--aexus-hairline);
+}
+.pad-style-inspector .pad-style-swatch:not(:disabled):hover { background: var(--aexus-hover); }
+.pad-style-inspector .pad-style-swatch[aria-pressed="true"] {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--pad-style-stroke) 14%, transparent);
+  box-shadow: inset 0 0 0 1.1px color-mix(in srgb, var(--pad-style-stroke) 65%, transparent);
+}
+.pad-style-swatch-circle { width: 22px; height: 22px; border-radius: 50%; border: 2.2px solid var(--pad-style-stroke); background: var(--pad-style-fill); }
+
+.pad-style-stroke-section { gap: 9px; }
+.pad-style-stroke-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pad-style-spacer { flex: 1; min-width: 2px; }
+.pad-style-weights { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; background: var(--aexus-control); }
+.pad-style-inspector .pad-style-weight { border-radius: 6.5px; padding: 4.5px 8.5px; white-space: nowrap; }
+.pad-style-inspector .pad-style-weight:not(:disabled):hover,
+.pad-style-inspector .pad-style-route:not(:disabled):hover { background: var(--aexus-hover); }
+.pad-style-inspector :is(.pad-style-weight, .pad-style-route)[aria-pressed="true"] { background: var(--aexus-card); color: var(--pad-style-accent); font-weight: 600; }
+.pad-style-inspector .pad-style-toggle { gap: 4px; padding: 5px 8px; border-radius: 7px; background: var(--aexus-control); white-space: nowrap; }
+.pad-style-inspector .pad-style-toggle:not(:disabled):hover { background: var(--aexus-hover); }
+.pad-style-inspector .pad-style-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--pad-style-accent) 15%, transparent);
+  box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--pad-style-accent) 36%, transparent);
+  color: var(--pad-style-accent);
+  font-weight: 600;
+}
+.pad-style-routing { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 2.5px; border-radius: 8.5px; background: var(--aexus-control); }
+.pad-style-routing[data-disabled="true"] { opacity: .45; }
+.pad-style-inspector .pad-style-route { --pad-style-press-scale: .96; gap: 4px; padding: 5px 0; border-radius: 6.5px; white-space: nowrap; }
+.pad-style-route > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.pad-style-align-row { display: flex; align-items: center; gap: 4px; }
+.pad-style-align-row[data-disabled="true"] { opacity: .45; }
+.pad-style-inspector .pad-style-align-button {
+  --pad-style-press-scale: .94;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 26px;
+  border-radius: 6.5px;
+  background: var(--aexus-control);
+}
+.pad-style-inspector .pad-style-align-button:not(:disabled):hover { background: var(--aexus-hover); }
+.pad-style-layout-row { display: flex; gap: 8px; }
+.pad-style-inspector .pad-style-action {
+  --pad-style-press-scale: .96;
+  flex: 1;
+  gap: 4.5px;
+  border-radius: 7.5px;
+  padding: 6px;
+  background: var(--aexus-control);
+}
+.pad-style-action > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad-style-inspector .pad-style-action:not(:disabled):hover { background: var(--aexus-hover); }
+.pad-style-inspector .pad-style-layout { padding: 6.5px 0; border-radius: 8px; font-size: 11.5px; }
+.pad-style-inspector .pad-style-layout:disabled { opacity: .45; }
+
+.pad-style-bound-note {
+  --pad-bound-note-accent: var(--pad-style-accent);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6.5px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pad-bound-note-accent) 15%, transparent);
+}
+/* Native detached-note purple is also the Pad overlay's #AF52DE. */
+.pad-style-bound-note.is-detached { --pad-bound-note-accent: #AF52DE; }
+.pad-style-bound-note > svg { color: var(--pad-bound-note-accent); }
+.pad-style-bound-note > strong { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad-style-inspector .pad-style-bound-note > button { flex: 0 0 auto; border-radius: 6px; padding: 3px 7px; color: var(--pad-bound-note-accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.pad-style-inspector .pad-style-bound-note > button:not(:disabled):hover { background: var(--aexus-hover); }
+.pad-style-note-actions { display: flex; gap: 6px; }
+.pad-style-note-actions.is-unbound { gap: 7px; }
+
+@media (max-width: 360px) {
+  .pad-style-heading { flex-wrap: wrap; }
+  .pad-style-heading > span { flex-basis: 100%; margin-left: 0; }
+  .pad-style-stroke-row { flex-wrap: wrap; }
+  .pad-style-stroke-row > .pad-style-spacer { display: none; }
+  .pad-style-align-row { gap: 3px; }
+  .pad-style-inspector .pad-style-align-button { flex-basis: 25px; width: 25px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pad-style-inspector button { transition: none; }
+  .pad-style-inspector button:not(:disabled):active { transform: none; }
+}

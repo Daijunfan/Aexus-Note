@@ -1,0 +1,65 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { FileText, LockKeyhole, Search, X } from 'lucide-react';
+import { errorMessage, isPrivateNote } from './types';
+import type { PadNoteSummary, Translate } from './types';
+
+export function PadModal({ title, children, onClose, closeLabel = 'Close', accentHex }: { title: string; children: ReactNode; onClose: () => void; closeLabel?: string; accentHex?: string }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  const id = useId();
+  useEffect(() => {
+    const previous = document.activeElement;
+    (dialog.current?.querySelector<HTMLElement>('input, textarea') ?? dialog.current?.querySelector<HTMLElement>('button'))?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
+  }, []);
+  return createPortal(<div className="pad-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div ref={dialog} className="pad-modal" style={accentHex ? { '--pad-accent': accentHex, '--pad-accent-ink': accentHex } as CSSProperties : undefined} data-workspace-focus="dialog" role="dialog" aria-modal="true" aria-labelledby={id} onKeyDown={(event) => {
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
+      if (event.key === 'Tab') {
+        const items = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]') ?? []);
+        const first = items[0]; const last = items.at(-1);
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      }
+    }}><header><h2 id={id}>{title}</h2><button type="button" className="pad-icon-button" aria-label={closeLabel} onClick={onClose}><X size={16}/></button></header>{children}</div>
+  </div>, document.body);
+}
+
+export function PadTextDialog({ title, initialValue, description, submitLabel, t, onClose, onSubmit, danger = false }: {
+  title: string; initialValue?: string; description?: string; submitLabel: string; t: Translate;
+  onClose: () => void; onSubmit: (value: string) => Promise<void>; danger?: boolean;
+}) {
+  const [value, setValue] = useState(initialValue ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <PadModal title={title} closeLabel={t('关闭', 'Close')} onClose={() => { if (!busy) onClose(); }}>
+    <form onSubmit={(event) => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(value.trim()).then(onClose).catch((reason: unknown) => setError(errorMessage(reason))).finally(() => setBusy(false)); }}>
+      {description && <p className="pad-dialog-description">{description}</p>}
+      {initialValue !== undefined && <input className="pad-text-field" autoFocus value={value} aria-label={title} disabled={busy} onChange={(event) => setValue(event.target.value)} onFocus={(event) => event.target.select()}/>}
+      {error && <p className="pad-inline-error" role="alert">{error}</p>}
+      <footer><button type="button" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" className={danger ? 'pad-danger-button' : 'pad-primary-button'} disabled={busy || (initialValue !== undefined && !value.trim())}>{busy ? t('处理中…', 'Working…') : submitLabel}</button></footer>
+    </form>
+  </PadModal>;
+}
+
+export function PadNotePicker({ notes, t, onClose, onPick, onCreate, accentHex }: {
+  notes: PadNoteSummary[]; t: Translate; accentHex?: string; onClose: () => void; onPick: (note: PadNoteSummary) => Promise<void>;
+  onCreate: (title: string, detached: boolean) => Promise<void>;
+}) {
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const matching = notes.filter((note) => !isPrivateNote(note) && note.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const act = (action: () => Promise<void>) => { setBusy(true); setError(''); void action().then(onClose).catch((reason: unknown) => setError(errorMessage(reason))).finally(() => setBusy(false)); };
+  return <PadModal title={t('绑定笔记', 'Bind a note')} closeLabel={t('关闭', 'Close')} accentHex={accentHex} onClose={() => { if (!busy) onClose(); }}>
+    <div className="pad-note-picker">
+      <label className="pad-search-field"><Search size={14}/><input value={query} placeholder={t('搜索笔记或输入新标题', 'Search notes or enter a title')} aria-label={t('搜索笔记', 'Search notes')} onChange={(event) => setQuery(event.target.value)}/></label>
+      <div className="pad-picker-list">{matching.map((note) => <button type="button" key={note.id} disabled={busy} onClick={() => act(() => onPick(note))}><FileText size={14}/><span>{note.title || t('无标题笔记', 'Untitled Note')}</span></button>)}{matching.length === 0 && <p>{t('没有匹配的笔记', 'No matching notes')}</p>}</div>
+      <button type="button" className="pad-picker-action" disabled={busy || !query.trim()} onClick={() => act(() => onCreate(query.trim(), false))}><FileText size={14}/>{t('新建 Notes 笔记', 'Create a Notes note')}</button>
+      <button type="button" className="pad-picker-action" disabled={busy || !query.trim()} onClick={() => act(() => onCreate(query.trim(), true))}><LockKeyhole size={14}/>{t('新建 Pad 独立笔记', 'Create a Pad-only note')}</button>
+      {error && <p className="pad-inline-error" role="alert">{error}</p>}
+    </div>
+  </PadModal>;
+}

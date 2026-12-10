@@ -1,0 +1,84 @@
+.ax-workspace .ax-page-actionbar {
+  display:flex; flex:none; align-items:center; gap:6px; height:44px; padding-inline:16px;
+  background:var(--page-canvas); box-shadow:inset 0 -.5px var(--page-border); color:var(--page-ink);
+}
+.ax-workspace .ax-page-navigation,.ax-workspace .ax-page-actions,.ax-workspace .ax-page-history,
+.ax-workspace .ax-page-crumbs,.ax-workspace .ax-page-ancestors,.ax-workspace .ax-page-ancestors > div,
+.ax-workspace .ax-page-crumbs strong,.ax-workspace .ax-page-ancestors button {display:flex; align-items:center; min-width:0}
+.ax-workspace .ax-page-navigation {flex:1; gap:8px}
+.ax-workspace .ax-page-actions {gap:6px; flex:none}
+.ax-workspace .ax-page-actions > .ax-popover-trigger,.ax-workspace .ax-page-actions > .ax-icon-button,
+.ax-workspace .ax-page-history .ax-icon-button {height:28px; width:28px; border-radius:6px; color:color-mix(in srgb,var(--page-ink) 75%,transparent)}
+.ax-workspace .ax-page-actions > .ax-icon-button.is-active {color:#e5a900; background:transparent}
+.ax-workspace .ax-page-actions > .ax-icon-button.is-active svg {fill:currentColor}
+.ax-workspace .ax-page-count {padding-right:4px;color:color-mix(in srgb,var(--page-ink) 45%,transparent);font:inherit;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ax-workspace .ax-page-history {gap:2px;flex:none}
+.ax-workspace .ax-page-history .ax-icon-button {color:var(--ws-ink)}
+.ax-workspace .ax-page-history .ax-icon-button:disabled {opacity:.28}
+.ax-workspace .ax-page-history svg {stroke-width:2.5}
+.ax-workspace .ax-page-nav-divider {width:.5px; height:16px; flex:none; background:var(--page-border)}
+.ax-workspace .ax-page-crumbs {gap:4px; color:var(--page-muted); font-size:13px; flex:1; container-type:inline-size}
+.ax-workspace .ax-page-crumbs > .ax-icon-button {min-width:24px; color:var(--page-muted)}
+.ax-workspace .ax-page-crumbs > span,.ax-workspace .ax-page-ancestors > div > span,.ax-workspace .ax-page-ancestors-menu > span {opacity:.46; padding-inline:1px; font-size:12.5px}
+.ax-workspace .ax-page-crumbs strong,.ax-workspace .ax-page-ancestors button {padding:3.5px 6px;gap:5px}
+.ax-workspace .ax-page-crumbs strong {color:var(--page-ink); font-weight:550}
+.ax-workspace .ax-page-crumbs strong span,.ax-workspace .ax-page-ancestors button span {white-space:nowrap; text-overflow:ellipsis; overflow:hidden}
+.ax-workspace .ax-page-ancestors,.ax-workspace .ax-page-ancestors > div {gap:4px; overflow:hidden}
+.ax-workspace .ax-page-ancestors {max-width:62%}
+.ax-workspace .ax-page-ancestors button:hover {border-radius:4px; background:var(--page-hover)}
+.ax-workspace .ax-page-ancestors-menu {display:none; align-items:center; gap:4px}
+@container (max-width:480px) {
+  .ax-workspace .ax-page-ancestors {display:none}
+  .ax-workspace .ax-page-ancestors-menu {display:flex}
+}
+@container (max-width:560px) {
+  .ax-workspace .ax-page-count {display:none}
+  .ax-workspace .ax-page-actionbar {padding-inline:8px}
+}
+.ax-workspace .ax-page-child-strip {
+  display:block; box-sizing:border-box; width:100%; min-width:0; padding:0; border:0;
+  margin:12px 0 0; border-radius:10px; overflow:hidden; background:color-mix(in srgb,var(--page-elevated) 55%,transparent);
+  box-shadow:0 0 0 .85px var(--page-border); color:var(--ws-ink);
+}
+.ax-workspace .ax-page-child-strip > header {display:flex; align-items:center; gap:6px; min-height:32px; margin:0; padding:8px 11px; font-size:11.5px; font-weight:600; color:var(--ws-muted)}
+.ax-workspace .ax-page-child-strip > header > svg,.ax-workspace .ax-page-child-strip > div > button > i {color:var(--ws-accent)}
+.ax-workspace .ax-page-child-strip small {color:var(--ws-muted); background:color-mix(in srgb,var(--ws-ink) 5%,transparent); padding:2px 6px; border-radius:100px; font-size:10px; line-height:13px; font-weight:500}
+.ax-workspace .ax-page-child-strip > header > small {background:color-mix(in srgb,var(--ws-ink) 6%,transparent);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;padding-block:1.5px}
+.ax-workspace .ax-page-child-strip > header > button {
+  display:inline-flex; align-items:center; gap:4px; margin-left:auto; color:var(--ws-accent); background:color-mix(in srgb,var(--ws-accent) 9%,transparent);
+  font-size:11px; font-weight:550; padding:3.5px 8px; border-radius:6px; line-height:14px; white-space:nowrap;
+}
+.ax-workspace .ax-page-child-strip > header > button:hover {background:color-mix(in srgb,var(--ws-accent) 16%,transparent)}
+.ax-workspace .ax-page-child-strip > header > button:active {transform:scale(.97)}
+.ax-workspace .ax-page-child-strip > div {display:flex;flex-direction:column;gap:.6px;margin:0;padding:3.75px 0 3px;box-shadow:inset 0 .75px color-mix(in srgb,var(--page-border) 65%,transparent)}
+.ax-workspace .ax-page-child-strip > div > button {position:relative;display:flex;align-items:center;width:100%;min-width:0;min-height:35px;margin:0;gap:9px;padding:7.5px 11px;text-align:left;color:var(--ws-ink);font:inherit;font-size:calc(13px * var(--page-zoom,1));line-height:1.25;font-weight:500}
+.ax-workspace .ax-page-child-strip > div > button:hover {background:var(--page-hover)}
+.ax-workspace .ax-page-child-strip > div > button + button::before {content:"";position:absolute;top:-.6px;left:40px;right:0;height:.6px;background:color-mix(in srgb,var(--page-border) 45%,transparent)}
+.ax-workspace .ax-page-child-strip > div > button > i {display:grid;place-items:center;width:20px;height:20px;flex:none;font-style:normal}
+.ax-workspace .ax-page-child-strip > div > button > span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ax-workspace .ax-page-child-strip > div > button > svg {color:var(--page-placeholder)}
+:root[data-theme="dark"] .ax-workspace .ax-page-child-strip {background:color-mix(in srgb,var(--page-elevated) 62%,transparent)}
+:root[data-theme="dark"] .ax-workspace .ax-page-child-strip > header > button {background:color-mix(in srgb,var(--ws-accent) 16%,transparent)}
+:root[data-theme="dark"] .ax-workspace .ax-page-child-strip small {background:#ffffff15}
+:root[data-theme="dark"] .ax-workspace .ax-page-child-strip > header > small {background:#ffffff1a}
+
+.ax-workspace .ax-page-outline {position:absolute;display:none;z-index:10;right:14px;top:68px;color:var(--ws-muted)}
+.ax-workspace .ax-page-outline.has-cover {top:236px}
+.ax-workspace .outline-pinned .ax-page-outline {display:block}
+@container (min-width:920px){.ax-workspace .ax-page-outline {display:block}}
+.ax-workspace .ax-outline-ticks {display:flex;flex-direction:column;align-items:flex-end;gap:7px;padding:10px 8px}
+.ax-workspace .ax-outline-ticks > i {height:2px;border-radius:4px;background:color-mix(in srgb,var(--ws-muted) 38%,transparent)}
+.ax-workspace .ax-outline-ticks > i.is-active {height:2.5px;background:var(--ws-accent)}
+.ax-workspace .ax-outline-card {display:none;width:232px;border-radius:12px;overflow:hidden;background:color-mix(in srgb,var(--page-canvas) 88%,transparent);backdrop-filter:blur(22px);box-shadow:0 0 0 .75px var(--page-border),0 8px 28px #0001}
+.ax-workspace .outline-pinned .ax-outline-ticks,.ax-workspace .ax-page-outline:hover .ax-outline-ticks {display:none}
+.ax-workspace .outline-pinned .ax-outline-card,.ax-workspace .ax-page-outline:hover .ax-outline-card,.ax-workspace .ax-outline-card:focus-within {display:block}
+.ax-workspace .ax-outline-card > header {display:flex;align-items:center;gap:6px;font-weight:700;font-size:11.5px;padding:9px 12px;border-bottom:.75px solid var(--page-border)}
+.ax-workspace .ax-outline-card > header > svg,.ax-workspace .ax-outline-card > footer > span {color:var(--ws-accent)}
+.ax-workspace .ax-outline-card > header > button,.ax-workspace .ax-outline-card > footer > span {margin-left:auto}
+.ax-workspace .ax-outline-card > div {max-height:264px;overflow:auto;padding:6px}
+.ax-workspace .ax-outline-card > div > button {display:block;width:100%;text-align:left;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:5px 8px;border-radius:4px;color:var(--page-muted)}
+.ax-workspace .ax-outline-card > div > button::before {content:"";display:inline-block;width:2.5px;height:14px;margin-right:6px;background:currentColor;opacity:.4;border-radius:4px;vertical-align:middle}
+.ax-workspace .ax-outline-card > div > button:hover {background:var(--page-hover)}
+.ax-workspace .ax-outline-card > div > button.is-active {background:var(--ws-selection);color:var(--ws-accent)}
+.ax-workspace .ax-outline-card > div > button.is-active::before {opacity:1}
+.ax-workspace .ax-outline-card > footer {display:flex;align-items:center;font-size:10.5px;font-weight:500;font-variant-numeric:tabular-nums;padding:7.5px 12px;border-top:.75px solid var(--page-border)}

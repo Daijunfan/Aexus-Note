@@ -1,0 +1,13 @@
+{
+  "version": "160.0.8193.0",
+  "tag": "chromium/8193",
+  "assetId": 813982510,
+  "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-win-x64.tgz",
+  "archiveSha256": "7af887b8d1644395b5b2f536c67e58c8901e6cd5d3ae78b6d1aa94e6cb92017f",
+  "archiveBytes": 4052362,
+  "dllSha256": "c77f05e64e9f096bf2f1259cb0223510463c895232e4aa4eca210a4f5c972341",
+  "dllBytes": 7867392,
+  "peMachine": "0x8664",
+  "verifiedDownloadedBytes": true,
+  "attestationSignatureVerified": false
+}

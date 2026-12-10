@@ -1,0 +1,275 @@
+import { useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, CalendarDays, Check, CircleAlert, CircleArrowRight, CirclePlus, Clock, FileText, Flag, ListChecks, MoreHorizontal, Plus, Trash2, TriangleAlert } from 'lucide-react';
+import type { CSSProperties } from 'react';
+import type { DatabaseViewProps, KanbanColumn, WorkspaceItem } from './domain';
+import { newId, priorityColors, propertyText, swatches } from './domain';
+import { groupItems, priorityName, stageName } from './query';
+import { formatCardDate, formatDueDate, startOfDay } from './dates';
+import { IconButton, MenuRow, Popover, t } from './ui';
+import { GroupHeader } from './TableView';
+import { ComputedCell } from './ComputedCell';
+import { workspaceApi } from './api';
+
+import './cardParity.css';
+
+function CardProperties({ database, item, gallery }: {
+  database: DatabaseViewProps['database']; item: WorkspaceItem; gallery: boolean;
+}) {
+  const pills: { id: string; text: string; color?: string }[] = [];
+  for (const schema of database.properties) {
+    const value = item.propertyValues[schema.id];
+    if (!schema.isVisibleInCard || !value) continue;
+    const id = schema.id;
+    if (schema.type === 'select' || schema.type === 'multiSelect') {
+      const ids = value.multiSelect?._0 ?? [value.select?._0];
+      const options = gallery ? schema.options.filter(option => ids.includes(option.id))
+        : ids.slice(0, 3).map(key => schema.options.find(option => option.id === key));
+      for (const option of options) if (option) pills.push({ id: id + '-' + option.id, text: option.label, color: option.colorHex });
+    } else if (schema.type === 'checkbox') {
+      const checked = value.checkbox?._0;
+      if (checked || gallery) pills.push({ id, text: (checked ? '✓ ' : '□ ') + schema.name,
+        color: checked ? gallery ? 'var(--ws-accent)' : 'var(--ws-success)' : undefined });
+    } else {
+      const date = value.date?._0;
+      const text = date == null ? propertyText(value, schema).trim() : (gallery ? formatCardDate : formatDueDate)(date);
+      if (!text) continue;
+      if (!gallery && schema.type === 'text') pills.push({ id, text });
+      else if (!gallery && schema.type === 'url') pills.push({ id, text: schema.name, color: 'var(--ws-accent)' });
+      else pills.push({ id, text: schema.name + (gallery ? t('：', ': ') : ': ') + text });
+    }
+  }
+  return <>{(gallery ? pills : pills.slice(0, 4)).map(pill => <span className={'ax-property-chip' + (pill.color ? ' tinted' : '')}
+    style={{ color: pill.color }} key={pill.id}>{pill.text}</span>)}</>;
+}
+
+export function ItemCard({ item, props, gallery = false, advanced = false, groupDefaults }: {
+  item: WorkspaceItem; props: DatabaseViewProps; gallery?: boolean; advanced?: boolean; groupDefaults?: Partial<WorkspaceItem>;
+}) {
+  const { database, onOpen, onSave, onDelete, onMove, onError, config } = props;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const stage = database.columns.find(column => column.id === item.columnId);
+  const color = item.coverColorHex || stage?.colorHex || database.colorHex;
+  const complete = item.subtasks.filter(value => value.isCompleted).length;
+  const overdue = item.dueDate != null && !item.isCompleted && item.dueDate < (item.hasTime ? Date.now() / 1000 : startOfDay());
+  const toggle = () => { void onSave({ ...item, isCompleted: !item.isCompleted }).catch(onError); };
+  const toggleFlag = () => { void onSave({ ...item, isFlagged: !item.isFlagged }).catch(onError); };
+  const linkedNote = item.linkedNoteId;
+  const DateIcon = gallery && overdue ? CircleAlert : !gallery && item.hasTime ? Clock : CalendarDays;
+  const priorityBadge = item.priority > 0 && <span className="ax-badge ax-card-priority" style={{ color: priorityColors[item.priority] }}>
+    {'!'.repeat(item.priority)}{gallery && ' ' + priorityName(item.priority)}
+  </span>;
+  return <article className={`ax-item-card ${gallery ? 'is-gallery' : ''} ${advanced ? 'is-advanced' : ''} ${item.isCompleted ? 'is-completed' : ''}`}
+    style={{ '--card-tint': color } as CSSProperties} tabIndex={0} role="button" aria-label={item.title}
+    onClick={() => onOpen(item)} onContextMenu={event => { event.preventDefault(); setMenuOpen(true); }} onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.target !== event.currentTarget) return;
+      if (event.key === 'Enter') { event.preventDefault(); onOpen(item); }
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); setMenuOpen(true); }
+    }}
+    draggable={!gallery} onDragStart={event => { event.dataTransfer.setData('application/x-aexus-workspace-item', item.id); event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; }}
+    onDragOver={event => { if (!gallery && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
+    onDragLeave={event => event.currentTarget.classList.remove('is-drop-target')}
+    onDrop={event => {
+      event.currentTarget.classList.remove('is-drop-target'); if (gallery) return;
+      const id = event.dataTransfer.getData('application/x-aexus-workspace-item');
+      if (!id || id === item.id || !props.items.some(value => value.id === id)) return;
+      event.preventDefault(); event.stopPropagation();
+      const dragged = props.items.find(value => value.id === id);
+      if (groupDefaults && dragged) void onSave({ ...dragged, ...groupDefaults,
+        propertyValues: { ...dragged.propertyValues, ...groupDefaults.propertyValues } }).catch(onError);
+      else void onMove(id, item.columnId, item.id).catch(onError);
+    }}>
+    {(gallery || item.coverColorHex) && <div className={'ax-card-cover' + (item.coverColorHex ? ' explicit' : '')}>
+      {gallery && item.isFlagged && !advanced && <span><Flag size={10} fill="currentColor" />{t('已标旗', 'Flagged')}</span>}
+    </div>}
+    <div className="ax-card-content">
+      <div className="ax-card-title">
+        <button type="button" className="ax-completion" role="checkbox" aria-checked={item.isCompleted}
+          aria-label={item.isCompleted ? t('标记为未完成', 'Mark as incomplete') : t('标记为已完成', 'Mark as completed')}
+          onClick={event => { event.stopPropagation(); toggle(); }}>
+          {item.isCompleted && <Check size={gallery ? 11 : 10} strokeWidth={3.3} />}
+        </button>
+        <strong>{item.title || t('无标题', 'Untitled')}</strong>
+        <div className={'ax-card-menu' + (menuOpen ? ' is-open' : '')} onClick={event => event.stopPropagation()}>
+          {!gallery && <button type="button" aria-label={t('标旗卡片', 'Flag card')} aria-pressed={item.isFlagged}
+            className={item.isFlagged ? 'is-flagged' : ''} onClick={toggleFlag}>
+            <Flag size={12} fill={item.isFlagged ? 'currentColor' : 'none'} />
+          </button>}
+          <Popover open={menuOpen} onOpenChange={setMenuOpen} width={220} title={t('记录操作', 'Record Actions')}
+            label={gallery ? <MoreHorizontal size={14} /> : <CircleArrowRight size={13} />}>
+            {close => <>
+              <MenuRow onClick={() => { close(); onOpen(item); }}>{t('打开详情', 'Open Details')}</MenuRow>
+              <MenuRow onClick={() => { close(); toggle(); }}>{item.isCompleted ? t('标记为未完成', 'Mark Incomplete') : t('标记为已完成', 'Mark Completed')}</MenuRow>
+              <MenuRow icon={Flag} selected={item.isFlagged} onClick={() => { close(); toggleFlag(); }}>{t('标旗', 'Flag')}</MenuRow>
+              <div className="ax-menu-divider" />
+              {database.columns.map(column => <MenuRow key={column.id} selected={column.id === item.columnId}
+                onClick={() => { close(); void onMove(item.id, column.id).catch(onError); }}>
+                <i className="ax-color-dot" style={{ background: column.colorHex }} />{stageName(column.name)}
+              </MenuRow>)}
+              {!gallery && <Popover label={t('优先级', 'Priority')} width={152}>
+                {end => priorityColors.map((tint, level) => <MenuRow key={level} selected={level === item.priority}
+                  onClick={() => { end(); close(); void onSave({ ...item, priority: level }).catch(onError); }}>
+                  <i className="ax-color-dot" style={{ background: tint }} />{priorityName(level)}
+                </MenuRow>)}
+              </Popover>}
+              {linkedNote && props.onOpenNote && <MenuRow icon={FileText} onClick={() => { close(); props.onOpenNote?.(linkedNote); }}>
+                {t('打开关联笔记', 'Open Linked Note')}
+              </MenuRow>}
+              <div className="ax-menu-divider" /><MenuRow danger icon={Trash2} onClick={() => { close(); void onDelete(item.id).catch(onError); }}>{t('删除卡片', 'Delete Card')}</MenuRow>
+            </>}
+          </Popover>
+        </div>
+      </div>
+      {gallery && item.notes.trim() && <p className="ax-card-notes">{item.notes.trim()}</p>}
+      {gallery && <div className="ax-card-badges">
+        {stage && <span className="ax-badge" style={{ color: stage.colorHex }}>
+          {!advanced && <i />}{stageName(stage.name)}
+        </span>}
+        {!advanced && priorityBadge}
+      </div>}
+      <div className="ax-card-chips">
+        {(!gallery || !advanced) && <CardProperties database={database} item={item} gallery={gallery} />}
+        {config.formulas.filter(value => value.isVisibleInCard).slice(0, 2).map(formula => <span className="ax-property-chip" key={formula.id}>
+          {formula.name}: <ComputedCell fieldKey={'formula:' + formula.id} item={item} expression={formula.expression} format={formula.format} revision={config.updatedAt} />
+        </span>)}
+      </div>
+      {!gallery && item.tags.length > 0 && <div className="ax-card-chips">{item.tags.slice(0, 3).map(tag => <span key={tag} className="ax-property-chip">#{tag}</span>)}</div>}
+      {(!gallery || !advanced) && item.subtasks.length > 0 &&
+        <div className="ax-card-progress" style={complete === item.subtasks.length ? { color: 'var(--ws-success)' } : undefined}>
+          <ListChecks size={11} /><small>{complete}/{item.subtasks.length}{gallery && t(' 项子任务', ' subtasks')}</small>
+          <progress value={complete} max={item.subtasks.length} />
+        </div>}
+      {(!gallery || !advanced) && <div className="ax-card-footer">
+        {!gallery && priorityBadge}
+        {item.dueDate != null && <span className={overdue ? 'is-danger' : ''}>
+          <DateIcon size={10} />{(gallery ? formatCardDate : formatDueDate)(item.dueDate, item.hasTime)}
+        </span>}
+        {linkedNote && <button type="button" className="ax-card-note" onClick={event => {
+          event.stopPropagation(); if (props.onOpenNote) props.onOpenNote(linkedNote); else onOpen(item);
+        }}><FileText size={10} />{t('笔记', 'Note')}</button>}
+        {gallery && item.tags[0] && <small>#{item.tags[0]}</small>}
+      </div>}
+    </div>
+  </article>;
+}
+function NewCard({ props, columnId, gallery = false, defaults }: { props: DatabaseViewProps; columnId?: string; gallery?: boolean; defaults?: Partial<WorkspaceItem> }) {
+  const [adding, setAdding] = useState(false), [title, setTitle] = useState(''), [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const create = async () => {
+    if (!title.trim() || busy) return;
+    setBusy(true);
+    try {
+      const added = await props.onCreate({ ...defaults, title: title.trim(), ...(columnId ? { columnId } : {}) });
+      if (!added) return;
+      setTitle(''); if (gallery) setAdding(false); else input.current?.focus();
+    }
+    catch (error) { props.onError(error); } finally { setBusy(false); }
+  };
+  return adding ? <form className={`ax-new-card-form ${gallery ? 'is-gallery' : ''}`} onSubmit={event => { event.preventDefault(); void create(); }}>
+    {gallery && <strong>{t('新建卡片', 'New Card')}</strong>}
+    <input ref={input} autoFocus readOnly={busy} value={title} placeholder={t('卡片标题…', 'Card title…')} onChange={event => setTitle(event.target.value)}
+      onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Escape') { event.stopPropagation(); setAdding(false); setTitle(''); } }} />
+    <div className="ax-control-line"><button className="ax-primary-button" disabled={!title.trim() || busy}>{t('添加卡片', 'Add Card')}</button>
+      <button type="button" className="ax-text-button" onClick={() => { setTitle(''); setAdding(false); }}>{t('取消', 'Cancel')}</button></div>
+  </form> : <button className={`ax-new-card ${gallery ? 'is-gallery' : ''}`} onClick={() => setAdding(true)}>{gallery ? <><CirclePlus size={24} strokeWidth={1.4} />{t('新建卡片', 'New Card')}</> : <><Plus size={13} />{t('添加卡片', 'Add card')}</>}</button>;
+}
+function ColumnEditor({ column, props, index, count }: { column: KanbanColumn; props: DatabaseViewProps; index: number; count: number }) {
+  const [name, setName] = useState(column.name);
+  const save = (next: KanbanColumn) => props.onDatabase({ ...props.database, columns: props.database.columns.map(value => value.id === next.id ? next : value) });
+  const reorder = (delta: number) => {
+    const ordered = [...props.database.columns].sort((a, b) => a.sortOrder - b.sortOrder);
+    const target = index + delta; if (target < 0 || target >= ordered.length) return;
+    [ordered[index], ordered[target]] = [ordered[target], ordered[index]];
+    void props.onDatabase({ ...props.database, columns: ordered.map((value, sortOrder) => ({ ...value, sortOrder })) }).catch(props.onError);
+  };
+  const remove = async () => {
+    const target = props.database.columns.find(value => value.id !== column.id);
+    if (!target) return;
+    try {
+      for (const item of (await workspaceApi.items(props.database.id)).filter(value => value.columnId === column.id)) await props.onMove(item.id, target.id);
+      await props.onDatabase({ ...props.database, columns: props.database.columns.filter(value => value.id !== column.id) });
+    } catch (error) { props.onError(error); }
+  };
+  return <Popover title={t('编辑阶段', 'Edit Stage')} label={<MoreHorizontal size={14} />} align="end" width={244}>
+    {close => <div className="ax-control-popover"><form className="ax-control-line" onSubmit={event => { event.preventDefault(); if (name.trim()) void save({ ...column, name: name.trim() }).then(close).catch(props.onError); }}>
+      <input value={name} onChange={event => setName(event.target.value)} aria-label={t('阶段名称', 'Stage Name')} /><button className="ax-text-button">{t('保存', 'Save')}</button></form>
+      <div className="ax-swatch-row">{swatches.map(color => <button key={color} style={{ background: color }} className={color === column.colorHex ? 'is-selected' : ''}
+        aria-label={color} onClick={() => void save({ ...column, colorHex: color }).catch(props.onError)} />)}</div>
+      <label className="ax-check-line"><input type="checkbox" checked={column.isCompletedStage} onChange={event => void save({ ...column, isCompletedStage: event.target.checked }).catch(props.onError)} />{t('已完成阶段', 'Completed Stage')}</label>
+      <label className="ax-check-line"><input type="checkbox" checked={column.isDefaultNewItemStage} onChange={event => {
+        const checked = event.target.checked;
+        void props.onDatabase({ ...props.database, columns: props.database.columns.map(value => ({ ...value, isDefaultNewItemStage: value.id === column.id ? checked : false })) }).catch(props.onError);
+      }} />{t('默认新建阶段', 'Default New Stage')}</label>
+      <label className="ax-field">{t('在制任务上限', 'Work in Progress Limit')}<input type="number" min={1} value={column.wipLimit ?? ''}
+        onChange={event => void save({ ...column, wipLimit: event.target.value ? Math.max(1, Number(event.target.value)) : null }).catch(props.onError)} /></label>
+      <div className="ax-control-line"><IconButton icon={ArrowLeft} label={t('向左移动', 'Move Left')} disabled={index === 0} onClick={() => reorder(-1)} />
+        <IconButton icon={ArrowRight} label={t('向右移动', 'Move Right')} disabled={index === count - 1} onClick={() => reorder(1)} />
+        <button className="ax-text-button is-danger" disabled={count <= 1} onClick={() => { close(); void remove(); }}>{t('删除阶段', 'Delete Stage')}</button></div>
+    </div>}
+  </Popover>;
+}
+export function BoardView(props: DatabaseViewProps) {
+  const [adding, setAdding] = useState(false), [name, setName] = useState(''), [color, setColor] = useState('#007AFF'), [completed, setCompleted] = useState(false);
+  const columns = [...props.database.columns].sort((a, b) => a.sortOrder - b.sortOrder);
+  if (props.config.groupBy.field !== 'none' && props.config.groupBy.field !== 'status') {
+    const groups = props.groups ?? groupItems(props.items, props.database, props.config);
+    return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`}>{groups.map(group => <section className="ax-board-column" key={group.key}
+      onDragOver={event => { if (event.dataTransfer.types.includes('application/x-aexus-workspace-item')) event.preventDefault(); }}
+      onDrop={event => {
+        const item = props.items.find(value => value.id === event.dataTransfer.getData('application/x-aexus-workspace-item'));
+        if (!item || !group.defaults) return;
+        event.preventDefault(); void props.onSave({ ...item, ...group.defaults,
+          propertyValues: { ...item.propertyValues, ...group.defaults.propertyValues } }).catch(props.onError);
+      }}>
+      <GroupHeader group={group} config={props.config} onConfig={props.onConfig} onError={props.onError} />
+      {!group.collapsed && <><div className="ax-board-cards">{group.items.map(item => <ItemCard key={item.id} item={item} props={props} advanced groupDefaults={group.defaults} />)}</div>
+        <NewCard props={props} defaults={group.defaults} /></>}
+    </section>)}</div>;
+  }
+  return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`}>{columns.map((column, index) => {
+    const items = props.items.filter(item => item.columnId === column.id), overLimit = column.wipLimit != null && items.length > column.wipLimit;
+    return <section key={column.id} className={`ax-board-column ${overLimit ? 'is-over-limit' : ''}`}
+      onDragOver={event => { if (event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('is-drop-target'); }}
+      onDrop={event => {
+        event.currentTarget.classList.remove('is-drop-target');
+        const id = event.dataTransfer.getData('application/x-aexus-workspace-item');
+        if (!id || !props.items.some(item => item.id === id)) return;
+        event.preventDefault(); void props.onMove(id, column.id).catch(props.onError);
+      }}>
+      <header><i className="ax-color-dot" style={{ background: column.colorHex }} /><strong>{stageName(column.name)}</strong>
+        <span className="ax-count-badge">{overLimit && <TriangleAlert size={10} />}{column.wipLimit == null ? items.length : `${items.length}/${column.wipLimit}`}</span>
+        {column.isCompletedStage && <span className="ax-stage-done"><Check size={10} strokeWidth={3} />{t('完成', 'Done')}</span>}
+        <ColumnEditor column={column} props={props} index={index} count={columns.length} /></header>
+      <div className="ax-board-cards">{items.length ? items.map(item => <ItemCard key={item.id} item={item} props={props} />) : <div className="ax-board-empty">{t('暂无卡片', 'No cards')}</div>}</div>
+      <NewCard props={props} columnId={column.id} />
+    </section>;
+  })}
+    {adding ? <form className="ax-new-column-form" onSubmit={event => { event.preventDefault(); if (!name.trim()) return;
+      void props.onDatabase({ ...props.database, columns: [...columns, { id: newId(), name: name.trim(), colorHex: color, sortOrder: columns.length, isCompletedStage: completed, isDefaultNewItemStage: false }] })
+        .then(() => { setName(''); setAdding(false); }).catch(props.onError);
+    }}><strong>{t('新建列', 'New Column')}</strong><input autoFocus value={name} onChange={event => setName(event.target.value)} placeholder={t('列名称…', 'Column name…')} />
+      <div className="ax-swatch-row">{swatches.slice(0, 7).map(value => <button type="button" key={value} className={value === color ? 'is-selected' : ''} style={{ background: value }} aria-label={value} onClick={() => setColor(value)} />)}</div>
+      <label className="ax-check-line"><input type="checkbox" checked={completed} onChange={event => setCompleted(event.target.checked)} />{t('设为已完成阶段', 'Completed stage')}</label>
+      <div className="ax-control-line"><button className="ax-primary-button" disabled={!name.trim()}>{t('添加列', 'Add Column')}</button><button type="button" className="ax-text-button" onClick={() => setAdding(false)}>{t('取消', 'Cancel')}</button></div>
+    </form> : <button className="ax-add-column" onClick={() => setAdding(true)}><Plus size={13} />{t('添加列', 'Add Column')}</button>}
+  </div>;
+}
+export function GalleryView(props: DatabaseViewProps) {
+  const { config, database, items } = props;
+  const grid = useRef<HTMLDivElement>(null);
+  const advanced = config.groupBy.field !== 'none' || config.filterGroup.rules.length > 0 || config.filterGroup.subgroups.length > 0
+    || config.sortRules.length > 0 || config.formulas.length > 0 || config.relations.length > 0 || config.rollups.length > 0;
+  const groups = props.groups ?? groupItems(items, database, config);
+  return <div ref={grid} className={`ax-gallery ${props.compact ? 'is-compact' : ''} ${advanced ? 'is-advanced' : ''}`}>
+    {!props.compact && !advanced && <div className="ax-gallery-count">{items.length} {t('张卡片', items.length === 1 ? 'card' : 'cards')}
+      <button type="button" onClick={() => {
+        grid.current?.querySelector<HTMLButtonElement>('.ax-new-card')?.click();
+        grid.current?.querySelector<HTMLInputElement>('.ax-new-card-form input')?.focus();
+      }}><Plus size={12} />{t('新建卡片', 'New Card')}</button>
+    </div>}
+    {groups.map(group => <section key={group.key}>{config.groupBy.field !== 'none' && <GroupHeader group={group} config={config} onConfig={props.onConfig} onError={props.onError} />}
+      {!group.collapsed && <div className="ax-gallery-grid">{group.items.map(item => <ItemCard key={item.id} item={item} props={props} gallery advanced={advanced} />)}
+        {!advanced && <NewCard props={props} gallery />}</div>}</section>)}
+    {!items.length && advanced && <button className="ax-secondary-button" onClick={() => void props.onCreate({ title: t('无标题', 'Untitled') }).catch(props.onError)}><Plus size={14} />{t('新建记录', 'New Record')}</button>}
+  </div>;
+}

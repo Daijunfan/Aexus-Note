@@ -1,0 +1,61 @@
+.ax-settings-dialog .ax-setting-row.ax-database-copy-row {
+  flex-wrap: wrap;
+  column-gap: 14px;
+  row-gap: 8px;
+}
+.ax-settings-dialog .ax-database-copy-row > div:first-child {
+  flex: 1 1 200px;
+}
+.ax-settings-dialog .ax-database-copy-row .ax-setting-control {
+  max-width: 100%;
+}
+.ax-database-copy-row p {
+  margin: 3px 0 0;
+  color: var(--ax-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.ax-database-copy-dialog {
+  width: min(490px, calc(100vw - 32px));
+  background: var(--aexus-backdrop);
+}
+.ax-database-copy-dialog .ax-dialog-description {
+  margin: 0;
+}
+.ax-database-copy-dialog dl {
+  margin: 14px 0;
+  padding: 3px 13px;
+  border: .75px solid var(--aexus-hairline);
+  border-radius: 10px;
+  background: var(--aexus-card);
+}
+.ax-database-copy-dialog dl > div {
+  display: grid;
+  grid-template-columns: minmax(68px, 25%) minmax(0, 1fr);
+  padding: 9px 0;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ax-database-copy-dialog dl > div + div {
+  border-top: .5px solid var(--aexus-hairline);
+}
+.ax-database-copy-dialog dt {
+  color: var(--ax-text-secondary);
+}
+.ax-database-copy-dialog dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
+}
+.ax-database-copy-dialog .ax-copy-detail {
+  margin: 0;
+  color: var(--ax-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ax-database-copy-dialog .ax-dialog-footer {
+  flex-wrap: wrap;
+}

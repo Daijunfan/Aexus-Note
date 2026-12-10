@@ -1,0 +1,11 @@
+{
+  "arch": "win-x64",
+  "imports": [
+    "KERNEL32.dll",
+    "ADVAPI32.dll",
+    "GDI32.dll",
+    "USER32.dll"
+  ],
+  "exportCount": 471,
+  "missingRequired": []
+}

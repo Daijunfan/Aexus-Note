@@ -1,0 +1,298 @@
+/* DatabaseGroupedViewHost.swift. All dimensions are in logical points.
+   Each track owns its trailing separator, including the last track. */
+.ax-workspace .ax-v2-grid {
+  --ax-table-purple: #af52de;
+  --ax-grid-primary: var(--native-label, var(--ws-ink));
+  --ax-grid-muted: var(--native-label-secondary, var(--ws-muted));
+  --ax-grid-faint: var(--native-label-tertiary, var(--ws-faint));
+  --ax-grid-hairline: var(--workspace-hairline, var(--ws-border));
+  --ax-grid-divider: var(--native-separator, var(--ws-border));
+  min-height: 0;
+  background: var(--ws-canvas);
+  color: var(--ax-grid-primary);
+}
+
+.ax-workspace .ax-v2-grid .ax-table {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-kerning: normal;
+  line-height: 1.2;
+  text-align: start;
+}
+
+.ax-workspace .ax-v2-grid :is(.ax-table-header, .ax-table-row, .ax-table-footer) > * {
+  position: relative;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.ax-workspace .ax-v2-grid :is(.ax-table-header, .ax-table-row, .ax-table-footer) > *::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: .5px;
+  background: var(--ax-grid-hairline);
+  pointer-events: none;
+}
+
+.ax-workspace .ax-v2-grid :is(.ax-table-header, .ax-table-row, .ax-table-creator) {
+  border: 0;
+  padding-bottom: .5px;
+  box-shadow: inset 0 -.5px var(--ax-grid-divider);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-header {
+  height: 32.5px;
+  grid-template-rows: 32px;
+  background: var(--ws-panel);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-heading {
+  height: 32px;
+  gap: 5px;
+  padding: 0 9px;
+  color: var(--ax-grid-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-heading:first-child {
+  justify-content: center;
+  padding: 0 .5px 0 0;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-heading > span {
+  min-width: 0;
+  color: color-mix(in srgb, var(--ax-grid-primary) 86%, transparent);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-sort {
+  margin-inline-start: auto;
+  color: var(--ws-accent);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-row {
+  min-height: 36.5px;
+  grid-template-rows: minmax(36px, auto);
+  box-shadow: inset 0 -.5px color-mix(in srgb, var(--ax-grid-divider) 55%, transparent);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-row:hover { background: var(--workspace-hover, var(--ws-hover)); }
+.ax-workspace .ax-v2-grid .ax-table-row.is-focused { background: color-mix(in srgb, var(--ws-accent) 12%, transparent); }
+.ax-workspace .ax-v2-grid :is(button, .ax-table-row):focus-visible { outline-offset: -2px; }
+
+.ax-workspace .ax-v2-grid .ax-table-check {
+  padding-inline-end: .5px;
+  color: color-mix(in srgb, var(--ax-grid-muted) 70%, transparent);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 12.5px;
+  height: 12.5px;
+  box-shadow: inset 0 0 0 1.4px currentColor;
+  border-radius: 2.5px;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-mark.is-checked {
+  background: var(--ws-success);
+  color: white;
+  box-shadow: none;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-boolean .ax-table-mark.is-checked { background: var(--ws-accent); }
+.ax-workspace .ax-v2-grid .ax-table-boolean { display: flex; align-items: center; width: 100%; height: 36px; color: var(--ax-grid-muted); }
+
+.ax-workspace .ax-v2-grid .ax-table-title {
+  min-height: 36px;
+  padding: 0 9px;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ax-grid-primary);
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-title.is-completed > span {
+  opacity: 1;
+  color: var(--ax-grid-muted);
+  text-decoration: line-through;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-title.wrap > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-cell {
+  min-height: 36px;
+  padding: 0 9px;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-picker { padding: 0; }
+.ax-workspace .ax-v2-grid .ax-table-picker > .ax-popover-trigger {
+  justify-content: flex-start;
+  width: 100%;
+  height: 36px;
+  padding-inline: 7px;
+  background: transparent;
+  color: var(--ax-grid-muted);
+  font-size: 11.5px;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3.5px 8px;
+  white-space: nowrap;
+  border-radius: 999px;
+  color: var(--ax-grid-primary);
+  font-weight: 500;
+  line-height: 14px;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-stage-badge .ax-color-dot { margin: 0; }
+.ax-workspace .ax-v2-grid .ax-table-priority > span { font-weight: 600; }
+.ax-workspace .ax-v2-grid .ax-date-cell {
+  height: 36px;
+  align-self: center;
+  text-align: start;
+  font-size: 11.5px;
+  line-height: 14px;
+  font-weight: 500;
+  color: var(--ax-grid-muted);
+}
+.ax-workspace .ax-v2-grid .ax-date-cell.is-danger { color: var(--ws-danger); }
+.ax-workspace .ax-v2-grid .ax-date-cell.is-empty { color: var(--ax-grid-faint); font-weight: 400; }
+
+.ax-workspace .ax-v2-grid :is(.ax-table-stage-badge, .ax-table-priority, .ax-table-cell, .ax-summary-cell, .ax-table-option) > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ax-workspace .ax-v2-grid .ax-date-cell > span {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-option {
+  justify-content: flex-start;
+  width: 100%;
+  height: 36px;
+  color: var(--ax-grid-faint);
+  font-size: 11.5px;
+  background: transparent;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-option > span {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ax-workspace .ax-v2-grid .ax-editable-cell input[type="url"] { color: var(--ws-accent); }
+.ax-workspace .ax-v2-grid .ax-editable-cell .ax-select { justify-content: flex-start; padding: 0; font-size: 12px; }
+.ax-workspace .ax-v2-grid .ax-table-formula {
+  color: color-mix(in srgb, var(--ax-grid-primary) 88%, transparent);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.ax-workspace .ax-v2-grid .ax-formula-progress {
+  gap: 6px;
+  color: var(--ax-grid-muted);
+  font: 600 10.5px ui-monospace, monospace;
+}
+
+.ax-workspace .ax-v2-grid .ax-formula-progress progress { min-width: 0; height: 6px; border-radius: 999px; }
+.ax-workspace .ax-v2-grid .ax-relation-cell { font-size: 11.5px; font-weight: 500; }
+.ax-workspace .ax-v2-grid .ax-relation-cell > span { color: var(--ax-grid-primary); }
+.ax-workspace .ax-v2-grid .ax-table-rollup { font-size: 11.5px; font-weight: 600; color: var(--ax-grid-muted); }
+
+.ax-workspace .ax-v2-grid .ax-table-creator {
+  height: 34.5px;
+  min-height: 0;
+  gap: 8px;
+  padding: 0 12px .5px;
+  color: var(--ws-accent);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-creator > input {
+  padding: 0;
+  color: var(--ax-grid-primary);
+  font-size: 12.5px;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-creator > input::placeholder {
+  color: color-mix(in srgb, var(--ax-grid-primary) 86%, transparent);
+  opacity: 1;
+}
+
+.ax-workspace .ax-v2-grid .ax-group-header {
+  background: var(--ws-column);
+  font-size: 12.5px;
+  gap: 7px;
+  padding: 0 12px;
+  height: 34px;
+}
+
+.ax-workspace .ax-v2-grid .ax-group-header > strong { font-weight: 600; }
+.ax-workspace .ax-v2-grid .ax-group-header > svg:first-child { color: var(--ax-grid-muted); }
+.ax-workspace .ax-v2-grid .ax-group-header > .ax-muted { color: var(--ax-grid-faint); }
+.ax-workspace .ax-v2-grid .ax-group-header .ax-count-badge {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  padding: 1.5px 6.5px;
+  border-radius: 999px;
+  line-height: 13px;
+  font-weight: 600;
+}
+
+.ax-workspace .ax-v2-grid .ax-table-group .ax-table-creator {
+  gap: 7px;
+  height: 32.5px;
+  color: var(--ax-grid-muted);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-empty {
+  text-align: start;
+  padding: 22px 18px;
+  font-size: 12.5px;
+  color: var(--ax-grid-muted);
+}
+
+.ax-workspace .ax-v2-grid .ax-table-footer {
+  border: 0;
+  height: 30px;
+  background: var(--ws-panel);
+}
+
+.ax-workspace .ax-v2-grid .ax-summary-cell {
+  justify-content: flex-start;
+  color: color-mix(in srgb, var(--ax-grid-primary) 85%, transparent);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 9px;
+}
+
+.ax-workspace .ax-v2-grid .ax-summary-cell.is-narrow {
+  justify-content: center;
+  padding: 0 2px;
+  font-size: 9px;
+}
+
+.ax-workspace .ax-v2-grid .ax-summary-cell.is-empty { color: var(--ax-grid-muted); font-weight: 400; }
+.ax-workspace.ax-table-menu .ax-menu-row > span { overflow-wrap: anywhere; }
+.ax-workspace.ax-table-menu .ax-menu-row > svg { color: var(--ws-accent); }
+.ax-workspace.ax-table-menu hr { margin: 4px 6px; border: 0; border-top: .5px solid var(--ws-border); }

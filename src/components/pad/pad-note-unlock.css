@@ -1,0 +1,67 @@
+/* LockedNoteGateView: Pad split panes and floating cards share the same isolated surface. */
+.pad-note-unlock {
+  display:flex; flex:1; min-height:0; min-width:0; overflow:auto; box-sizing:border-box; padding:clamp(12px,5%,28px);
+  background:var(--pad-paper,var(--editor-bg)); color:var(--pad-ink,var(--text)); container-type:inline-size;
+}
+.pad-note-unlock-card {
+  margin:auto; display:flex; flex-direction:column; align-items:center; gap:18px; box-sizing:border-box; width:min(380px,100%);
+  min-width:0; padding:28px 28px 26px; text-align:center; border-radius:18px;
+  border:.75px solid var(--pad-line,var(--divider)); background:color-mix(in srgb,var(--pad-paper,var(--editor-bg)) 87%,var(--pad-surface,var(--surface)));
+  box-shadow:0 5px 22px rgb(0 0 0 / 5%), inset 0 1px 0 rgb(255 255 255 / 7%);
+}
+.pad-note-unlock-badge {
+  display:grid; place-items:center; width:56px; height:56px; flex:none; color:var(--pad-accent-ink,var(--accent-ink));
+  border-radius:17px; background:linear-gradient(145deg,color-mix(in srgb,var(--pad-accent,var(--accent)) 24%,transparent),color-mix(in srgb,var(--pad-accent,var(--accent)) 9%,transparent));
+  box-shadow:0 4px 16px color-mix(in srgb,var(--pad-accent,var(--accent)) 15%,transparent);
+}
+.pad-note-unlock-intro,.pad-note-unlock-controls { display:flex; flex-direction:column; align-items:center; width:100%; min-width:0; gap:6px; }
+.pad-note-unlock-intro h3 { margin:0; font-size:19px; font-weight:600; line-height:1.25; }
+.pad-note-unlock-intro > span {
+  max-width:100%; box-sizing:border-box; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  padding:3px 10px; border-radius:999px; background:var(--pad-hover,var(--hover-bg)); color:var(--pad-secondary,var(--text-secondary)); font-size:12.5px; font-weight:500;
+}
+.pad-note-unlock-intro p { margin:0; font-size:12.5px; line-height:1.45; color:var(--pad-tertiary,var(--text-tertiary)); }
+.pad-note-unlock-controls { gap:10px; }
+.pad-note-unlock-field {
+  display:flex; align-items:center; box-sizing:border-box; width:min(288px,100%); min-width:0; min-height:38px; gap:6px; padding:6px 7px 6px 12px;
+  color:var(--pad-tertiary,var(--text-tertiary)); border:.8px solid var(--pad-line,var(--divider)); border-radius:9px; background:var(--pad-hover,var(--hover-bg));
+}
+.pad-note-unlock-field:focus-within {
+  color:var(--pad-accent,var(--accent)); background:var(--pad-paper,var(--editor-bg)); border-color:color-mix(in srgb,var(--pad-accent,var(--accent)) 70%,transparent);
+  box-shadow:0 1px 5px color-mix(in srgb,var(--pad-accent,var(--accent)) 12%,transparent);
+}
+.pad-note-unlock-field.has-error { border-color:rgb(255 59 48 / 75%); animation:pad-unlock-shake .33s ease-out; }
+.pad-note-unlock-field > svg { width:16px; flex:none; }
+.pad-note-unlock-field > input,.pad-note-unlock-field > input:focus-visible {
+  padding:0; border:0; min-width:0; width:0; flex:1; background:transparent; color:var(--pad-ink,var(--text)); font:inherit; font-size:13.5px;
+  outline:none; box-shadow:none;
+}
+.pad-note-unlock-field > button {
+  display:grid; place-items:center; flex:none; padding:0; width:24px; height:24px; border-radius:6px; color:var(--pad-secondary,var(--text-secondary));
+}
+.pad-note-unlock-field > button[type="submit"] { color:var(--pad-accent,var(--accent)); }
+.pad-note-unlock-field > button[type="submit"]:disabled { color:var(--pad-tertiary,var(--text-tertiary)); }
+.pad-note-unlock-field > button:hover:not(:disabled) { background:var(--pad-hover,var(--hover-bg)); }
+.pad-note-unlock-hint,.pad-note-unlock-error,.pad-note-unlock-show-hint,.pad-note-unlock-native {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px; max-width:100%; overflow-wrap:anywhere;
+  border-radius:999px; color:var(--pad-secondary,var(--text-secondary)); font-size:11.5px; font-weight:500; line-height:1.4;
+}
+.pad-note-unlock-hint { padding:4.5px 11px; background:var(--pad-hover,var(--hover-bg)); }
+.pad-note-unlock-hint svg { color:var(--pad-accent,var(--accent)); flex:none; }
+.pad-note-unlock-error { color:#ff453a; }
+.pad-note-unlock-error svg { flex:none; }
+.pad-note-unlock-card button.pad-note-unlock-show-hint { padding:4px 10px; font-size:11.5px; }
+.pad-note-unlock-card button.pad-note-unlock-show-hint:hover { background:var(--pad-hover,var(--hover-bg)); }
+.pad-note-unlock-card > hr { margin:0; width:min(210px,100%); height:.75px; border:0; background:var(--pad-line,var(--divider)); }
+.pad-note-unlock-card button.pad-note-unlock-native {
+  padding:7px 14px; font-size:12px; font-weight:500; color:var(--pad-accent-ink,var(--accent-ink));
+  background:color-mix(in srgb,var(--pad-accent,var(--accent)) 15%,transparent);
+}
+.pad-note-unlock-card button.pad-note-unlock-native:hover:not(:disabled) { background:color-mix(in srgb,var(--pad-accent,var(--accent)) 23%,transparent); }
+@container (max-width:330px) { .pad-note-unlock-card { padding:22px 14px 20px; gap:14px; } }
+@keyframes pad-unlock-shake {
+  0%,25%,50%,75%,100% { transform:translateX(0); }
+  12.5%,62.5% { transform:translateX(7px); }
+  37.5%,87.5% { transform:translateX(-7px); }
+}
+@media(prefers-reduced-motion:reduce) { .pad-note-unlock-field.has-error,.pad-note-unlock .pad-spinner { animation:none; } }

@@ -1,0 +1,81 @@
+.pad-stencil {
+  --stencil-fill: var(--subtle-control-fill, color-mix(in srgb, var(--pad-ink) 5%, transparent));
+  display: flex; flex-direction: column; gap: 12px;
+  box-sizing: border-box; width: 100%; max-width: 334px; min-width: 0;
+  max-height: calc(100dvh - 60px); padding: 14px;
+  color: var(--pad-ink); line-height: 1.25;
+}
+.pad-stencil-search {
+  display: flex; align-items: center; gap: 7px; flex: none;
+  color: var(--pad-secondary); background: var(--stencil-fill);
+  border-radius: 6px; padding: 6.5px 10px;
+}
+.pad-stencil .pad-stencil-search input {
+  flex: 1; width: 100%; min-width: 0; padding: 0; border: 0; outline: 0;
+  background: transparent; color: var(--pad-ink); font-size: 12.5px; line-height: 16px;
+}
+.pad-stencil .pad-stencil-search input:focus-visible { outline: none; }
+.pad-stencil-search input::placeholder { color: var(--pad-tertiary); }
+.pad-stencil .pad-stencil-search button {
+  display: grid; place-items: center; flex: 0 0 13px; height: 13px; padding: 0;
+  border-radius: 50%; background: var(--pad-tertiary); color: var(--pad-paper);
+}
+.pad-stencil .pad-stencil-search button:hover { background: var(--pad-secondary); }
+.pad-stencil-list {
+  display: flex; flex-direction: column; gap: 14px; flex: 0 1 auto; min-height: 54px; max-height: 310px;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-padding-block: 3px;
+}
+.pad-stencil-list > section { display: flex; flex-direction: column; flex: none; gap: 7px; margin: 0; padding: 0; }
+.pad-stencil-list h3 {
+  margin: 0; padding: 0 2px; font-size: 11px; font-weight: 600; line-height: 14px; color: var(--pad-secondary);
+}
+.pad-stencil-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px 8px;
+}
+.pad-stencil .pad-stencil-tile {
+  display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 6px;
+  min-width: 0; padding: 8px 4px; border-radius: 10px; font-size: 11px; line-height: 14px; font-weight: 500;
+  color: var(--pad-ink); background: color-mix(in srgb, var(--stencil-fill) 45%, transparent);
+  box-shadow: inset 0 0 0 .75px var(--pad-line);
+  transition: background-color .13s ease, box-shadow .13s ease, transform .1s ease;
+}
+.pad-stencil .pad-stencil-tile > i {
+  display: grid; place-items: center; height: 32px; width: 36px; border-radius: 8px;
+  font-style: normal; color: var(--stencil-tint); background: color-mix(in srgb, var(--stencil-tint) 11%, transparent);
+}
+.pad-stencil .pad-stencil-tile b { font-size: 14.5px; font-weight: 700; font-family: ui-rounded, "SF Pro Rounded", "Segoe UI", sans-serif; }
+.pad-stencil .pad-stencil-tile > span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad-stencil .pad-stencil-tile:is(:hover, :focus-visible) {
+  background: var(--pad-hover); box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--stencil-tint) 42%, transparent);
+}
+.pad-stencil .pad-stencil-tile:focus-visible { outline-offset: -2px; }
+.pad-stencil .pad-stencil-tile:is(:hover, :focus-visible) > i { background: color-mix(in srgb, var(--stencil-tint) 18%, transparent); }
+.pad-stencil .pad-stencil-tile:active { transform: scale(.95); }
+.pad-stencil-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 0;
+  font-size: 11px; text-align: center; color: var(--pad-tertiary);
+}
+.pad-stencil-empty strong { color: var(--pad-secondary); font-size: 12px; font-weight: 500; }
+.pad-stencil-divider { flex: 0 0 1px; background: var(--pad-line); opacity: .5; }
+.pad-stencil .pad-stencil-drawer {
+  display: flex; align-items: center; flex: none; gap: 10px; padding: 0 4px; text-align: start;
+  color: var(--pad-secondary); border-radius: 5px;
+}
+.pad-stencil-drawer > span { display: flex; flex-direction: column; gap: 1.5px; flex: 1; min-width: 0; }
+.pad-stencil-drawer strong { font-size: 12px; font-weight: 600; color: var(--pad-ink); }
+.pad-stencil-drawer small { font-size: 10.5px; }
+.pad-stencil-drawer > i {
+  display: flex; align-items: center; flex: 0 0 28px; height: 17px; padding: 1.5px;
+  border-radius: 20px; background: color-mix(in srgb, var(--pad-ink) 20%, transparent);
+  box-shadow: inset 0 0 0 .65px var(--pad-line);
+}
+.pad-stencil-drawer > i::after {
+  content: ""; width: 14px; height: 14px; border-radius: 50%; background: white;
+  box-shadow: 0 1px 2px #0003, 0 0 0 .5px #0001; transition: transform .14s ease;
+}
+.pad-stencil-drawer[aria-checked="true"] > i { background: var(--pad-accent); }
+.pad-stencil-drawer[aria-checked="true"] > i::after { transform: translateX(11px); }
+.pad-stencil-drawer[aria-checked="true"] > svg { color: var(--pad-accent); }
+@media (prefers-reduced-motion: reduce) {
+  .pad-stencil .pad-stencil-tile, .pad-stencil-drawer > i::after { transition: none; }
+}

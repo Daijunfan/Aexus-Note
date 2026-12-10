@@ -1,0 +1,16 @@
+.ax-dialog.ax-shortcut-dialog { width: min(540px, calc(100vw - 32px)); height: min(460px, calc(100vh - 40px)); border-radius: 16px; background: color-mix(in srgb, var(--ax-editor-bg) 92%, transparent); backdrop-filter: blur(28px); border: 1px solid var(--ax-divider); box-shadow: 0 12px 48px rgba(0,0,0,.18); }
+.ax-shortcut-dialog > .ax-dialog-header { display: none; }
+.ax-shortcut-dialog > .ax-dialog-content { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 0; overflow: hidden; }
+.ax-shortcut-header { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: .5px solid var(--ax-divider); }
+.ax-shortcut-header > svg { flex-shrink: 0; color: var(--ax-accent-ink); }
+.ax-shortcut-header h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 700; white-space: nowrap; }
+.ax-shortcut-header .ax-search-field { width: 190px; min-width: 0; padding: 4px 7px; border: .5px solid var(--ax-divider); border-radius: 5px; }
+.ax-shortcut-header .ax-icon-button { width: 24px; height: 24px; }
+.ax-shortcut-sections { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; padding: 18px; }
+.ax-shortcut-sections h3 { margin: 0 0 6px; color: var(--ax-text-secondary); font-size: 11.5px; font-weight: 600; }
+.ax-shortcut-sections dl { margin: 0; }
+.ax-shortcut-sections dl > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 2px 0; min-height: 26px; }
+.ax-shortcut-sections dt { font-size: 12.5px; }
+.ax-shortcut-sections dd { margin: 0; flex-shrink: 0; }
+.ax-shortcut-sections kbd { padding: 3px 7px; border-radius: 5px; background: var(--ax-surface); color: var(--ax-text-secondary); font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+@media (max-width: 500px) { .ax-shortcut-header { flex-wrap: wrap; } .ax-shortcut-header .ax-search-field { order: 3; width: 100%; } .ax-shortcut-sections dl > div { align-items: flex-start; } }

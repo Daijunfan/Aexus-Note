@@ -1,0 +1,281 @@
+/* Calendar / Timeline geometry follows the Swift Workspace views. */
+.ax-workspace .ax-calendar,
+.ax-workspace .ax-timeline {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: var(--ws-ink);
+  background: var(--ws-canvas);
+  font-size: 13px;
+  --ax-calendar-task-alpha: 9%;
+  --ax-calendar-task-hover-alpha: 15%;
+  --ax-calendar-today-alpha: 4%;
+}
+.ax-workspace .ax-calendar *,
+.ax-workspace .ax-timeline * { box-sizing: border-box; }
+.ax-workspace .ax-calendar button,
+.ax-workspace .ax-timeline button { font-family: inherit; cursor: pointer; }
+.ax-workspace .ax-calendar button:disabled,
+.ax-workspace .ax-timeline button:disabled { cursor: default; }
+.ax-workspace .ax-calendar button:focus-visible,
+.ax-workspace .ax-timeline button:focus-visible,
+.ax-workspace .ax-date-context-menu button:focus-visible {
+  outline: 2px solid var(--ws-accent); outline-offset: 2px;
+}
+.ax-workspace .ax-date-count {
+  flex: none; padding: 2px 7px; border-radius: 999px;
+  background: var(--ws-subtle); color: var(--ws-muted);
+  font-size: 11px; line-height: 15px; font-weight: 500; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ax-workspace .ax-date-period-nav { display: flex; flex: none; gap: 4px; align-items: center; }
+.ax-workspace .ax-date-period-nav > button {
+  display: inline-flex; justify-content: center; align-items: center; flex: none;
+  width: 26px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: var(--ws-subtle); color: var(--ws-ink);
+  transition: background var(--duration-hover, 120ms);
+}
+.ax-workspace .ax-date-period-nav > button:hover { background: var(--ws-hover); }
+.ax-workspace .ax-date-period-nav > .ax-date-today-button { width: auto; padding: 0 10px; font-size: 12px; font-weight: 500; }
+.ax-workspace .ax-date-period-nav svg { width: 11px; height: 11px; stroke-width: 2.2; }
+.ax-workspace .ax-date-completion {
+  display: inline-grid; place-items: center; flex: none; width: 16px; height: 18px;
+  padding: 0; border: 0; background: transparent; color: var(--ws-muted); border-radius: 50%;
+}
+.ax-workspace .ax-date-completion > svg { width: 14px; height: 14px; stroke-width: 1.75; }
+.ax-workspace .ax-date-check {
+  display: inline-grid; place-items: center; width: 14px; height: 14px;
+  background: var(--workspace-completed, #34c759); border-radius: 50%; color: white;
+}
+.ax-workspace .ax-date-check > svg { width: 10px; height: 10px; stroke-width: 2.2; }
+.ax-workspace .ax-date-completion:disabled { opacity: .65; }
+.ax-workspace .ax-date-priority { flex: none; font-size: 9px; font-weight: 700; }
+.ax-workspace .ax-date-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 5px 11px; border: 0; border-radius: 6px; background: var(--ws-accent);
+  color: white; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.ax-workspace .ax-date-primary:disabled { background: var(--ws-subtle); color: var(--ws-muted); cursor: default; }
+.ax-workspace .ax-date-primary svg { width: 12px; height: 12px; }
+.ax-workspace .ax-date-stage {
+  flex: none; max-width: 25%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 1px 6px; border-radius: 999px; color: var(--ax-task-color);
+  background: color-mix(in srgb, var(--ax-task-color) 12%, transparent); font-size: 10px; font-weight: 500;
+}
+
+/* Calendar */
+.ax-workspace .ax-calendar-toolbar {
+  display: flex; align-items: center; flex: none; gap: 10px; min-width: 0;
+  padding: 10px 18px; border-bottom: .5px solid var(--ws-border); background: var(--ws-panel);
+}
+.ax-workspace .ax-calendar-toolbar h3 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 700; }
+.ax-workspace .ax-calendar-toolbar .ax-date-period-nav { margin-left: auto; }
+.ax-workspace .ax-calendar-weekdays {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); flex: none;
+  border-bottom: .5px solid var(--ws-border); background: color-mix(in srgb, var(--ws-panel) 65%, var(--ws-canvas));
+}
+.ax-workspace .ax-calendar-weekdays > span { padding: 6px 0; text-align: center; color: var(--ws-muted); font-size: 10px; line-height: 12px; font-weight: 600; }
+.ax-workspace .ax-calendar-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.ax-workspace .ax-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--ws-border); }
+.ax-workspace .ax-calendar-day { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 112px; padding: 6px; background: var(--ws-canvas); }
+.ax-workspace .ax-calendar-day.is-adjacent { background: color-mix(in srgb, var(--ws-panel) 65%, transparent); }
+.ax-workspace .ax-calendar-day.is-today { background: color-mix(in srgb, var(--ws-accent) var(--ax-calendar-today-alpha), transparent); }
+.ax-workspace .ax-calendar-day-heading { display: flex; align-items: center; justify-content: space-between; flex: none; gap: 4px; height: 20px; }
+.ax-workspace .ax-calendar-day-number { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; min-height: 20px; color: var(--ws-ink); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ax-workspace .ax-calendar-day.is-adjacent .ax-calendar-day-number { color: color-mix(in srgb, var(--ws-muted) 50%, transparent); }
+.ax-workspace .ax-calendar-day.is-today .ax-calendar-day-number { min-width: 30px; padding: 0 4px; border-radius: 999px; background: var(--ws-accent); color: white; font-weight: 700; }
+.ax-workspace .ax-calendar .ax-calendar-add { min-height: 18px; }
+.ax-workspace .ax-calendar .ax-date-period-nav svg { width: 13px; height: 13px; stroke-width: 2.5; }
+.ax-workspace .ax-calendar-add {
+  display: inline-grid; place-items: center; width: 18px; height: 18px; flex: none; padding: 0; border: 0;
+  border-radius: 50%; color: var(--ws-accent); background: color-mix(in srgb, var(--ws-accent) 12%, transparent);
+  opacity: 0; pointer-events: none; transition: opacity var(--duration-hover, 120ms);
+}
+.ax-workspace .ax-calendar-add svg { width: 10px; height: 10px; stroke-width: 2.4; }
+.ax-workspace .ax-calendar-day:hover .ax-calendar-add,
+.ax-workspace .ax-calendar-day:focus-within .ax-calendar-add,
+.ax-workspace .ax-calendar-add.is-open { opacity: 1; pointer-events: auto; }
+.ax-workspace .ax-calendar-task {
+  display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 20px;
+  padding: 3px 4px; border-radius: 5px;
+  background: color-mix(in srgb, var(--ax-task-color) var(--ax-calendar-task-alpha, 9%), transparent);
+  transition: background 140ms ease-out;
+}
+.ax-workspace .ax-calendar-task:hover { background: color-mix(in srgb, var(--ax-task-color) var(--ax-calendar-task-hover-alpha, 15%), transparent); }
+.ax-workspace .ax-calendar-task-bar { align-self: stretch; flex: none; width: 3px; border-radius: 1.5px; background: var(--ax-task-color); }
+.ax-workspace .ax-calendar-task .ax-date-completion { width: 10px; height: 12px; color: var(--ax-task-color); }
+.ax-workspace .ax-calendar-task .ax-date-completion > svg,
+.ax-workspace .ax-calendar-task .ax-date-check { width: 10px; height: 10px; }
+.ax-workspace .ax-calendar-task .ax-date-check > svg { width: 8px; height: 8px; }
+.ax-workspace .ax-calendar-task-title {
+  flex: 1; min-width: 0; padding: 0; border: 0; background: transparent;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+  color: var(--ws-ink); font-size: 10.5px; line-height: 14px; font-weight: 500;
+}
+.ax-workspace .ax-calendar-task.is-complete .ax-calendar-task-title,
+.ax-workspace .ax-calendar-unscheduled-row.is-complete .ax-calendar-unscheduled-title { text-decoration: line-through; color: var(--ws-muted); }
+.ax-workspace .ax-calendar-overflow { align-self: flex-start; padding: 0 4px; border: 0; background: transparent; color: var(--ws-accent); font-size: 10px; font-weight: 600; }
+.ax-workspace .ax-calendar-overflow-list { display: flex; flex-direction: column; gap: 6px; padding: 5px; }
+.ax-workspace .ax-calendar-overflow-list > p { margin: 0 0 2px; color: var(--ws-muted); font-size: 12px; font-weight: 600; }
+.ax-workspace .ax-date-quick-add { display: flex; flex-direction: column; gap: 8px; padding: 5px; }
+.ax-workspace .ax-date-quick-add > p { margin: 0; color: var(--ws-muted); font-size: 12px; font-weight: 600; }
+.ax-workspace .ax-date-quick-add > input {
+  width: 100%; min-width: 0; padding: 5px 8px; border: .8px solid color-mix(in srgb, var(--ws-accent) 60%, transparent);
+  border-radius: 6px; background: var(--ws-subtle); color: var(--ws-ink); font: 12.5px/19px var(--font-ui);
+}
+.ax-workspace .ax-date-form-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ax-workspace .ax-date-form-actions > button:not(.ax-date-primary) { padding: 0; border: 0; background: transparent; color: var(--ws-muted); font-size: 11.5px; cursor: pointer; }
+.ax-workspace .ax-calendar-unscheduled { border-top: .5px solid var(--ws-border); }
+.ax-workspace .ax-calendar-unscheduled-heading {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 18px; border: 0;
+  background: var(--ws-panel); color: var(--ws-ink); text-align: left; font-size: 12.5px; font-weight: 600;
+}
+.ax-workspace .ax-calendar-unscheduled-heading > svg { width: 10px; height: 10px; color: var(--ws-muted); stroke-width: 2.5; }
+.ax-workspace .ax-calendar-unscheduled-heading > small { margin-left: auto; color: var(--ws-muted); font-size: 12px; font-weight: 400; }
+.ax-workspace .ax-calendar-unscheduled-row { display: flex; align-items: center; gap: 10px; padding: 8px 18px; border-bottom: .5px solid var(--ws-border); }
+.ax-workspace .ax-calendar-unscheduled-title { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--ws-ink); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+.ax-workspace .ax-calendar-schedule {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 4px 8px; border: 0; border-radius: 6px;
+  background: color-mix(in srgb, var(--ws-accent) 11%, transparent); color: var(--ws-accent); font-size: 11px; font-weight: 500;
+}
+.ax-workspace .ax-calendar-schedule svg { width: 10px; height: 10px; }
+.ax-workspace .ax-calendar-empty-unscheduled { margin: 0; padding: 12px 18px; color: var(--ws-muted); font-size: 12px; }
+.ax-workspace .ax-calendar.is-compact .ax-calendar-toolbar { padding: 8px 12px; }
+.ax-workspace .ax-calendar.is-compact .ax-calendar-toolbar h3 { font-size: 14px; }
+.ax-workspace .ax-calendar.is-compact .ax-calendar-day { min-height: 74px; }
+.ax-workspace .ax-calendar.is-compact .ax-calendar-unscheduled-heading,
+.ax-workspace .ax-calendar.is-compact .ax-calendar-unscheduled-row,
+.ax-workspace .ax-calendar.is-compact .ax-calendar-empty-unscheduled { padding-left: 12px; padding-right: 12px; }
+
+/* Timeline */
+.ax-workspace .ax-timeline { container: ax-timeline / inline-size; }
+.ax-workspace .ax-timeline-toolbar { display: flex; align-items: center; flex: none; gap: 8px; min-width: 0; height: 38px; padding: 0 18px; border-bottom: .5px solid var(--ws-border); background: var(--ws-panel); }
+.ax-workspace .ax-timeline-toolbar h3 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.ax-workspace .ax-timeline .ax-date-period-nav > button { width: 24px; }
+.ax-workspace .ax-timeline .ax-date-period-nav > .ax-date-today-button { width: auto; padding: 0 8px; font-size: 11.5px; font-weight: 600; }
+.ax-workspace .ax-timeline-dates,
+.ax-workspace .ax-timeline-scale-menu { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--ws-subtle); color: var(--ws-ink); font-size: 11.5px; font-weight: 500; }
+.ax-workspace .ax-timeline-dates { margin-left: auto; }
+.ax-workspace .ax-timeline-dates svg { width: 11px; height: 11px; }
+.ax-workspace .ax-timeline-scale-tabs { display: flex; flex: none; gap: 2px; margin-left: auto; padding: 2px; border-radius: 7px; background: var(--ws-subtle); }
+.ax-workspace .ax-timeline-dates + .ax-timeline-scale-tabs { margin-left: 0; }
+.ax-workspace .ax-timeline-scale-tabs > button { height: 22px; padding: 0 9px; border: 0; border-radius: 5.5px; background: transparent; color: var(--ws-muted); font-size: 11px; font-weight: 500; }
+.ax-workspace .ax-timeline-scale-tabs > button:hover { background: var(--ws-hover); }
+.ax-workspace .ax-timeline-scale-tabs > button.is-selected { background: var(--ws-card); color: var(--ws-ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+.ax-workspace .ax-timeline-toolbar .ax-timeline-scale-menu { display: none; margin-left: auto; font-weight: 600; }
+.ax-workspace .ax-timeline-scale-menu svg { width: 8px; height: 8px; }
+.ax-workspace .ax-timeline-scheduled-short { display: none; }
+.ax-workspace .ax-timeline-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.ax-workspace .ax-timeline-body { display: flex; align-items: stretch; min-width: 0; min-height: 100%; }
+.ax-workspace .ax-timeline-names { flex: 0 0 var(--ax-name-width); width: var(--ax-name-width); min-height: var(--ax-timeline-height); padding-bottom: 12px; background: var(--ws-panel); border-right: .75px solid var(--ws-border); }
+.ax-workspace .ax-timeline-name-heading { display: flex; align-items: center; justify-content: space-between; height: 46px; padding: 0 12px; border-bottom: .75px solid var(--ws-border); color: var(--ws-muted); font-size: 10.5px; letter-spacing: .5px; font-weight: 700; }
+.ax-workspace .ax-timeline-name-heading > span:last-child { opacity: .6; }
+.ax-workspace .ax-timeline-group-heading { display: flex; align-items: center; gap: 6px; width: 100%; padding: 0 10px; border: 0; background: var(--ws-column); color: var(--ws-ink); text-align: left; }
+.ax-workspace .ax-timeline-group-heading > svg { flex: none; width: 12px; height: 10px; stroke-width: 2.4; color: var(--ws-muted); }
+.ax-workspace .ax-timeline-group-heading > i { flex: none; width: 7.5px; height: 7.5px; border-radius: 50%; }
+.ax-workspace .ax-timeline-group-heading > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.ax-workspace .ax-timeline-group-heading > small { flex: none; padding: 1px 5.5px; border-radius: 999px; background: var(--ws-subtle); color: var(--ws-muted); font-size: 10.5px; font-weight: 600; }
+.ax-workspace .ax-timeline-name-row { display: flex; align-items: center; gap: 7px; padding: 0 10px; border-bottom: .5px solid var(--workspace-hairline, var(--ws-border)); }
+.ax-workspace .ax-timeline-name-row.is-hovered,
+.ax-workspace .ax-timeline-lane.is-hovered { background: var(--ws-hover); }
+.ax-workspace .ax-timeline-name { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--ws-ink); font-size: 12.5px; font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ax-workspace .ax-timeline-name-row.is-complete .ax-timeline-name { text-decoration: line-through; color: var(--ws-muted); }
+.ax-workspace .ax-timeline-duration { flex: none; font: 500 10.5px var(--font-mono); color: var(--ws-muted); }
+.ax-workspace .ax-timeline-set { flex: none; padding: 0; border: 0; background: transparent; color: var(--ws-accent); font-size: 10.5px; font-weight: 600; }
+.ax-workspace .ax-timeline-horizontal { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.ax-workspace .ax-timeline-grid { position: relative; flex: 1; min-width: 100%; min-height: var(--ax-timeline-height); isolation: isolate; }
+.ax-workspace .ax-timeline-columns { position: absolute; inset: 0; display: flex; pointer-events: none; }
+.ax-workspace .ax-timeline-column { flex: none; height: 100%; border-right: .5px solid var(--workspace-hairline, var(--ws-border)); }
+.ax-workspace .ax-timeline-column.is-weekend { background: color-mix(in srgb, var(--ws-subtle) 45%, transparent); }
+.ax-workspace .ax-timeline-date-heading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 46px; background: var(--ws-panel); border-bottom: .75px solid var(--ws-border); overflow: hidden; }
+.ax-workspace .ax-timeline-column.is-weekend .ax-timeline-date-heading { background: color-mix(in srgb, var(--ws-subtle) 60%, var(--ws-panel)); }
+.ax-workspace .ax-timeline-date-heading > span { min-height: 11px; max-width: 100%; overflow: hidden; white-space: nowrap; color: var(--ws-muted); opacity: .65; font-size: 9px; line-height: 11px; font-weight: 500; }
+.ax-workspace .ax-timeline-date-heading > span.is-month { color: var(--ws-accent); opacity: 1; font-size: 9.5px; font-weight: 700; text-transform: uppercase; }
+.ax-workspace .ax-timeline-date-heading > b { color: var(--ws-ink); font-size: 10.5px; line-height: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.ax-workspace .ax-timeline-column.is-weekend .ax-timeline-date-heading > b { color: var(--ws-muted); }
+.ax-workspace .ax-timeline-date-heading > b.is-today { padding: 1px 4.5px; border-radius: 999px; background: var(--ws-danger); color: white !important; font-weight: 700; }
+.ax-workspace .ax-timeline-today-line { position: absolute; top: 46px; bottom: 0; z-index: 1; width: 1.5px; background: var(--ws-danger); opacity: .78; pointer-events: none; }
+.ax-workspace .ax-timeline-lane,
+.ax-workspace .ax-timeline-group-lane { position: absolute; left: 0; right: 0; border-bottom: .5px solid var(--workspace-hairline, var(--ws-border)); }
+.ax-workspace .ax-timeline-group-lane { background: color-mix(in srgb, var(--ws-column) 65%, transparent); }
+.ax-workspace .ax-timeline-bar-wrap { position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; --ax-bar-high: 92%; --ax-bar-low: 78%; }
+.ax-workspace .ax-timeline-bar-wrap.is-complete { --ax-bar-high: 52%; --ax-bar-low: 42%; }
+.ax-workspace .ax-timeline-bar {
+  display: flex; align-items: center; gap: 5px; width: 100%; height: 100%; padding: 0 12px 0 8px;
+  border: .75px solid rgba(255, 255, 255, .22); border-radius: 6.5px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ax-task-color) var(--ax-bar-high), transparent), color-mix(in srgb, var(--ax-task-color) var(--ax-bar-low), transparent));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .08); color: white; text-align: left;
+  font-size: 11.5px; font-weight: 600; touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.ax-workspace .ax-timeline-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ax-workspace .ax-timeline-bar > b { flex: none; color: rgba(255, 255, 255, .92); font-size: 10px; font-weight: 700; }
+.ax-workspace .ax-timeline-bar-wrap.is-dragging { z-index: 8; }
+.ax-workspace .ax-timeline-bar-wrap.is-dragging .ax-timeline-bar { border: 1.5px solid white; box-shadow: 0 1px 5px rgba(0, 0, 0, .22); cursor: grabbing; }
+.ax-workspace .ax-timeline-resize { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 12px; height: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; touch-action: none; cursor: ew-resize !important; }
+.ax-workspace .ax-timeline-resize > span { width: 3.5px; height: 14px; border-radius: 2px; background: rgba(255, 255, 255, .65); pointer-events: none; }
+.ax-workspace .ax-timeline-drag-label { position: absolute; left: 0; top: -24px; padding: 2.5px 7px; border: .75px solid var(--ws-border); border-radius: 999px; background: var(--ws-card); color: var(--ws-ink); white-space: nowrap; pointer-events: none; font: 600 10.5px var(--font-mono); }
+.ax-workspace .ax-timeline-dependencies { position: absolute; top: 0; left: 0; z-index: 3; overflow: visible; pointer-events: none; }
+.ax-workspace .ax-timeline-dependencies path { fill: none; stroke: var(--ws-accent); stroke-opacity: .65; stroke-width: 1.5; stroke-linecap: round; stroke-dasharray: 4 2; }
+.ax-workspace .ax-timeline-dependencies polygon { fill: var(--ws-accent); fill-opacity: .85; }
+.ax-workspace .ax-timeline-empty { position: absolute; top: 50%; left: 50%; z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: calc(100% - 24px); padding: 14px 18px; transform: translate(-50%, -50%); border: .85px solid var(--ws-border); border-radius: 12px; background: color-mix(in srgb, var(--ws-card) 94%, transparent); box-shadow: 0 4px 10px var(--workspace-card-shadow, rgba(0, 0, 0, .06)); }
+.ax-workspace .ax-timeline-empty > svg { width: 20px; height: 20px; color: var(--ws-muted); opacity: .5; }
+.ax-workspace .ax-timeline-empty > strong { color: var(--ws-muted); font-size: 13px; font-weight: 600; text-align: center; }
+.ax-workspace .ax-timeline-empty > button { font-size: 12px; padding: 6px 12px; border-radius: 7px; white-space: nowrap; }
+.ax-workspace .ax-timeline-composer { display: flex; align-items: center; flex: none; gap: 8px; height: 34px; padding: 0 18px; border-top: .5px solid var(--workspace-hairline, var(--ws-border)); background: var(--ws-panel); }
+.ax-workspace .ax-timeline-composer > svg { flex: none; width: 11.5px; height: 11.5px; stroke-width: 2.5; color: var(--ws-accent); }
+.ax-workspace .ax-timeline-composer > input { min-width: 0; flex: 1; height: 100%; padding: 0; border: 0; background: transparent; color: var(--ws-ink); font: 12.5px var(--font-ui); }
+.ax-workspace .ax-timeline-composer > span { flex: none; color: var(--ws-muted); opacity: .6; font-size: 10.5px; white-space: nowrap; }
+.ax-workspace .ax-timeline.is-compact .ax-timeline-toolbar { padding-left: 10px; padding-right: 10px; }
+.ax-workspace .ax-timeline.is-compact .ax-timeline-scale-tabs > button { padding-left: 7px; padding-right: 7px; }
+
+/* Portal menus stay outside every scrolling or clipped canvas. */
+.ax-workspace.ax-date-menu-layer { position: fixed; inset: 0; z-index: var(--z-menu, 90); pointer-events: none; background: transparent; }
+.ax-workspace .ax-date-context-menu {
+  position: fixed; width: max-content; min-width: 180px; max-width: min(280px, calc(100vw - 16px));
+  max-height: min(560px, calc(100dvh - 56px)); padding: 5px; overflow: auto; pointer-events: auto;
+  border: 0; border-radius: 10px; background: var(--ws-card); color: var(--ws-ink); box-shadow: var(--menu-shadow);
+}
+.ax-workspace .ax-date-context-menu > button {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 5px 8px;
+  border: 0; border-radius: 6px; background: transparent; color: inherit; text-align: left;
+  font: 12px var(--font-ui); cursor: pointer;
+}
+.ax-workspace .ax-date-context-menu > button:hover,
+.ax-workspace .ax-date-context-menu > button:focus-visible { background: var(--ws-hover); }
+.ax-workspace .ax-date-context-menu > button:disabled { opacity: .5; cursor: default; }
+.ax-workspace .ax-date-context-menu > button > svg { flex: none; width: 13px; height: 13px; }
+.ax-workspace .ax-date-context-menu > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ax-workspace .ax-date-context-menu > button.is-danger { color: var(--ws-danger); }
+.ax-workspace .ax-date-context-menu > hr { height: .5px; margin: 5px 6px; border: 0; background: var(--ws-border); }
+.ax-workspace .ax-date-menu-empty { margin: 8px; color: var(--ws-muted); font-size: 12px; }
+:root[data-theme="dark"] .ax-workspace .ax-calendar,
+:root[data-theme="dark"] .ax-workspace .ax-calendar-task {
+  --ax-calendar-task-alpha: 16%; --ax-calendar-task-hover-alpha: 24%; --ax-calendar-today-alpha: 8%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .ax-workspace .ax-calendar,
+  :root[data-theme="system"] .ax-workspace .ax-calendar,
+  :root:not([data-theme]) .ax-workspace .ax-calendar-task,
+  :root[data-theme="system"] .ax-workspace .ax-calendar-task {
+    --ax-calendar-task-alpha: 16%; --ax-calendar-task-hover-alpha: 24%; --ax-calendar-today-alpha: 8%;
+  }
+}
+@container ax-timeline (max-width: 550px) {
+  .ax-workspace .ax-timeline-scale-tabs { display: none; }
+  .ax-workspace .ax-timeline-toolbar .ax-timeline-scale-menu { display: inline-flex; }
+  .ax-workspace .ax-timeline-toolbar .ax-timeline-dates ~ .ax-timeline-scale-menu { margin-left: 0; }
+  .ax-workspace .ax-timeline-scheduled-long { display: none; }
+  .ax-workspace .ax-timeline-scheduled-short { display: inline; }
+}
+@container ax-timeline (max-width: 619px) {
+  .ax-workspace .ax-timeline-composer > span { display: none; }
+  .ax-workspace .ax-timeline-dates > span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ax-workspace .ax-calendar-task, .ax-workspace .ax-calendar-add,
+  .ax-workspace .ax-date-period-nav > button { transition: none; }
+}

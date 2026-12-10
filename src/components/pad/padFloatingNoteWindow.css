@@ -1,0 +1,27 @@
+.pad-floating-note-layer { position: absolute; inset: 0; z-index: 12; pointer-events: none; overflow: hidden; }
+.pad-floating-note-window { position: absolute; left: 50%; top: 50%; display: flex; flex-direction: column; min-width: 0; min-height: 0; box-sizing: border-box; overflow: hidden; pointer-events: auto; border-radius: 14px; background: var(--pad-paper, var(--editor-bg, #fff)); color: var(--pad-ink, var(--text, #1d1d1f)); box-shadow: 0 12px 26px rgb(0 0 0 / 18%); outline: none; isolation: isolate; }
+.pad-floating-note-window::after { content: ''; position: absolute; inset: 0; z-index: 2; border: 1px solid rgb(0 0 0 / 11%); border-radius: inherit; pointer-events: none; }
+.pad-floating-note-titlebar { display: flex; flex: 0 0 42px; height: 42px; min-width: 0; align-items: center; gap: 8px; padding: 0 12px; box-sizing: border-box; border-bottom: .5px solid var(--pad-line, var(--divider, rgb(0 0 0 / 9%))); background: color-mix(in srgb, var(--pad-panel, var(--sidebar-bg, #f9f8f5)) 92%, transparent); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); user-select: none; touch-action: none; cursor: grab; }
+.pad-floating-note-window.is-dragging .pad-floating-note-titlebar { cursor: grabbing; }
+.pad-floating-note-titlebar > strong { flex: 1; min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; line-height: 17px; }
+.pad-floating-note-badge { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 4px; padding: 3.5px 8px; border-radius: 999px; color: var(--pad-accent-ink, var(--accent-ink, #8f6000)); background: color-mix(in srgb, var(--pad-accent, var(--accent, #e5a900)) 13%, transparent); font-size: 11px; font-weight: 600; line-height: 13px; white-space: nowrap; }
+.pad-floating-note-badge.is-detached { color: #af52de; background: rgb(175 82 222 / 13%); }
+.pad-floating-note-badge > svg { flex-shrink: 0; }
+.pad-floating-note-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
+.pad-floating-note-window .pad-floating-note-button { display: flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 28px; border: 0; border-radius: 7px; padding: 0; color: var(--pad-secondary, var(--text-secondary, #717174)); background: transparent; cursor: pointer; }
+.pad-floating-note-window .pad-floating-note-button:hover { background: var(--pad-hover, var(--hover-bg, rgb(0 0 0 / 4%))); }
+.pad-floating-note-window .pad-floating-note-button:active { transform: scale(.94); }
+.pad-floating-note-window.is-narrow .pad-floating-note-titlebar { padding-inline: 8px; gap: 6px; }
+.pad-floating-note-window.is-narrow .pad-floating-note-badge > span { display: none; }
+.pad-floating-note-window.is-narrow .pad-floating-note-actions { gap: 4px; }
+.pad-floating-note-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--pad-paper, var(--editor-bg, #fff)); }
+.pad-floating-note-content > * { flex: 1; min-width: 0; min-height: 0; }
+[data-theme='dark'] .pad-floating-note-window { box-shadow: 0 12px 26px rgb(0 0 0 / 48%); }
+[data-theme='dark'] .pad-floating-note-window::after { border-color: rgb(255 255 255 / 14%); }
+[data-theme='dark'] .pad-floating-note-badge.is-detached { color: #bf5af2; background: rgb(191 90 242 / 13%); }
+@media (prefers-reduced-motion: no-preference) {
+  .pad-floating-note-window { animation: pad-floating-note-appear var(--duration-snappy) var(--ease-snappy); transition: width var(--duration-snappy) var(--ease-snappy), height var(--duration-snappy) var(--ease-snappy), transform var(--duration-snappy) var(--ease-snappy); }
+  .pad-floating-note-window.is-dragging { transition: none; }
+  .pad-floating-note-button { transition: background-color var(--duration-hover) ease-out, transform var(--duration-press) var(--ease-press); }
+}
+@keyframes pad-floating-note-appear { from { opacity: 0; scale: .95; } to { opacity: 1; scale: 1; } }

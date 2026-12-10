@@ -1,0 +1,64 @@
+.map-library {
+  --map-library-z: clamp(.92, var(--ui-scale, 1), 1.22);
+  --map-library-control: min(1.2, var(--map-library-z));
+  display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0;
+  background: var(--map-sidebar); user-select: none;
+}
+.map-library > header {
+  display: flex; flex: none; align-items: center; gap: 6px;
+  padding: calc(10px * var(--map-library-control)) 14px; color: var(--map-text-secondary);
+}
+.map-library > header strong { color: var(--map-text); font-size: calc(14px * var(--map-library-z)); font-weight: 600; }
+.map-library > header > span { flex: 1; min-width: 4px; }
+.map-library > header .map-icon-button {
+  --map-folder-size: calc(26px * var(--map-library-control));
+  height: var(--map-folder-size); width: var(--map-folder-size); flex-basis: var(--map-folder-size); border-radius: 6px;
+}
+.map-library > header .map-icon-button svg { height: calc(18px * var(--map-library-z)); width: auto; }
+.map-library .map-library-new {
+  display: flex; align-items: center; justify-content: center; gap: 5px; flex: none;
+  margin: 0 14px calc(11px * var(--map-library-control)); padding: 0 8px;
+  height: calc(32px * var(--map-library-z)); border-radius: 7px;
+  font-size: calc(12px * var(--map-library-z)); font-weight: 600; color: var(--map-text);
+  background: color-mix(in srgb, var(--map-text) 4.5%, transparent); box-shadow: inset 0 0 0 1px var(--map-divider);
+}
+.map-library .map-library-new svg { color: var(--map-accent-ink); }
+.map-library .map-library-new:hover { background: color-mix(in srgb, var(--map-text) 7%, transparent); }
+.map-library .map-library-new:active { transform: scale(.96); }
+.map-library-tree {
+  min-height: 0; flex: 1; overflow: auto; padding: 8px 9px 12px;
+  border-top: var(--hairline-width, .5px) solid var(--map-divider);
+}
+.map-library-tree, .map-library-group, .map-library-branch { display: flex; flex-direction: column; gap: 2px; }
+.map-library-branch { flex: none; }
+.map-library-group:empty { display: none; }
+.map-library-row {
+  display: flex; flex: none; align-items: center; gap: 5px; width: 100%; min-width: 0;
+  height: calc(28px * var(--map-library-z)); padding-right: 8px; border-radius: 6.5px;
+  font-size: calc(12.5px * var(--map-library-z)); font-weight: 400; color: var(--map-text);
+  cursor: pointer; text-align: left;
+}
+.map-library-title { min-width: 0; flex: 1; padding-right: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.map-library-row:not(.is-selected, .is-active) .map-library-title { opacity: .92; }
+.map-library-row .map-inline-field {
+  padding: 0 5px; border-radius: 5px; height: calc(100% - 6px); font-weight: 500; color: var(--map-text);
+  background: var(--map-paper); box-shadow: inset 0 0 0 1.2px var(--map-accent); cursor: text;
+}
+.map-library-row .map-library-disclosure, .map-library-indent {
+  flex: 0 0 14px; width: 14px; height: 18px; display: grid; place-items: center; color: var(--map-text-tertiary);
+}
+.map-library-disclosure[aria-expanded="true"] svg { transform: rotate(90deg); }
+.map-library-row > svg { color: var(--map-text-secondary); flex: 0 0 16px; }
+.map-library-row:hover { background: var(--map-hover); }
+.map-library-row.is-active { background: color-mix(in srgb, var(--map-accent) 8%, transparent); font-weight: 500; }
+.map-library-row.is-selected { background: color-mix(in srgb, var(--map-accent) 14%, transparent); font-weight: 600; }
+.map-library-row.is-active > svg { color: color-mix(in srgb, var(--map-accent-ink) 80%, transparent); }
+.map-library-row.is-selected > svg { color: var(--map-accent-ink); }
+.map-library-row.is-drop { background: color-mix(in srgb, var(--map-accent) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--map-accent) 70%, transparent); }
+.map-library-drop {
+  display: flex; justify-content: center; align-items: center; gap: 6px; margin: 6px 3px; padding: 10px 0;
+  font-weight: 600; border: 1px dashed var(--map-accent); border-radius: 7px; color: var(--map-accent-ink);
+  background: color-mix(in srgb, var(--map-accent) 12%, transparent); pointer-events: none;
+}
+.map-library-empty { display: grid; gap: 5px; padding: 8px 7px; color: var(--map-text-secondary); font-size: calc(12px * var(--map-library-z)); }
+.map-library-empty strong { color: var(--map-text); font-weight: 600; font-size: calc(13px * var(--map-library-z)); }

@@ -1,0 +1,112 @@
+/* Opt-in shared primitives. View-specific geometry belongs to its component. */
+.aexus-chrome { user-select: none; -webkit-user-select: none; }
+.aexus-selectable { user-select: text; -webkit-user-select: text; }
+.aexus-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aexus-scroll { overflow: auto; min-width: 0; min-height: 0; overscroll-behavior: contain; }
+.aexus-fill { flex: 1 1 auto; min-width: 0; min-height: 0; }
+.aexus-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.aexus-hairline { height: var(--hairline-width); flex-shrink: 0; background: var(--divider); }
+.aexus-hairline-vertical { width: var(--hairline-width); align-self: stretch; flex-shrink: 0; background: var(--divider); }
+.aexus-titlebar {
+  min-height: var(--titlebar-height);
+  padding-inline-start: var(--titlebar-control-inset-start);
+  padding-inline-end: var(--titlebar-control-inset-end);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.aexus-frosted {
+  background: var(--glass-bg);
+  border: 0.8px solid var(--glass-border);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+.aexus-floating-bar {
+  padding: 6px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--glass-bg);
+  border: 0.8px solid var(--glass-border);
+  box-shadow: var(--floating-shadow);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+.aexus-menu-surface {
+  min-width: min(var(--menu-min-width), calc(100vw - 16px));
+  max-width: min(var(--menu-max-width), calc(100vw - 16px));
+  max-height: var(--menu-max-height);
+  padding: var(--menu-padding);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 0.85px solid var(--menu-border);
+  border-radius: var(--menu-radius);
+  background: var(--menu-bg);
+  color: var(--text);
+  box-shadow: var(--menu-shadow);
+  z-index: var(--z-menu);
+}
+.aexus-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--menu-row-height);
+  padding: 5px 9px;
+  border-radius: var(--menu-row-radius);
+  font-size: var(--menu-title-size);
+  font-weight: var(--weight-medium);
+  line-height: 1.3;
+}
+.aexus-menu-row:not(:disabled):not([aria-disabled="true"]):hover,
+.aexus-menu-row[data-highlighted="true"] { background: var(--workspace-hover); }
+.aexus-menu-row[aria-disabled="true"], .aexus-menu-row:disabled { opacity: 0.45; }
+.aexus-menu-row:is([aria-selected="true"], [aria-checked="true"]) { font-weight: var(--weight-semibold); }
+.aexus-menu-row[data-destructive="true"] { color: var(--danger); }
+
+.aexus-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 5.5px;
+  border: 0.7px solid var(--aexus-hairline);
+  border-radius: 4.5px;
+  background: var(--aexus-control);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--font-keycap);
+  font-weight: var(--weight-semibold);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.aexus-hoverable {
+  transition: background-color var(--duration-hover) ease-out,
+    border-color var(--duration-hover) ease-out,
+    color var(--duration-hover) ease-out;
+}
+.aexus-hoverable:not(:disabled):not([aria-disabled="true"]):hover { background-color: var(--aexus-hover); }
+.aexus-hoverable:not(:disabled):not([aria-disabled="true"]):active { background-color: var(--aexus-pressed); }
+
+@media (forced-colors: active) {
+  .aexus-frosted, .aexus-floating-bar, .aexus-menu-surface {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .aexus-menu-row:hover, .aexus-menu-row[data-highlighted="true"] { color: HighlightText; background: Highlight; }
+}
+
+@media print {
+  html, body, #root { height: auto; overflow: visible; }
+  .aexus-no-print { display: none !important; }
+  .aexus-scroll { overflow: visible; }
+}

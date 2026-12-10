@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Extracts and prunes the complete offline jgraph/drawio webapp from local
-/Applications/draw.io.app/Contents/Resources/app.asar into Resources/drawio-webapp,
+Extracts and prunes the offline jgraph/drawio webapp from a local draw.io
+desktop installation or DRAWIO_ASAR_PATH into Resources/drawio-webapp,
 then overlays Aexus Notes' tracked bridge files from Resources/drawio-bridge/.
 Zero external dependencies (uses Python stdlib struct + json).
 """
@@ -11,10 +11,14 @@ import shutil
 import struct
 import sys
 
-ASAR_CANDIDATES = [
-    "/Applications/draw.io.app/Contents/Resources/app.asar",
-    os.path.expanduser("~/Applications/draw.io.app/Contents/Resources/app.asar"),
-]
+def default_asar_candidates() -> list[str]:
+    if sys.platform == "win32":
+        user_programs = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")
+        program_files = os.environ.get("ProgramFiles", "")
+        return [os.path.join(base, "draw.io", "resources", "app.asar")
+                for base in (user_programs, program_files) if os.path.isabs(base)]
+    return ["/Applications/draw.io.app/Contents/Resources/app.asar",
+            os.path.expanduser("~/Applications/draw.io.app/Contents/Resources/app.asar")]
 
 EXCLUDED_TOP_ITEMS = {
     "META-INF",
@@ -27,12 +31,12 @@ EXCLUDED_TOP_ITEMS = {
 
 def find_asar() -> str:
     env_path = os.environ.get("DRAWIO_ASAR_PATH")
-    if env_path and os.path.isfile(env_path):
-        return env_path
-    for candidate in ASAR_CANDIDATES:
+    for candidate in [env_path] if env_path else default_asar_candidates():
         if os.path.isfile(candidate):
             return candidate
-    raise FileNotFoundError("Could not locate draw.io.app/Contents/Resources/app.asar")
+    if env_path:
+        raise FileNotFoundError(f"DRAWIO_ASAR_PATH is not a file: {env_path}")
+    raise FileNotFoundError("Could not locate draw.io desktop app.asar. Set DRAWIO_ASAR_PATH to its location.")
 
 THIRD_PARTY_BRAND_PATHS = (
     "favicon.ico",
@@ -65,8 +69,8 @@ THIRD_PARTY_BRAND_PATHS = (
     "images/notion-logo-white.svg",
     "images/google-drive-logo.svg",
     "images/google-drive-logo-white.svg",
-    "images/github-logo.svg",
-    "images/github-logo-white.svg",
+    # draw.io creates its repository footer image even in offline, no-tabs mode.
+    # Keep its two local theme variants; no external image requests are required.
     "images/gitlab-logo.svg",
     "images/gitlab-logo-white.svg",
     "images/onedrive-logo.svg",
@@ -118,6 +122,8 @@ def extract_webapp(repo_root: str, dest_dir: str) -> None:
     required_markers = (
         os.path.join(dest_dir, "index.html"),
         os.path.join(dest_dir, "open.html"),
+        os.path.join(dest_dir, "images", "github-logo.svg"),
+        os.path.join(dest_dir, "images", "github-logo-white.svg"),
         os.path.join(dest_dir, "js", "app.min.js"),
         os.path.join(dest_dir, "math4", "es5", "drawio-mathjax.min.js"),
     )

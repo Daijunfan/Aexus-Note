@@ -1,0 +1,96 @@
+import { useEffect, useRef } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { initializeDesktopIntegration } from '../../api/native';
+import { dispatchWorkspaceCommand, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
+import { isMac, isTextInput, primaryKey } from '../common/models';
+
+export type ShellCommand = () => void | boolean | Promise<void | boolean>;
+const overlayCommands = new Set(['edit.link', 'edit.searchEverything', 'file.quickOpen', 'help.shortcuts', 'help.welcome', 'view.inspector']);
+function isWorkspaceOverlay(dialog: Element) {
+  return dialog.matches('.ax-search-dialog, .ax-shortcut-dialog');
+}
+
+export function useShellCommands(handlers: Record<string, ShellCommand>, onError: (message: string) => void) {
+  const current = useRef(handlers); current.current = handlers;
+  const report = useRef(onError); report.current = onError;
+  const names = Object.keys(handlers).sort().join('|');
+  useEffect(() => {
+    const releases = names.split('|').filter(Boolean).map((id) => registerWorkspaceCommand(id, () => {
+      const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      if (dialog && !(isWorkspaceOverlay(dialog) && overlayCommands.has(id))) {
+        if (id === 'edit.undo' || id === 'edit.redo') { document.execCommand(id === 'edit.undo' ? 'undo' : 'redo'); return true; }
+        return true;
+      }
+      return current.current[id]?.();
+    }, { priority: -10 }));
+    return () => releases.forEach((release) => release());
+  }, [names]);
+  useEffect(() => {
+    let live = true, release: (() => void) | undefined;
+    void initializeDesktopIntegration({ onError: (error) => report.current(error.message), onUnhandledCommand: (id) => report.current('此操作在当前视图不可用：' + id) }).then((dispose) => { if (live) release = dispose; else dispose(); }).catch((error: unknown) => report.current(String(error)));
+    return () => { live = false; release?.(); };
+  }, []);
+  useEffect(() => {
+    const run = (id: string) => { void dispatchWorkspaceCommand(id).catch((error: unknown) => report.current(String(error))); };
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const state = useWorkspaceStore.getState(), key = event.key.toLowerCase();
+      const desktop = isTauri();
+      const primaryOnly = primaryKey(event) && !event.altKey && (isMac() ? !event.ctrlKey : !event.metaKey);
+      const zoom = key === '=' || key === '+' ? 'view.zoomIn'
+        : key === '-' || key === '_' ? 'view.zoomOut'
+        : key === '0' && (!event.shiftKey || event.code === 'Numpad0') ? 'view.actualSize' : undefined;
+      // The unshifted main keys use the existing native View menu accelerators.
+      if (primaryOnly && zoom && (!desktop || event.shiftKey || event.code.startsWith('Numpad'))) {
+        event.preventDefault(); run(zoom); return;
+      }
+      if (desktop || event.repeat) return;
+      const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      if (dialog) {
+        if (!isWorkspaceOverlay(dialog) || !primaryKey(event) || event.altKey || (isMac() && event.ctrlKey)) return;
+        const id = event.shiftKey ? key === 'f' && 'edit.searchEverything'
+          : ({ k: 'edit.link', o: 'file.quickOpen', '/': 'help.shortcuts' } as Record<string, string>)[key];
+        if (id) { event.preventDefault(); run(id); }
+        return;
+      }
+      const textTarget = isTextInput(event.target);
+      const auxiliary = isMac() ? event.ctrlKey && !event.metaKey && !event.altKey : event.ctrlKey && event.altKey;
+      if (auxiliary && ['1', '3', '4', '6'].includes(key)) {
+        event.preventDefault(); run(({ '1': 'view.notes', '3': 'view.tags', '4': 'view.attachments', '6': 'view.trash' } as Record<string, string>)[key]); return;
+      }
+      if (!primaryKey(event)) return;
+      if (['backspace', 'delete'].includes(key)) {
+        if (textTarget || (state.focusContext !== 'tree' && state.focusContext !== 'canvas')) return;
+        event.preventDefault(); run('file.delete'); return;
+      }
+      if ((key === '[' || key === ']') && textTarget) return;
+      if (key === 'k' && !event.altKey && !event.shiftKey && textTarget && window.getSelection()?.isCollapsed === false) return;
+      if (['b', 'i', 'u', 'z', 'y', 'f'].includes(key) && !event.altKey && !event.shiftKey && textTarget) return;
+      let combo = (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + key;
+      if (isMac() && event.ctrlKey) combo = 'ctrl+' + combo;
+      const map: Record<string, string> = {
+        n: 'file.newNote', 'alt+n': 'file.newPage', 'shift+n': 'file.newFolder',
+        'ctrl+alt+n': 'file.newQuickNote', 'alt+shift+n': 'file.newQuickNote',
+        o: 'file.quickOpen', k: 'edit.link', 'shift+f': 'edit.searchEverything', 'alt+f': 'edit.searchNotes',
+        f: 'edit.find', p: 'file.print', l: 'file.closeLocked', ',': 'app.settings', '/': 'help.shortcuts',
+        '1': 'view.list', '2': 'view.gallery', '3': 'view.attachments', '4': 'view.map', '5': 'view.pad', '7': 'view.pages',
+        '[': 'view.back', ']': 'view.forward', 'alt+arrowleft': 'view.back', 'alt+arrowright': 'view.forward',
+        'alt+s': 'view.sidebar', 'alt+i': 'view.inspector', 'alt+d': 'view.focus',
+        'shift+t': 'format.title', 'shift+h': 'format.heading', 'shift+j': 'format.subheading', 'shift+b': 'format.body', 'shift+m': 'format.monostyled',
+        "'": 'format.quote', 'shift+l': 'format.checklist', 'alt+k': 'format.insertLink', 'alt+t': 'format.table',
+        b: 'format.bold', i: 'format.italic', u: 'format.underline', z: 'edit.undo', 'shift+z': 'edit.redo', y: 'edit.redo',
+      };
+      const id = map[combo];
+      if (id) { event.preventDefault(); run(id); }
+    };
+    const focus = (event: FocusEvent) => {
+      if (!(event.target instanceof HTMLElement)) return;
+      const container = event.target.closest<HTMLElement>('[data-workspace-focus]');
+      const context = container?.dataset.workspaceFocus;
+      if (context === 'tree' || context === 'sidebar' || context === 'editor' || context === 'canvas' || context === 'search' || context === 'dialog') useWorkspaceStore.getState().setFocusContext(context);
+    };
+    window.addEventListener('keydown', keydown);
+    document.addEventListener('focusin', focus);
+    return () => { window.removeEventListener('keydown', keydown); document.removeEventListener('focusin', focus); };
+  }, []);
+}

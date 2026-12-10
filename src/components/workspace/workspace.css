@@ -1,0 +1,327 @@
+.ax-workspace:where(:not(.ax-shell-client)) {
+  --ws-accent:var(--workspace-accent,#007aff); --ws-canvas:var(--workspace-canvas,#fff);
+  --ws-card:var(--workspace-card,#fdfdfb); --ws-panel:var(--workspace-panel,#f9f8f5); --ws-column:var(--workspace-column,#f7f6f2);
+  --ws-ink:var(--text,#1d1d1f); --ws-muted:var(--text-secondary,#737373); --ws-faint:var(--text-tertiary,#9a9a9a);
+  --ws-border:var(--divider,rgba(0,0,0,.08)); --ws-hover:var(--hover-bg,rgba(0,0,0,.05));
+  --ws-selection:var(--selection-bg,rgba(0,122,255,.11)); --ws-subtle:rgba(0,0,0,.035);
+  --ws-danger:var(--workspace-overdue,#ff3b30); --ws-success:var(--workspace-completed,#34c759);
+  color:var(--ws-ink); color-scheme:light; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif; font-size:13px; font-weight:400; line-height:1.4;
+}
+:root[data-theme="dark"] .ax-workspace:where(:not(.ax-shell-client)) { --ws-subtle:rgba(255,255,255,.06); color-scheme:dark; }
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]):not([data-theme="dark"]) .ax-workspace:where(:not(.ax-shell-client)),:root[data-theme="system"] .ax-workspace:where(:not(.ax-shell-client)) {--ws-subtle:rgba(255,255,255,.06);color-scheme:dark}}
+.ax-workspace:where(:not(.ax-shell-client)) * { box-sizing:border-box }
+.ax-workspace:where(:not(.ax-shell-client)) button,.ax-workspace:where(:not(.ax-shell-client)) input,.ax-workspace:where(:not(.ax-shell-client)) textarea,.ax-workspace:where(:not(.ax-shell-client)) select { font:inherit; color:inherit }
+.ax-workspace:where(:not(.ax-shell-client)) button { appearance:none; border:0; background:transparent; cursor:pointer; padding:0; line-height:inherit }
+.ax-workspace:where(:not(.ax-shell-client)) button:disabled { opacity:.45; cursor:default }
+.ax-workspace:where(:not(.ax-shell-client)) input,.ax-workspace:where(:not(.ax-shell-client)) textarea { min-width:0; border:1px solid var(--ws-border); background:var(--ws-canvas); border-radius:5px; padding:5px 7px; outline:none }
+.ax-workspace:where(:not(.ax-shell-client)) input:focus,.ax-workspace:where(:not(.ax-shell-client)) textarea:focus { border-color:color-mix(in srgb,var(--ws-accent) 65%,transparent) }
+.ax-workspace:where(:not(.ax-shell-client)) textarea { resize:vertical }
+.ax-workspace:where(:not(.ax-shell-client)) input[type="checkbox"] { width:13px;height:13px;padding:0; accent-color:var(--ws-accent);flex:none }
+.ax-workspace:where(:not(.ax-shell-client)) input[type="color"] { width:28px;height:25px;padding:2px; }
+.ax-workspace:where(:not(.ax-shell-client)) input[type="range"] { padding:0;accent-color:var(--ws-accent); }
+.ax-workspace:where(:not(.ax-shell-client)) input[type="number"] { font-variant-numeric:tabular-nums }
+.ax-workspace:where(:not(.ax-shell-client)) button:focus-visible,.ax-workspace:where(:not(.ax-shell-client)) a:focus-visible,[tabindex="0"].ax-table-row:focus-visible { outline:2px solid var(--ws-accent);outline-offset:2px }
+.ax-workspace:where(:not(.ax-shell-client)) svg { flex-shrink:0;vertical-align:middle }
+.ax-workspace:where(:not(.ax-shell-client)) p,.ax-workspace:where(:not(.ax-shell-client)) h1,.ax-workspace:where(:not(.ax-shell-client)) h2,.ax-workspace:where(:not(.ax-shell-client)) h3 { margin:0 }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-muted { color:var(--ws-muted);font-size:12px }
+.ax-workspace:where(:not(.ax-shell-client)) .is-danger { color:var(--ws-danger) }
+.ax-workspace:where(:not(.ax-shell-client)) .is-flagged { color:#ff9500 }
+.ax-workspace:where(:not(.ax-shell-client)) .is-completed:not(.ax-item-card) { color:var(--ws-muted) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-icon-button { display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;border-radius:6px;color:var(--ws-muted) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-icon-button:hover,.ax-workspace:where(:not(.ax-shell-client)) .ax-popover-trigger:hover { background:var(--ws-hover) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-icon-button.is-active,.ax-workspace:where(:not(.ax-shell-client)) .ax-control-pill.is-active { color:var(--ws-accent);background:var(--ws-selection) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-popover-trigger { display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:24px;border-radius:6px;max-width:100%;white-space:nowrap }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-select { justify-content:flex-start;min-width:0;gap:5px;padding:4px 7px;min-height:28px;border:1px solid var(--ws-border);background:var(--ws-canvas); }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-select > span { overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-select > svg:last-child { margin-inline-start:auto;color:var(--ws-faint) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button { display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:4px 10px;border-radius:7px;white-space:nowrap;font-size:12px;font-weight:500 }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button { background:var(--ws-accent);color:white }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button:hover { filter:brightness(.94) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button { background:var(--ws-canvas);box-shadow:inset 0 0 0 1px var(--ws-border) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button:hover,.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button:hover { background:var(--ws-hover) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button { color:white;background:var(--ws-danger) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button { padding-inline:6px;color:var(--ws-muted) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button.is-danger {color:var(--ws-danger)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-control-line {display:flex;align-items:center;gap:7px;min-width:0}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-control-line > input:not([type="checkbox"]):not([type="color"]):not([type="range"]),.ax-workspace:where(:not(.ax-shell-client)) .ax-control-line > .ax-select {flex:1}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-check-line {display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ws-muted)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-color-dot {width:7px;height:7px;border-radius:50%;display:inline-block;flex:none;margin-inline-end:3px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover {display:flex;flex-direction:column;gap:10px;padding:9px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover > label:not(.ax-check-line) {display:flex;flex-direction:column;gap:5px}
+.ax-workspace.ax-floating-menu {display:block;flex:none;box-sizing:border-box;min-width:0;min-height:0;position:fixed;z-index:1500;overflow:auto;padding:5px;background:var(--ws-card);border:0;border-radius:10px;box-shadow:0 7px 28px #00000025,0 1px 4px #00000015;backdrop-filter:blur(24px);font-size:12px;animation:ax-menu-in .1s ease-out}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row {width:100%;min-height:28px;display:flex;align-items:center;gap:8px;text-align:start;padding:5px 8px;border-radius:5px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row > span {flex:1;min-width:0;display:flex;align-items:center;gap:5px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row:hover {background:var(--ws-hover)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row:focus-visible {outline:0;background:var(--ws-selection)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row[disabled]:hover {background:transparent}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-heading {display:flex;align-items:center;gap:5px;padding:7px 8px 4px;color:var(--ws-muted);font-size:11px;font-weight:600}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-divider {height:1px;background:var(--ws-border);margin:4px 5px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row {display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:6px 2px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button {display:grid;place-items:center;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 .75px #8884;color:#3a3a3a}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button:hover {outline:2px solid var(--ws-accent);outline-offset:2px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-loading {display:grid;place-items:center;flex:1;min-height:140px;color:var(--ws-muted);font-size:13px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-workspace-error {padding:16px;color:var(--ws-danger)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-error-banner {display:flex;align-items:center;gap:8px;flex:none;background:color-mix(in srgb,var(--ws-danger) 8%,var(--ws-canvas));color:var(--ws-danger);font-size:12px;padding:7px 12px;border-bottom:1px solid var(--ws-border)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-error-banner > span {flex:1;overflow-wrap:anywhere}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-empty-state {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:250px;padding:32px;color:var(--ws-faint);text-align:center}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-empty-state h3 {font-size:17px;font-weight:500;color:var(--ws-muted)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-empty-state p {font-size:13px;max-width:360px;line-height:1.6}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-save-status {font-size:10.5px;color:var(--ws-faint);white-space:nowrap}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-save-status.error {color:var(--ws-danger)}
+.ax-workspace.ax-modal-shade {position:fixed;inset:0;z-index:1400;display:flex;align-items:center;justify-content:center;padding:24px;background:#00000032;backdrop-filter:blur(2px)}
+.ax-workspace .ax-modal {display:flex;flex-direction:column;min-width:0;width:min(480px,100%);max-height:calc(100dvh - 48px);background:var(--ws-card);border-radius:13px;box-shadow:0 18px 70px #0005;overflow:hidden}
+.ax-workspace .ax-modal > header {display:flex;align-items:center;justify-content:space-between;padding:13px 16px 10px;border-bottom:1px solid var(--ws-border);flex:none}
+.ax-workspace .ax-modal > header h2 {font-size:14px;font-weight:600}
+.ax-workspace .ax-modal-body {padding:16px;overflow:auto;min-height:0}
+.ax-workspace .ax-modal-body > input {width:100%}
+.ax-workspace .ax-modal > footer {display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid var(--ws-border);flex:none}
+.ax-workspace .ax-modal > footer .ax-save-status {margin-inline-end:auto}
+.ax-workspace .ax-schema-dialog {width:min(820px,100%)}
+.ax-workspace .ax-schema-dialog .ax-modal-body {padding:12px 14px}
+.ax-workspace .ax-segmented {display:flex;gap:2px;background:var(--ws-subtle);padding:3px;border-radius:7px}
+.ax-workspace .ax-segmented > button {flex:1;padding:5px 10px;border-radius:5px;font-size:12px}
+.ax-workspace .ax-segmented .is-selected,.ax-workspace .ax-segmented .is-active {background:var(--ws-card);box-shadow:0 1px 4px #0001}
+.ax-workspace .ax-schema-stack {display:flex;flex-direction:column;gap:12px;margin-block:12px}
+.ax-workspace .ax-schema-card {display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--ws-border);border-radius:8px;background:var(--ws-canvas)}
+.ax-workspace .ax-schema-card > header {display:flex;align-items:center;gap:8px}
+.ax-workspace .ax-schema-card > header input {flex:1;font-weight:600}
+.ax-workspace .ax-field {display:flex;flex-direction:column;gap:5px;min-width:0;font-size:12px;color:var(--ws-muted)}
+.ax-workspace .ax-field textarea {width:100%;min-height:54px;color:var(--ws-ink)}
+.ax-workspace .ax-option-stack {display:flex;flex-direction:column;gap:6px;padding:4px 0}
+.ax-workspace .ax-formula-input {width:100%;min-height:68px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.ax-workspace .ax-formula-preview {padding:8px;border-radius:5px;background:var(--ws-subtle);font-size:12px}
+.ax-workspace .ax-filter-rule {display:flex;gap:5px;align-items:center;margin-block:6px}
+.ax-workspace .ax-filter-rule > .ax-select {flex:1;max-width:145px;font-size:11px}
+.ax-workspace .ax-filter-rule > input {flex:1;width:90px}
+.ax-workspace .ax-filter-group.is-nested {border-left:2px solid var(--ws-border);padding-left:10px;flex:1}
+.ax-workspace .ax-filter-subgroup {display:flex;gap:4px;margin-block:10px}
+.ax-workspace .ax-filter-group > .ax-control-line {justify-content:space-between}
+.ax-workspace .ax-filter-group > p {margin-block:8px}
+.ax-workspace .ax-item-detail {width:min(640px,100%)}
+.ax-workspace .ax-item-detail .ax-modal-body {padding:0 20px 16px}
+.ax-workspace .ax-item-cover {height:64px;margin:0 -20px 15px}
+.ax-workspace .ax-item-title-line {display:flex;align-items:center;gap:10px;margin-block:18px}
+.ax-workspace .ax-item-title-line > input {font-size:22px;font-weight:600;letter-spacing:-.3px;background:transparent;border:0;flex:1;padding:0}
+.ax-workspace .ax-item-title-line .is-completed {text-decoration:line-through}
+.ax-workspace .ax-completion {color:var(--ws-muted);display:inline-grid;place-items:center;flex:none;min-width:18px;height:20px}
+.ax-workspace .ax-completion.is-completed {color:var(--ws-success)}
+.ax-workspace .ax-item-properties {display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center;gap:9px 12px;font-size:12px}
+.ax-workspace .ax-item-properties > label,.ax-workspace .ax-property-pair > label {color:var(--ws-muted)}
+.ax-workspace .ax-property-pair {display:contents}
+.ax-workspace .ax-item-properties > .ax-select {justify-self:start;min-width:150px}
+.ax-workspace .ax-tag-editor {display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.ax-workspace .ax-tag-editor > input {width:90px;flex:1;border:0;padding:4px 0;background:transparent}
+.ax-workspace .ax-tag {display:inline-flex;align-items:center;gap:5px;padding:2px 5px;background:var(--ws-subtle);border-radius:4px;font-size:11px}
+.ax-workspace .ax-tag > button {display:inline-flex;opacity:.65}
+.ax-workspace .ax-detail-section {margin-top:20px}
+.ax-workspace .ax-detail-section h3 {font-size:12px;font-weight:600;margin-bottom:8px}
+.ax-workspace .ax-detail-section h3 > span {margin-left:5px;color:var(--ws-muted);font-size:11px;font-weight:400}
+.ax-workspace .ax-detail-section .ax-control-line {margin-block:5px}
+.ax-workspace .ax-detail-section .ax-control-line > input {border:0;border-radius:0;border-bottom:1px solid var(--ws-border);background:transparent;padding-inline:2px}
+.ax-workspace .ax-item-notes {width:100%;min-height:115px;line-height:1.7;background:transparent}
+.ax-workspace .ax-database {display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--ws-canvas);--db-line:rgba(0,0,0,.06);--db-badge:12%}
+:root[data-theme="dark"] .ax-workspace .ax-database {--db-line:rgba(255,255,255,.08);--db-badge:18%}
+.ax-workspace .ax-database-header {height:54px;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:.5px solid var(--db-line);flex:none;background:var(--ws-panel)}
+.ax-workspace .ax-database-icon {width:30px;height:30px;background:color-mix(in srgb,var(--db-tint) 14%,transparent);border-radius:8px;color:var(--db-tint);flex:none}
+.ax-workspace .ax-database-title {font-size:17px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;text-align:left}
+.ax-workspace .ax-database-title-input {font-size:17px;font-weight:600;width:min(320px,45%);padding:3px 5px}
+.ax-workspace .ax-count-badge {font-size:12px;font-weight:600;line-height:22px;text-align:center;padding-inline:7.5px;border-radius:999px;background:color-mix(in srgb,var(--db-tint) var(--db-badge),transparent);color:var(--db-tint);font-variant-numeric:tabular-nums;flex:none}
+.ax-workspace .ax-header-spacer {flex:1}
+.ax-workspace .ax-new-split {display:flex;flex:none;gap:1px}
+.ax-workspace .ax-new-split > .ax-primary-button {border-radius:7px 0 0 7px;padding-inline:9px}
+.ax-workspace .ax-new-chevron {border-radius:0 7px 7px 0;padding-inline:6px;min-width:22px}
+.ax-workspace .ax-database.is-compact .ax-database-header {padding-inline:12px;gap:8px;height:38.5px}
+.ax-workspace .is-compact .ax-database-icon {width:16px;height:24px;background:transparent}
+.ax-workspace .is-compact .ax-database-title {font-size:13.5px;font-weight:600;line-height:18px;padding:2px 5px;border-radius:5px}
+.ax-workspace .is-compact .ax-database-title-input {width:min(260px,40%);height:24px;font-size:13.5px}
+.ax-workspace .is-compact .ax-database-title:hover {background:var(--ws-hover)}
+.ax-workspace .is-compact .ax-count-badge {font-size:11px;line-height:17px;padding-inline:6.5px}
+.ax-workspace .ax-database-header .ax-inline-add {background:var(--ws-accent);color:white;height:24px;padding-inline:9px;gap:4px;font-size:11.5px;font-weight:600;flex:none}
+.ax-workspace .ax-inline-add:hover {opacity:.88}
+.ax-workspace .ax-inline-more {width:24px;height:24px;color:var(--ws-muted);flex:none}
+.ax-workspace .ax-inline-remove:hover {color:var(--ws-danger);background:color-mix(in srgb,var(--ws-danger) 10%,transparent)}
+.ax-workspace .ax-inline-more.is-open {background:var(--ws-hover)}
+.ax-workspace :is(.ax-quick-record,.ax-add-view-menu) > .ax-primary-button {align-self:flex-end}
+.ax-workspace .ax-inline-database.ax-page-database {border-radius:10px;border:0;box-shadow:0 0 0 1px var(--ws-border)}
+.ax-workspace .ax-page-database.is-resizing {box-shadow:0 0 0 1.25px color-mix(in srgb,var(--ws-accent) 65%,transparent)}
+.ax-workspace .ax-inline-resize {display:grid;place-items:center;width:100%;height:14.5px;flex:none;background:var(--ws-panel);border-top:.5px solid var(--ws-border);cursor:ns-resize;touch-action:none}
+.ax-workspace .ax-inline-resize span {height:4px;width:38px;border-radius:99px;background:var(--ws-faint);opacity:.45}
+.ax-workspace .ax-inline-resize:hover span,.ax-workspace .is-resizing .ax-inline-resize span {width:54px;background:var(--ws-accent);opacity:1}
+.ax-workspace .ax-view-tabs,.ax-workspace .ax-query-strip {display:flex;align-items:center;gap:4px;padding:6px 18px;border-bottom:.5px solid var(--db-line);flex:none;overflow-x:auto;scrollbar-width:none;background:var(--ws-panel)}
+.ax-workspace .ax-view-tab {position:relative;display:flex;align-items:center;height:29px;flex:none;border-radius:7.5px;color:var(--ws-muted);line-height:16px}
+.ax-workspace .ax-view-tab > button:first-child {display:flex;align-items:center;gap:5.5px;padding:0 11px;font-size:12px;height:29px;font-weight:500;white-space:nowrap}
+.ax-workspace .ax-view-tab > .ax-popover-trigger {position:absolute;right:0;width:12px;min-height:20px;opacity:0;pointer-events:none}
+.ax-workspace .ax-view-tab:hover {color:var(--ws-ink);background:var(--ws-hover)}
+.ax-workspace .ax-view-tab:hover > .ax-popover-trigger:enabled,.ax-workspace .ax-view-tab > .ax-popover-trigger:is(:focus-visible,.is-open) {opacity:1;pointer-events:auto}
+.ax-workspace .ax-view-tab.is-selected {background:var(--ws-card);color:var(--ws-ink);box-shadow:inset 0 0 0 .8px var(--ws-border),0 1px 3px #0001}
+:root[data-theme="dark"] .ax-workspace .ax-view-tab.is-selected {box-shadow:inset 0 0 0 .8px var(--ws-border),0 1px 3px #00000047}
+.ax-workspace .ax-view-tab.is-selected > button:first-child {font-weight:600}
+.ax-workspace .ax-view-tab.is-selected > button:first-child svg {color:var(--ws-accent)}
+.ax-workspace .ax-add-view {height:27px;font-size:11.5px;font-weight:500;padding-inline:9px;gap:3.5px;border-radius:7px;color:var(--ws-muted);background:var(--ws-subtle);flex:none}
+.ax-workspace .ax-query-strip {gap:6px}
+.ax-workspace .ax-query-search {display:flex;align-items:center;gap:5px;flex:none;height:26px;padding:0 8px;box-shadow:inset 0 0 0 .75px var(--ws-border);background:var(--ws-subtle);border-radius:6.5px;color:var(--ws-muted)}
+.ax-workspace .ax-query-search > input {width:132px;min-width:0;border:0;background:transparent;padding:0;font-size:12px;color:var(--ws-ink);outline:none}
+.ax-workspace .ax-query-search > input::placeholder {color:color-mix(in srgb,var(--ws-ink) 84%,transparent)}
+.ax-workspace .ax-query-search > button {display:flex;flex:none}
+.ax-workspace .ax-query-strip .ax-control-pill {display:inline-flex;align-items:center;flex:none;white-space:nowrap;height:27px;font-size:12px;font-weight:500;padding:0 9.5px;gap:4.5px;color:color-mix(in srgb,var(--ws-ink) 84%,transparent);background:var(--ws-subtle);box-shadow:inset 0 0 0 .75px var(--ws-border);border-radius:7px}
+.ax-workspace .ax-query-strip .ax-control-pill:hover {background:var(--ws-hover)}
+.ax-workspace .ax-query-strip .ax-control-pill:is(.is-active,.is-open) {color:var(--ws-accent);font-weight:600;background:color-mix(in srgb,var(--ws-accent) var(--db-badge),transparent);box-shadow:inset 0 0 0 .75px color-mix(in srgb,var(--ws-accent) 42%,transparent)}
+.ax-workspace .ax-query-strip .ax-db-more {padding-inline:8px}
+.ax-workspace .ax-database-content {position:relative;min-height:0;min-width:0;flex:1;display:flex;overflow:hidden}
+.ax-workspace .is-compact .ax-view-tabs,.ax-workspace .is-compact .ax-query-strip {padding-inline:10px}
+.ax-workspace .is-compact .ax-query-search > input {width:105px}
+.ax-workspace .ax-table-scroll {flex:1;min-width:0;overflow:auto}
+.ax-workspace .ax-table {width:100%;font-size:12px}
+.ax-workspace .ax-table-header,.ax-workspace .ax-table-row,.ax-workspace .ax-table-footer {display:grid}
+.ax-workspace .ax-table-header {height:32px;position:sticky;top:0;z-index:3;background:var(--ws-panel);border-bottom:1px solid var(--ws-border);color:var(--ws-muted)}
+.ax-workspace .ax-table-heading {display:flex;align-items:center;gap:6px;padding:0 9px;text-align:left;font-size:11px;border-right:1px solid var(--ws-border);overflow:hidden;white-space:nowrap}
+.ax-workspace .ax-table-heading > span {overflow:hidden;text-overflow:ellipsis}
+.ax-workspace .ax-table-row {min-height:36px;border-bottom:1px solid var(--ws-border);outline:none}
+.ax-workspace .ax-table-row:hover {background:var(--ws-hover)}
+.ax-workspace .ax-table-row.is-focused {background:var(--ws-selection)}
+.ax-workspace .ax-table-check {color:var(--ws-faint);display:grid;place-items:center;border-right:1px solid var(--ws-border)}
+.ax-workspace .ax-table-check.is-completed {color:var(--ws-success)}
+.ax-workspace .ax-table-title {display:flex;align-items:center;gap:5px;text-align:left;min-width:0;padding:7px 9px;border-right:1px solid var(--ws-border);font-size:12px}
+.ax-workspace .ax-table-title > span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ax-workspace .ax-table-title.wrap > span {white-space:normal;overflow-wrap:anywhere}
+.ax-workspace .ax-table-title.is-completed > span {text-decoration:line-through;opacity:.6}
+.ax-workspace .ax-table-cell {min-width:0;display:flex;align-items:center;padding:3px 7px;border-right:1px solid var(--ws-border);overflow:hidden}
+.ax-workspace .ax-table-cell > input:not([type="checkbox"]),.ax-workspace .ax-editable-cell {width:100%;min-width:0;border:0;border-radius:0;padding:4px 0;background:transparent;font-size:12px}
+.ax-workspace .ax-table-cell .ax-select {border:0;background:transparent;min-height:24px;padding:2px 4px;font-size:11px;max-width:100%}
+.ax-workspace .ax-table-cell .ax-stage-pill {background:var(--ws-subtle);border-radius:5px}
+.ax-workspace .ax-table-cell .ax-date-cell {font-size:11px;text-align:left;color:var(--ws-muted);white-space:nowrap}
+.ax-workspace .ax-table-footer {min-height:30px;position:sticky;bottom:0;background:var(--ws-panel);border-block:1px solid var(--ws-border);z-index:2}
+.ax-workspace .ax-summary-cell {display:flex;justify-content:flex-end;align-items:center;gap:5px;min-width:0;border-right:1px solid var(--ws-border);font-size:10px;padding:3px 7px;color:var(--ws-muted)}
+.ax-workspace .ax-summary-cell strong {font-weight:500;color:var(--ws-ink)}
+.ax-workspace .ax-table-creator {display:flex;align-items:center;gap:7px;padding:5px 12px;min-height:33px;border-bottom:1px solid var(--ws-border);color:var(--ws-faint)}
+.ax-workspace .ax-table-creator > input {flex:1;min-width:120px;border:0;background:transparent;font-size:12px}
+.ax-workspace .ax-table-empty {padding:40px;text-align:center;color:var(--ws-faint)}
+.ax-workspace .ax-group-header {display:flex;align-items:center;gap:6px;padding:8px 11px;width:100%;min-height:31px;background:var(--ws-subtle);font-size:12px;text-align:left}
+.ax-workspace .ax-group-header > span:last-child {color:var(--ws-muted);font-size:11px}
+.ax-workspace .ax-relation-cell {font-size:11px;min-width:0;max-width:100%;justify-content:flex-start;color:var(--ws-accent)}
+.ax-workspace .ax-relation-cell > span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ax-workspace .ax-computed-error {color:var(--ws-danger);font-size:10px}
+.ax-workspace .ax-formula-progress {display:flex;align-items:center;gap:5px;width:100%;font-size:10px}
+.ax-workspace progress {height:4px;width:100%;accent-color:var(--ws-accent)}
+.ax-workspace .ax-board {flex:1;display:flex;align-items:stretch;gap:14px;overflow:auto;padding:16px 18px;min-width:0}
+.ax-workspace .ax-board-column {display:flex;flex-direction:column;flex:none;width:278px;min-height:150px;max-height:100%;border-radius:12px;background:var(--ws-column);border:1px solid transparent}
+.ax-workspace .ax-board-column.is-over-limit {border-color:#ff9500a6}
+.ax-workspace .ax-board-column.is-drag-over {box-shadow:inset 0 0 0 2px var(--ws-accent)}
+.ax-workspace .ax-board-column > header {display:flex;align-items:center;gap:6px;padding:11px 12px 9px;flex:none}
+.ax-workspace .ax-board-column > header > strong {font-size:12px;font-weight:600}
+.ax-workspace .ax-board-column > header > span {font-size:11px;color:var(--ws-muted)}
+.ax-workspace .ax-board-column > header > .ax-popover-trigger {margin-left:auto;width:22px}
+.ax-workspace .ax-board-cards {display:flex;flex-direction:column;gap:9px;padding:0 9px 9px;overflow-y:auto;min-height:0}
+.ax-workspace .ax-board-empty {display:grid;place-items:center;min-height:68px;border:1px dashed var(--ws-border);border-radius:8px;font-size:11px;color:var(--ws-faint)}
+.ax-workspace .ax-item-card {position:relative;border:1px solid var(--ws-border);border-radius:10px;overflow:hidden;background:var(--ws-card);box-shadow:0 1px 2px #00000006;cursor:pointer;transition:box-shadow .12s ease,transform .12s ease;flex:none;outline:none}
+.ax-workspace .ax-item-card:hover {box-shadow:0 3px 9px #0000000b;transform:translateY(-1px)}
+.ax-workspace .ax-item-card.is-drop-target {border-top:3px solid var(--ws-accent)}
+.ax-workspace .ax-card-content {display:flex;flex-direction:column;gap:7px;padding:10px 11px}
+.ax-workspace .ax-card-title {display:flex;align-items:flex-start;gap:6px;min-width:0}
+.ax-workspace .ax-card-title strong {font-size:13px;line-height:1.45;font-weight:500;flex:1;overflow-wrap:anywhere}
+.ax-workspace .ax-card-menu {margin-left:auto;flex:none;opacity:0}
+.ax-workspace .ax-item-card:hover .ax-card-menu,.ax-workspace .ax-item-card:focus-within .ax-card-menu {opacity:1}
+.ax-workspace .ax-card-menu .ax-popover-trigger {min-height:18px;width:18px}
+.ax-workspace .ax-card-notes {font-size:11.5px;line-height:1.5;color:var(--ws-muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ax-workspace .ax-card-badges {display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.ax-workspace .ax-badge {font-size:10px;padding:2px 5px;border-radius:4px}
+.ax-workspace .ax-property-chip {font-size:10px;color:var(--ws-muted);padding:2px 5px;border-radius:4px;background:var(--ws-subtle);align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ax-workspace .ax-card-progress {display:flex;align-items:center;gap:7px;color:var(--ws-muted)}
+.ax-workspace .ax-card-progress small {font-size:10px;white-space:nowrap}
+.ax-workspace .ax-card-footer {display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--ws-muted);font-size:10px}
+.ax-workspace .ax-card-footer:empty,.ax-workspace .ax-card-badges:empty {display:none}
+.ax-workspace .ax-item-card.is-completed .ax-card-title strong {color:var(--ws-muted);text-decoration:line-through}
+.ax-workspace .ax-new-card {display:flex;align-items:center;justify-content:center;gap:5px;min-height:30px;color:var(--ws-faint);font-size:12px;border-radius:7px;flex:none}
+.ax-workspace .ax-new-card:hover {background:var(--ws-hover)}
+.ax-workspace .ax-new-card-form {display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--ws-accent);border-radius:8px;background:var(--ws-card)}
+.ax-workspace .ax-new-card-form > input {border:0;background:transparent;padding:3px}
+.ax-workspace .ax-new-card-form > div {display:flex;justify-content:flex-end;gap:5px}
+.ax-workspace .ax-add-column {width:180px;flex:none;align-self:flex-start;justify-content:flex-start;padding:8px 10px;color:var(--ws-muted);display:flex;align-items:center;gap:6px}
+.ax-workspace .ax-new-column-form {display:flex;flex-direction:column;gap:6px;flex:none;width:220px}
+.ax-workspace .ax-gallery {flex:1;overflow:auto;min-width:0;padding:16px 18px}
+.ax-workspace .ax-gallery-count {font-size:11px;color:var(--ws-muted);margin-bottom:9px}
+.ax-workspace .ax-gallery-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.ax-workspace .ax-gallery .ax-group-header {border-radius:6px;margin-block:4px 10px}
+.ax-workspace .ax-gallery .ax-gallery-grid {margin-bottom:14px}
+.ax-workspace .ax-item-card.is-gallery {min-height:185px}
+.ax-workspace .ax-item-card.is-gallery:hover {transform:translateY(-1.5px) scale(1.01)}
+.ax-workspace .ax-card-cover {height:36px;background:color-mix(in srgb,var(--card-tint) 20%,var(--ws-card))}
+.ax-workspace .ax-item-card.is-advanced .ax-card-cover {height:3px;background:var(--card-tint)}
+.ax-workspace .ax-item-card.is-gallery .ax-card-title strong {font-size:14px}
+.ax-workspace .ax-item-card.is-gallery .ax-card-content {padding:12px 13px}
+.ax-workspace .ax-gallery .ax-new-card {min-height:150px;border:1px dashed var(--ws-border);border-radius:10px}
+.ax-workspace .is-compact .ax-board {gap:10px;padding:10px}
+.ax-workspace .is-compact .ax-board-column {width:232px}
+.ax-workspace .is-compact .ax-board-cards {gap:7px;padding-inline:7px}
+.ax-workspace .is-compact .ax-board-empty {min-height:52px}
+.ax-workspace .is-compact .ax-gallery {padding:10px 12px}
+.ax-workspace .is-compact .ax-gallery-grid {grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.ax-workspace .is-compact .ax-item-card.is-gallery {min-height:150px}
+.ax-workspace .is-compact .ax-card-cover {height:26px}
+.ax-workspace .ax-list-view {display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;outline:none}
+.ax-workspace .ax-list-scroll {overflow:auto;flex:1;min-height:0;padding:5px 18px 18px}
+.ax-workspace .ax-list-quick {flex:none;padding:11px 18px 9px;border-bottom:1px solid var(--ws-border)}
+.ax-workspace .ax-list-quick-title {display:flex;align-items:center;gap:8px}
+.ax-workspace .ax-list-quick-title > input {flex:1;border:0;background:transparent;font-size:14px;padding:5px 0}
+.ax-workspace .ax-quick-options {display:flex;gap:6px;align-items:center;padding-top:5px;padding-left:23px}
+.ax-workspace .ax-quick-options .ax-select {font-size:11px;min-height:25px}
+.ax-workspace .ax-list-item {position:relative;display:flex;align-items:flex-start;gap:9px;padding:11px 5px 10px;border-bottom:.5px solid var(--ws-border);outline:none}
+.ax-workspace .ax-list-item.is-selected {background:var(--ws-selection);border-radius:7px}
+.ax-workspace .ax-list-item.is-drop-target {border-top:2px solid var(--ws-accent)}
+.ax-workspace .ax-list-item > .ax-completion {padding-top:1px}
+.ax-workspace .ax-list-main {flex:1;min-width:0}
+.ax-workspace .ax-list-title {font-size:15px;line-height:1.4;cursor:text}
+.ax-workspace .ax-list-title.is-completed {text-decoration:line-through;color:var(--ws-muted)}
+.ax-workspace input.ax-list-title {padding:0 3px;border-radius:3px;display:block;width:100%;background:transparent}
+.ax-workspace .ax-list-notes {font-size:12px;color:var(--ws-muted);line-height:1.5;margin-top:3px;white-space:pre-wrap;max-height:3em;overflow:hidden}
+.ax-workspace .ax-list-meta {display:flex;align-items:center;gap:7px;margin-top:5px;flex-wrap:wrap;color:var(--ws-muted);font-size:11px}
+.ax-workspace .ax-list-meta .ax-select {padding:1px 5px;min-height:21px;border:0;background:var(--ws-subtle);font-size:10px}
+.ax-workspace .ax-list-actions {display:flex;gap:4px;opacity:0;flex:none}
+.ax-workspace .ax-list-item:hover .ax-list-actions,.ax-workspace .ax-list-item:focus-within .ax-list-actions {opacity:1}
+.ax-workspace .ax-list-copy {display:flex;flex-direction:column;min-width:0;flex:1}
+.ax-workspace .ax-list-subtasks {display:flex;flex-direction:column;gap:4px;margin-top:7px;padding-left:2px}
+.ax-workspace .ax-list-subtasks > label {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ws-muted)}
+.ax-workspace .ax-completed-heading {display:flex;gap:6px;align-items:center;padding:10px 5px 3px;font-size:12px;color:var(--ws-muted)}
+.ax-workspace .ax-list-empty {padding:50px 15px;text-align:center;color:var(--ws-faint);font-size:13px}
+.ax-workspace .ax-subtask-pill {display:inline-flex;gap:4px;align-items:center;font-size:10px;color:var(--ws-muted)}
+.ax-workspace .is-compact .ax-list-scroll {padding-inline:10px}
+.ax-workspace .is-compact .ax-list-quick {padding-inline:10px}
+.ax-workspace .is-compact .ax-list-title {font-size:13.5px}
+.ax-workspace.ax-pages-workspace {display:flex;flex:1;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;background:var(--ws-canvas);overflow:hidden}
+.ax-workspace .ax-pages-topbar {display:flex;align-items:center;gap:7px;min-height:39px;flex:none;padding:5px 16px;border-bottom:.5px solid var(--ws-border);font-size:12px;color:var(--ws-muted)}
+.ax-workspace .ax-pages-topbar > button {display:flex;align-items:center;gap:6px;padding:3px 5px;white-space:nowrap}
+.ax-workspace .ax-pages-topbar > button:hover {background:var(--ws-hover);border-radius:5px}
+.ax-workspace .ax-pages-topbar > span:last-of-type {flex:1}
+.ax-workspace .ax-pages-topbar .ax-popover-trigger {min-width:0;max-width:60%;padding-inline:5px}
+.ax-workspace .ax-pages-topbar .ax-popover-trigger > span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ax-workspace .ax-pages-home {flex:1;overflow:auto;padding:36px 42px 60px}
+.ax-workspace .ax-pages-home-heading {max-width:1000px;margin:0 auto 25px}
+.ax-workspace .ax-pages-home-heading > svg {color:var(--ws-muted);margin-bottom:12px}
+.ax-workspace .ax-pages-home-heading h1 {font-size:30px;font-weight:650;letter-spacing:-.6px;margin-bottom:7px}
+.ax-workspace .ax-pages-home-heading p {color:var(--ws-muted);font-size:13px}
+.ax-workspace .ax-pages-home-tools {display:flex;align-items:center;gap:8px;max-width:1000px;margin:0 auto 25px}
+.ax-workspace .ax-pages-home-tools .ax-query-search {margin-left:auto;width:165px}
+.ax-workspace .ax-pages-home > section {max-width:1000px;margin:25px auto}
+.ax-workspace .ax-pages-home > section h2 {font-size:13px;font-weight:600;margin-bottom:12px}
+.ax-workspace .ax-pages-home > section h2 > span {font-size:11px;color:var(--ws-muted);font-weight:400;margin-left:4px}
+.ax-workspace .ax-pages-card-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.ax-workspace .ax-page-card {display:flex;flex-direction:column;gap:9px;position:relative;overflow:hidden;text-align:start;min-height:145px;border:1px solid var(--ws-border);border-radius:9px;padding:16px;background:var(--ws-card);transition:transform .12s,box-shadow .12s}
+.ax-workspace .ax-page-card:hover {transform:translateY(-1px);box-shadow:0 3px 12px #0000000b}
+.ax-workspace .ax-page-card > strong {font-size:14px;font-weight:500;line-height:1.4;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.ax-workspace .ax-page-card > p {font-size:11.5px;color:var(--ws-muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.5}
+.ax-workspace .ax-page-card > small {margin-top:auto;color:var(--ws-faint);font-size:10px;display:flex;gap:5px;align-items:center}
+.ax-workspace .ax-page-card-cover {height:32px;margin:-16px -16px 0}
+.ax-workspace .ax-folder-card {display:flex;align-items:center;gap:9px;min-height:56px;padding:12px 14px;border-radius:8px;border:1px solid var(--ws-border);text-align:start;background:var(--ws-panel)}
+.ax-workspace .ax-folder-card > strong {font-size:13px;flex:1;font-weight:500}
+.ax-workspace .ax-template-picker {width:min(760px,100%)}
+@keyframes ax-menu-in {from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}
+@media(max-width:720px){.ax-workspace .ax-pages-home {padding:24px 20px}.ax-workspace .ax-pages-home-tools {flex-wrap:wrap}.ax-workspace .ax-query-strip{overflow-x:auto;scrollbar-width:none}.ax-workspace .ax-control-pill{flex:none}.ax-workspace .ax-filter-rule{flex-wrap:wrap}.ax-workspace .ax-modal-body{padding:12px}.ax-workspace.ax-modal-shade{padding:12px}.ax-workspace .ax-modal{max-height:calc(100dvh - 24px)}}
+@media(prefers-reduced-motion:reduce){.ax-workspace *{animation-duration:0s!important;transition-duration:0s!important;scroll-behavior:auto!important}}
+
+.ax-workspace fieldset.ax-database-content{border:0;padding:0;margin:0;width:100%}
+.ax-workspace .ax-database-content.is-readonly .ax-item-card,.ax-workspace .ax-database-content.is-readonly .ax-timeline-bar,.ax-workspace .ax-database-content.is-readonly .ax-timeline-resize{pointer-events:none;cursor:default}
+.ax-workspace .ax-database-content.is-readonly button:disabled,.ax-workspace .ax-database-content.is-readonly input:disabled{opacity:1;cursor:default}
+.ax-workspace.ax-database-embed{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--ws-border);border-radius:9px;background:var(--ws-canvas)}
+.ax-workspace .ax-database-embed-actions{display:flex;justify-content:flex-end;height:24px;padding-inline:7px;flex:none}
+.ax-workspace .ax-database-embed-actions .ax-text-button{min-height:22px;font-size:10px}
+.ax-workspace .ax-list-main{display:flex;align-items:flex-start;gap:9px}

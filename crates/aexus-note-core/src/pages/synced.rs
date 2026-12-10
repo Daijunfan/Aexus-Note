@@ -1,0 +1,139 @@
+use super::{blocks, get, save};
+use crate::workspace::{array, required, string};
+use crate::{Error, Result};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+
+pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Value>{
+    match operation{
+        "blocks.synced.create"=>{
+            let page_id=string(payload,"pageId").or_else(||string(payload,"id")).ok_or_else(||Error::Message("Missing pageId".into()))?;
+            let mut host=get(conn,page_id)?;
+            let ids=array(payload,"blockIds").iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+            let first=ids.first().ok_or_else(||Error::Message("Select at least one block".into()))?;
+            let mut host_blocks=array(&host,"blocks");
+            let mut canonical=Vec::new();
+            for id in &ids{
+                let mut block=blocks::find(&host_blocks,id).ok_or_else(||Error::Message(format!("Block not found: {id}")))?;
+                blocks::fresh_ids(&mut block);canonical.push(block);
+            }
+            let source_id=crate::util::new_id();
+            let title=string(payload,"title").map(str::to_owned)
+                .unwrap_or_else(||blocks::plain_text(&canonical).chars().take(60).collect());
+            let source=save(conn,&json!({
+                "id":source_id,"title":if title.is_empty(){"Synced Block"}else{&title},
+                "icon":"arrow.triangle.2.circlepath","isFullWidth":true,"blocks":canonical,
+                "properties":{"_syncedSource":"true"},"folderId":host["folderId"]
+            }))?;
+            let wrapper=wrapper(&source);
+            if !blocks::insert(&mut host_blocks,&wrapper,Some(first),"before"){
+                return Err(Error::Message("First selected block not found".into()));
+            }
+            for id in &ids{blocks::remove(&mut host_blocks,id);}
+            host["blocks"]=Value::Array(host_blocks);
+            let saved=save(conn,&host)?;
+            Ok(json!({"updatedPage":saved,"sourcePage":source,"syncedBlockId":wrapper["id"]}))
+        }
+        "blocks.synced.update"=>{
+            let id=required(payload,"sourceId")?;
+            let mut source=get(conn,id)?;
+            ensure_source(&source)?;
+            let content=payload.get("blocks").and_then(Value::as_array).cloned()
+                .ok_or_else(||Error::Message("Synced blocks must be an array".into()))?;
+            let content=if content.is_empty(){vec![blocks::paragraph("")]}else{content};
+            source["blocks"]=json!(content);
+            let source=save(conn,&source)?;
+            let affected=propagate(conn,id,&array(&source,"blocks"))?;
+            Ok(json!({"sourceId":id,"updatedPageIds":affected,"sourcePage":source,"updatedAt":source["updatedAt"]}))
+        }
+        "blocks.synced.link"=>{
+            let source=get(conn,required(payload,"sourceId")?)?;ensure_source(&source)?;
+            let page_id=string(payload,"pageId").or_else(||string(payload,"targetPageId")).ok_or_else(||Error::Message("Missing pageId".into()))?;
+            if string(&source,"id")==Some(page_id){return Err(Error::Message("A synced source cannot contain its own mirror".into()));}
+            let mut target=get(conn,page_id)?;
+            let mut list=array(&target,"blocks");
+            if !blocks::insert(&mut list,&wrapper(&source),string(payload,"afterBlockId"),"after"){
+                return Err(Error::Message("Anchor block not found".into()));
+            }
+            target["blocks"]=Value::Array(list);save(conn,&target)
+        }
+        "blocks.synced.unlink"=>{
+            let page_id=required(payload,"pageId")?;
+            let id=string(payload,"syncedBlockId").or_else(||string(payload,"blockId")).ok_or_else(||Error::Message("Missing syncedBlockId".into()))?;
+            let mut page=get(conn,page_id)?;let mut list=array(&page,"blocks");
+            let block=blocks::find(&list,id).ok_or_else(||Error::Message(format!("Block not found: {id}")))?;
+            if string(&block,"type")!=Some("syncedBlock"){return Err(Error::Message("Block is not a synced mirror".into()));}
+            let mut content=array(&block,"children");
+            if let Some(source_id)=string(&block,"syncedSourceId"){
+                let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM block_pages WHERE id=?1)",[source_id],|row|row.get(0))?;
+                if exists{content=array(&get(conn,source_id)?,"blocks");}
+            }
+            if content.is_empty(){content.push(blocks::paragraph(""));}
+            let mut anchor=id.to_owned();
+            for mut child in content{
+                blocks::fresh_ids(&mut child);
+                blocks::insert(&mut list,&child,Some(&anchor),"after");
+                anchor=required(&child,"id")?.to_owned();
+            }
+            blocks::remove(&mut list,id);page["blocks"]=Value::Array(list);save(conn,&page)
+        }
+        "blocks.synced.references"=>{
+            let id=required(payload,"sourceId")?;
+            let mut result=Vec::new();
+            for page in super::all(conn)?{
+                if page["isDeleted"].as_bool()==Some(true)||page["properties"]["_syncedSource"].as_str()==Some("true"){continue;}
+                blocks::visit(&array(&page,"blocks"),&mut |block|{
+                    if string(block,"type")==Some("syncedBlock")&&string(block,"syncedSourceId")==Some(id){
+                        result.push(json!({"sourceId":id,"pageId":page["id"],"pageTitle":page["title"],"pageIcon":page["icon"],"blockId":block["id"]}));
+                    }
+                });
+            }
+            Ok(Value::Array(result))
+        }
+        _=>Err(Error::Message(format!("Unsupported synced-block operation: {operation}"))),
+    }
+}
+
+fn ensure_source(page:&Value)->Result<()>{
+    if page["properties"]["_syncedSource"].as_str()!=Some("true"){
+        return Err(Error::Message("Page is not a synced source".into()));
+    }
+    Ok(())
+}
+
+fn wrapper(source:&Value)->Value{
+    let mut block=blocks::paragraph(string(source,"title").unwrap_or("Synced Block"));
+    block["type"]=json!("syncedBlock");block["syncedSourceId"]=source["id"].clone();
+    block["children"]=source["blocks"].clone();block
+}
+
+pub(super) fn propagate(conn:&Connection,source_id:&str,content:&[Value])->Result<Vec<String>>{
+    fn replace(blocks:&mut [Value],source:&str,content:&[Value])->bool{
+        let mut changed=false;
+        for block in blocks{
+            if string(block,"type")==Some("syncedBlock")&&string(block,"syncedSourceId")==Some(source){
+                if block["children"]!=json!(content){block["children"]=json!(content);changed=true;}
+                continue;
+            }
+            if let Some(children)=block.get_mut("children").and_then(Value::as_array_mut){
+                changed|=replace(children,source,content);
+            }
+            if let Some(columns)=block.get_mut("columns").and_then(Value::as_array_mut){
+                for column in columns{
+                    if let Some(children)=column.get_mut("blocks").and_then(Value::as_array_mut){changed|=replace(children,source,content);}
+                }
+            }
+        }
+        changed
+    }
+    let mut affected=Vec::new();
+    for mut page in super::all(conn)?{
+        if string(&page,"id")==Some(source_id)||page["properties"]["_syncedSource"].as_str()==Some("true"){continue;}
+        let mut list=array(&page,"blocks");
+        if replace(&mut list,source_id,content){
+            page["blocks"]=Value::Array(list);
+            affected.push(required(&page,"id")?.to_owned());save(conn,&page)?;
+        }
+    }
+    Ok(affected)
+}

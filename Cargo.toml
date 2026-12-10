@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = ["crates/aexus-note-core", "crates/aexus-note-canvas", "crates/aexus-note-cli", "crates/aexus-note-native-text", "src-tauri"]
+default-members = ["crates/aexus-note-core", "crates/aexus-note-canvas", "crates/aexus-note-cli", "crates/aexus-note-native-text", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.95"
+
+[workspace.dependencies]
+aexus-note-core = { path = "crates/aexus-note-core" }
+aexus-note-canvas = { path = "crates/aexus-note-canvas" }
+aexus-note-native-text = { path = "crates/aexus-note-native-text" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup", "functions", "cache"] }
+aes-gcm = "0.10"
+pbkdf2 = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+quick-xml = { version = "0.37", features = ["serialize"] }
+directories = "6"
+mime_guess = "2"
+tempfile = "3"
+flate2 = "1"
+regex = "1"
+urlencoding = "2"
+unicode-segmentation = "1"
+unicode-normalization = "0.1"
+symphonia = { version = "0.5.5", features = ["all"] }
+same-file = "1.0.6"
+encoding_rs = "0.8.44"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

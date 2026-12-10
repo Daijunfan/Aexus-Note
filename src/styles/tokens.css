@@ -1,0 +1,287 @@
+/* Shared geometry and typography.
+ * Source: AexusDesignSystem, AppleNotesTheme, WorkspaceDesignTokens,
+ * RichNoteTypography and the frozen cross-platform layout contract.
+ * Components own layout; these tokens do not create extra navigation columns.
+ */
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-serif: Georgia, "Times New Roman", serif;
+  --ui-scale: 1;
+  --editor-scale: 1;
+  --font-list-title: calc(14.5px * var(--ui-scale));
+  --font-list-meta: calc(12.5px * var(--ui-scale));
+  --font-list-badge: calc(11.5px * var(--ui-scale));
+  --font-list-compact-title: calc(12.5px * var(--ui-scale));
+  --font-list-compact-snippet: calc(11px * var(--ui-scale));
+  --font-sidebar: calc(13.5px * var(--ui-scale));
+  --font-sidebar-section: calc(11.5px * var(--ui-scale));
+  --font-sidebar-secondary: calc(12px * var(--ui-scale));
+  --font-panel-title: calc(14px * var(--ui-scale));
+  --font-timestamp: calc(12px * var(--ui-scale));
+  --font-status: calc(11.5px * var(--ui-scale));
+  --font-keycap: 10.5px;
+  --font-editor-body: 15.5px;
+  --font-editor-title: 25px;
+  --font-editor-heading: 20px;
+  --font-editor-subheading: 17px;
+  --font-editor-mono: 13.5px;
+  --font-editor: var(--font-editor-body);
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-xxl: 22px;
+  --space-xxs: 4px;
+  --space-xs: 6px;
+  --space-sm: 10px;
+  --space-md: 14px;
+  --space-lg: 20px;
+  --space-xl: 28px;
+  --hairline-width: 0.5px;
+
+  --rail-width: 62px;
+  --rail-scale: 1;
+  --rail-item-width: 50px;
+  --rail-item-height: 48px;
+  --rail-row-height: 52px;
+  --rail-icon-size: 17px;
+  --rail-label-size: 10.5px;
+  --sidebar-width-factor: 1;
+  --sidebar-resize-hit-width: 8px;
+  --sidebar-resize-line-width: 3px;
+  --tree-row-height: 31px;
+  --tree-row-gap: 2px;
+  --tree-indent-step: 14px;
+  --tree-disclosure-width: 16px;
+  --tree-row-radius: 6px;
+  --tree-max-depth: 8;
+  --sidebar-width: 286px;
+  --sidebar-min-width: 252px;
+  --sidebar-max-width: 600px;
+  --inspector-width: 275px;
+  --inspector-min-width: 250px;
+  --inspector-max-width: 320px;
+  --inspector-drawer-min-width: 265px;
+  --inspector-drawer-max-width: 295px;
+  --toolbar-height: 42px;
+  --titlebar-height: 0px;
+  --titlebar-control-inset-start: 0px;
+  --titlebar-control-inset-end: 0px;
+  --window-min-width: 860px;
+  --window-min-height: 540px;
+
+  --menu-radius: 10px;
+  --menu-padding: 5px;
+  --menu-row-height: 30px;
+  --menu-row-gap: 2px;
+  --menu-min-width: 180px;
+  --menu-max-width: 280px;
+  --menu-max-height: min(560px, calc(100vh - 56px));
+  --menu-safe-inset: 8px;
+  --menu-trigger-gap: 4px;
+  --menu-shadow-inset: 18px;
+  --menu-row-radius: 7px;
+  --menu-title-size: 13px;
+  --menu-subtitle-size: 11px;
+  --menu-icon-size: 12.5px;
+  --popover-smart-width: 290px;
+  --popover-smart-radius: 12px;
+  --format-panel-width: 396px;
+  --format-panel-padding: 16px;
+
+  --editor-segment-gap: 11px;
+  --editor-padding-start: 8px;
+  --editor-padding-end: 20px;
+  --editor-padding-block: 12px;
+  --editor-text-inset-inline: 22px;
+  --editor-text-inset-block: 8px;
+  --editor-line-fragment-padding: 4px;
+  --editor-bottom-space: 196px;
+  --editor-indent-step: 22px;
+  --editor-mono-indent-step: 18px;
+  --editor-checklist-leading: 4px;
+  --editor-checkbox-size: 16px;
+  --editor-marker-gap: 9px;
+  --editor-checklist-indent: 29px;
+  --editor-bullet-indent: 24px;
+  --editor-numbered-indent: 36px;
+  --editor-quote-indent: 18px;
+  --editor-mono-indent: 14px;
+  --editor-line-spacing: 4px;
+  --editor-heading-line-spacing: 3px;
+  --editor-mono-line-spacing: 4px;
+  --editor-line-height-multiple: 1.06;
+  --editor-mono-line-height-multiple: 1.08;
+
+  --workspace-header-height: 54px;
+  --workspace-filter-height: 30px;
+  --workspace-control-height: 28px;
+  --workspace-pill-height: 24px;
+  --workspace-page-title-size: 21px;
+  --workspace-sheet-title-size: 18px;
+  --workspace-row-title-size: 15px;
+  --workspace-compact-row-title-size: 13.5px;
+  --workspace-secondary-size: 13px;
+  --workspace-pill-size: 12px;
+  --workspace-section-size: 12px;
+  --workspace-checkbox-size: 18px;
+  --workspace-compact-checkbox-size: 16px;
+  --workspace-card-radius: 10px;
+  --workspace-control-radius: 7px;
+  --workspace-page-badge-size: 30px;
+  --workspace-page-badge-radius: 8px;
+  --workspace-icon-button-size: 30px;
+  --workspace-icon-size: 15px;
+  --page-accent: #2383e2;
+
+  --duration-hover: 120ms;
+  --duration-press: 180ms;
+  --duration-snappy: 240ms;
+  --duration-panel: 300ms;
+  --duration-showcase: 380ms;
+  --ease-out: ease-out;
+  --ease-press: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-panel: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-floating: 30;
+  --z-drawer: 50;
+  --z-overlay: 70;
+  --z-menu: 90;
+  --z-tooltip: 110;
+  --z-toast: 130;
+
+  --notes-accent: #e5a900;
+  --notes-accent-rgb: 229, 169, 0;
+  --notes-accent-ink-light: rgb(132.82, 91.26, 0);
+  --notes-accent-ink-dark: #e5a900;
+  --notes-on-accent: rgba(0, 0, 0, 0.88);
+  --notes-on-accent-secondary: rgba(0, 0, 0, 0.68);
+  --editor-accent-light: rgb(212.925, 150.96, 0);
+  --editor-accent-dark: rgb(255, 213.945, 9.945);
+  --notes-selection: rgba(var(--notes-accent-rgb), 0.24);
+  --notes-selection-border: rgba(var(--notes-accent-rgb), 0.55);
+  --notes-sidebar-selection: rgba(var(--notes-accent-rgb), 0.14);
+  --notes-sidebar-selection-border: rgba(var(--notes-accent-rgb), 0.32);
+  --notes-rail-selection: rgba(var(--notes-accent-rgb), 0.15);
+
+  /* AppleNotesTheme, AexusTokens and BlockWorkspaceTheme share NSColor labels.
+   * BlockEditorTheme has separate explicit page ink; retain --page-ink there.
+   */
+  --notes-text: var(--native-label);
+  --notes-text-secondary: var(--native-label-secondary);
+  --notes-text-tertiary: var(--native-label-tertiary);
+  --aexus-ink: var(--native-label);
+  --aexus-ink-secondary: var(--native-label-secondary);
+  --aexus-ink-tertiary: var(--native-label-tertiary);
+  --page-studio-text: var(--native-label);
+  --page-studio-text-secondary: var(--native-label-secondary);
+  --page-studio-text-tertiary: var(--native-label-tertiary);
+  --separator: var(--native-separator);
+  --ax-separator: var(--native-separator);
+
+  /* Short names are stable aliases for existing component callers. */
+  --accent: var(--notes-accent);
+  --accent-rgb: var(--notes-accent-rgb);
+  --accent-ink: var(--notes-accent-ink);
+  --accent-text: var(--notes-accent-ink);
+  --on-accent: var(--notes-on-accent);
+  --editor-bg: var(--notes-editor);
+  --editor-background: var(--notes-editor);
+  --paper: var(--notes-editor);
+  --list-bg: var(--notes-list);
+  --sidebar-bg: var(--notes-sidebar);
+  --sidebar-background: var(--notes-sidebar);
+  --rail-bg: var(--notes-rail);
+  --surface: var(--notes-surface);
+  --surface-secondary: var(--notes-surface);
+  --surface-elevated: var(--aexus-card);
+  --background: var(--notes-editor);
+  --bg: var(--notes-editor);
+  --text: var(--notes-text);
+  --fg: var(--notes-text);
+  --text-primary: var(--notes-text);
+  --text-secondary: var(--notes-text-secondary);
+  --text-tertiary: var(--notes-text-tertiary);
+  --muted: var(--notes-text-secondary);
+  --divider: var(--notes-divider);
+  --border: var(--notes-divider);
+  --hover-bg: var(--notes-hover);
+  --pressed-bg: var(--aexus-pressed);
+  --selection-bg: var(--notes-selection);
+  --selection-border: var(--notes-selection-border);
+  --selection-inactive: var(--notes-selection-inactive);
+  --tree-guide: var(--notes-tree-guide);
+  --banner-bg: var(--notes-banner);
+  --glass-border: var(--aexus-glass-border);
+  --glass-bg: var(--aexus-glass);
+  --focus-ring: var(--workspace-accent);
+  --danger: var(--workspace-overdue);
+  --success: var(--workspace-completed);
+  --warning: #ff9500;
+  --workspace-bg: var(--workspace-canvas);
+  --workspace-card-bg: var(--workspace-card);
+  --workspace-panel-bg: var(--workspace-panel);
+  --workspace-column-bg: var(--workspace-column);
+  --page-bg: var(--page-canvas);
+
+  /* Stable shell aliases requested by M4. */
+  --ax-editor-bg: var(--notes-editor);
+  --ax-list-bg: var(--notes-list);
+  --ax-sidebar-bg: var(--notes-sidebar);
+  --ax-rail-bg: var(--notes-rail);
+  --ax-surface: var(--notes-surface);
+  --ax-hover: var(--notes-hover);
+  --ax-divider: var(--notes-divider);
+  --ax-text: var(--notes-text);
+  --ax-text-secondary: var(--notes-text-secondary);
+  --ax-text-tertiary: var(--notes-text-tertiary);
+  --ax-accent: var(--notes-accent);
+  --ax-accent-ink: var(--notes-accent-ink);
+  --ax-workspace-accent: var(--workspace-accent);
+  --ax-font-family: var(--font-ui);
+}
+
+:root[data-platform="macos"] {
+  --titlebar-height: 28px;
+  --titlebar-control-inset-start: 78px;
+}
+
+/* Native Windows decorations are outside the webview; no synthetic buttons. */
+:root[data-platform="windows"],
+:root[data-platform="linux"],
+:root[data-platform="web"] {
+  --titlebar-height: 0px;
+  --titlebar-control-inset-start: 0px;
+}
+
+@supports (height: 100dvh) {
+  :root { --menu-max-height: min(560px, calc(100dvh - 56px)); }
+}
+
+@supports (animation-timing-function: linear(0, 1)) {
+  :root {
+    /* Sample the Swift press, snappy and panel springs over one response period. */
+    --ease-press: linear(0, .104, .314, .533, .715, .847, .934, .984, 1.009, 1.019, 1.02, 1.016, 1);
+    --ease-snappy: linear(0, .103, .308, .519, .695, .825, .911, .964, .992, 1.006, 1.011, 1.011, 1);
+    --ease-panel: linear(0, .102, .302, .506, .677, .803, .889, .944, .976, .993, 1.001, 1.004, 1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-hover: 0ms;
+    --duration-press: 0ms;
+    --duration-snappy: 0ms;
+    --duration-panel: 0ms;
+    --duration-showcase: 0ms;
+  }
+}

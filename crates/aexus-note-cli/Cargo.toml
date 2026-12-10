@@ -1,0 +1,20 @@
+[package]
+name = "aexus-note-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aexus-cross"
+path = "src/main.rs"
+
+[dependencies]
+aexus-note-core.workspace = true
+aexus-note-canvas.workspace = true
+aexus-note-native-text.workspace = true
+uuid.workspace = true
+unicode-segmentation.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+base64.workspace = true

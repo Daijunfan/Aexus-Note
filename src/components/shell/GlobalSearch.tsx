@@ -1,0 +1,145 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { AnimationEventHandler } from 'react';
+import { CircleX, Search } from 'lucide-react';
+import { shortcutLabel } from '../../api';
+import { Dialog } from '../common/Dialog';
+import { Dropdown } from '../common/Dropdown';
+import { ErrorState, LoadingState } from '../common/ResourceState';
+import { useLanguage } from '../common/useLanguage';
+import { OmniSymbol, resultSymbol } from './OmniSymbol';
+import { useOmniResults } from './useOmniResults';
+import type { OmniCategory, OmniResult } from './useOmniResults';
+import './global-search.css';
+
+interface Props {
+  onClose: () => void; onOpen: (id: string, kind: string, subId?: string) => void; folderId?: string;
+  onNew: (kind: 'notes' | 'pages' | 'pad' | 'map') => void;
+  onShortcuts: () => void; onInspector: () => void;
+  closing: boolean; onExit: AnimationEventHandler;
+}
+interface Command { id: string; title: string; subtitle: string; run: () => void; symbol: string; kind: string; }
+
+// Dialog is portaled to body. Position relative to the actual content area,
+// including layouts where the window toolbar wraps onto a second line.
+function useWorkspaceBounds() {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const backdrop = ref.current?.closest<HTMLElement>('.ax-dialog-backdrop');
+    const workspace = document.querySelector<HTMLElement>('.ax-app > .ax-shell-client');
+    if (!backdrop || !workspace) return;
+    const align = () => {
+      const rect = workspace.getBoundingClientRect();
+      Object.assign(backdrop.style, {
+        top: rect.top + 'px', left: rect.left + 'px', width: rect.width + 'px', height: rect.height + 'px',
+        padding: '0', paddingBottom: Math.min(80, Math.max(0, rect.height - 440)) + 'px',
+      });
+      backdrop.style.setProperty('--omni-height', rect.height + 'px');
+    };
+    const observer = new ResizeObserver(align);
+    observer.observe(workspace);
+    window.addEventListener('resize', align);
+    align();
+    return () => { observer.disconnect(); window.removeEventListener('resize', align); };
+  }, []);
+  return ref;
+}
+
+export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector, folderId, closing, onExit }: Props) {
+  const t = useLanguage();
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<OmniCategory>('all');
+  const [selected, setSelected] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const host = useWorkspaceBounds();
+  const commandMode = category === 'commands' || query.trimStart().startsWith('>');
+  const { rows, waiting, error, reload, mode, isCurrent } = useOmniResults(query.trim(), category, commandMode, folderId);
+  const commands: Command[] = [
+    { id: 'new-note', kind: 'note', symbol: 'square.and.pencil', title: t('新建笔记', 'New Note'), subtitle: shortcutLabel('N'), run: () => onNew('notes') },
+    { id: 'new-page', kind: 'page', symbol: 'doc.richtext', title: t('新建块页面', 'New Block Page'), subtitle: shortcutLabel('N', { alt: true }), run: () => onNew('pages') },
+    { id: 'new-pad', kind: 'canvas', symbol: 'rectangle.3.group', title: t('新建 Pad 节点流图', 'New Pad Diagram'), subtitle: 'Pad', run: () => onNew('pad') },
+    { id: 'new-map', kind: 'topology', symbol: 'point.3.connected.trianglepath.dotted', title: t('新建 Map 拓扑图谱', 'New Topology Map'), subtitle: 'Map', run: () => onNew('map') },
+    { id: 'shortcuts', kind: 'action', symbol: 'keyboard', title: t('打开快捷键速查表', 'Open Shortcut Cheat Sheet'), subtitle: shortcutLabel('/'), run: onShortcuts },
+    { id: 'inspector', kind: 'action', symbol: 'sidebar.right', title: t('切换右侧检查器', 'Toggle Inspector'), subtitle: shortcutLabel('I', { alt: true }), run: onInspector },
+  ];
+  const term = query.trim().replace(/^>\s*/, '').toLocaleLowerCase();
+  const hits: (Command | OmniResult)[] = commandMode
+    ? commands.filter((cmd) => [cmd.title, cmd.subtitle].some((value) => value.toLocaleLowerCase().includes(term))) : rows;
+  const count = hits.length;
+  useEffect(() => setSelected((n) => Math.max(0, Math.min(count - 1, n))), [count]);
+  useEffect(() => {
+    if (!waiting) document.getElementById('ax-search-option-' + selected)?.scrollIntoView({ block: 'nearest' });
+  }, [selected, waiting, count]);
+  const activate = (index: number) => {
+    const hit = hits[index];
+    if (waiting || !hit || (!('run' in hit) && !isCurrent())) return;
+    onClose();
+    if ('run' in hit) hit.run();
+    else if (hit.kind === 'attachment') onOpen(hit.noteId, 'notes', hit.segmentId);
+    else onOpen(hit.id, hit.kind);
+  };
+  const categories: [OmniCategory, string][] = [
+    ['all', t('全部', 'All')], ['notes', 'Notes'], ['workspace', t('块页面', 'Block Pages')],
+    ['canvas', t('Pad 与 Map', 'Pad & Map')], ['pad', 'Pad'], ['map', 'Map'],
+    ['attachments', t('附件', 'Attachments')], ['commands', t('命令', 'Commands')],
+  ];
+  const badges: Record<OmniResult['kind'], string> = {
+    note: 'Note', page: 'Page', canvas: 'Pad', topology: 'Map', attachment: t('附件', 'File'),
+  };
+  const subtitle = (item: OmniResult) => {
+    switch (item.kind) {
+      case 'note': return item.isLocked ? t('已加密', 'Locked') : item.snippet;
+      case 'page': return t('块页面', 'Block Page');
+      case 'canvas': return t('Pad 节点流图', 'Pad Diagram');
+      case 'topology': return item.nodeCount + t(' 节点 · ', ' nodes · ') + item.edgeCount + t(' 连线', ' edges');
+      case 'attachment': return item.snippet;
+    }
+  };
+  const placeholder = folderId ? t('搜索当前文件夹…', 'Search this folder…')
+    : t('搜索笔记、页面、Pad、Map，或输入 > 执行命令…', 'Search Notes, Pages, Pad, Map, or type > for commands…');
+  const changeQuery = (value: string) => { setSelected(0); setQuery(value); };
+  return <Dialog title={t('全局搜索', 'Global Search')} onClose={onClose} className="ax-search-dialog" closing={closing} onExit={onExit}>
+    <div ref={host} className="ax-omni-search" data-workspace-focus="search" data-category={category} data-mode={mode}>
+      <div className="ax-omni-input">
+        <Dropdown label={t('搜索范围', 'Search Scope')} align="start" width={184} className="ax-search-scope"
+          trigger={commandMode ? <OmniSymbol name="terminal" size={17} /> : <Search size={17} strokeWidth={2.6} />}
+          items={categories.map(([id, label]) => ({
+            id, label, checked: category === id,
+            onSelect: () => { setCategory(id); setSelected(0); input.current?.focus(); },
+          }))} />
+        {category !== 'all' && <button type="button" className="ax-omni-kind" onClick={() => { setCategory('all'); setSelected(0); input.current?.focus(); }}>
+          {categories.find(([id]) => id === category)?.[1]} ×
+        </button>}
+        <input ref={input} data-autofocus value={query} onChange={(event) => changeQuery(event.target.value)}
+          placeholder={placeholder} aria-label={t('搜索', 'Search')} role="combobox" aria-expanded="true" aria-controls="ax-search-results"
+          aria-activedescendant={hits[selected] ? 'ax-search-option-' + selected : undefined} autoComplete="off"
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              setSelected((n) => Math.max(0, Math.min(count - 1, n + (event.key === 'ArrowDown' ? 1 : -1))));
+            }
+            if (event.key === 'Enter') { event.preventDefault(); activate(selected); }
+          }} />
+        {query && <button type="button" className="ax-omni-clear" aria-label={t('清除搜索', 'Clear Search')} onClick={() => { changeQuery(''); input.current?.focus(); }}><CircleX size={15} /></button>}
+        <kbd>ESC</kbd>
+      </div>
+      <div className="ax-omni-results" id="ax-search-results" role="listbox" aria-busy={waiting} data-empty={!waiting && !error && count === 0}>
+        {waiting ? <LoadingState /> : error ? <ErrorState error={error} onRetry={reload} /> : count === 0
+          ? <div className="ax-omni-empty"><Search size={24} strokeWidth={1.3} />{t('未找到匹配结果', 'No matching results')}</div>
+          : hits.map((entry, index) => {
+            const cmd = 'run' in entry;
+            const symbol = cmd ? entry.symbol : resultSymbol(entry);
+            const detail = cmd ? entry.subtitle : subtitle(entry);
+            const title = entry.title || (entry.kind === 'page' ? t('无标题页面', 'Untitled Page')
+              : entry.kind === 'note' ? t('无标题笔记', 'Untitled Note') : t('无标题', 'Untitled'));
+            return <button type="button" className="ax-omni-result" id={'ax-search-option-' + index} key={entry.kind + ':' + entry.id}
+              data-kind={entry.kind} role="option" aria-selected={selected === index} onMouseEnter={() => setSelected(index)} onClick={() => activate(index)}>
+              <span className="ax-omni-result-icon" aria-hidden="true"><OmniSymbol name={symbol} /></span>
+              <span className="ax-omni-result-copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
+              <span className="ax-omni-kind">{cmd ? t('命令', 'Command') : badges[entry.kind]}</span>
+            </button>;
+          })}
+      </div>
+    </div>
+  </Dialog>;
+}

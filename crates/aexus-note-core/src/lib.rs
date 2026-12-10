@@ -1,0 +1,387 @@
+//! Shared domain and Schema v7 persistence boundary for desktop and CLI clients.
+//!
+//! A store is a serial writer session. SQLite WAL allows independent processes
+//! and read connections to coexist; every mutating request commits atomically.
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use serde_json::{json, Value};
+
+mod asset_files;
+mod asset_references;
+mod assets;
+mod attachment_commands;
+mod audio_duration;
+mod backups;
+mod catalog;
+mod command_ids;
+mod crypto;
+mod database;
+mod detached_assets;
+mod document;
+mod export_paths;
+mod folders;
+mod formula;
+mod history;
+mod localization;
+mod managed_store;
+mod notes;
+mod page_tree;
+mod pages;
+mod search;
+mod settings;
+mod showcase;
+mod smart_folders;
+mod studios;
+mod tags;
+mod templates;
+mod util;
+mod workspace;
+mod workspace_query;
+
+mod error;
+pub use backups::{inspect_backup_manifest, PendingImport};
+pub use error::{Error, Result};
+pub use managed_store::ImportFileId;
+
+enum RequestKind { Read, Export, Write, Purge, Retention }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Client { Workspace, PublicCli }
+
+pub struct AexusStore {
+    path: PathBuf,
+    ownership: Option<managed_store::Ownership>,
+    client: Client,
+    conn: Connection,
+    sessions: crypto::SessionState,
+    revision: u64,
+    data_version: i64,
+    host_managed_session_expiry: bool,
+    maintenance_warnings: Vec<String>,
+}
+
+impl AexusStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_for(path.as_ref(), Client::Workspace)
+    }
+
+    /// Public CLI commands do not create a Notes folder by simply inspecting a store.
+    /// Native hosts and JSON RPC sessions continue using the workspace opener.
+    pub fn open_cli(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_for(path.as_ref(), Client::PublicCli)
+    }
+
+    fn open_for(path: &Path, client: Client) -> Result<Self> {
+        let path = path.to_path_buf();
+        let path = match path.to_str() {
+            Some(raw) if raw.starts_with('~') => util::expanded_path(raw)?,
+            _ => path,
+        };
+        let conn = database::open(&path)?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let folder = match client {
+            Client::Workspace => notes::default_folder(&conn).map(|_| ()),
+            Client::PublicCli => Ok(()),
+        };
+        match folder.and_then(|()| templates::seed_builtins(&conn)) {
+            Ok(_) => conn.execute_batch("COMMIT")?,
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+        let data_version = conn.query_row("PRAGMA data_version",[],|row|row.get(0))?;
+        Ok(Self {
+            path, conn, sessions: crypto::SessionState::default(), revision: 0, data_version,
+            ownership: None, client,
+            host_managed_session_expiry: false,
+            maintenance_warnings: Vec::new(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn projection_revision(&self) -> u64 { self.revision }
+
+    pub fn gui_reload_signal(&self) -> Result<Option<Vec<u8>>> {
+        settings::metadata(&self.conn, "gui_reload_signal")
+    }
+
+    /// Drain only actual protected-session revocations; never renew, validate or query.
+    pub fn take_revoked_note_ids(&mut self) -> Vec<String> {
+        self.sessions.take_revoked_note_ids()
+    }
+
+    /// The native host owns trusted activity and flushes every editor before closing.
+    pub fn set_host_managed_session_expiry(&mut self, enabled: bool) {
+        self.host_managed_session_expiry = enabled;
+    }
+
+    /// Native hosts may call this on an idle timer and notify views when true.
+    pub fn refresh_session_visibility(&mut self) -> Result<bool> {
+        let preferences = settings::load(&self.conn)?;
+        let timeout = if self.host_managed_session_expiry { 0.0 } else { util::number_or(&preferences,"autoLockMinutes",5.0) };
+        let mut changed = self.sessions.begin(timeout);
+        let version: i64 = self.conn.query_row("PRAGMA data_version",[],|row|row.get(0))?;
+        if version != self.data_version {
+            self.data_version = version;
+            changed = true;
+            if let Err(error) = catalog::invalidate_search(&self.conn) { self.maintenance_warnings.push(error.to_string()); }
+            if let Err(error) = crypto::revalidate_external_change(&self.conn,&mut self.sessions) {
+                self.maintenance_warnings.push(error.to_string());
+                self.sessions.reset();
+            }
+        }
+        if changed { self.revision = self.revision.saturating_add(1); }
+        Ok(changed)
+    }
+
+    pub fn execute(&mut self, operation: &str, payload: Value) -> Result<Value> {
+        let operation = canonical_operation(operation);
+        let mut payload = if payload.is_null() { json!({}) } else { payload };
+        if !payload.is_object() {
+            return Err(Error::Message("Operation payload must be a JSON object".into()));
+        }
+        if operation.starts_with("note.") && payload.get("id").is_none() {
+            if let Some(id) = payload.get("noteId").cloned() {
+                payload["id"] = id;
+            }
+        }
+        command_ids::normalize(&operation,&mut payload)?;
+        if !matches!(operation.as_str(), "security.status" | "settings.resolvedLanguage") {
+            self.refresh_session_visibility()?;
+        }
+        let files = asset_files::FileTransaction::begin()?;
+        if operation.starts_with("backup.") || operation == "database.import" {
+            let value = match backups::execute(&mut self.conn, &operation, &payload) {
+                Ok(value) => value,
+                Err(error) => return Err(self.recover(files, error, false)),
+            };
+            self.maintenance_warnings.extend(files.commit());
+            if operation != "backup.create" && operation != "backup.inspect" {
+                self.sessions.reset();
+                self.revision = self.revision.saturating_add(1);
+                if let Err(error) = catalog::invalidate_search(&self.conn) {
+                    self.maintenance_warnings.push(error.to_string());
+                }
+            }
+            return Ok(value);
+        }
+        let read_only = is_read_only(&operation) && !(operation == "doctor" && util::bool_or(&payload,"pruneLinks",false));
+        let publishes_files=(payload.get("path").is_some()||payload.get("directory").is_some()) && (operation.ends_with(".export")||operation=="note.exportAll");
+        let kind = match operation.as_str() {
+            "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" => RequestKind::Purge,
+            _ if !read_only => RequestKind::Write,
+            _ if publishes_files => RequestKind::Export,
+            _ => RequestKind::Read,
+        };
+        self.transact(files, kind, |store| {
+            export_paths::validate(&store.conn, &operation, &payload)?;
+            store.dispatch(&operation, &payload)
+        })
+    }
+
+    fn expire_deleted_notes_at(&mut self, now: f64) -> Result<Value> {
+        self.refresh_session_visibility()?;
+        let files = asset_files::FileTransaction::begin()?;
+        self.transact(files, RequestKind::Retention, |store| page_tree::expire_notes(&store.conn, now))
+    }
+
+    fn transact(
+        &mut self, files: asset_files::FileTransaction, kind: RequestKind,
+        request: impl FnOnce(&mut Self) -> Result<Value>,
+    ) -> Result<Value> {
+        let begin = if matches!(kind, RequestKind::Read) { "BEGIN DEFERRED" } else { "BEGIN IMMEDIATE" };
+        if let Err(error) = self.conn.execute_batch(begin) {
+            return Err(self.recover(files, error.into(), false));
+        }
+        let visible_before = self.sessions.unlocked_ids();
+        let result = request(self).and_then(|value| {
+            // Arbitrary documents and settings may contain keys named like
+            // cleanup metadata. Only dedicated purge handlers own that data.
+            let mut removed = Vec::new();
+            if matches!(kind, RequestKind::Purge | RequestKind::Retention) {
+                self.defer_purged_assets(&value)?;
+                if let Some(ids) = value["purgedNoteIds"].as_array() {
+                    removed.extend(ids.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
+            }
+            self.conn.execute_batch("COMMIT")?;
+            Ok((value, removed))
+        });
+        match result {
+            Ok((value, removed)) => {
+                self.sessions.finish(true);
+                self.sessions.revoke_removed(&removed);
+                let visibility_changed = visible_before != self.sessions.unlocked_ids();
+                let changed = match kind {
+                    RequestKind::Write | RequestKind::Purge => true,
+                    RequestKind::Retention => value["count"].as_u64().is_some_and(|count| count > 0),
+                    RequestKind::Read | RequestKind::Export => false,
+                };
+                self.maintenance_warnings.extend(files.commit());
+                if changed || visibility_changed {
+                    self.revision = self.revision.saturating_add(1);
+                    // Cache invalidation occurs after durability; its failure is diagnostic.
+                    if let Err(error) = catalog::invalidate_search(&self.conn) {
+                        self.maintenance_warnings.push(error.to_string());
+                    }
+                }
+                Ok(value)
+            }
+            Err(error) => {
+                let error = self.recover(files, error, true);
+                self.sessions.finish(false);
+                if visible_before != self.sessions.unlocked_ids() {
+                    self.revision = self.revision.saturating_add(1);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Restore predecessors before releasing a writer lock we acquired. Backup
+    /// operations manage their own SQL boundary; a failed BEGIN owns no lock.
+    /// Keep recovery paths visible even to a one-shot CLI process.
+    fn recover(&mut self, files: asset_files::FileTransaction, error: Error, owns_sql: bool) -> Error {
+        let mut warnings = files.rollback();
+        if owns_sql && !self.conn.is_autocommit() {
+            if let Err(rollback) = self.conn.execute_batch("ROLLBACK") {
+                warnings.push(format!("SQLite rollback failed: {rollback}"));
+            }
+        }
+        self.maintenance_warnings.extend(warnings.iter().cloned());
+        error.with_recovery_warnings(warnings)
+    }
+
+    fn defer_purged_assets(&self, value: &Value) -> Result<()> {
+        if self.path == Path::new(":memory:") && std::env::var_os("AEXUS_ATTACHMENTS_DIR").is_none() {
+            return Ok(());
+        }
+        asset_references::defer_purged(&self.conn,value)
+    }
+
+    fn dispatch(&mut self, operation: &str, payload: &Value) -> Result<Value> {
+        match operation {
+            "help.loadShowcase" => showcase::execute(&self.conn,payload),
+            "studio.bootstrap" => showcase::bootstrap(&self.conn, payload),
+            "gui.reload" => {
+                let entity=util::optional_str(payload,"entity").unwrap_or("all");
+                let signal=json!({"id":util::new_id(),"entity":entity,"requestedAt":util::now()});
+                settings::set_metadata(&self.conn,"gui_reload_signal",Some(&serde_json::to_vec(&signal)?))?;
+                Ok(json!({"requested":true,"notified":true,"dbPath":self.path,"entity":entity}))
+            },
+            "status" => catalog::status(&self.conn,&self.path,false,&self.maintenance_warnings),
+            "doctor" => catalog::doctor(&self.conn,&self.path,payload,&self.maintenance_warnings),
+            "catalog.snapshot" => catalog::snapshot(&self.conn,payload,self.revision),
+            "note.get" => crypto::note_get(&self.conn,&mut self.sessions,util::required_str(payload,"id")?),
+            "note.compileToCanvas" => {
+                let id=util::required_str(payload,"id")?;
+                let note=crypto::note_get(&self.conn,&mut self.sessions,id)?;
+                let (diagram,document)=studios::compile_note(&self.conn,payload,&note)?;
+                if let Some(document)=document {
+                    let update=json!({"id":id,"document":document});
+                    if note["isLocked"].as_bool()==Some(true) { crypto::save_locked(&self.conn,&mut self.sessions,&update)?; }
+                    else { notes::execute(&self.conn,"note.update",&update)?; }
+                }
+                Ok(diagram)
+            },
+            "note.export" => {
+                let note = crypto::note_get(&self.conn,&mut self.sessions,util::required_str(payload,"id")?)?;
+                notes::export_authorized(payload,&note)
+            },
+            "note.update" if crypto::is_locked(&self.conn,util::required_str(payload,"id")?)? =>
+                crypto::save_locked(&self.conn,&mut self.sessions,payload),
+            "note.connection.set" =>
+                crypto::set_note_connection(&self.conn,&mut self.sessions,payload),
+            "note.lock" if self.client == Client::PublicCli =>
+                crypto::lock_cli(&self.conn,&mut self.sessions,payload),
+            "note.unlock" | "note.removeLock" if self.client == Client::PublicCli =>
+                crypto::unlock_cli(&self.conn,&mut self.sessions,operation,payload),
+            "note.lock" | "note.unlock" | "note.close" | "note.removeLock" =>
+                crypto::execute(&self.conn,&mut self.sessions,operation,payload),
+            "note.delete" | "note.restore" | "note.purge" | "note.duplicate" | "note.move" =>
+                workspace::execute(&self.conn,operation,payload),
+            "search" if payload["mode"].as_str() == Some("omni") =>
+                search::omni_search(&self.conn, payload),
+            "search" => {
+                let mut result = notes::execute(&self.conn,operation,payload)?;
+                catalog::complete_search(&self.conn, payload, &mut result, self.client)?;
+                Ok(result)
+            }
+            _ if operation.starts_with("security.") =>
+                crypto::execute(&self.conn,&mut self.sessions,operation,payload),
+            _ if operation.starts_with("settings.") => settings::execute(&self.conn,operation,payload),
+            _ if operation.starts_with("attachment.") => {
+                let valid = crypto::validated_unlocked_ids(&self.conn,&mut self.sessions)?;
+                attachment_commands::execute(&self.conn,&mut self.sessions,operation,payload,&valid)
+            },
+            "canvas.compileToNote" => {
+                let mut readable = std::collections::HashMap::new();
+                for id in crypto::validated_unlocked_ids(&self.conn,&mut self.sessions)? {
+                    readable.insert(id.clone(),crypto::note_get(&self.conn,&mut self.sessions,&id)?);
+                }
+                studios::compile_canvas(&self.conn,payload,&readable)
+            },
+            "template.create" if payload.get("noteId").is_some_and(|id| !id.is_null())=>{
+                let note=crypto::note_get(&self.conn,&mut self.sessions,util::required_str(payload,"noteId")?)?;
+                templates::create_from_authorized(&self.conn,payload,&note)
+            },
+            _ if operation.starts_with("template.") => templates::execute(&self.conn,operation,payload),
+            _ if ["workspace.","pages.","blocks.","tree.","trash."].iter().any(|prefix| operation.starts_with(*prefix)) =>
+                workspace::execute(&self.conn,operation,payload),
+            _ if self.client == Client::PublicCli && operation.starts_with("canvas.") =>
+                studios::cli_canvas(&self.conn,operation,payload),
+            _ if ["canvas.","topology.","mindmap.","cross-link.","crosslink."].iter().any(|prefix| operation.starts_with(*prefix)) =>
+                studios::execute(&self.conn,operation,payload),
+            _ if ["note.","folder.","tag.","smart-folder.","task."].iter().any(|prefix| operation.starts_with(*prefix)) =>
+                notes::execute(&self.conn,operation,payload),
+            _ => Err(Error::Message(format!("Unknown operation: {operation}"))),
+        }
+    }
+}
+
+fn canonical_operation(operation: &str) -> String {
+    match operation {
+        "note.save" => "note.update".into(),
+        "page.list" | "page.get" | "page.create" | "page.update" | "page.delete" => operation.replacen("page.","pages.",1),
+        _ => operation.replace("canvas.detached-note.","canvas.detached.")
+            .replace("topology.detached-note.","topology.detached."),
+    }
+}
+
+fn is_read_only(operation: &str) -> bool {
+    matches!(operation,
+        "status" | "doctor" | "catalog.snapshot" | "search" | "note.history" |
+        "note.history.diff" | "note.links" | "note.outgoingLinks" | "note.backlinks" | "note.export" |
+        "note.exportAll" | "note.unlock" | "note.close" | "security.verifyPassword" | "security.status" |
+        "workspace.query" | "workspace.summary" | "workspace.formula.evaluate" |
+        "workspace.export" | "workspace.export.csv" | "workspace.export.markdown" |
+        "blocks.synced.references" | "settings.resolvedLanguage" |
+        "smart-folder.evaluate" | "tag.notes" | "attachment.source" | "attachment.export" | "template.preview"
+    ) || operation.ends_with(".list") || operation.ends_with(".get") ||
+        operation.ends_with(".export") || operation.ends_with(".backlinks")
+}
+
+pub fn default_database_path() -> PathBuf {
+    if let Some(raw) = std::env::var_os("AEXUS_DB_PATH").filter(|raw| !raw.is_empty()) {
+        if let Some(raw) = raw.to_str() {
+            if let Ok(path) = util::expanded_path(raw) { return path; }
+        }
+        return PathBuf::from(raw);
+    }
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.data_local_dir().join("Aexus-Note-cross").join("aexus_notes.sqlite"))
+        .unwrap_or_else(|| PathBuf::from("Aexus-Note-cross").join("aexus_notes.sqlite"))
+}
+
+
+/// Shared desktop event classification; session operations change visible projections.
+pub fn operation_changes_projection(operation:&str)->bool{
+    let operation=canonical_operation(operation);
+    if matches!(operation.as_str(),"backup.create"|"backup.inspect"){return false;}
+    matches!(operation.as_str(),"note.unlock"|"note.close")||!is_read_only(&operation)
+}

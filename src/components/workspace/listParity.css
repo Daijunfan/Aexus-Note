@@ -1,0 +1,151 @@
+/* DatabaseListView and DatabaseListRowView. Compact lists are also used in Pages. */
+.ax-workspace .ax-list-view {
+  --list-secondary: var(--native-label-secondary, var(--ws-muted));
+  --list-chip: var(--workspace-chip, color-mix(in srgb, var(--ws-ink) 5%, transparent));
+  --list-line: var(--workspace-hairline, var(--ws-border));
+  --list-check: 18px;
+  --list-pill: 24px;
+  background: var(--ws-canvas);
+  color: var(--native-label, var(--ws-ink));
+  line-height: 1.2;
+  container-type: inline-size;
+}
+.ax-workspace .ax-list-view.is-compact { --list-check: 16px; --list-pill: 22px; }
+.ax-workspace .ax-list-view .ax-list-quick { padding: 11px 18px; border-bottom-color: var(--list-line); }
+.ax-workspace .ax-list-view.is-compact .ax-list-quick { padding: 8px 10px; }
+.ax-workspace .ax-list-view .ax-list-quick-title {
+  gap: 10px; padding: 7px 12px; background: var(--ws-card); border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--ws-border);
+}
+.ax-workspace .ax-list-view.is-compact .ax-list-quick-title { gap: 8px; padding: 6px 10px; border-radius: 8px; }
+.ax-workspace .ax-list-view .ax-list-quick-title:focus-within {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--list-tint) 55%, transparent);
+}
+.ax-workspace .ax-list-view .ax-list-quick-title > input {
+  height: 22px; font-size: 15px; padding: 0; flex: 1; min-width: 0;
+}
+.ax-workspace .ax-list-view.is-compact .ax-list-quick-title > input { height: 20px; font-size: 13.5px; }
+.ax-workspace .ax-list-quick-title > input::placeholder { color: color-mix(in srgb, currentColor 80%, transparent); opacity: 1; }
+.ax-workspace .ax-list-quick-title .ax-list-plus {
+  display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%; color: white;
+}
+.ax-workspace .ax-list-view.is-compact .ax-list-plus { width: 22px; height: 22px; }
+.ax-workspace .ax-list-quick-title .ax-list-plus svg {
+  width: var(--list-check); height: var(--list-check); padding: 2px; border-radius: 50%; background: var(--list-tint);
+}
+.ax-workspace .ax-list-quick-title .ax-list-plus:hover { background: color-mix(in srgb, var(--list-tint) 14%, transparent); }
+.ax-workspace .ax-list-view .ax-quick-options { flex: none; margin: 0; padding: 0; border: 0; min-width: 0; }
+.ax-workspace .ax-list-view.is-compact .ax-quick-options { gap: 4.5px; }
+.ax-workspace .ax-list-view .ax-list-submit {
+  flex: none; height: 24px; padding-inline: 11px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; color: white; background: var(--list-tint);
+}
+.ax-workspace .ax-list-view .ax-list-submit:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--list-secondary) 72%, transparent);
+  box-shadow: inset 0 0 0 .75px var(--ws-border);
+  background: var(--list-chip);
+}
+.ax-workspace .ax-list-view :is(.ax-quick-options,.ax-list-meta) :is(.ax-popover-trigger,.ax-subtask-pill,.ax-list-note,.ax-list-flag) {
+  display: inline-flex; align-items: center; gap: 4px; justify-content: center; white-space: nowrap;
+  height: var(--list-pill); min-height: 0; padding: 0 8px; border: 0; border-radius: 999px;
+  font-size: 12px; font-weight: 500; color: var(--list-secondary); background: var(--list-chip);
+}
+.ax-workspace .ax-list-view .ax-quick-options :is(.ax-popover-trigger,.ax-list-flag) { height: 24px; }
+.ax-workspace .ax-list-view .ax-quick-options .ax-list-flag { width: 24px; padding: 0; }
+.ax-workspace .ax-list-view :is(.ax-list-stage,.has-priority,.has-date,.is-danger) .ax-popover-trigger,
+.ax-workspace .ax-list-view .ax-quick-options .ax-list-flag[aria-pressed="true"],
+.ax-workspace .ax-list-view .ax-list-meta .ax-list-note {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  box-shadow: inset 0 0 0 .75px color-mix(in srgb, currentColor 15%, transparent);
+}
+.ax-workspace .ax-list-view .ax-quick-options .has-date { color: var(--list-tint); }
+.ax-workspace .ax-list-view .ax-list-meta .ax-list-note { color: var(--ws-accent); }
+.ax-workspace .ax-list-view .ax-quick-options .ax-list-flag[aria-pressed="true"] { color: #ff9500; }
+.ax-workspace .ax-list-view .ax-list-stage i { flex: none; width: 6.5px; height: 6.5px; border-radius: 50%; background: currentColor; }
+.ax-workspace .ax-list-view .ax-list-stage .ax-popover-trigger > span { max-width: 108px; overflow: hidden; text-overflow: ellipsis; }
+.ax-workspace .ax-list-view :is(.ax-quick-options,.ax-list-meta) button:hover { filter: brightness(.93); }
+.ax-workspace .ax-list-view :is(.ax-quick-options,.ax-list-meta) .ax-popover-trigger > svg:last-child { opacity: .72; stroke-width: 2.8; }
+.ax-workspace .ax-list-view :is(.ax-quick-options,.ax-list-meta) button[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+@container (max-width: 490px) {
+  .ax-workspace .ax-list-view .ax-list-quick-title { flex-wrap: wrap; }
+  .ax-workspace .ax-list-view .ax-list-quick-title .ax-quick-options { order: 1; flex-basis: 100%; flex-wrap: wrap; }
+}
+
+.ax-workspace .ax-list-view .ax-list-scroll { padding: 6px 0 12px; }
+.ax-workspace .ax-list-view.is-compact .ax-list-scroll { padding: 2px 0; }
+.ax-workspace .ax-list-view .ax-list-item {
+  display: block; padding: 0; border: 0; border-radius: 0; color: inherit;
+}
+.ax-workspace .ax-list-view .ax-list-item::after {
+  content: ""; display: block; margin-left: 48px; height: .5px; background: var(--list-line);
+}
+.ax-workspace .ax-list-view.is-compact .ax-list-item::after { margin-left: 36px; }
+.ax-workspace .ax-list-view .ax-list-item:hover { background: var(--ws-hover); }
+.ax-workspace .ax-list-view .ax-list-item.is-selected {
+  background: color-mix(in srgb, var(--list-tint) 12%, transparent);
+}
+.ax-workspace .ax-list-view .ax-list-item.is-drop-target { box-shadow: inset 0 2px var(--list-tint); }
+.ax-workspace .ax-list-view .ax-list-main {
+  display: flex; align-items: flex-start; gap: 12px; padding: 9px 18px;
+}
+.ax-workspace .ax-list-view.is-compact .ax-list-main { gap: 9px; padding: 7px 10px; }
+.ax-workspace .ax-list-view .ax-list-main > .ax-completion {
+  width: var(--list-check); height: var(--list-check); min-width: 0; min-height: 0; margin-top: 2px;
+  display: grid; place-items: center; flex: none; border-radius: 50%;
+  box-shadow: inset 0 0 0 1.65px color-mix(in srgb, var(--list-secondary) 50%, transparent);
+}
+.ax-workspace .ax-list-view .ax-list-main > .ax-completion.is-urgent { box-shadow: inset 0 0 0 1.65px var(--ws-danger); }
+.ax-workspace .ax-list-view .ax-list-main > .ax-completion:hover {
+  background: color-mix(in srgb, var(--list-tint) 12%, transparent); box-shadow: inset 0 0 0 1.65px var(--list-tint);
+}
+.ax-workspace .ax-list-view .ax-list-main > .ax-completion[aria-checked="true"] {
+  color: white; background: var(--list-tint); box-shadow: none;
+}
+.ax-workspace .ax-list-view .ax-list-copy { gap: 5px; }
+.ax-workspace .ax-list-view.is-compact .ax-list-copy { gap: 3px; }
+.ax-workspace .ax-list-view .ax-list-title {
+  display: flex; align-items: baseline; gap: 5px; min-width: 0; font-size: 15px; font-weight: 500; line-height: 19px;
+}
+.ax-workspace .ax-list-view.is-compact .ax-list-title { font-size: 13.5px; line-height: 17px; }
+.ax-workspace .ax-list-view .ax-list-title > span { font-size: 13.5px; font-weight: 700; }
+.ax-workspace .ax-list-view.is-compact .ax-list-title > span { font-size: 12.5px; }
+.ax-workspace .ax-list-view .ax-list-title > button {
+  min-width: 0; overflow: hidden; text-align: left; display: -webkit-box;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere;
+}
+.ax-workspace .ax-list-view.is-compact .ax-list-title > button { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.ax-workspace .ax-list-view .is-completed .ax-list-title > button { color: var(--list-secondary); text-decoration: line-through; }
+.ax-workspace .ax-list-view .ax-list-title > input { flex: 1; padding: 1px 5px; line-height: 21px; }
+.ax-workspace .ax-list-view .ax-list-notes {
+  margin: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--list-secondary);
+}
+.ax-workspace .ax-list-view .ax-list-meta { gap: 6px; margin-top: 1px; color: var(--list-secondary); }
+.ax-workspace .ax-list-view .ax-list-meta:empty { display: none; }
+.ax-workspace .ax-list-view .ax-list-subtasks { padding: 0 18px 9px 48px; margin: 0; }
+.ax-workspace .ax-list-view .ax-list-actions { opacity: 1; gap: 3px; }
+.ax-workspace .ax-list-view .ax-list-item:not(:hover,:focus-within,.is-selected) .ax-list-actions button:not(.is-flagged) {
+  position: absolute; right: 10px; opacity: 0; pointer-events: none;
+}
+.ax-workspace .ax-list-view .ax-list-actions .is-flagged { color: #ff9500; background: transparent; }
+.ax-workspace .ax-list-view .ax-completed-heading {
+  margin: 12px 14px 4px; padding: 4px 8px; border-radius: 7px; color: var(--list-secondary);
+}
+.ax-workspace .ax-list-view.is-compact .ax-completed-heading { margin-inline: 10px; }
+.ax-workspace .ax-list-view .ax-completed-heading:hover { background: var(--ws-hover); }
+.ax-workspace .ax-list-view .ax-completed-heading .ax-color-dot { margin: 0; }
+.ax-workspace .ax-list-view .ax-completed-heading strong { font-size: 12px; font-weight: 600; }
+.ax-workspace .ax-list-view .ax-completed-heading > span {
+  font-weight: 600; padding: 1.5px 6px; background: var(--list-chip); border-radius: 999px; font-variant-numeric: tabular-nums;
+}
+.ax-workspace .ax-list-view.is-advanced .ax-list-scroll { padding: 16px; }
+.ax-workspace .ax-list-view.is-advanced.is-compact .ax-list-scroll { padding: 10px; }
+.ax-workspace .ax-list-view .ax-list-group { margin-bottom: 12px; border-radius: 10px; overflow: hidden; background: var(--ws-card); }
+.ax-workspace .ax-list-view .is-grouped .ax-list-main { align-items: center; gap: 10px; height: 38px; padding: 0 12px; }
+.ax-workspace .ax-list-view .is-grouped .ax-list-copy { flex-direction: row; align-items: center; gap: 10px; }
+.ax-workspace .ax-list-view .is-grouped .ax-list-title { flex: 1; font-size: 13.5px; }
+.ax-workspace .ax-list-view .ax-list-stage-chip {
+  font-size: 11px; font-weight: 600; background: color-mix(in srgb, currentColor 13%, transparent);
+  padding: 2px 6.5px; border-radius: 999px;
+}

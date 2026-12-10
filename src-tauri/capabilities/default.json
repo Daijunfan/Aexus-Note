@@ -1,0 +1,27 @@
+{
+  "identifier": "main-window",
+  "description": "Local main, detached note and quick-note workspace windows",
+  "windows": [
+    "main",
+    "note-*",
+    "quick-note"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "dialog:default",
+    "fs:default",
+    "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-text",
+    "fs:allow-write-file",
+    "fs:allow-write-text-file",
+    "core:window:allow-set-title",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-is-always-on-top",
+    "core:window:allow-show",
+    "core:window:allow-set-focus"
+  ]
+}

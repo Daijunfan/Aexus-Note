@@ -1,0 +1,23 @@
+import { PadEmbed } from '../pad';
+import { DatabaseEmbed } from '../workspace';
+import { changeSegment, readSegment } from '../editor/model';
+import type { EmbedContext } from '../editor/types';
+import { text } from '../common/models';
+
+interface Props {
+  context: EmbedContext;
+  revision: number;
+  onOpen: (id: string, kind?: string) => void;
+}
+
+/** Inline blocks share their studio's real data owner and preserve the source segment. */
+export function NoteEmbed({ context, revision, onOpen }: Props) {
+  if (context.kind === 'database') return <DatabaseEmbed databaseId={context.id}
+    readOnly={context.readOnly} onOpenNote={(id) => onOpen(id, 'notes')}
+    onOpenDatabase={(id) => onOpen(id, 'database')} />;
+  const segment = readSegment(context.segment);
+  return <PadEmbed diagramId={context.id} caption={text(segment.data.caption)} revision={revision}
+    readOnly={context.readOnly} onOpen={(id) => onOpen(id, 'drawio')}
+    onChange={(diagramId, caption) => context.onChange(changeSegment(context.segment, { diagramId, caption }))}
+    onDelete={() => context.onChange(null)} />;
+}

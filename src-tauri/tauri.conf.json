@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Aexus-Note-cross",
+  "version": "0.1.0",
+  "identifier": "com.aexus.note.cross",
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["aexus-cross"] }
+    }
+  },
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Aexus-Note-cross",
+        "width": 1380,
+        "height": 860,
+        "minWidth": 860,
+        "minHeight": 540,
+        "decorations": true,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost 'self'; frame-src 'self' aexus-drawio: http://aexus-drawio.localhost; media-src 'self' asset: http://asset.localhost blob: data:",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$APPDATA/**",
+          "$APPLOCALDATA/**"
+        ]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "nsis"
+    ],
+    "category": "Productivity",
+    "shortDescription": "Notes, Pad, Map and Pages",
+    "icon": [
+      "../Resources/AppIcon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../Resources/drawio-webapp/": "drawio-webapp/",
+      "../Resources/drawio-bridge/": "drawio-bridge/"
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "infoPlist": "Info.plist"
+    }
+  }
+}

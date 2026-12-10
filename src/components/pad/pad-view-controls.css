@@ -1,0 +1,43 @@
+/* DrawioStudioWorkspaceView measures controls against the unobscured canvas pane. */
+.pad-canvas-controls .pad-view-controls {
+  right: 14px; bottom: 12px; box-sizing: border-box; height: 42px;
+  gap: 5px; padding: 5px 8px; border-radius: 15px;
+}
+.pad-view-controls > button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; padding: 0;
+  height: 22px; border-radius: 5.5px; color: var(--pad-secondary);
+}
+.pad-view-controls > :is(.pad-zoom-step, .pad-zoom-fit) { width: 22px; }
+.pad-view-controls > .pad-page-switcher {
+  gap: 4px; padding-inline: 5px; max-width: 128px; font-size: 11.5px; font-weight: 500;
+}
+.pad-page-switcher > svg { flex: none; }
+.pad-page-switcher > svg:last-child { color: var(--pad-tertiary); }
+.pad-page-switcher .pad-current-page {
+  min-width: 0; max-width: 88px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--pad-ink);
+}
+.pad-page-divider { width: 1px; height: 14px; background: var(--pad-line); }
+.pad-view-controls > .pad-zoom-value {
+  min-width: 38px; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--pad-ink);
+}
+.pad-view-controls > .pad-menu-trigger.is-open { color: var(--pad-accent); background: var(--pad-hover); }
+
+@container pad-canvas (width < 620px) {
+  .pad-view-controls .pad-page-divider { display: none; }
+  .pad-view-controls > .pad-page-switcher { max-width: 96px; }
+  .pad-view-controls .pad-current-page { max-width: 72px; }
+  .pad-view-controls[data-multiple="false"] .pad-current-page { display: none; }
+}
+@container pad-canvas (420px <= width < 620px) {
+  .pad-view-controls[data-multiple="true"] .pad-page-switcher > svg:first-child { display: none; }
+}
+@container pad-canvas (width < 480px) {
+  .pad-view-controls > .pad-zoom-step { display: none; }
+  .pad-view-controls > .pad-page-switcher { max-width: 68px; }
+  .pad-view-controls .pad-current-page { max-width: 44px; }
+}
+@container pad-canvas (width < 420px) {
+  .pad-canvas-controls .pad-view-controls { right: 8px; padding-inline: 6px; gap: 3px; }
+  .pad-view-controls[data-multiple="false"] > .pad-page-switcher, .pad-view-controls .pad-current-page { display: none; }
+}

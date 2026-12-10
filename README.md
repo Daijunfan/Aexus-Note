@@ -1,138 +1,66 @@
-# Aexus-Note
+# Aexus-Note-cross
 
-**Aexus-Note** is a native macOS note-taking, visual diagramming, and personal knowledge workspace built with Swift, SwiftUI, AppKit (TextKit 1), and local-first SQLite WAL + FTS5 (Schema v7) with **zero external dependencies**.
+A cross-platform desktop workspace for macOS and Windows, built with Tauri v2, Rust, React/TypeScript, and SQLite WAL/FTS5. This worktree is the cross-platform port of Aexus-Note at Schema v7. The original macOS repository and installed application are separate.
 
-Designed around the speed, warmth, and Light Paper / Dark Aqua polish of Apple Notes on macOS, Aexus-Note unifies **3 core pillars** — **Notes**, **Pad** (Node Flow visual diagramming), and **Map** (Note Topology knowledge graph) — alongside **Pages** (Block Workspace & 6-View Databases), **Tags & Smart Folders**, **Attachments**, **Recently Deleted**, and the full-featured **`aexus` CLI**.
+## Architecture
 
----
+| Package / directory | Responsibility |
+| --- | --- |
+| `crates/aexus-note-core` | SQLite repositories, Schema v7 compatibility, documents, encrypted notes, versions, search, tags, folders, pages and relational databases |
+| `crates/aexus-note-canvas` | AexusCanvasDSL, Draw.io XML preservation and projections, SVG, graph layout and topology codecs |
+| `crates/aexus-note-native-text` | macOS Vision/PDFKit and Windows OCR/PDFium extraction shared by CLI and desktop |
+| `crates/aexus-note-cli` | `aexus-cross` command adapters and persistent JSON-lines RPC using the same core |
+| `src-tauri/src` | Thin IPC routing, native lifecycle/menu/window integration, offline Draw.io protocol and native platform services |
+| `src/api`, `src/types`, `src/store`, `src/styles` | Shared typed contracts, durable-save barrier, navigation state and Light Paper / Dark Aqua theme tokens |
+| `src/components` | Notes editor and Inspector; Pad; Map; block Pages and Table/Board/Timeline/List/Calendar/Gallery database views |
+| `Resources/drawio-webapp`, `Resources/drawio-bridge` | Bundled offline Draw.io distribution and original bridge resources |
+| `scripts/cross` | Isolated real-backend, original-CLI differential, native and 2x screenshot acceptance tools |
 
-## Requirements
+Business operations reside in Rust core/canvas modules. The desktop shell and CLI share those modules. Browser acceptance uses a loopback bridge to the actual persistent Rust CLI, with an explicit synthetic database; it does not substitute a browser database.
 
-- **OS**: macOS 14.0 (Sonoma) or later (native Apple Silicon `arm64` build)
-- **Toolchain**: Xcode / Swift 6 toolchain (Swift Package Manager, `swift-tools-version: 6.0`, Swift 5 language mode)
-- **System Frameworks**: SwiftUI, AppKit, WebKit, SQLite3 (`libsqlite3`), CryptoKit, CommonCrypto, LocalAuthentication, Vision, PDFKit, QuickLookUI, AVFoundation, Speech (all built into macOS)
+## Data paths
 
----
+The default application data directory is independently named `Aexus-Note-cross`. The original application's default data directory is never selected implicitly. `--db PATH` and `AEXUS_DB_PATH` select an explicit database; `--attachments PATH` and `AEXUS_ATTACHMENTS_DIR` select its attachment directory. Opening an existing original-format database is an explicit user action. Prefer the import workflow when a separate working copy is desired.
 
-## Quick Start: Build, Test, Package & Run
+The storage format preserves Schema v7 tables and externally tagged Swift-compatible document/property JSON. Timestamps in ordinary persisted JSON use Unix seconds. Locked-document compatibility includes the original encryption framing and its historical date encoding boundary. Session unlock does not remove persistent note encryption.
 
-### 1. Run the Unit Test Suite
-```bash
-swift test
-```
-Runs unit tests across `AexusCoreTests`, `AexusEditorTests`, `AexusGraphTests`, and `AexusWorkspaceTests`.
+## Development
 
-### 2. Build & Package `Aexus-Note.app`
-```bash
-./scripts/build-app.sh
-```
-This script:
-1. Generates `Resources/AppIcon.icns` via `scripts/generate-icon.swift` if missing.
-2. Lints `Resources/Info.plist` and `Resources/AexusNotes.entitlements` with `plutil -lint`.
-3. Compiles the native `arm64` release binary (`AexusNotesApp` & `aexus` CLI) via `swift build -c release`.
-4. Stages the bundle cleanly and installs the latest `/Applications/Aexus-Note.app`.
-5. Ad-hoc signs the bundle with `codesign --force --deep --sign - --entitlements Resources/AexusNotes.entitlements` and verifies with `codesign --verify --deep --strict`.
-6. Removes the SwiftPM `.build/` intermediate cache to keep disk usage minimal (pass `--keep-cache` to retain `.build/` for rapid incremental rebuilds).
+Use Rust 1.95 or newer with Clippy, Node.js 24, and npm. Desktop prerequisites are Xcode command-line tools on macOS and the MSVC C++ toolchain plus WebView2 on Windows. The offline Pad engine is extracted from draw.io Desktop using Python 3. Set `DRAWIO_ASAR_PATH` if `app.asar` is outside its default installation directory.
 
-### 3. End-to-End Verification Gate
-```bash
-./scripts/verify-app.sh
-```
-Runs `swift test`, invokes `./scripts/build-app.sh`, validates the signed app bundle (`plutil -lint`, `codesign --verify --deep --strict`, `lipo -archs`, `otool -L`, `iconutil`), performs a live launch smoke test checking `~/Library/Logs/DiagnosticReports/`, and quits cleanly.
-
-### 4. Launch the App
-Double-click `/Applications/Aexus-Note.app` in Finder, or run:
-```bash
-open "/Applications/Aexus-Note.app"
-```
-URL scheme deep links are supported via both `aexus://` and `aexus-notes://`:
-- `aexus://note/<uuid>` — jump directly to a note
-- `aexus://drawio/<uuid>` — open a Node Flow diagram in **Pad**
-- `aexus://new` / `aexus://quick-note` — create a new note or open Quick Notes
-
----
-
-## Core Workspace Architecture
-
-### The 3 Core Pillars
-1. **Notes** — Fast, Apple Notes-native rich text editor (TextKit 1) with folders, checklists, collapsible headings, syntax-highlighted code cards, inline tables, sketches, audio recording & transcription, Vision/PDFKit OCR attachments, live Math Notes, offline STIXGeneral LaTeX math, bidirectional `[[wiki links]]`, slash commands (`/`), AES-256-GCM locked notes, version history diffs, and 6-section Inspector.
-2. **Pad (Node Flow)** — Visual diagramming studio powered by Draw.io (`DrawioStudioWorkspaceView`) with live bidirectional **`AexusCanvasDSL`** editing, `.drawio` XML import/export, SVG previews, split-pane note preview with locked-note privacy gating, and direct node-to-note bindings.
-3. **Map (Note Topology)** — Interactive knowledge graph (`KnowledgeGraphView`) visualizing note connections, tags, folders, and cross-links across Force-Directed, Radial Local, and layered flow layouts with 2-finger trackpad panning, cursor-anchored zoom, spotlight focus, and instant navigation.
-
-### Integrated Workspace Modules
-- **Pages (Block Workspace & 6-View Databases)** — Multi-column nested block pages paired with SQLite-backed relational databases supporting **Table**, **Board (Kanban)**, **Timeline**, **List (Reminders)**, **Calendar**, and **Gallery** views, custom typed properties, compound filters, sorts, formulas, and 1-click **Convert to Note**.
-- **Tags & Smart Folders** — Nested `#tag` hierarchy (including Unicode/CJK) and rule-based Smart Folders (`All` / `Any` matching across tags, dates, checklists, attachments, folders, pins, locks, quick notes, and links).
-- **Attachments** — Unified browser across images, PDFs, audio recordings, sketches, and files with background Vision OCR / PDFKit indexing, Quick Look, and Reveal in Finder.
-- **Recently Deleted** — 30-day soft-delete trash with 1-click restore and safe permanent purge.
-- **`aexus` CLI** — Scriptable, JSON-capable command-line interface sharing the same SQLite WAL database and live-reload notification bus (`com.aexus.notes.databaseDidMutate`).
-
----
-
-## `aexus` CLI Overview
-
-```bash
-aexus status                                  # DB path, Schema v7, WAL status, and entity counts
-aexus doctor [--prune-links]                  # PRAGMA integrity_check, attachment & cross-link audit/pruning
-aexus note <list|get|create|update|delete|...>
-aexus folder <list|create|rename|move|delete|sort>
-aexus tag <list|notes|rename|delete>
-aexus search <query> [--scope all|notes|attachments|workspace|mindmap|drawio]
-aexus workspace <pages|page-create|db-list|db-create|db-item-add|db-item-move|...>
-aexus canvas <import|export|convert|...>      # AexusCanvasDSL & Draw.io XML workflows
-aexus link <list|add|remove|...>              # Bidirectional EntityCrossLink graph management
-aexus backup <create|restore|inspect>         # Full .aexusbackup archive management
-aexus gui <open|reload|focus>                 # Deep-link & live GUI reload triggers
+```sh
+npm ci
+python3 scripts/extract-drawio-webapp.py # On Windows use python or py -3.
+npm run typecheck
+npm run build
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
----
+`npm run tauri -- dev` starts the normal interactive desktop development application. Do not use it for a background acceptance run.
 
-## Source Layout
+## Packaging
 
-```text
-Aexus-Notes/
-├── Package.swift                      # Swift Package manifest (macOS 14+, zero external deps, sqlite3)
-├── Resources/                         # Info.plist, entitlements, AppIcon.icns
-├── scripts/                           # build-app.sh, verify-app.sh, acceptance/
-├── Sources/
-│   ├── AexusCore/                     # Schema v7 SQLite WAL + FTS5, Repositories, CrossLinks, Crypto, Math, OCR, CanvasDSL, Backup
-│   ├── AexusEditor/                   # TextKit 1 Rich Editor, LaTeXMathEngine, Tables, SketchCanvas, AudioRecorder, Attachments
-│   ├── AexusGraph/                    # Map (KnowledgeGraphView), NoteInspectorView, MindMap core/codec
-│   ├── AexusWorkspace/                # Pages (BlockWorkspaceStudioView) & 6-View Databases (Reminders, Board, Table, Timeline, Calendar, Gallery)
-│   ├── AexusCLI/                      # `aexus` CLI commands & JSON/text output engine
-│   └── AexusNotesApp/                 # Main macOS App Shell, ActivityRailView, VisualCanvasStudioView (Pad), OmniSearch, QuickNote, Settings
-└── Tests/
-    ├── AexusCoreTests/
-    ├── AexusEditorTests/
-    ├── AexusGraphTests/
-    └── AexusWorkspaceTests/
+On macOS, `./scripts/build-app.sh` builds the release CLI and Tauri `.app`, embeds the CLI in `Contents/MacOS/aexus-cross`, and verifies an ad-hoc signature. It produces `target/release/bundle/macos/Aexus-Note-cross.app`. The script does not launch an application or replace the original installation.
+
+On Windows run `./scripts/build-windows.ps1` from PowerShell in the checkout after `npm ci`. It selects the installed Rust host or accepts `-Target aarch64-pc-windows-msvc` or `-Target x86_64-pc-windows-msvc`. The Windows bundle includes the matching verified PDFium library and licenses as well as the release CLI.
+
+The dedicated installation destinations for this product are `/Applications/Aexus-Note-cross.app` and `~/.local/bin/aexus-cross`. The corresponding original paths retain their separate names.
+
+## CLI
+
+```sh
+aexus-cross --db /absolute/path/to/test.sqlite status --json
+aexus-cross --db /absolute/path/to/test.sqlite doctor --json
+aexus-cross help
 ```
 
----
+Command families include `note`, `pages`/`workspace`, `folder`, `tag`, `smart-folder`, `attachment`, `trash`, `template`, `settings`, `search`, `canvas`, `link`, and backup/import operations. `rpc` provides one operation and `rpc-stdio` preserves one store/session across JSON-lines requests. Errors are explicit; failed mutations are not automatically retried by the frontend transport.
 
-## Live Math Notes & Markdown Smart Input
+## Acceptance evidence
 
-- **Live Math Notes**: End any mathematical expression with `=` to evaluate inline (`+`, `-`, `*`, `/`, `^`, `%`, `pi`, `e`, `sqrt`, `sin`/`cos`/`tan`, `log`/`ln`, per-note variables, percentages like `15% of 240 =`, and unit conversions across length, mass, temperature, binary data, time, and volume).
-- **Markdown Shortcuts**: `# ` Title, `## ` Heading, `### ` Subheading, `- ` / `* ` Bulleted List, `-- ` Dashed List, `1. ` Numbered List, `[] ` / `[x] ` Checklist, `> ` Block Quote, ```` ```lang ```` Syntax-Highlighted Code Block, `---` Divider, and inline `**bold**`, `*italic*`, `` `code` ``, `~~strikethrough~~`.
-- **Slash Commands (`/`)**: `/title`, `/heading`, `/subheading`, `/checklist`, `/bullet`, `/dashed`, `/numbered`, `/table`, `/sketch`, `/audio`, `/code`, `/quote`, `/divider`, `/database`, `/board`, `/reminders`, `/link`.
+Acceptance passed on macOS arm64 and Windows x64 using isolated workspaces. The same 45 functional scenarios passed in both Chromium and WebKit. The macOS run passed 10 hidden native UI checks and 53 CLI contract cases against the Swift build.
 
----
+The Windows run passed 104 Rust tests, strict Clippy, nine hidden UI checks and 21 CLI groups covering 48 commands. The native checks also exercised file associations, PDF export and preview, offline Draw.io, long-path OCR and window floating. Both desktop packages were built with their CLI bundled.
 
-## Keyboard Shortcuts
-
-| Category | Shortcut | Action |
-| --- | --- | --- |
-| **File & Windows** | `⌘O` | Quick Open (Fuzzy Jump to Notes, Folders, Pages, Diagrams & Commands) |
-| | `⌘N` / `⌃⌥⌘N` / `⇧⌘N` | New Note / New Quick Note / New Folder |
-| | `⌘L` / `⌘P` / `⌘,` | Close All Locked Notes / Print or Save as PDF / Settings |
-| **Search & Find** | `⌘F` / `⌥⌘F` / `⇧⌘F` | Find in Note / Search Notes / Search All Notes |
-| **Navigation** | `⌥⌘←` / `⌥⌘→` | Navigate Back / Forward in Note History |
-| **Paragraph Styles** | `⇧⌘T` / `⇧⌘H` / `⇧⌘J` | Title / Heading / Subheading |
-| | `⇧⌘B` / `⇧⌘M` / `⌘'` / `⇧⌘L` | Body / Monostyled / Block Quote / Checklist |
-| **Inline & Insert** | `⌘B` / `⌘I` / `⌘U` | Bold / Italic / Underline |
-| | `⌘K` / `⌥⌘T` | Add Link (Note or Web URL) / Insert Table |
-| **Outline & Lines** | `⌘]` / `⌘[` | Indent / Outdent |
-| | `⌃⌘↑` / `⌃⌘↓` | Move Line Up / Move Line Down |
-| **Views & Panes** | `⌘1` / `⌘2` / `⌘3` / `⌘4` | List / Gallery / Attachments / Map (Note Topology) |
-| | `⌥⌘5` | Pages & Databases Studio |
-| | `⌘+` / `⌘-` / `⌘0` | Zoom In / Zoom Out / Actual Size |
-| | `⌥⌘S` / `⌥⌘I` / `⌥⌘D` | Toggle Sidebar / Toggle Inspector / Focus Mode |
+Use explicit isolated paths for acceptance runs. The scripts retain per-case results and 2x comparison captures for review. System authentication prompts, live microphone capture and the printer dialog remain outside the hidden-window checks.

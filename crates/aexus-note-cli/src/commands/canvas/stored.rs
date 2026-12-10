@@ -1,0 +1,202 @@
+use super::{codec, persist, presentation, pure};
+use crate::args::{validate_uuid, GlobalArgs, Options};
+use crate::error::{CliError, Result};
+use crate::{input, output::Output, session::Session};
+use serde_json::{json, Value};
+
+pub fn run(verb: &str, rest: &[String], globals: &GlobalArgs, session: &mut Session) -> Result<Output> {
+    match verb {
+        "list" => list(rest, session),
+        "get" | "export" => export(verb, rest, globals, session),
+        "create" => create(rest, session),
+        "update" => update(rest, session),
+        "duplicate" | "delete" => {
+            let flags: &[&str] = if verb == "delete" { &["yes", "y", "force"] } else { &[] };
+            let options = Options::parse(rest, &[], &[], flags)?;
+            let loaded = codec::load_stored(options.required(0, "canvas ID")?, session)?;
+            let prefix = if loaded.kind == "mindmap" { "mindmap" } else { "canvas" };
+            let mut data = json!({ "id": loaded.entity["id"] });
+            if verb == "delete" { data["expectedUpdatedAt"] = loaded.entity["updatedAt"].clone(); }
+            let result = session.request(&format!("{prefix}.{verb}"), data)?;
+            if verb == "delete" {
+                let id = loaded.entity["id"].as_str().unwrap_or("");
+                Ok(Output::raw(json!({ "deletedId": id, "kind": loaded.kind }),
+                    format!("Deleted {} {id}.", loaded.kind)))
+            } else {
+                Ok(presentation::saved(presentation::summary(&result, &loaded.document, loaded.kind), ""))
+            }
+        }
+        "import" => import(rest, session),
+        "convert" => convert(rest, session),
+        _ => Err(CliError::usage(format!("Unknown canvas action '{verb}'."))),
+    }
+}
+
+fn list(rest: &[String], session: &mut Session) -> Result<Output> {
+    let options = Options::parse(rest, &["kind"], &[], &[])?;
+    let filter = options.value("kind").unwrap_or("all").to_lowercase();
+    let mut items = Vec::new();
+    for (kind, operation) in [("mindmap", "mindmap.list"), ("diagram", "canvas.list")] {
+        let include = filter == "all" || filter == kind || (kind == "diagram" && filter == "drawio");
+        if !include { continue; }
+        let result = session.request(operation, json!({}))?;
+        for item in result.as_array().ok_or_else(|| CliError::runtime("Expected canvas summaries."))? {
+            let entity = session.request(if kind == "mindmap" { "mindmap.get" } else { "canvas.get" },
+                json!({ "id": item["id"] }))?;
+            let mut summary = presentation::summary(&entity, &Value::Null, kind);
+            if kind == "diagram" {
+                // Swift's list uses its cached counts if a legacy XML document cannot be decoded.
+                if let Ok(document) = session.request("canvas.xml.decode", json!({ "xml": entity["xmlContent"] })) {
+                    for (field, collection) in [("nodeCount", "nodes"), ("edgeCount", "edges")] {
+                        let parsed = document[collection].as_array().map_or(0, |values| values.len() as u64);
+                        summary[field] = json!(summary[field].as_u64().unwrap_or(0).max(parsed));
+                    }
+                }
+            }
+            items.push(summary);
+        }
+    }
+    items.sort_by(|a, b| b["updatedAt"].as_f64().unwrap_or(0.0).total_cmp(&a["updatedAt"].as_f64().unwrap_or(0.0)));
+    Ok(presentation::listed(items))
+}
+
+fn export(verb: &str, rest: &[String], globals: &GlobalArgs, session: &mut Session) -> Result<Output> {
+    let value_options: &[&str] = if verb == "get" { &["format"] } else { &["format", "out"] };
+    let options = Options::parse(rest, value_options, &[], &[])?;
+    let loaded = codec::load_stored(options.required(0, "canvas ID")?, session)?;
+    if verb == "get" && globals.json { return Ok(Output::data(loaded.document)); }
+    let inferred = options.value("out").map(input::file_extension)
+        .filter(|extension| matches!(extension.as_str(), "drawio" | "xmind" | "opml"));
+    let format = options.value("format").or(inferred.as_deref()).or(globals.format.as_deref()).unwrap_or("dsl").to_lowercase();
+    if verb == "export" && format == "xmind" {
+        return Err(CliError::usage("Legacy binary mind map export has been retired. Use --format dsl, drawio, json, svg, or md."));
+    }
+    let text = if format == "json" && loaded.kind == "mindmap" {
+        serde_json::to_string_pretty(&presentation::mindmap(&loaded.entity)).map_err(|error| CliError::runtime(error.to_string()))?
+    } else {
+        codec::export(&loaded.document, &format, loaded.xml.as_deref(), session)?
+    };
+    input::write_text(options.value("out"), &text)?;
+    if verb == "get" { Ok(Output::raw(loaded.document, text)) }
+    else { Ok(Output::raw(json!({ "id": loaded.entity["id"], "format": format, "content": text }), text)) }
+}
+
+fn create(rest: &[String], session: &mut Session) -> Result<Output> {
+    let options = Options::parse(rest, &["kind", "title", "dsl", "template", "folder"], &["var"], &["pin", "favorite"])?;
+    let folder = options.value("folder").map(|id| validate_uuid(id, "folder")).transpose()?;
+    let mut document = if let Some(name) = options.value("template") {
+        pure::apply_template(name, &options, session)?
+    } else if let Some(path) = options.value("dsl") {
+        codec::parse(&input::read_text(path)?, session)?
+    } else {
+        let kind = codec::kind(options.value("kind").unwrap_or("mindmap"))?;
+        let title = options.value("title").or_else(|| options.positionals.first().map(String::as_str)).unwrap_or("Untitled Canvas");
+        let nodes = if kind == "mindmap" { json!([{ "id": "root", "title": title }]) } else { json!([]) };
+        json!({ "version": 1, "kind": kind, "title": title, "direction": "LR", "structure": "mindMap",
+            "themeId": "classicPaper", "lineStyleRaw": "tapered", "branchColorModeRaw": "rainbow",
+            "numberingStyleRaw": "none", "nodes": nodes, "groups": [], "edges": [], "boundaries": [],
+            "summaries": [], "pages": [{ "id": "page-1", "name": "Page-1", "index": 0 }] })
+    };
+    if let Some(kind) = options.value("kind") { document = codec::convert(&document, codec::kind(kind)?, session)?; }
+    if let Some(title) = options.value("title").filter(|title| !title.is_empty()) { document["title"] = json!(title); }
+    let summary = persist::save_new(&document, folder.as_deref(), options.has("pin") || options.has("favorite"), None, session)?;
+    Ok(presentation::saved(summary, ""))
+}
+
+fn update(rest: &[String], session: &mut Session) -> Result<Output> {
+    let options = Options::parse(rest, &["title", "dsl", "xml", "structure"], &[], &["pin", "favorite"])?;
+    let loaded = codec::load_stored(options.required(0, "canvas ID")?, session)?;
+    let structure = options.value("structure").map(|value| {
+        if loaded.kind != "mindmap" { return Err(CliError::usage("--structure is available for mind maps.")); }
+        codec::structure(value)
+    }).transpose()?;
+    let mut data = json!({ "id": loaded.entity["id"] });
+    let mut document = loaded.document.clone();
+    let replaces_dsl = options.value("dsl").is_some();
+    let replaces_xml = loaded.kind == "diagram" && options.value("xml").is_some();
+    if let Some(path) = options.value("dsl") {
+        document = codec::parse(&input::read_text(path)?, session)?;
+        if options.value("title").is_none() && document["title"] == "Untitled Canvas" {
+            document["title"] = loaded.entity["title"].clone();
+        }
+        if let Some(title) = options.value("title") { document["title"] = json!(title); }
+        data = persist::encode_update(&loaded, &document, None, session)?;
+    } else if loaded.kind == "diagram" {
+        if let Some(path) = options.value("xml") {
+            let xml = input::read_text(path)?;
+            document = codec::parse_xml(&xml, session)?;
+            data = persist::diagram_data(&document, &xml, session)?;
+            data["id"] = loaded.entity["id"].clone();
+            data["title"] = loaded.entity["title"].clone();
+        }
+    }
+    if let Some(title) = options.value("title") { data["title"] = json!(title); document["title"] = json!(title); }
+    if let Some(structure) = structure { data["structureRaw"] = json!(structure); }
+    if options.has("pin") || options.has("favorite") {
+        if loaded.kind == "mindmap" && replaces_dsl {
+            data["isFavorite"] = json!(true);
+        } else if !replaces_dsl && !replaces_xml {
+            let flag = if loaded.kind == "mindmap" { "isFavorite" } else { "isPinned" };
+            data[flag] = json!(!loaded.entity[flag].as_bool().unwrap_or(false));
+        }
+    }
+    if loaded.kind == "diagram" && (replaces_xml || !replaces_dsl) {
+        // Explicit XML forces indexing even if its bytes match the stored page.
+        // A DSL-only update already set this from the actual merged XML.
+        data["indexBindings"] = json!(replaces_xml);
+    }
+    data["expectedUpdatedAt"] = loaded.entity["updatedAt"].clone();
+    let saved = session.request(if loaded.kind == "mindmap" { "mindmap.update" } else { "canvas.update" }, data)?;
+    Ok(presentation::saved(presentation::summary(&saved, &document, loaded.kind), ""))
+}
+
+fn import(rest: &[String], session: &mut Session) -> Result<Output> {
+    let options = Options::parse(rest, &["kind", "title", "folder", "id"], &[], &[])?;
+    let path = options.required(0, "canvas path or '-'")?;
+    let id = options.value("id").map(|id| validate_uuid(id, "canvas")).transpose()?;
+    let folder = options.value("folder").map(|id| validate_uuid(id, "folder")).transpose()?;
+    let extension = input::file_extension(path);
+    if matches!(extension.as_str(), "xmind" | "opml") {
+        return Err(CliError::usage(format!("Legacy .{extension} import has been retired. Import .drawio, .dsl, or JSON instead.")));
+    }
+    let text = input::read_text(path)?;
+    let original_xml = (codec::is_xml(&text) || matches!(extension.as_str(), "xml" | "drawio")).then_some(text.as_str());
+    let mut document = if original_xml.is_some() { codec::parse_xml(&text, session)? }
+        else { codec::from_text(&text, session)? };
+    if let Some(kind) = options.value("kind") { document = codec::convert(&document, codec::kind(kind)?, session)?; }
+    if let Some(title) = options.value("title").filter(|title| !title.is_empty()) { document["title"] = json!(title); }
+    let summary = if let Some(id) = id {
+        let loaded = codec::load_stored(&id, session)?;
+        let mut data = persist::encode_update(&loaded, &document, original_xml, session)?;
+        if let Some(folder) = folder { data["folderId"] = json!(folder); }
+        let saved = session.request(if loaded.kind == "mindmap" { "mindmap.update" } else { "canvas.update" }, data)?;
+        presentation::summary(&saved, &document, loaded.kind)
+    } else {
+        persist::save_new(&document, folder.as_deref(), false, original_xml, session)?
+    };
+    Ok(presentation::saved(summary, "Imported "))
+}
+
+fn convert(rest: &[String], session: &mut Session) -> Result<Output> {
+    let options = Options::parse(rest, &["to", "title", "out"], &[], &["save"])?;
+    let input = options.required(0, "canvas ID or path")?;
+    let target = codec::kind(options.required_value("to")?)?;
+    let source = codec::resolve(input, session)?;
+    let mut document = codec::convert(&source, target, session)?;
+    if let Some(title) = options.value("title").filter(|title| !title.is_empty()) { document["title"] = json!(title); }
+    let text = codec::format(&document, session)?;
+    input::write_text(options.value("out"), &text)?;
+    if !options.has("save") { return Ok(Output::raw(document, text)); }
+    let loaded = if validate_uuid(input, "canvas").is_ok() { Some(codec::load_stored(input, session)?) } else { None };
+    let folder = loaded.as_ref().and_then(|loaded| loaded.entity["folderId"].as_str());
+    let saved = persist::save_new(&document, folder, false, None, session)?;
+    if let Some(loaded) = loaded.filter(|loaded| loaded.kind != target) {
+        let from_mindmap = loaded.kind == "mindmap";
+        session.request("cross-link.create", json!({
+            "sourceKind": "mindMap", "sourceId": if from_mindmap { &loaded.entity["id"] } else { &saved["id"] },
+            "targetKind": "drawioDiagram", "targetId": if from_mindmap { &saved["id"] } else { &loaded.entity["id"] },
+            "relationType": if from_mindmap { "compiledTo" } else { "derivedFrom" }
+        }))?;
+    }
+    Ok(presentation::saved(saved, "Saved converted "))
+}

@@ -1,0 +1,415 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { request, unlockNoteWithNativeAuth } from '../../api';
+import type { NoteVisibilityInvalidation } from '../../api';
+import { useNotePassword } from '../notes/useNotePassword';
+import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
+import type { WorkspaceSection } from '../../types';
+import type { NodeFlowOrigin, WorkspaceNavigationContext } from '../../store';
+import { useNoteSession } from '../notes/useNoteSession';
+import { usePreferences } from './usePreferences';
+import { useShellCommands } from './useShellCommands';
+import { useIdleLock } from './useIdleLock';
+import { useNativeAuthentication } from './useNativeAuthentication';
+import { useMainWindowNavigation } from './useMainWindowNavigation';
+import { useWelcomeTour } from './useWelcomeTour';
+import { useNoteActions } from './useNoteActions';
+import { ensureQuickNote, useQuickNoteLauncher } from './useQuickNoteLauncher';
+import { useInitialNoteSelection } from './useInitialNoteSelection';
+import type { ShellCommand } from './useShellCommands';
+import type { EditorCommandName } from '../editor/types';
+import { makeRichText, TEXT_COLORS } from '../editor/model';
+import { backupWorkspace, exportAllNotes, importNoteFiles, importNoteFolder, importNotePath } from '../common/files';
+import { isTextInput, message, record, text } from '../common/models';
+import type { NoteActionTarget } from '../common/models';
+
+export interface CreationDestination { folderId?: string; parent?: { kind: 'notes' | 'notion'; id: string } | null; }
+export interface SidebarFilter { attachmentKind?: string | null; trashKind?: 'notes' | 'notion' | null; }
+const studioSections = ['pages', 'pad', 'map'] as const;
+type StudioSection = (typeof studioSections)[number];
+
+export function useAppController() {
+  const state = useWorkspaceStore();
+  useEffect(() => {
+    const invalidate = (event: Event) => useWorkspaceStore.getState().redactNodeFlowReturn((event as CustomEvent<NoteVisibilityInvalidation>).detail?.noteIds);
+    window.addEventListener('aexus:note-visibility-invalidated', invalidate);
+    return () => window.removeEventListener('aexus:note-visibility-invalidated', invalidate);
+  }, []);
+  const preferences = usePreferences();
+  const authentication = useNativeAuthentication();
+  const [nativeUnlockBusy, setNativeUnlockBusy] = useState(false);
+  const previousSection = useRef<WorkspaceSection>('notes');
+  if (state.section !== 'settings' && state.section !== 'templates') previousSection.current = state.section;
+  const section = state.section === 'settings' || state.section === 'templates' ? previousSection.current : state.section;
+  const selectedId = state.section === section ? state.selectedId : state.selectedBySection[section];
+  const notesActive = section === 'notes' || section === 'tags' || section === 'smart-folders';
+  const [preferredViewMode, setViewMode] = useState<'list' | 'gallery'>('list');
+  const viewMode = state.focusMode ? 'list' : preferredViewMode;
+  const [settingsOpen, setSettingsOpen] = useState(false), [templatesOpen, setTemplatesOpen] = useState(false), [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [filter, replaceFilter] = useState<SidebarFilter>({});
+  const [attachmentQuery, setAttachmentQuery] = useState('');
+  const setFilter = useCallback((patch: SidebarFilter) => {
+    replaceFilter(previous => {
+      const next = { ...previous, ...patch };
+      return previous.attachmentKind === next.attachmentKind && previous.trashKind === next.trashKind ? previous : next;
+    });
+  }, []);
+  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
+  const storeGeneration = useRef(0);
+  const initializedStudios = useRef(new Set<StudioSection>());
+  const [deleting, setDeleting] = useState<{ id: string; title: string; permanent?: boolean } | null>(null);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [visibleNoteIds, publishVisibleIds] = useState<string[] | undefined>(undefined);
+  const setVisibleNoteIds = useCallback((next: string[] | undefined) => {
+    publishVisibleIds(previous => previous === next || (previous && next && previous.length === next.length
+      && previous.every((id, i) => id === next[i])) ? previous : next);
+  }, []);
+  const [searchFolderId, setSearchFolderId] = useState<string | undefined>(undefined);
+  const destination = useRef<CreationDestination>({});
+  const setCreationDestination = useCallback((value: CreationDestination) => { destination.current = value; }, []);
+  const onError = useCallback((value: string) => setNotice({ text: value, error: true }), []);
+  const notify = useCallback((value: string) => setNotice({ text: value, error: false }), []);
+  const session = useNoteSession(notesActive ? selectedId : null, state.revision, state.refresh);
+  const [padActionNote, setPadActionNote] = useState<NoteActionTarget | null>(null);
+  const [mapActionNote, setMapActionNote] = useState<NoteActionTarget | null>(null);
+  const sceneActionNote = notesActive ? (session.note?.id === selectedId ? session.note : null)
+    : section === 'pad' ? padActionNote : section === 'map' ? mapActionNote : null;
+  const { password, setPassword, submitPassword, master, openMasterPassword } = useNotePassword({
+    recoverAccess: session.recoverAccess,
+    auth: authentication.status, useBiometrics: preferences.value.useBiometricsForLockedNotes, refresh: state.refresh, onError,
+  });
+  const welcome = useWelcomeTour(preferences.value, preferences.loaded, preferences.update, onError);
+  const welcomeOpen = welcome.open, setWelcomeOpen = welcome.setOpen;
+  const noteActions = useNoteActions(sceneActionNote, { onChanged: state.refresh, onOpen: (target, id) => state.navigateTo(target, id), onNotice: notify });
+  const { exportActive, openWindow } = noteActions;
+  const openQuickNote = useQuickNoteLauncher(preferences.value, state.refresh);
+  useIdleLock(preferences.value.autoLockMinutes, onError);
+  const flush = session.flush;
+  useEffect(() => registerWorkspaceFlush(async () => {
+    if (!await flush()) throw new Error('笔记尚未保存。请修复保存错误后重试。');
+  }), [flush]);
+  const beforeMutation = useCallback(async () => { await flushWorkspaceChanges(); }, []);
+  const retireReplacedWorkspace = useCallback(() => {
+    setVisibleNoteIds(undefined); setViewMode('list'); destination.current = {};
+    setSearchFolderId(undefined); replaceFilter({}); setAttachmentQuery(''); setTemplatesOpen(false);
+    storeGeneration.current += 1;
+    initializedStudios.current.clear();
+    setDeleting(null); setRestoreOpen(false); setPadActionNote(null); setMapActionNote(null);
+  }, []);
+  useInitialNoteSelection(retireReplacedWorkspace, onError);
+  useEffect(() => {
+    if (!notice || notice.error) return;
+    const timer = setTimeout(() => setNotice(null), 4500); return () => clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => {
+    if (typeof preferences.value.sidebarWidth === 'number') state.setSidebarWidth(preferences.value.sidebarWidth);
+  }, [preferences.value.sidebarWidth, state.setSidebarWidth]);
+  const initializeStudios = async (sections: readonly StudioSection[]) => {
+    const pending = sections.filter(section => !initializedStudios.current.has(section));
+    if (!pending.length) return;
+    const generation = storeGeneration.current;
+    const result = record(await request('studio.bootstrap', {
+      sections: pending, language: preferences.value.language, systemLocale: navigator.language,
+    }));
+    if (generation !== storeGeneration.current) return;
+    const current = useWorkspaceStore.getState();
+    const defaults: Partial<Record<StudioSection, string>> = {};
+    for (const section of pending) {
+      initializedStudios.current.add(section);
+      const id = text(record(result[section]).id);
+      if (!current.selectedBySection[section] && id) defaults[section] = id;
+    }
+    if (Object.keys(defaults).length) useWorkspaceStore.setState({ selectedBySection: { ...current.selectedBySection, ...defaults } });
+    if (pending.some(section => record(result[section]).created === true)) current.refresh();
+  };
+  const navigate = async (nextSection: WorkspaceSection, id?: string | null, openEditor = false, context?: WorkspaceNavigationContext) => {
+    const generation = storeGeneration.current;
+    await withWorkspaceWriteBarrier(async () => {
+      if (storeGeneration.current !== generation) return;
+      if (nextSection === 'pages' && !id) await initializeStudios(['pages']);
+      if (storeGeneration.current !== generation) return;
+      if (openEditor) setViewMode('list');
+      if (nextSection === 'attachments' && id) setAttachmentQuery('');
+      useWorkspaceStore.getState().navigateTo(nextSection, id, context);
+    });
+  };
+  const openEntity = async (id: string, kind = 'notes', subId?: string) => {
+    const generation = storeGeneration.current;
+    if (kind === 'none') { await navigate(section, null); return; }
+    const normalized = ({ note: 'notes', page: 'notion', blockPage: 'notion', workspaceDatabase: 'database', workspaceItem: 'item', drawioDiagram: 'drawio', canvas: 'drawio', topologyMap: 'map', topology: 'map' } as Record<string, string>)[kind] ?? kind;
+    if (normalized === 'mindMap' || normalized === 'mindmap' || normalized === 'mindMapNode') throw new Error(document.documentElement.lang.startsWith('en') ? 'The mind map feature has been removed.' : '思维导图功能已移除。');
+    let targetId = id || null;
+    if (normalized === 'item') {
+      const item = record(await request('workspace.item.get', { id }));
+      if (storeGeneration.current !== generation) return;
+      targetId = text(item.databaseId);
+      if (!targetId) throw new Error('数据库记录缺少所属数据库。');
+    }
+    const target: WorkspaceSection = ['notion', 'folder', 'database', 'item'].includes(normalized) ? 'pages'
+      : normalized === 'drawio' || normalized === 'pad' ? 'pad' : normalized === 'map' ? 'map'
+      : normalized === 'attachment' ? 'attachments' : notesActive ? section : 'notes';
+    const separator = subId?.indexOf(':') ?? -1;
+    const pageId = target === 'pad' && separator >= 0 ? subId?.slice(0, separator) || undefined : undefined;
+    const childId = target === 'pad' && separator >= 0 ? subId?.slice(separator + 1) || undefined : subId;
+    await navigate(target, targetId, normalized === 'notes', { subId: normalized === 'item' ? id : childId, pageId });
+    requestAnimationFrame(() => {
+      if (storeGeneration.current !== generation) return;
+      if (normalized === 'folder') window.dispatchEvent(new CustomEvent('aexus:folder-home', { detail: { folderId: id } }));
+      if (normalized === 'database' || normalized === 'item') window.dispatchEvent(new CustomEvent('aexus:open-database', { detail: { databaseId: targetId, ...(normalized === 'item' ? { itemId: id } : {}) } }));
+      if (target === 'pad' && subId) window.dispatchEvent(new CustomEvent('aexus:locate-pad', { detail: { diagramId: id, pageId, cellId: childId } }));
+      if (normalized === 'notion' && subId) window.dispatchEvent(new CustomEvent('aexus:locate-page', { detail: { pageId: id, blockId: subId } }));
+      if (normalized === 'notes' && subId) window.dispatchEvent(new CustomEvent('aexus:editor-scroll', { detail: { noteId: id, paragraphId: subId } }));
+    });
+  };
+  const onOpen = (id: string, kind = 'notes', subId?: string) => { void openEntity(id, kind, subId).catch((failure: unknown) => onError(message(failure))); };
+  const openNote = (id: string) => { void navigate('notes', id, true).catch((failure: unknown) => onError(message(failure))); };
+  const openNoteFromNodeFlow = (id: string, origin?: NodeFlowOrigin) => {
+    if (!origin) { openNote(id); return; }
+    const generation = storeGeneration.current;
+    void withWorkspaceWriteBarrier(() => {
+      if (generation !== storeGeneration.current) return;
+      setViewMode('list');
+      state.openNoteFromNodeFlow(id, origin);
+    }).catch((failure: unknown) => onError(message(failure)));
+  };
+  const openAttachmentNote = (id: string, current?: () => boolean) => {
+    const generation = storeGeneration.current;
+    void withWorkspaceWriteBarrier(() => {
+      if (generation !== storeGeneration.current || current?.() === false) return;
+      setViewMode('list');
+      useWorkspaceStore.getState().navigateTo('notes', id);
+    }).catch((failure: unknown) => { if (generation === storeGeneration.current && current?.() !== false) onError(message(failure)); });
+  };
+  const changeSection = (next: WorkspaceSection) => {
+    if (next === 'settings') { setSettingsOpen(true); return; }
+    if (next === 'templates') { setTemplatesOpen(true); return; }
+    const generation = storeGeneration.current;
+    void withWorkspaceWriteBarrier(async () => {
+      if (generation !== storeGeneration.current) return;
+      if (next === 'pages' || next === 'pad' || next === 'map') await initializeStudios([next]);
+      if (generation !== storeGeneration.current) return;
+      state.setSidebarVisible(true); state.setFocusMode(false); state.navigateTo(next);
+    }).catch((failure: unknown) => onError(message(failure)));
+  };
+  const selectRail = (next: WorkspaceSection) => {
+    const same = next === section || (next === 'notes' && section === 'pages');
+    if (same && !state.focusMode) toggleSidebar(); else changeSection(next);
+  };
+  const create = async (kind: 'notes' | 'pages' | 'pad' | 'map') => {
+    await withWorkspaceWriteBarrier(async () => {
+      let entity: Record<string, unknown>;
+      if (kind === 'notes' || kind === 'pages') {
+        const context = destination.current;
+        entity = record(await request('tree.create', { kind: kind === 'pages' ? 'notion' : 'notes', ...context, ...(kind === 'notes' ? { document: { schemaVersion: 1, segments: [makeRichText('', preferences.value.newNoteStartsWith)] } } : {}) }));
+      } else if (kind === 'pad') {
+        entity = record(await request('canvas.create', { autoBindNewNodes: false, syncEdgesToNoteLinks: false }));
+      } else entity = record(await request('topology.create', {}));
+      const id = text(entity.id);
+      if (!id) throw new Error('创建响应缺少有效 ID。');
+      setViewMode('list'); useWorkspaceStore.getState().navigateTo(kind, id); state.refresh();
+    });
+  };
+  const run = (operation: () => Promise<unknown>) => { void operation().catch((failure: unknown) => onError(message(failure))); };
+  const openSearch = (currentFolder = false) => {
+    const generation = storeGeneration.current;
+    run(async () => {
+      if (initializedStudios.current.size < studioSections.length) {
+        await withWorkspaceWriteBarrier(() => initializeStudios(studioSections));
+      }
+      if (generation !== storeGeneration.current) return;
+      setShortcutsOpen(false);
+      setSearchFolderId(currentFolder ? destination.current.folderId : undefined);
+      state.setGlobalSearchOpen(true);
+    });
+  };
+  const toggleSearch = () => {
+    if (useWorkspaceStore.getState().isGlobalSearchOpen) state.setGlobalSearchOpen(false);
+    else openSearch();
+  };
+  const goBack = () => run(async () => { await withWorkspaceWriteBarrier(() => state.navigateBack()); });
+  const toggleSidebar = () => run(async () => { await withWorkspaceWriteBarrier(() => state.toggleSidebar()); });
+  const toggleFocus = () => run(async () => { await withWorkspaceWriteBarrier(() => state.setFocusMode(!useWorkspaceStore.getState().focusMode)); });
+  const changeView = (mode: 'list' | 'gallery') => run(async () => {
+    await withWorkspaceWriteBarrier(() => { setViewMode(mode); state.setFocusMode(false); if (!notesActive) state.navigateTo('notes'); });
+  });
+  const selectTag = (tag: string) => run(async () => {
+    const generation = storeGeneration.current;
+    await navigate('tags', session.note?.id, true);
+    if (storeGeneration.current !== generation) return;
+    state.setSidebarVisible(true); state.setFocusMode(false);
+    requestAnimationFrame(() => {
+      if (storeGeneration.current === generation) window.dispatchEvent(new CustomEvent('aexus:select-tag', { detail: { tag } }));
+    });
+  });
+  const command = (name: EditorCommandName, value?: unknown): boolean => {
+    if (!notesActive || !session.note || viewMode !== 'list') return false;
+    const note = session.note;
+    if ((note.isLocked && !note.isUnlocked) || (note.isDeleted && name !== 'find')) return false;
+    window.dispatchEvent(new CustomEvent('aexus:editor-command', { detail: { noteId: note.id, command: name, value } }));
+    return true;
+  };
+  const mutateNote = async (operation: string, payload: Record<string, unknown> = {}) => {
+    const id = session.note?.id;
+    if (!id) return;
+    await withWorkspaceWriteBarrier(async () => { await request(operation, { id, ...payload }); state.refresh(); });
+  };
+  const duplicate = async () => {
+    const note = sceneActionNote;
+    if (!note || note.isDeleted || note.isLocked || note.isRedacted) return false;
+    await withWorkspaceWriteBarrier(async () => {
+      const result = record(await request('tree.duplicate', { id: note.id, kind: 'notes' }));
+      state.refresh(); state.navigateTo('notes', text(result.id));
+    });
+  };
+  const unlockWithNativeAuth = async () => {
+    const id = session.note?.id;
+    if (!id || nativeUnlockBusy || !authentication.status?.available || !authentication.status.enabled) return;
+    setNativeUnlockBusy(true);
+    try {
+      const reason = document.documentElement.lang.startsWith('en') ? 'Unlock this note in Aexus-Note' : '在 Aexus-Note 中解锁此笔记';
+      await (session.recoverAccess(id, { kind: 'native', reason })
+        ?? withWorkspaceWriteBarrier(async () => { await unlockNoteWithNativeAuth(id, reason); state.refresh(); }));
+    }
+    finally { setNativeUnlockBusy(false); }
+  };
+
+  const closeModalSection = () => { if (state.section === 'settings' || state.section === 'templates') state.setSection(previousSection.current); };
+  // Settings and the File menu both own a write barrier around these imports.
+  const importFiles = () => {
+    const generation = storeGeneration.current;
+    return importNoteFiles(destination.current.folderId, (lastId) => {
+      if (generation === storeGeneration.current) state.navigateTo('notes', lastId);
+    });
+  };
+  const importFolder = async () => {
+    const result = await importNoteFolder();
+    if (!result) return null;
+    const notes = result.notesImported, folders = result.foldersCreated;
+    if (typeof notes !== 'number' || typeof folders !== 'number') throw new Error('导入响应缺少文件夹和笔记计数。');
+    return document.documentElement.lang.startsWith('en')
+      ? `Imported ${notes} note${notes === 1 ? '' : 's'} in ${folders} folder${folders === 1 ? '' : 's'}`
+      : `已导入 ${notes} 篇笔记与 ${folders} 个文件夹`;
+  };
+  const createFolder = async (smart: boolean) => {
+    const generation = storeGeneration.current;
+    const target = smart ? 'tags' : 'notes';
+    await withWorkspaceWriteBarrier(() => {
+      if (storeGeneration.current !== generation) return;
+      state.navigateTo(target); state.setSidebarVisible(true); state.setFocusMode(false);
+      requestAnimationFrame(() => {
+        if (storeGeneration.current === generation && useWorkspaceStore.getState().section === target) {
+          window.dispatchEvent(new Event(smart ? 'aexus:create-smart-folder' : 'aexus:create-folder'));
+        }
+      });
+    });
+  };
+  const handlers: Record<string, ShellCommand> = {
+    'file.newNote': () => create('notes'), 'file.newPage': () => create('pages'), 'file.newQuickNote': openQuickNote, 'window.quickNote': openQuickNote,
+    'file.newFolder': () => createFolder(false), 'file.newSmartFolder': () => createFolder(true),
+    'file.fromTemplate': () => setTemplatesOpen(true), 'app.settings': () => setSettingsOpen(true),
+    'file.quickOpen': toggleSearch, 'edit.searchNotes': () => openSearch(true), 'edit.searchEverything': toggleSearch,
+    'edit.link': () => {
+      if (!state.isGlobalSearchOpen && isTextInput(document.activeElement) && window.getSelection()?.isCollapsed === false && command('link')) return;
+      toggleSearch();
+    },
+    'file.delete': () => { if (session.note && !isTextInput(document.activeElement)) setDeleting({ id: session.note.id, title: session.note.title }); else return false; },
+    'file.duplicate': duplicate,
+    'file.closeLocked': noteActions.closeLockedNotes,
+    'file.import': async () => {
+      try {
+        const ids = await withWorkspaceWriteBarrier(importFiles);
+        if (ids.length) notify(document.documentElement.lang.startsWith('en')
+          ? `Imported ${ids.length} note${ids.length === 1 ? '' : 's'}` : `已导入 ${ids.length} 篇笔记`);
+      } finally { state.refresh(); }
+    },
+    'file.importFolder': async () => {
+      const summary = await withWorkspaceWriteBarrier(importFolder);
+      if (summary) { state.refresh(); notify(summary); }
+    },
+    'file.exportAll': async () => { await withWorkspaceWriteBarrier(async () => { if (await exportAllNotes()) notify('笔记已导出'); }); },
+    'file.export': () => exportActive('markdown'), 'file.exportText': () => exportActive('text'), 'file.exportHtml': () => exportActive('html'), 'file.exportRtf': () => exportActive('rtf'),
+    'file.backup': async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(false)) notify('备份已创建'); }); },
+    'file.restore': () => { setRestoreOpen(true); },
+    'file.print': noteActions.printCurrent,
+    'file.exportPdf': noteActions.exportPdf,
+    'file.openInWindow': async () => { if (!sceneActionNote) return false; await openWindow(sceneActionNote.id); },
+    'view.list': () => changeView('list'), 'view.gallery': () => changeView('gallery'),
+    'view.notes': () => changeSection('notes'), 'view.pages': () => changeSection('pages'), 'view.pad': () => changeSection('pad'), 'view.map': () => changeSection('map'),
+    'view.tags': () => changeSection('tags'), 'view.attachments': () => changeSection('attachments'), 'view.trash': () => changeSection('trash'),
+    'view.sidebar': async () => { await withWorkspaceWriteBarrier(() => state.toggleSidebar()); }, 'view.inspector': () => { if (useWorkspaceStore.getState().section !== 'pad') state.toggleInspector(); }, 'view.focus': async () => { await withWorkspaceWriteBarrier(() => state.setFocusMode(!useWorkspaceStore.getState().focusMode)); },
+    'view.back': async () => { if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable && document.activeElement.closest('.ax-note-editor-scroll') && command('outdent')) return; await withWorkspaceWriteBarrier(() => state.navigateBack()); },
+    'view.forward': async () => { if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable && document.activeElement.closest('.ax-note-editor-scroll') && command('indent')) return; await withWorkspaceWriteBarrier(() => state.navigateForward()); },
+    'view.zoomIn': () => preferences.zoom(1), 'view.zoomOut': () => preferences.zoom(-1), 'view.actualSize': () => preferences.zoom(0),
+    'help.shortcuts': () => { state.setGlobalSearchOpen(false); setShortcutsOpen(open => !open); },
+    'help.welcome': () => { state.setGlobalSearchOpen(false); setShortcutsOpen(false); setWelcomeOpen(true); },
+    'help.loadShowcase': async () => { await withWorkspaceWriteBarrier(async () => { const result = record(await request('help.loadShowcase', { language: preferences.value.language, systemLocale: navigator.language })); const id = text(result.targetNoteId) || text(result.noteId) || text(result.id); if (id) { setViewMode('list'); state.navigateTo('notes', id); } state.refresh(); }); },
+    'view.language.system': () => preferences.update({ language: 'system' }), 'view.language.zhHans': () => preferences.update({ language: 'zhHans' }), 'view.language.en': () => preferences.update({ language: 'en' }),
+  };
+  const editorCommands: Record<string, EditorCommandName> = {
+    'edit.undo': 'undo', 'edit.redo': 'redo', 'edit.find': 'find', 'file.attach': 'attachment',
+    'format.title': 'title', 'format.heading': 'heading', 'format.subheading': 'subheading', 'format.body': 'body', 'format.monostyled': 'monostyled', 'format.quote': 'quote',
+    'format.checklist': 'checklist', 'format.bulletList': 'bullet', 'format.dashedList': 'dashed', 'format.numberedList': 'numbered',
+    'format.bold': 'bold', 'format.italic': 'italic', 'format.underline': 'underline', 'format.strikethrough': 'strike', 'format.inlineCode': 'inlineCode',
+    'format.increaseFontSize': 'fontIncrease', 'format.decreaseFontSize': 'fontDecrease', 'format.resetFontSize': 'fontReset', 'format.clearFormatting': 'clearFormatting',
+    'format.insertLink': 'link', 'format.table': 'table', 'format.sketch': 'sketch', 'format.audio': 'audio', 'format.latex': 'latex', 'format.divider': 'divider',
+    'format.checkAll': 'checkAll', 'format.uncheckAll': 'uncheckAll', 'format.deleteChecked': 'deleteChecked', 'format.indent': 'indent', 'format.outdent': 'outdent',
+    'format.moveLineUp': 'moveLineUp', 'format.moveLineDown': 'moveLineDown', 'format.collapseAll': 'collapseAll', 'format.expandAll': 'expandAll',
+  };
+  for (const [id, name] of Object.entries(editorCommands)) handlers[id] = () => {
+    const active = document.activeElement;
+    if ((name === 'undo' || name === 'redo') && active instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(active.tagName)) return document.execCommand(name);
+    return command(name);
+  };
+  for (const color of ['purple', 'pink', 'orange', 'mint', 'blue', 'none']) handlers['format.highlight.' + color] = () => command('highlight', color === 'none' ? null : color);
+  for (const view of ['Table', 'Board', 'List']) handlers['format.database' + view] = () => command('database', view.toLowerCase());
+  const colorAliases: Record<string, string> = { red: 'crimson', orange: 'coral', green: 'emerald', blue: 'cobalt', pink: 'rose' };
+  for (const name of ['graphite', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'indigo', 'purple', 'pink']) handlers['format.color.' + name] = () => command('textColor', TEXT_COLORS.find((color) => color[0] === (colorAliases[name] ?? name))?.[2]);
+  handlers['format.color.default'] = () => command('textColor', null);
+  handlers['format.color.custom'] = () => command('format');
+  useShellCommands(handlers, onError);
+  useMainWindowNavigation({
+    onOpen: openEntity, onSelectTag: selectTag, onError,
+    onFile: (path) => {
+      const generation = storeGeneration.current;
+      return withWorkspaceWriteBarrier(async () => {
+        if (generation !== storeGeneration.current) return;
+        const current = useWorkspaceStore.getState();
+        const folderId = destination.current.folderId;
+        if (/\.drawio$/i.test(path)) {
+          const english = document.documentElement.lang.startsWith('en');
+          const title = path.split(/[\\/]/).at(-1)?.slice(0, -7) || (english ? 'Imported Node Flow' : '导入的节点流图');
+          const diagram = record(await request('canvas.import', {
+            path, title, folderId, icon: 'square.and.arrow.down', accentHex: '#F08705',
+            autoBindNewNodes: false, syncEdgesToNoteLinks: true,
+          }));
+          if (generation !== storeGeneration.current) return;
+          const id = text(diagram.id);
+          if (!id) throw new Error(english ? 'The import did not return a diagram ID.' : '导入响应缺少画板 ID。');
+          current.setSidebarVisible(true); current.setFocusMode(false);
+          current.navigateTo('pad', id);
+          notify(english ? `Imported “${title}”` : `已导入“${title}”`);
+        } else {
+          const id = await importNotePath(path, folderId);
+          if (generation !== storeGeneration.current) return;
+          setViewMode('list'); current.navigateTo('notes', id);
+        }
+        current.refresh();
+      });
+    },
+    onNew: () => create('notes'),
+    onQuickNote: () => withWorkspaceWriteBarrier(async () => {
+      const id = await ensureQuickNote(preferences.value, state.refresh);
+      if (id) {
+        setViewMode('list');
+        useWorkspaceStore.getState().navigateTo('notes', id, { noteScope: 'quick' });
+      }
+    }),
+  });
+  return { state, preferences, authentication, nativeUnlockBusy, unlockWithNativeAuth, submitPassword, master, openMasterPassword, welcome, welcomeOpen, setWelcomeOpen, section, selectedId, notesActive, viewMode, setViewMode, session, notice, setNotice, onError, notify, run, navigate, onOpen, openEntity, openNote, openNoteFromNodeFlow, openAttachmentNote, changeSection, selectRail, create, command, mutateNote, duplicate, noteActions, exportActive, openWindow, beforeMutation,
+    importFiles, importFolder, sceneActionNote, setPadActionNote, setMapActionNote,
+    settingsOpen: settingsOpen || state.section === 'settings', openSettings: () => setSettingsOpen(true), closeSettings: () => { setSettingsOpen(false); closeModalSection(); },
+    templatesOpen: templatesOpen || state.section === 'templates', openTemplates: () => setTemplatesOpen(true), closeTemplates: () => { setTemplatesOpen(false); closeModalSection(); },
+    openSearch, searchFolderId, goBack, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
+    restoreBackup: async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(true)) notify('工作区已恢复'); }); },
+    getTemplateFolderId: async () => { const catalog = record(await request('catalog.snapshot')); const current = useWorkspaceStore.getState(); const folders = Array.isArray(catalog.folders) ? catalog.folders : []; const pageFolder = current.section === 'pages' && folders.some((folder) => text(record(folder).id) === current.selectedId) ? current.selectedId : null; return pageFolder || destination.current.folderId || text(catalog.defaultFolderId) || undefined; },
+    setCreationDestination, attachmentQuery, setAttachmentQuery };
+}

@@ -1,0 +1,211 @@
+/* KanbanBoardView and DatabaseGalleryView use intrinsic card heights. */
+.ax-workspace :is(.ax-board, .ax-gallery) {
+  --card-ink: var(--native-label, var(--ws-ink));
+  --card-secondary: var(--native-label-secondary, var(--ws-muted));
+  --card-chip: var(--workspace-chip, color-mix(in srgb, var(--card-ink) 5%, transparent));
+  --card-hairline: var(--workspace-hairline, var(--ws-border));
+  color: var(--card-ink);
+  background: var(--ws-canvas);
+  line-height: 1.2;
+}
+
+.ax-workspace .ax-database-content .ax-board {
+  align-items: flex-start;
+  justify-content: safe center;
+}
+.ax-workspace .ax-board .ax-board-column {
+  min-height: 0;
+  max-height: none;
+  border: 0;
+  box-shadow: 0 0 0 1px var(--ws-border);
+}
+.ax-workspace .ax-board .ax-board-column.is-over-limit { box-shadow: 0 0 0 1px #ff9500a6; }
+.ax-workspace .ax-board .ax-board-column.is-drop-target {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--ws-accent) 65%, transparent);
+  background: color-mix(in srgb, var(--ws-accent) 10%, transparent);
+}
+.ax-workspace .ax-board .ax-board-column > header {
+  gap: 7px;
+  border-bottom: 1px solid var(--card-hairline);
+}
+.ax-workspace .ax-board .ax-board-column > header > .ax-color-dot { width: 8px; height: 8px; margin: 0; }
+.ax-workspace .ax-board .ax-board-column > header > strong {
+  font-size: 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ax-workspace .ax-board .ax-board-column > header > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--card-chip);
+  color: var(--card-secondary);
+  font-size: 10.5px;
+  line-height: 13px;
+  font-weight: 600;
+}
+.ax-workspace .ax-board .ax-board-column.is-over-limit .ax-count-badge { background: #ff3b3021; color: #ff3b30; }
+.ax-workspace .ax-board .ax-board-column > header > .ax-stage-done {
+  background: #34c7591f; color: #34c759; padding-inline: 5.5px; gap: 2px; font-size: 10px;
+}
+.ax-workspace .ax-board .ax-board-column > header .ax-popover-trigger { width: 24px; color: var(--card-secondary); }
+.ax-workspace .ax-board .ax-board-column .ax-board-cards { overflow: visible; padding: 9px; min-height: 96px; }
+.ax-workspace .ax-board.is-compact .ax-board-column .ax-board-cards { min-height: 74px; }
+.ax-workspace .ax-board .ax-board-column .ax-board-empty {
+  font-size: 11.5px; font-weight: 500;
+  color: color-mix(in srgb, var(--card-secondary) 75%, transparent);
+  border-color: var(--card-hairline);
+}
+.ax-workspace .ax-board .ax-new-card {
+  justify-content: flex-start;
+  margin: 2px 9px 9px;
+  padding: 6px 8px;
+  min-height: 0;
+  font-weight: 500;
+  color: var(--card-secondary);
+}
+.ax-workspace .ax-board .ax-new-card-form { margin: 2px 9px 9px; }
+.ax-workspace .ax-board .ax-add-column {
+  width: 210px; height: 40px; border: 1px dashed var(--ws-border); border-radius: 12px;
+  background: color-mix(in srgb, var(--ws-column) 75%, transparent);
+  justify-content: center; font-weight: 500; font-size: 12.5px;
+}
+.ax-workspace .ax-board.is-compact .ax-add-column { width: 168px; }
+.ax-workspace .ax-board .ax-add-column:hover { color: var(--card-ink); border-color: var(--ws-accent); }
+
+.ax-workspace :is(.ax-board, .ax-gallery) .ax-item-card {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 10.5px;
+  box-shadow: 0 0 0 1px var(--ws-border), 0 1px 3px var(--workspace-card-shadow, #0000000b);
+}
+.ax-workspace :is(.ax-board, .ax-gallery) .ax-item-card:is(:hover, :focus-visible) {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ws-accent) 45%, transparent), 0 3px 8px #00000017;
+  transform: translateY(-1.5px) scale(1.006);
+}
+.ax-workspace .ax-board .ax-item-card.is-drop-target { box-shadow: 0 -3px 0 var(--ws-accent); }
+.ax-workspace .ax-board .ax-card-cover { height: 5px; background: var(--card-tint); }
+.ax-workspace .ax-board .ax-card-content { gap: 8px; padding: 11px; }
+.ax-workspace .ax-board.is-compact .ax-card-content { gap: 6px; padding: 9px; }
+.ax-workspace .ax-item-card .ax-card-title { gap: 8px; }
+.ax-workspace .ax-item-card .ax-card-title strong {
+  min-width: 0;
+  line-height: 1.22;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.ax-workspace .ax-board.is-compact .ax-card-title strong { font-size: 12.5px; }
+.ax-workspace .ax-item-card.is-completed .ax-card-title strong { color: var(--card-secondary); }
+.ax-workspace .ax-item-card .ax-completion {
+  margin-top: 1.5px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--card-secondary) 45%, transparent);
+}
+.ax-workspace .ax-item-card .ax-completion[aria-checked="true"] {
+  background: var(--ws-accent); color: white; box-shadow: none;
+}
+.ax-workspace .ax-item-card .ax-card-menu {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 1;
+  color: var(--card-secondary);
+}
+.ax-workspace .ax-item-card .ax-card-menu button { width: 14px; min-height: 0; }
+.ax-workspace .ax-item-card:not(:hover, :focus-within) .ax-card-menu:not(.is-open) > button:not(.is-flagged) {
+  position: absolute;
+  right: 8px;
+  opacity: 0;
+  pointer-events: none;
+}
+.ax-workspace .ax-item-card .ax-card-chips,
+.ax-workspace .ax-item-card .ax-card-footer,
+.ax-workspace .ax-item-card .ax-card-badges {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--card-secondary);
+}
+.ax-workspace .ax-item-card .ax-card-chips { gap: 4px; overflow: hidden; }
+.ax-workspace .ax-item-card .ax-property-chip {
+  min-width: 0; padding: 2px 6px; background: var(--card-chip); border-radius: 999px; font-weight: 500;
+}
+.ax-workspace .ax-item-card .ax-property-chip.tinted { font-weight: 600; background: color-mix(in srgb, currentColor 13%, transparent); }
+.ax-workspace .ax-item-card .ax-card-footer > :is(span, button),
+.ax-workspace .ax-item-card .ax-card-badges > span {
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+  padding: 2px 5.5px; font-size: 10.5px; font-weight: 500;
+  background: var(--card-chip); border-radius: 999px;
+}
+.ax-workspace .ax-item-card .ax-card-footer > .ax-card-priority { padding: 1.5px 5px; font-weight: 700; }
+.ax-workspace .ax-item-card .ax-card-footer > .ax-card-note { margin-left: auto; color: var(--ws-accent); }
+.ax-workspace .ax-item-card .ax-card-footer > :is(.is-danger, .ax-card-note, .ax-card-priority) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.ax-workspace .ax-item-card .ax-card-footer > .is-danger { font-weight: 600; }
+.ax-workspace .ax-item-card :is(.ax-card-footer, .ax-card-badges, .ax-card-chips):empty { display: none; }
+.ax-workspace .ax-item-card .ax-card-progress progress { min-width: 0; flex: 1; }
+.ax-workspace .ax-board .ax-card-progress small { order: 1; }
+
+.ax-workspace .ax-database-content .ax-gallery { padding: 18px; }
+.ax-workspace .ax-database-content .ax-gallery.is-compact { padding: 12px; }
+.ax-workspace .ax-gallery .ax-gallery-count { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.ax-workspace .ax-gallery .ax-gallery-count button {
+  display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; color: var(--ws-accent);
+  background: color-mix(in srgb, currentColor 11%, transparent); font-weight: 600; font-size: 12px; border-radius: 7px;
+}
+.ax-workspace .ax-gallery .ax-gallery-grid .ax-item-card,
+.ax-workspace .ax-gallery .ax-gallery-grid .ax-new-card,
+.ax-workspace .ax-gallery .ax-gallery-grid .ax-new-card-form { min-height: 185px; max-width: 360px; }
+.ax-workspace .ax-gallery.is-compact .ax-gallery-grid > * { min-height: 150px; }
+.ax-workspace .ax-gallery.is-advanced .ax-gallery-grid > .ax-item-card { min-height: 0; max-width: 340px; }
+.ax-workspace .ax-gallery .ax-card-cover {
+  display: flex; justify-content: flex-end; align-items: flex-start;
+  background: linear-gradient(to bottom right, color-mix(in srgb, var(--card-tint) 18%, transparent), color-mix(in srgb, var(--card-tint) 6%, transparent));
+}
+.ax-workspace .ax-gallery .ax-card-cover.explicit {
+  background: linear-gradient(to bottom right, color-mix(in srgb, var(--card-tint) 34%, transparent), color-mix(in srgb, var(--card-tint) 14%, transparent));
+}
+.ax-workspace .ax-gallery .ax-card-cover > span {
+  display: flex; align-items: center; gap: 3px; margin: 6px; padding: 2px 6px;
+  background: #ff9500; color: white; font-size: 9.5px; border-radius: 999px;
+}
+.ax-workspace .ax-gallery .ax-item-card .ax-card-content { padding: 12px; gap: 8px; flex: 1; }
+.ax-workspace .ax-gallery .ax-item-card .ax-card-title strong { font-size: 13.5px; font-weight: 600; -webkit-line-clamp: 2; }
+.ax-workspace .ax-gallery .ax-item-card .ax-card-menu { position: absolute; right: 4px; top: 4px; }
+.ax-workspace .ax-gallery .ax-item-card .ax-completion { margin-top: 1px; box-shadow: inset 0 0 0 1.3px var(--card-secondary); }
+.ax-workspace .ax-gallery .ax-item-card .ax-completion[aria-checked="true"] { box-shadow: none; background: var(--ws-success); }
+.ax-workspace .ax-gallery .ax-item-card .ax-card-badges > span {
+  background: color-mix(in srgb, currentColor 13%, transparent); font-weight: 600; padding: 2.5px 7px; gap: 4px;
+}
+.ax-workspace .ax-gallery .ax-card-badges i { width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
+.ax-workspace .ax-gallery .ax-card-footer { margin-top: auto; }
+.ax-workspace .ax-gallery .ax-card-footer small { margin-left: auto; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ax-workspace .ax-gallery .ax-item-card .ax-card-footer > .ax-card-note { margin-left: 0; }
+.ax-workspace .ax-gallery .ax-gallery-grid .ax-new-card {
+  flex-direction: column; gap: 8px; color: var(--card-secondary); font-size: 12.5px; font-weight: 500;
+  background: color-mix(in srgb, var(--ws-panel) 55%, transparent);
+}
+.ax-workspace .ax-gallery .ax-new-card svg { color: var(--ws-accent); }
+.ax-workspace .ax-gallery .ax-new-card-form { padding: 14px; gap: 10px; }
+.ax-workspace .ax-gallery .ax-new-card-form > input { padding: 6px 9px; background: var(--ws-subtle); }
+.ax-workspace .ax-gallery .ax-gallery-grid .ax-new-card:hover {
+  color: var(--card-ink); background: var(--ws-panel); border-color: color-mix(in srgb, var(--ws-accent) 45%, transparent);
+}

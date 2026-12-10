@@ -1,0 +1,193 @@
+//! The toolbar searches visible summaries. Full text search remains a separate API.
+use aexus_note_core::{AexusStore, Result};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+fn search(store: &mut AexusStore, mut input: Value) -> Result<Vec<Value>> {
+    input["mode"] = json!("omni");
+    let mut response = store.execute("search", input)?;
+    let Value::Array(rows) = response["results"].take() else {
+        panic!("Omni search did not return an array");
+    };
+    assert!(response["query"].is_string());
+    assert_eq!(response["total"], rows.len());
+    for row in &rows {
+        assert!(row["id"].is_string() && row["kind"].is_string());
+        assert!(row["title"].is_string() && row["snippet"].is_string());
+    }
+    Ok(rows)
+}
+
+#[test]
+fn node_text_remains_searchable_without_adding_a_map_to_the_toolbar() -> Result<()> {
+    let dir = TempDir::new()?;
+    let mut store = AexusStore::open(dir.path().join("scope.sqlite"))?;
+    let note = store.execute("note.create", json!({"title":"登录指南","text":"先完成认证"}))?;
+    store.execute("note.create", json!({
+        "title":"附录","text":format!("{}认证", "a".repeat(300))
+    }))?;
+    store.execute("pages.create", json!({"title":"手册","markdown":"认证"}))?;
+    let xml = r#"<mxfile><diagram id="main" name="Page-1"><mxGraphModel><root>
+        <mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="2" parent="1" vertex="1" value="认证">
+          <mxGeometry x="10" y="10" width="120" height="60" as="geometry"/>
+        </mxCell></root></mxGraphModel></diagram></mxfile>"#;
+    store.execute("canvas.create", json!({"title":"流程","xmlContent":xml}))?;
+    let map = store.execute("topology.create", json!({
+        "title":"Login Flow",
+        "nodes":[{"id":"source","title":"认证","x":0,"y":0},
+                 {"id":"target","title":"欢迎","x":100,"y":0}],
+        "edges":[{"id":"link","sourceNodeId":"source","targetNodeId":"target"}]
+    }))?;
+
+    let deep = store.execute("search", json!({"query":"认证"}))?;
+    assert!(deep["results"].as_array().expect("deep results").iter().any(|row| {
+        row["kind"] == "topology" && row["id"] == map["id"]
+    }));
+    let rows = search(&mut store, json!({"query":"  认证  "}))?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "note");
+    assert_eq!(rows[0]["id"], note["id"]);
+    assert_eq!(rows[0]["snippet"], "先完成认证");
+
+    let maps = search(&mut store, json!({"query":"oGiN fL", "category":"canvas"}))?;
+    assert_eq!(maps.len(), 1);
+    assert_eq!(maps[0]["id"], map["id"]);
+    assert_eq!(maps[0]["kind"], "topology");
+    assert_eq!(maps[0]["nodeCount"], 2);
+    assert_eq!(maps[0]["edgeCount"], 1);
+    assert!(search(&mut store, json!({"query":"Login  Flow"}))?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn each_group_filters_before_taking_its_own_catalog_prefix() -> Result<()> {
+    let dir = TempDir::new()?;
+    let mut store = AexusStore::open(dir.path().join("groups.sqlite"))?;
+    // Front-of-list distractors must not consume one of the matching slots.
+    store.execute("note.create", json!({"title":"Unrelated","isPinned":true}))?;
+    for op in ["pages.create", "canvas.create", "topology.create"] {
+        store.execute(op, json!({"title":"Unrelated"}))?;
+    }
+    for (op, count) in [
+        ("note.create", 13), ("pages.create", 9), ("canvas.create", 7), ("topology.create", 7),
+    ] {
+        for index in 0..count {
+            store.execute(op, json!({"title":format!("Project {index}")}))?;
+        }
+    }
+    let rows = search(&mut store, json!({"query":"pROjeCt"}))?;
+    assert_eq!(rows.len(), 32);
+    let catalog = store.execute("catalog.snapshot", json!({}))?;
+    let pads = store.execute("canvas.list", json!({}))?;
+    let maps = store.execute("topology.list", json!({}))?;
+    for (kind, range, source) in [
+        ("note", 0..12, &catalog["notes"]),
+        ("page", 12..20, &catalog["pages"]),
+        ("canvas", 20..26, &pads),
+        ("topology", 26..32, &maps),
+    ] {
+        let expected = source.as_array().expect("catalog list").iter()
+            .filter(|item| item["title"] != "Unrelated")
+            .take(range.len()).map(|item| &item["id"]).collect::<Vec<_>>();
+        let group = &rows[range];
+        assert!(group.iter().all(|row| row["kind"] == kind));
+        assert_eq!(group.iter().map(|row| &row["id"]).collect::<Vec<_>>(), expected);
+    }
+    for (category, range) in [
+        ("all", 0..32), ("notes", 0..20), ("workspace", 12..20),
+        ("canvas", 20..32), ("pad", 20..26), ("map", 26..32),
+    ] {
+        let subset = search(&mut store, json!({"query":"Project", "category":category}))?;
+        assert_eq!(subset.as_slice(), &rows[range], "{category}");
+    }
+    let preview = search(&mut store, json!({}))?;
+    assert_eq!(preview.len(), 32);
+    for start in [0_usize, 12, 20, 26] {
+        assert_eq!(preview[start]["title"], "Unrelated");
+    }
+    Ok(())
+}
+
+#[test]
+fn locked_notes_only_match_titles_and_deleted_notes_stay_hidden() -> Result<()> {
+    let dir = TempDir::new()?;
+    let path = dir.path().join("visibility.sqlite");
+    let mut store = AexusStore::open(&path)?;
+    let folder = store.execute("folder.create", json!({"name":"Private"}))?;
+    let locked = store.execute("note.create", json!({
+        "title":"Visible label","text":"stale preview","folderId":folder["id"]
+    }))?;
+    let removed = store.execute("note.create", json!({"title":"Visible removed"}))?;
+    store.execute("note.delete", json!({"id":removed["id"]}))?;
+    store.execute("note.create", json!({"title":"Visible elsewhere"}))?;
+    // Simulate legacy metadata with an uncleared snippet, even after locking.
+    let db = Connection::open(&path)?;
+    assert_eq!(db.execute(
+        "UPDATE notes SET is_locked=1 WHERE id=?1 AND snippet='stale preview'",
+        [locked["id"].as_str().expect("note ID")],
+    )?, 1);
+    drop(db);
+    assert!(search(&mut store, json!({"query":"stale preview"}))?.is_empty());
+    assert_eq!(search(&mut store, json!({"query":"visible"}))?.len(), 2);
+    let rows = search(&mut store, json!({
+        "category":"notes","query":"visible","folderId":folder["id"]
+    }))?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], locked["id"]);
+    assert_eq!(rows[0]["isLocked"], true);
+    assert_eq!(rows[0]["snippet"], "");
+    assert!(!rows[0].to_string().contains("stale preview"));
+    Ok(())
+}
+
+#[test]
+fn attachments_are_separate_and_match_only_filename_or_ocr() -> Result<()> {
+    assert!(
+        std::env::var_os("AEXUS_ATTACHMENTS_DIR").is_none_or(|value| value.is_empty()),
+        "Run the private attachment fixture without an attachment override",
+    );
+    let dir = TempDir::new()?;
+    let mut store = AexusStore::open(dir.path().join("files.sqlite"))?;
+    let note = store.execute("note.create", json!({"title":"Documents"}))?;
+    for index in 0..17 {
+        store.execute("attachment.import", json!({
+            "noteId":note["id"], "kind":"file", "dataBase64":"ZGF0YQ==",
+            "filename":format!("File-{index:02}.bin"), "mimeType":"application/octet-stream",
+            "ocrText":if index == 0 { "扫描文字" } else { "" }, "appendToDocument":true
+        }))?;
+    }
+    assert!(search(&mut store, json!({"query":"扫描文字"}))?.is_empty());
+    let files = search(&mut store, json!({"category":"attachments","query":"FILE-"}))?;
+    assert_eq!(files.len(), 16);
+    for row in files {
+        assert_eq!(row["kind"], "attachment");
+        assert_eq!(row["attachmentKind"], "file");
+        assert_eq!(row["noteId"], note["id"]);
+    }
+    let ocr = search(&mut store, json!({"category":"attachments","query":"扫描"}))?;
+    assert_eq!(ocr.len(), 1);
+    assert_eq!(ocr[0]["title"], "File-00.bin");
+    assert_eq!(ocr[0]["snippet"], "扫描文字");
+    let owner = store.execute("note.get", json!({"id":note["id"]}))?;
+    let segment = owner["document"]["segments"].as_array().expect("note segments").iter()
+        .find(|segment| segment["attachment"]["attachmentId"] == ocr[0]["id"])
+        .expect("imported file in the owner document");
+    assert!(ocr[0]["segmentId"].is_string());
+    assert_eq!(ocr[0]["segmentId"], segment["attachment"]["id"]);
+    let by_name = search(&mut store, json!({"category":"attachments","query":"File-00.bin"}))?;
+    assert_eq!(by_name, ocr);
+    store.execute("attachment.import", json!({
+        "noteId":note["id"], "kind":"file", "dataBase64":"ZGF0YQ==",
+        "filename":"unplaced.bin", "mimeType":"application/octet-stream", "appendToDocument":false
+    }))?;
+    let unplaced = search(&mut store, json!({"category":"attachments","query":"unplaced.bin"}))?;
+    assert_eq!(unplaced.len(), 1);
+    assert_eq!(unplaced[0]["noteId"], note["id"]);
+    assert_eq!(unplaced[0].get("segmentId"), Some(&Value::Null));
+    assert!(search(&mut store, json!({"category":"attachments","query":"octet-stream"}))?.is_empty());
+    store.execute("note.delete", json!({"id":note["id"]}))?;
+    assert!(search(&mut store, json!({"category":"attachments"}))?.is_empty());
+    Ok(())
+}

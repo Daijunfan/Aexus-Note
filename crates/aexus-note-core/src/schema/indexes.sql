@@ -1,0 +1,10 @@
+CREATE INDEX IF NOT EXISTS idx_notes_folder_sort ON notes(folder_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_notes_parent_note ON notes(parent_note_id);
+CREATE INDEX IF NOT EXISTS idx_notes_parent_page ON notes(parent_page_id);
+CREATE INDEX IF NOT EXISTS idx_block_pages_parent_note ON block_pages(parent_note_id);
+CREATE INDEX IF NOT EXISTS idx_notes_deleted_pinned_updated ON notes(is_deleted, is_pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_folder_deleted_pinned_updated ON notes(folder_id, is_deleted, is_pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_has_links ON notes(is_deleted, is_locked, has_links) WHERE has_links = 1;
+CREATE INDEX IF NOT EXISTS idx_cross_links_source_upper ON entity_cross_links(source_kind, UPPER(source_id));
+CREATE INDEX IF NOT EXISTS idx_cross_links_target_upper ON entity_cross_links(target_kind, UPPER(target_id));
+CREATE INDEX IF NOT EXISTS idx_block_pages_active_sort ON block_pages(is_deleted, is_template, sort_order ASC, created_at ASC);

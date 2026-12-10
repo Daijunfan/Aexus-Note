@@ -2678,13 +2678,14 @@ window.ICON_SERVICE_PATH = null;
       };
     },
 
+    // getSvg argument seven controls canvas.textEnabled, including HTML node and edge labels.
     captureCurrentSvgPreview: function () {
       try {
         var graph = this.ui && this.ui.editor && this.ui.editor.graph;
         if (!graph) return null;
         var bounds = graph.getGraphBounds();
         if (!bounds || bounds.width <= 1 || bounds.height <= 1) return null;
-        var svgEl = graph.getSvg(null, 1, 12, true, null, true, false, null, null, false);
+        var svgEl = graph.getSvg(null, 1, 12, true, null, true, true, null, null, false);
         return svgEl ? mxUtils.getXml(svgEl) : null;
       } catch (_err) {
         return null;
@@ -4514,7 +4515,7 @@ window.ICON_SERVICE_PATH = null;
 
       var fallbackSvgToCanvas = function () {
         try {
-          var svgEl = graph.getSvg(bgColor, 1, 16, true, null, true, false, null, null, false);
+          var svgEl = graph.getSvg(bgColor, 1, 16, true, null, true, true, null, null, false);
           if (!svgEl) {
             var emptyCanvas = document.createElement('canvas');
             emptyCanvas.width = 640 * pixelScale;
@@ -4632,7 +4633,7 @@ window.ICON_SERVICE_PATH = null;
         if (graph.isEditing() && !this.isComposing()) {
           graph.stopEditing(false);
         }
-        var svgEl = graph.getSvg('#FFFFFF', 1, 20, true, null, true, false, null, null, false);
+        var svgEl = graph.getSvg('#FFFFFF', 1, 20, true, null, true, true, null, null, false);
         if (!svgEl) return;
         var w = Math.max(240, parseFloat(svgEl.getAttribute('width') || '800') || 800);
         var h = Math.max(180, parseFloat(svgEl.getAttribute('height') || '600') || 600);

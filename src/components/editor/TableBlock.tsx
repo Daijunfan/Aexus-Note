@@ -1,0 +1,70 @@
+import { useRef } from "react";
+import { Columns3, Rows3, Table2, Trash2 } from "lucide-react";
+import { array, number, record, text } from "./model";
+import type { JsonRecord } from "./types";
+import { useLanguage } from "../common/useLanguage";
+
+export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; readOnly: boolean; onChange: (data: JsonRecord) => void }) {
+  const t = useLanguage();
+  const root = useRef<HTMLDivElement>(null);
+  const rows = array(data.rows).map(row => array(row));
+  const columns = Math.max(1, ...rows.map(row => row.length));
+  const patchRows = (next: unknown[][]) => onChange({ ...data, rows: next });
+  const edit = (row: number, column: number, value: string) => {
+    const next = rows.map(cells => [...cells]);
+    while (next[row].length < columns) next[row].push("");
+    next[row][column] = value;
+    patchRows(next);
+  };
+  const addRow = () => patchRows([...rows, Array.from({ length: columns }, () => "")]);
+  const addColumn = () => patchRows((rows.length ? rows : [[]]).map(row => [...row, ""]));
+  const removeColumn = (column: number) => {
+    if (columns <= 1) return;
+    const widths = array(data.columnWidths);
+    onChange({ ...data, rows: rows.map(row => row.filter((_cell, index) => index !== column)),
+      ...(widths.length ? { columnWidths: widths.filter((_value, index) => index !== column) } : {}) });
+  };
+  return <div className="ax-editor-table-block" ref={root}>
+    {!readOnly && <div className="ax-editor-block-tools">
+      <button type="button" onClick={addRow}><Rows3 size={13} />{t("添加行", "Add Row")}</button>
+      <button type="button" onClick={addColumn}><Columns3 size={13} />{t("添加列", "Add Column")}</button>
+      <button type="button" aria-pressed={data.hasHeaderRow === true}
+        onClick={() => onChange({ ...data, hasHeaderRow: data.hasHeaderRow !== true })}><Table2 size={13} />{t("表头", "Header")}</button>
+    </div>}
+    <div className="ax-editor-table-scroll">
+      <table>
+        <colgroup>{Array.from({ length: columns }, (_, index) => {
+          const width = number(array(data.columnWidths)[index]);
+          return <col key={index} style={width > 0 ? { width: Math.max(60, width) } : undefined} />;
+        })}</colgroup>
+        <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex} className={rowIndex === 0 && data.hasHeaderRow ? "is-header" : ""}>
+          {Array.from({ length: columns }, (_, column) => <td key={column}>
+            <textarea value={text(row[column])} readOnly={readOnly} rows={1} aria-label={t("第" + (rowIndex + 1) + "行，第" + (column + 1) + "列", "Row " + (rowIndex + 1) + ", Column " + (column + 1))}
+              data-cell={rowIndex + ":" + column}
+              onChange={event => edit(rowIndex, column, event.target.value)}
+              onInput={event => { event.currentTarget.style.height = "auto"; event.currentTarget.style.height = event.currentTarget.scrollHeight + "px"; }}
+              onKeyDown={event => {
+                const returnToNextRow = event.key === "Enter" && !event.altKey;
+                // WebKit may report isComposing=false for the Enter that accepts an IME candidate.
+                if (readOnly || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+                  || (!returnToNextRow && event.key !== "Tab")) return;
+                const next = returnToNextRow ? (rowIndex + 1) * columns + column
+                  : rowIndex * columns + column + (event.shiftKey ? -1 : 1);
+                if (next < 0) return;
+                event.preventDefault(); event.stopPropagation();
+                if (next >= rows.length * columns) addRow();
+                requestAnimationFrame(() => root.current?.querySelector<HTMLTextAreaElement>("[data-cell='" + Math.floor(next / columns) + ":" + next % columns + "']")?.focus());
+              }} />
+            {!readOnly && rowIndex === 0 && columns > 1 && <button type="button" className="ax-editor-cell-remove"
+              aria-label={t("删除第" + (column + 1) + "列", "Delete Column " + (column + 1))} title={t("删除列", "Delete Column")} onClick={() => removeColumn(column)}><Trash2 size={10} /></button>}
+          </td>)}
+          {!readOnly && <td className="ax-editor-row-tools"><button type="button" aria-label={t("删除第" + (rowIndex + 1) + "行", "Delete Row " + (rowIndex + 1))}
+            onClick={() => patchRows(rows.filter((_cells, index) => index !== rowIndex))}><Trash2 size={12} /></button></td>}
+        </tr>)}</tbody>
+      </table>
+      {!rows.length && <button type="button" className="ax-editor-add-row" disabled={readOnly} onClick={addRow}>{t("添加第一行", "Add First Row")}</button>}
+    </div>
+  </div>;
+}
+
+export function tableData(segmentData: JsonRecord): JsonRecord { return record(segmentData.data); }

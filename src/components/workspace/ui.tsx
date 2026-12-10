@@ -1,0 +1,147 @@
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, FileText, Table2, X } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+
+export function t(zh: string, en: string): string { return (document.documentElement.lang || navigator.language).toLowerCase().startsWith('zh') ? zh : en; }
+export function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === 'object' && 'message' in error) return String(error.message);
+  if (typeof error === 'string') { try { const parsed: unknown = JSON.parse(error); if (parsed && typeof parsed === 'object' && 'message' in parsed) return String(parsed.message); } catch { /* Plain error text. */ } return error; }
+  return String(error);
+}
+interface Layer { id: string; parent: string | null }
+const layers: Layer[] = [];
+const LayerContext = createContext<string | null>(null);
+const topLayer = () => layers.at(-1)?.id;
+function registerLayer(id: string, parent: string | null) {
+  const child = layers.findIndex(value => value.parent === id);
+  if (child < 0) layers.push({ id, parent }); else layers.splice(child, 0, { id, parent });
+  return () => { const index = layers.findIndex(value => value.id === id); if (index >= 0) layers.splice(index, 1); };
+}
+function composing(event: KeyboardEvent) { return event.isComposing || event.keyCode === 229; }
+export function IconButton({ icon: Icon, label, onClick, disabled, active, className = '' }: {
+  icon: LucideIcon; label: string; onClick: () => void; disabled?: boolean; active?: boolean; className?: string;
+}) {
+  return <button type="button" className={`ax-icon-button ${active ? 'is-active' : ''} ${className}`} title={label}
+    aria-label={label} aria-pressed={active} onClick={onClick} disabled={disabled}><Icon size={15} strokeWidth={1.7} /></button>;
+}
+export function Popover({ label, children, title, className = '', menuClassName = '', width = 240, align = 'start',
+  disabled = false, open: controlledOpen, onOpenChange }: {
+  label: ReactNode; children: ReactNode | ((close: () => void) => ReactNode); title?: string;
+  className?: string; menuClassName?: string; width?: number; align?: 'start' | 'end'; disabled?: boolean;
+  open?: boolean; onOpenChange?: (open: boolean) => void;
+}) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const requested = controlledOpen ?? internalOpen;
+  const open = !disabled && requested;
+  const setOpen = (next: boolean) => { setInternalOpen(next); onOpenChange?.(next); };
+  const button = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null), id = useId(), parent = useContext(LayerContext);
+  const closeRef = useRef(() => setOpen(false)); closeRef.current = () => setOpen(false);
+  const close = () => closeRef.current();
+  useLayoutEffect(() => { if (disabled && requested) closeRef.current(); }, [disabled, requested]);
+  const [position, setPosition] = useState<CSSProperties>({ left: 0, top: 0, visibility: 'hidden' });
+  useLayoutEffect(() => {
+    if (!open || !button.current || !menu.current) return;
+    const place = () => {
+      const anchor = button.current?.getBoundingClientRect(), node = menu.current; if (!anchor || !node) return;
+      const w = Math.min(width, window.innerWidth - 16), h = Math.min(node.scrollHeight, window.innerHeight - 56, 560);
+      const left = Math.max(8, Math.min(align === 'end' ? anchor.right - w : anchor.left, window.innerWidth - w - 8));
+      let top = anchor.bottom + 4;
+      if (top + h > window.innerHeight - 8 && anchor.top > h + 12) top = anchor.top - h - 4;
+      top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
+      const maxHeight = Math.max(40, Math.min(560, window.innerHeight - 56));
+      setPosition(previous => previous.left === left && previous.top === top && previous.width === w
+        && previous.maxHeight === maxHeight && previous.visibility === 'visible'
+        ? previous : { left, top, width: w, maxHeight, visibility: 'visible' });
+    };
+    place(); const resize = new ResizeObserver(place); resize.observe(menu.current);
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => { resize.disconnect(); window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); };
+  }, [open, width, align]);
+  useEffect(() => {
+    if (!open) return;
+    const unregister = registerLayer(id, parent);
+    const outside = (event: PointerEvent) => {
+      if (topLayer() !== id) return;
+      const target = event.target as Node;
+      if (!menu.current?.contains(target) && !button.current?.contains(target)) close();
+    };
+    const keydown = (event: KeyboardEvent) => {
+      if (topLayer() !== id || composing(event)) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close(); button.current?.focus({ preventScroll: true }); return; }
+      if (!menu.current?.contains(document.activeElement)) return;
+      if ((event.target as Element)?.closest('input,textarea,[contenteditable="true"]')) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+        const nodes = Array.from(menu.current.querySelectorAll<HTMLElement>('button:not([disabled]),input,select,[tabindex="0"]'));
+        if (!nodes.length) return;
+        const current = nodes.indexOf(document.activeElement as HTMLElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + nodes.length) % nodes.length;
+        nodes[next]?.focus(); event.preventDefault(); event.stopImmediatePropagation();
+      }
+    };
+    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', keydown, true);
+    const timer = window.setTimeout(() => menu.current?.querySelector<HTMLElement>('[autofocus],input,button,[tabindex="0"]')?.focus({ preventScroll: true }), 0);
+    return () => { unregister(); clearTimeout(timer); document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', keydown, true); };
+  }, [open, id, parent]);
+  return <><button ref={button} type="button" className={`ax-popover-trigger ${className} ${open ? 'is-open' : ''}`}
+    title={title} aria-label={title} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
+    disabled={disabled} onClick={() => setOpen(!open)}>{label}</button>
+    {open && createPortal(<LayerContext.Provider value={id}><div id={id} ref={menu} className={`ax-workspace ax-floating-menu ${menuClassName}`}
+      style={position} role="dialog" aria-label={title}>{typeof children === 'function' ? children(close) : children}</div></LayerContext.Provider>, document.body)}</>;
+}
+export function MenuRow({ children, icon: Icon, selected, danger, disabled, onClick }: {
+  children: ReactNode; icon?: LucideIcon; selected?: boolean; danger?: boolean; disabled?: boolean; onClick: () => void;
+}) {
+  return <button type="button" className={`ax-menu-row ${danger ? 'is-danger' : ''}`} disabled={disabled} role="menuitem"
+    onClick={onClick}>{Icon && <Icon size={14} />}<span>{children}</span>{selected && <Check size={13} />}</button>;
+}
+export function Select({ value, options, onChange, label, className = '', disabled }: {
+  value: string; options: { value: string; label: string; color?: string }[]; onChange: (value: string) => void;
+  label?: string; className?: string; disabled?: boolean;
+}) {
+  const selected = options.find(option => option.value === value);
+  return <Popover className={`ax-select ${className}`} title={label} disabled={disabled} label={<>
+    {selected?.color && <i className="ax-color-dot" style={{ background: selected.color }} />}
+    <span>{selected?.label ?? value ?? '—'}</span><ChevronDown size={11} /></>}>
+    {close => options.map(option => <MenuRow key={option.value} selected={option.value === value}
+      onClick={() => { onChange(option.value); close(); }}>{option.color && <i className="ax-color-dot" style={{ background: option.color }} />}{option.label}</MenuRow>)}
+  </Popover>;
+}
+export function Modal({ title, children, onClose, footer, className = '' }: {
+  title: string; children: ReactNode; onClose: () => void; footer?: ReactNode; className?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null), id = useId(), parent = useContext(LayerContext), closeRef = useRef(onClose); closeRef.current = onClose;
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null, unregister = registerLayer(id, parent);
+    const keydown = (event: KeyboardEvent) => {
+      if (topLayer() !== id || composing(event)) return;
+      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); closeRef.current(); return; }
+      if (event.key !== 'Tab' || !ref.current) return;
+      const nodes = Array.from(ref.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea,select,a[href],[tabindex="0"]')).filter(node => node.getClientRects().length);
+      const first = nodes[0], last = nodes[nodes.length - 1];
+      if (!nodes.length) { event.preventDefault(); return; }
+      if (event.shiftKey && document.activeElement === first) { last.focus(); event.preventDefault(); }
+      if (!event.shiftKey && document.activeElement === last) { first.focus(); event.preventDefault(); }
+    };
+    document.addEventListener('keydown', keydown, true); ref.current?.querySelector<HTMLElement>('[autofocus],input,textarea,button')?.focus();
+    return () => { unregister(); document.removeEventListener('keydown', keydown, true); previous?.focus(); };
+  }, [id, parent]);
+  return createPortal(<LayerContext.Provider value={id}><div className="ax-workspace ax-modal-shade" onPointerDown={event => {
+    if (event.target === event.currentTarget && topLayer() === id) closeRef.current();
+  }}><div ref={ref} className={`ax-modal ${className}`} role="dialog" aria-modal="true" aria-labelledby={id}>
+    <header><h2 id={id}>{title}</h2><IconButton icon={X} label={t('关闭', 'Close')} onClick={onClose} /></header>
+    <div className="ax-modal-body">{children}</div>{footer && <footer>{footer}</footer>}
+  </div></div></LayerContext.Provider>, document.body);
+}
+export function EntityIcon({ icon, database = false, size = 18 }: { icon?: string; database?: boolean; size?: number }) {
+  const isEmoji = !!icon && !icon.includes('.') && /[^\x00-\x7F]/.test(icon);
+  if (isEmoji) return <span className="ax-entity-emoji" style={{ fontSize: size }} aria-hidden="true">{icon}</span>;
+  return database ? <Table2 size={size} /> : <FileText size={size} strokeWidth={1.6} />;
+}
+export function EmptyState({ title, detail, action }: { title: string; detail?: string; action?: ReactNode }) {
+  return <div className="ax-empty-state"><Table2 size={36} strokeWidth={1.2} /><h3>{title}</h3>{detail && <p>{detail}</p>}{action}</div>;
+}

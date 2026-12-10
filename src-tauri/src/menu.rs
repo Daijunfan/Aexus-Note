@@ -1,0 +1,520 @@
+use std::{collections::BTreeMap, sync::Mutex};
+
+use serde::{Deserialize, Serialize};
+use tauri::{
+    menu::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu,
+        HELP_SUBMENU_ID, WINDOW_SUBMENU_ID},
+    AppHandle, Emitter, Manager, WebviewWindow,
+};
+
+#[derive(Default)]
+pub(crate) struct MenuState {
+    contexts: Mutex<BTreeMap<String, EditorMenuContext>>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EditorMenuContext {
+    can_delete: bool,
+    can_format_note: bool,
+    pad_canvas_focused: bool,
+    can_find: bool,
+    can_navigate_back: bool,
+    can_navigate_forward: bool,
+}
+
+impl EditorMenuContext {
+    fn enabled(self, id: &str) -> Option<bool> {
+        match id {
+            "file.delete" => Some(self.can_delete),
+            "file.attach" | "menu.highlight" | "menu.textColor" | "menu.checklist" | "menu.outline" =>
+                Some(self.can_format_note),
+            "edit.find" => Some(self.can_find),
+            "view.back" => Some(self.can_navigate_back),
+            "view.forward" => Some(self.can_navigate_forward),
+            "format.insertLink" | "format.bold" | "format.italic" | "format.underline" =>
+                Some(self.can_format_note || self.pad_canvas_focused),
+            _ if id.starts_with("format.") => Some(self.can_format_note),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct MenuAction {
+    id: String,
+}
+
+type Row = (&'static str, &'static str, &'static str, Option<&'static str>);
+
+fn label(english: bool, chinese: &'static str, english_text: &'static str) -> &'static str {
+    if english { english_text } else { chinese }
+}
+
+pub(crate) fn system_prefers_english() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty())
+        .is_some_and(|value| !value.to_lowercase().starts_with("zh"))
+}
+
+fn focused_editor(app: &AppHandle) -> Option<WebviewWindow> {
+    app.webview_windows().into_values().find(|window| {
+        crate::lifecycle::is_editor_window(window.label()) && window.is_focused().unwrap_or(false)
+    })
+}
+
+fn editor_context(app: &AppHandle, label: &str) -> EditorMenuContext {
+    if crate::lifecycle::is_global_barrier_pending(app) {
+        return EditorMenuContext::default();
+    }
+    let Some(state) = app.try_state::<MenuState>() else { return EditorMenuContext::default(); };
+    state.contexts.lock().ok().and_then(|contexts| contexts.get(label).copied()).unwrap_or_default()
+}
+
+fn apply_editor_context(menu: &Submenu<tauri::Wry>, context: EditorMenuContext) -> tauri::Result<()> {
+    for item in menu.items()? {
+        let enabled = context.enabled(item.id().as_ref());
+        match item {
+            MenuItemKind::MenuItem(item) => {
+                if let Some(enabled) = enabled { item.set_enabled(enabled)?; }
+            }
+            MenuItemKind::Submenu(submenu) => {
+                if let Some(enabled) = enabled { submenu.set_enabled(enabled)?; }
+                apply_editor_context(&submenu, context)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn update_focused_menu(app: &AppHandle) -> tauri::Result<()> {
+    let Some(menu) = app.menu() else { return Ok(()); };
+    let focused = focused_editor(app);
+    let context = focused.as_ref().map(|window| editor_context(app, window.label())).unwrap_or_default();
+    for id in ["menu.file", "menu.edit", "menu.format", "menu.view"] {
+        if let Some(MenuItemKind::Submenu(submenu)) = menu.get(id) {
+            apply_editor_context(&submenu, context)?;
+        }
+    }
+    if let Some(MenuItemKind::Submenu(window)) = menu.get(WINDOW_SUBMENU_ID) {
+        if let Some(MenuItemKind::Check(item)) = window.get("window.floatOnTop") {
+            item.set_enabled(focused.is_some())?;
+            item.set_checked(focused.is_some_and(|window| window.is_always_on_top().unwrap_or(false)))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn refresh_focused_context(app: &AppHandle) {
+    #[cfg(debug_assertions)]
+    if crate::audit::is_active(app) {
+        return;
+    }
+    if let Err(error) = update_focused_menu(app) {
+        eprintln!("Unable to update the focused editor's menu: {error}");
+    }
+}
+
+pub(crate) fn forget_editor(app: &AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<MenuState>() {
+        if let Ok(mut contexts) = state.contexts.lock() {
+            contexts.remove(label);
+        };
+    }
+    refresh_focused_context(app);
+}
+
+fn append(app: &AppHandle, menu: &Submenu<tauri::Wry>, english: bool, rows: &[Row]) -> tauri::Result<()> {
+    for &(id, chinese, english_text, key) in rows {
+        if id.is_empty() {
+            menu.append(&PredefinedMenuItem::separator(app)?)?;
+        } else {
+            let enabled = EditorMenuContext::default().enabled(id).unwrap_or(true);
+            menu.append(&MenuItem::with_id(app, id,
+                label(english, chinese, english_text).replace('&', "&&"), enabled, key)?)?;
+        }
+    }
+    Ok(())
+}
+
+fn submenu(
+    app: &AppHandle,
+    id: &str,
+    chinese: &'static str,
+    english_text: &'static str,
+    english: bool,
+    rows: &[Row],
+) -> tauri::Result<Submenu<tauri::Wry>> {
+    let menu = Submenu::with_id(app, id,
+        label(english, chinese, english_text).replace('&', "&&"), true)?;
+    append(app, &menu, english, rows)?;
+    Ok(menu)
+}
+
+fn file_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry>> {
+    let quick_note_key = if cfg!(target_os = "macos") {
+        "Ctrl+Alt+Cmd+N"
+    } else {
+        "Ctrl+Alt+Shift+N"
+    };
+    let menu = submenu(app, "menu.file", "文件", "File", english, &[
+        ("file.quickOpen", "快速跳转…", "Quick Open…", Some("CmdOrCtrl+O")),
+        ("", "", "", None),
+        ("file.newNote", "新建笔记", "New Note", Some("CmdOrCtrl+N")),
+        ("file.newPage", "新建块页面", "New Block Page", Some("CmdOrCtrl+Alt+N")),
+        ("file.newQuickNote", "新建快速笔记", "New Quick Note", Some(quick_note_key)),
+        ("file.fromTemplate", "从模板新建笔记…", "New Note from Template…", None),
+        ("", "", "", None),
+        ("file.newFolder", "新建文件夹", "New Folder", Some("CmdOrCtrl+Shift+N")),
+        ("file.newSmartFolder", "新建智能文件夹…", "New Smart Folder…", None),
+        ("", "", "", None),
+        ("file.duplicate", "复制笔记副本", "Duplicate Note", None),
+        ("file.delete", "移到废纸篓", "Move to Trash", Some("CmdOrCtrl+Backspace")),
+        ("file.openInWindow", "在新窗口中打开笔记", "Open Note in New Window", None),
+        ("", "", "", None),
+    ])?;
+    menu.append(&submenu(app, "menu.import", "导入", "Import", english, &[
+        ("file.import", "导入文件…", "Import Files…", None),
+        ("file.importFolder", "导入文件夹…", "Import Folder…", None),
+    ])?)?;
+    menu.append(&submenu(app, "menu.export", "导出", "Export", english, &[
+        ("file.export", "Markdown (.md)", "Markdown (.md)", None),
+        ("file.exportHtml", "HTML (.html)", "HTML (.html)", None),
+        ("file.exportPdf", "PDF (.pdf)", "PDF (.pdf)", None),
+        ("file.exportRtf", "富文本 (.rtf)", "Rich Text (.rtf)", None),
+        ("file.exportText", "纯文本 (.txt)", "Plain Text (.txt)", None),
+        ("", "", "", None),
+        ("file.exportAll", "导出全部笔记为 Markdown…", "Export All Notes as Markdown…", None),
+    ])?)?;
+    menu.append(&submenu(app, "menu.backup", "备份", "Backup", english, &[
+        ("file.backup", "创建备份 (.aexusbackup)…", "Create Backup (.aexusbackup)…", None),
+        ("file.restore", "恢复备份…", "Restore Backup…", None),
+    ])?)?;
+    append(app, &menu, english, &[
+        ("", "", "", None),
+        ("file.attach", "添加附件…", "Attach File…", None),
+        ("file.closeLocked", "锁定全部加密笔记", "Close All Locked Notes", Some("CmdOrCtrl+L")),
+        ("", "", "", None),
+        ("file.print", "打印 / 存储为 PDF…", "Print / Save as PDF…", Some("CmdOrCtrl+P")),
+        ("file.close", "关闭窗口", "Close Window", Some("CmdOrCtrl+W")),
+    ])?;
+    #[cfg(not(target_os = "macos"))]
+    append(app, &menu, english, &[
+        ("", "", "", None),
+        ("app.settings", "设置…", "Settings…", Some("CmdOrCtrl+,")),
+        ("app.quit", "退出 Aexus-Note-cross", "Quit Aexus-Note-cross", Some("CmdOrCtrl+Q")),
+    ])?;
+    Ok(menu)
+}
+
+fn edit_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry>> {
+    let menu = submenu(app, "menu.edit", "编辑", "Edit", english, &[
+        ("edit.undo", "撤销", "Undo", Some("CmdOrCtrl+Z")),
+        ("edit.redo", "重做", "Redo", Some("CmdOrCtrl+Shift+Z")),
+        ("", "", "", None),
+    ])?;
+    menu.append(&PredefinedMenuItem::cut(app, Some(label(english, "剪切", "Cut")))?)?;
+    menu.append(&PredefinedMenuItem::copy(app, Some(label(english, "复制", "Copy")))?)?;
+    menu.append(&PredefinedMenuItem::paste(app, Some(label(english, "粘贴", "Paste")))?)?;
+    menu.append(&PredefinedMenuItem::select_all(app, Some(label(english, "全选", "Select All")))?)?;
+    append(app, &menu, english, &[
+        ("", "", "", None),
+        ("edit.link", "全局搜索…", "Global Search…", Some("CmdOrCtrl+K")),
+        ("edit.find", "在笔记中查找…", "Find in Note…", Some("CmdOrCtrl+F")),
+        ("edit.searchNotes", "搜索笔记…", "Search Notes…", Some("CmdOrCtrl+Alt+F")),
+        ("edit.searchEverything", "搜索全部内容…", "Search Everything…", Some("CmdOrCtrl+Shift+F")),
+    ])?;
+    Ok(menu)
+}
+
+fn format_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry>> {
+    let menu = submenu(app, "menu.format", "格式", "Format", english, &[
+        ("format.title", "标题", "Title", Some("CmdOrCtrl+Shift+T")),
+        ("format.heading", "一级标题", "Heading", Some("CmdOrCtrl+Shift+H")),
+        ("format.subheading", "二级标题", "Subheading", Some("CmdOrCtrl+Shift+J")),
+        ("format.body", "正文", "Body", Some("CmdOrCtrl+Shift+B")),
+        ("format.monostyled", "等宽文本", "Monostyled", Some("CmdOrCtrl+Shift+M")),
+        ("format.quote", "引用", "Block Quote", Some("CmdOrCtrl+'")),
+        ("", "", "", None),
+        ("format.checklist", "核对清单", "Checklist", Some("CmdOrCtrl+Shift+L")),
+        ("format.bulletList", "项目符号列表", "Bulleted List", None),
+        ("format.dashedList", "短横线列表", "Dashed List", None),
+        ("format.numberedList", "编号列表", "Numbered List", None),
+        ("", "", "", None),
+        ("format.bold", "粗体", "Bold", Some("CmdOrCtrl+B")),
+        ("format.italic", "斜体", "Italic", Some("CmdOrCtrl+I")),
+        ("format.underline", "下划线", "Underline", Some("CmdOrCtrl+U")),
+        ("format.strikethrough", "删除线", "Strikethrough", None),
+        ("format.inlineCode", "行内代码", "Inline Code", None),
+        ("", "", "", None),
+        ("format.increaseFontSize", "增大字号", "Bigger", None),
+        ("format.decreaseFontSize", "减小字号", "Smaller", None),
+        ("format.resetFontSize", "重置字号", "Reset Font Size", None),
+    ])?;
+    menu.append(&submenu(app, "menu.highlight", "高亮", "Highlight", english, &[
+        ("format.highlight.purple", "紫色", "Purple", None),
+        ("format.highlight.pink", "粉色", "Pink", None),
+        ("format.highlight.orange", "橙色", "Orange", None),
+        ("format.highlight.mint", "薄荷绿", "Mint", None),
+        ("format.highlight.blue", "蓝色", "Blue", None),
+        ("", "", "", None),
+        ("format.highlight.none", "移除高亮", "Remove Highlight", None),
+    ])?)?;
+    menu.append(&submenu(app, "menu.textColor", "文字颜色", "Text Color", english, &[
+        ("format.color.graphite", "灰色", "Gray", None),
+        ("format.color.red", "Crimson Red", "Crimson Red", None),
+        ("format.color.orange", "Coral Orange", "Coral Orange", None),
+        ("format.color.amber", "Amber Gold", "Amber Gold", None),
+        ("format.color.green", "Emerald Green", "Emerald Green", None),
+        ("format.color.teal", "青色", "Teal", None),
+        ("format.color.blue", "Cobalt Blue", "Cobalt Blue", None),
+        ("format.color.indigo", "靛蓝", "Indigo", None),
+        ("format.color.purple", "Royal Purple", "Royal Purple", None),
+        ("format.color.pink", "Rose Pink", "Rose Pink", None),
+        ("", "", "", None),
+        ("format.color.custom", "自定颜色…", "Custom Color…", None),
+        ("format.color.default", "恢复默认颜色", "Reset to Default", None),
+    ])?)?;
+    append(app, &menu, english, &[
+        ("format.clearFormatting", "清除格式", "Clear Formatting", None),
+        ("", "", "", None),
+        ("format.insertLink", "添加链接…", "Add Link…", Some("CmdOrCtrl+Alt+K")),
+        ("format.table", "表格", "Table", Some("CmdOrCtrl+Alt+T")),
+        ("format.sketch", "手绘草图", "Inline Sketch", None),
+        ("format.audio", "语音录制", "Audio Recording", None),
+        ("format.latex", "LaTeX 公式", "LaTeX Equation", None),
+        ("format.divider", "分隔线", "Horizontal Divider", None),
+        ("", "", "", None),
+        ("format.databaseTable", "嵌入数据表", "Inline Database Block", None),
+        ("format.databaseBoard", "嵌入看板块", "Kanban Board Block", None),
+        ("format.databaseList", "嵌入列表数据库", "List Database Block", None),
+        ("", "", "", None),
+    ])?;
+    menu.append(&submenu(app, "menu.checklist", "清单操作", "Checklist Actions", english, &[
+        ("format.checkAll", "全部勾选", "Check All", None),
+        ("format.uncheckAll", "全部取消勾选", "Uncheck All", None),
+        ("format.deleteChecked", "删除已勾选项目", "Delete Checked Items", None),
+    ])?)?;
+    menu.append(&submenu(app, "menu.outline", "大纲与缩进", "Outline & Indentation", english, &[
+        ("format.indent", "增加缩进", "Indent", None),
+        ("format.outdent", "减少缩进", "Outdent", None),
+        ("format.moveLineUp", "上移一行", "Move Line Up", None),
+        ("format.moveLineDown", "下移一行", "Move Line Down", None),
+        ("", "", "", None),
+        ("format.collapseAll", "折叠全部标题", "Collapse All Headings", None),
+        ("format.expandAll", "展开全部标题", "Expand All Headings", None),
+    ])?)?;
+    Ok(menu)
+}
+
+fn view_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry>> {
+    let menu = submenu(app, "menu.view", "显示", "View", english, &[
+        ("view.list", "列表视图", "as List", Some("CmdOrCtrl+1")),
+        ("view.gallery", "画廊视图", "as Gallery", Some("CmdOrCtrl+2")),
+        ("view.attachments", "附件中心", "Show Attachments Browser", Some("CmdOrCtrl+3")),
+        ("", "", "", None),
+        ("view.pages", "页面与数据库", "Pages & Databases", Some("CmdOrCtrl+7")),
+        ("view.pad", "Pad · 节点流图", "Pad · Node Flow", Some("CmdOrCtrl+5")),
+        ("view.map", "Map · 笔记拓扑", "Map · Note Topology", Some("CmdOrCtrl+4")),
+        ("", "", "", None),
+        ("view.zoomIn", "放大", "Zoom In", Some("CmdOrCtrl+=")),
+        ("view.zoomOut", "缩小", "Zoom Out", Some("CmdOrCtrl+-")),
+        ("view.actualSize", "实际大小", "Actual Size", Some("CmdOrCtrl+0")),
+        ("", "", "", None),
+        ("view.back", "返回", "Back", Some("CmdOrCtrl+[")),
+        ("view.forward", "前进", "Forward", Some("CmdOrCtrl+]")),
+        ("", "", "", None),
+        ("view.sidebar", "切换侧边栏", "Toggle Sidebar", Some("CmdOrCtrl+Alt+S")),
+        ("view.inspector", "切换右侧检查器", "Toggle Inspector", Some("CmdOrCtrl+Alt+I")),
+        ("view.focus", "切换专注模式", "Toggle Focus Mode", Some("CmdOrCtrl+Alt+D")),
+        ("", "", "", None),
+    ])?;
+    menu.append(&submenu(app, "menu.language", "语言 / Language", "Language / 语言", english, &[
+        ("view.language.system", "跟随系统", "System", None),
+        ("view.language.zhHans", "简体中文", "简体中文", None),
+        ("view.language.en", "English", "English", None),
+    ])?)?;
+    let notes_key = if cfg!(target_os = "macos") { "Ctrl+1" } else { "Ctrl+Alt+1" };
+    let tags_key = if cfg!(target_os = "macos") { "Ctrl+3" } else { "Ctrl+Alt+3" };
+    let trash_key = if cfg!(target_os = "macos") { "Ctrl+6" } else { "Ctrl+Alt+6" };
+    append(app, &menu, english, &[
+        ("", "", "", None),
+        ("view.notes", "Notes · 笔记与页面", "Notes & Pages", Some(notes_key)),
+        ("view.tags", "标签与智能文件夹", "Tags & Smart Folders", Some(tags_key)),
+        ("view.trash", "最近删除", "Recently Deleted", Some(trash_key)),
+    ])?;
+    Ok(menu)
+}
+
+pub(crate) fn build(app: &AppHandle, english: bool) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(app)?;
+    let about = AboutMetadata {
+        name: app.config().product_name.clone(),
+        version: Some(app.package_info().version.to_string()),
+        ..Default::default()
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let application = Submenu::new(app, "Aexus-Note-cross", true)?;
+        application.append(&PredefinedMenuItem::about(app, None, Some(about))?)?;
+        append(app, &application, english, &[
+            ("", "", "", None),
+            ("app.settings", "设置…", "Settings…", Some("CmdOrCtrl+,")),
+            ("", "", "", None),
+        ])?;
+        application.append(&PredefinedMenuItem::services(app, Some(label(english, "服务", "Services")))?)?;
+        application.append(&PredefinedMenuItem::separator(app)?)?;
+        application.append(&PredefinedMenuItem::hide(app, Some(label(english, "隐藏 Aexus-Note-cross", "Hide Aexus-Note-cross")))?)?;
+        application.append(&PredefinedMenuItem::hide_others(app, Some(label(english, "隐藏其他", "Hide Others")))?)?;
+        application.append(&PredefinedMenuItem::show_all(app, Some(label(english, "全部显示", "Show All")))?)?;
+        append(app, &application, english, &[
+            ("", "", "", None),
+            ("app.quit", "退出 Aexus-Note-cross", "Quit Aexus-Note-cross", Some("CmdOrCtrl+Q")),
+        ])?;
+        menu.append(&application)?;
+    }
+    menu.append(&file_menu(app, english)?)?;
+    menu.append(&edit_menu(app, english)?)?;
+    menu.append(&format_menu(app, english)?)?;
+    menu.append(&view_menu(app, english)?)?;
+    let window = submenu(app, WINDOW_SUBMENU_ID, "窗口", "Window", english, &[])?;
+    window.append(&PredefinedMenuItem::minimize(app, Some(label(english, "最小化", "Minimize")))?)?;
+    window.append(&PredefinedMenuItem::maximize(app, Some(label(english, "缩放", "Zoom")))?)?;
+    window.append(&PredefinedMenuItem::separator(app)?)?;
+    window.append(&CheckMenuItem::with_id(app, "window.floatOnTop",
+        label(english, "窗口置顶", "Float on Top"), false, false, None::<&str>)?)?;
+    append(app, &window, english, &[("window.quickNote", "显示快速笔记窗口", "Show Quick Note", None)])?;
+    menu.append(&window)?;
+    let help = submenu(app, HELP_SUBMENU_ID, "帮助", "Help", english, &[
+        ("help.welcome", "欢迎与交互功能导览…", "Welcome & Interactive Tour…", None),
+        ("help.shortcuts", "快捷键速查…", "Keyboard Shortcuts…", Some("CmdOrCtrl+/")),
+        ("", "", "", None),
+        ("help.loadShowcase", "载入全功能示例工作区", "Load Showcase Sample Workspace", None),
+    ])?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        help.append(&PredefinedMenuItem::separator(app)?)?;
+        help.append(&PredefinedMenuItem::about(app, None, Some(about))?)?;
+    }
+    menu.append(&help)?;
+    Ok(menu)
+}
+
+#[tauri::command]
+pub(crate) fn set_menu_language(app: AppHandle, language: String) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if crate::audit::is_active(&app) {
+        return Ok(());
+    }
+    let language = language.trim().to_lowercase();
+    let english = if language.starts_with("zh") {
+        false
+    } else if language.starts_with("en") {
+        true
+    } else {
+        system_prefers_english()
+    };
+    let menu = build(&app, english).map_err(|error| error.to_string())?;
+    app.set_menu(menu).and_then(|_| update_focused_menu(&app)).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn set_menu_context(
+    app: AppHandle,
+    window: WebviewWindow,
+    context: EditorMenuContext,
+) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if crate::audit::is_active(&app) {
+        return Ok(());
+    }
+    if !crate::lifecycle::is_editor_window(window.label()) {
+        return Ok(());
+    }
+    let state = app.state::<MenuState>();
+    state.contexts.lock()
+        .map_err(|_| "The editor menu context is unavailable.".to_owned())?
+        .insert(window.label().to_owned(), context);
+    // Unfocused frontends may update their cache, but never the active native menu.
+    if window.is_focused().map_err(|error| error.to_string())? {
+        update_focused_menu(&app).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn set_window_floating(app: AppHandle, window: WebviewWindow, floating: Option<bool>) -> Result<bool, String> {
+    if !crate::lifecycle::is_editor_window(window.label()) {
+        return Err("Only editor windows can float.".to_owned());
+    }
+    let next = match floating {
+        Some(value) => value,
+        None => !window.is_always_on_top().map_err(|error| error.to_string())?,
+    };
+    window.set_always_on_top(next).map_err(|error| error.to_string())?;
+    refresh_focused_context(&app);
+    Ok(next)
+}
+
+pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    #[cfg(debug_assertions)]
+    if crate::audit::is_active(app) {
+        return;
+    }
+    if let Err(error) = crate::session_monitor::record_activity(app) {
+        crate::events::native_error(app, "session.activity", None, &error);
+    }
+    let id = event.id().as_ref();
+    if id == "app.quit" {
+        if !crate::lifecycle::is_quit_pending(app) {
+            app.exit(0);
+        }
+        return;
+    }
+    if crate::lifecycle::is_global_barrier_pending(app) {
+        return;
+    }
+    let Some(window) = focused_editor(app) else { return; };
+    if editor_context(app, window.label()).enabled(id) == Some(false) { return; }
+    match id {
+        "file.close" => {
+            if let Err(error) = window.close() {
+                eprintln!("Unable to request window close: {error}");
+            }
+        }
+        "window.floatOnTop" => {
+            if let Err(error) = set_window_floating(app.clone(), window, None) {
+                eprintln!("Unable to update the window level: {error}");
+                refresh_focused_context(app);
+            }
+        }
+        _ => {
+            if let Err(error) = app.emit_to(window.label(), "aexus://menu", MenuAction { id: id.to_owned() }) {
+                eprintln!("Unable to deliver menu command {id}: {error}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EditorMenuContext;
+
+    #[test]
+    fn menu_distinguishes_editable_notes_and_the_pad_canvas() {
+        let empty = EditorMenuContext::default();
+        assert_eq!(empty.enabled("format.bold"), Some(false));
+        assert_eq!(empty.enabled("file.newNote"), None);
+        let note = EditorMenuContext { can_format_note: true, can_find: true, ..empty };
+        assert_eq!(note.enabled("file.attach"), Some(true));
+        assert_eq!(note.enabled("menu.highlight"), Some(true));
+        let pad = EditorMenuContext { pad_canvas_focused: true, can_find: true, ..empty };
+        assert_eq!(pad.enabled("format.bold"), Some(true));
+        assert_eq!(pad.enabled("format.insertLink"), Some(true));
+        assert_eq!(pad.enabled("format.table"), Some(false));
+        assert_eq!(pad.enabled("edit.find"), Some(true));
+        assert_eq!(pad.enabled("view.forward"), Some(false));
+    }
+}

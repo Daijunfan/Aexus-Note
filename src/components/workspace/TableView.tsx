@@ -1,0 +1,268 @@
+import { useState } from 'react';
+import type { CSSProperties } from 'react';
+import {
+  AlignLeft, ArrowDown, ArrowUp, CalendarDays, Check, CheckSquare2, ChevronDown, ChevronRight,
+  Circle, CircleAlert, CircleCheck, CircleChevronDown, CircleDashed, ExternalLink, Flag, Hash,
+  Link2, Plus, Search, SquareFunction, Tag,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import type { DatabaseViewProps, KanbanColumn, PropertySchema, PropertyType, PropertyValue, WorkspaceItem } from './domain';
+import { activeView, newId, object, priorityColors, propertyValue, readProperty } from './domain';
+import { groupItems, priorityName, stageName } from './query';
+import type { ItemGroup } from './query';
+import { formatDueDate, useLocalToday } from './dates';
+import { MenuRow, Popover, t } from './ui';
+import { PropertyEditor, RelationCell } from './ItemDetail';
+import { ComputedCell, computedValue } from './ComputedCell';
+import { summaryName, summaryOptions } from './summaries';
+import './tableParity.css';
+
+const propertyIcons: Record<PropertyType, LucideIcon> = {
+  text: AlignLeft, number: Hash, select: CircleChevronDown, multiSelect: Tag,
+  date: CalendarDays, checkbox: CheckSquare2, url: Link2,
+};
+
+// DatabaseV2DisplayModels uses brief column labels and the full names in the menu.
+const shortLabels: Record<string, [string, string]> = {
+  count: ['计数', 'COUNT'], count_values: ['已填', 'FILLED'], count_unique: ['唯一', 'UNIQUE'],
+  empty: ['空值', 'EMPTY'], percent_filled: ['已填', 'FILLED'], percent_empty: ['空值', 'EMPTY'],
+  checked: ['完成', 'DONE'], unchecked: ['待办', 'OPEN'], checked_percent: ['完成', 'DONE'],
+  sum: ['求和', 'SUM'], average: ['均值', 'AVG'], median: ['中位', 'MED'],
+  min: ['最小', 'MIN'], max: ['最大', 'MAX'], range: ['极差', 'RANGE'],
+};
+
+function summaryLabel(fn: string, raw: unknown, narrow: boolean) {
+  if (fn === 'none') return narrow ? '—' : t('统计', 'Calculate');
+  const summary = object(raw);
+  const value = typeof summary.formattedValue === 'string' ? summary.formattedValue : computedValue(raw);
+  const formatted = value == null ? '—' : String(value);
+  if (narrow) return formatted;
+  const names = shortLabels[fn];
+  return (names ? t(...names) : summaryName(fn)) + ' ' + formatted;
+}
+
+function CheckMark({ checked }: { checked: boolean }) {
+  return <span aria-hidden="true" className={'ax-table-mark' + (checked ? ' is-checked' : '')}>
+    {checked && <Check size={10} strokeWidth={3.6} />}
+  </span>;
+}
+
+function StageCell({ columns, item, move }: {
+  columns: KanbanColumn[]; item: WorkspaceItem; move: (id: string) => void;
+}) {
+  const stage = columns.find(column => column.id === item.columnId);
+  const color = stage?.colorHex ?? '#8E8E93';
+  const name = stage ? stageName(stage.name) : t('阶段', 'Stage');
+  return <Popover className="ax-table-stage" width={150} menuClassName="ax-table-menu"
+    title={t('状态', 'Status') + ' · ' + name}
+    label={<span className="ax-table-stage-badge" style={{ backgroundColor: 'color-mix(in srgb, ' + color + ' 13%, transparent)' }}>
+      <i className="ax-color-dot" style={{ backgroundColor: color }} /><span>{name}</span>
+    </span>}>
+    {close => columns.map(column => <MenuRow key={column.id} selected={column.id === item.columnId}
+      onClick={() => { close(); move(column.id); }}>
+      <i className="ax-color-dot" style={{ backgroundColor: column.colorHex }} />{stageName(column.name)}
+    </MenuRow>)}
+  </Popover>;
+}
+
+function PriorityCell({ priority, change }: { priority: number; change: (value: number) => void }) {
+  const color = (level: number) => level === 1 ? 'var(--ws-accent)' : priorityColors[level];
+  const name = priority ? priorityName(priority) : t('无', 'None');
+  return <Popover className="ax-table-priority" width={132} menuClassName="ax-table-menu"
+    title={t('优先级', 'Priority') + ' · ' + name}
+    label={priority ? <span style={{ color: color(priority) }}>{name}</span> : '—'}>
+    {close => priorityColors.map((_, level) => <MenuRow key={level} selected={priority === level}
+      onClick={() => { close(); change(level); }}>
+      {level !== 0 && <i className="ax-color-dot" style={{ backgroundColor: color(level) }} />}
+      {level ? priorityName(level) : t('无', 'None')}
+    </MenuRow>)}
+  </Popover>;
+}
+
+function TableProperty({ schema, value, onChange }: {
+  schema: PropertySchema; value?: PropertyValue; onChange: (value: PropertyValue | undefined) => void;
+}) {
+  const raw = readProperty(value);
+  if (schema.type === 'checkbox') return <button type="button" className="ax-table-boolean" role="checkbox"
+    aria-label={schema.name} aria-checked={raw === true} onClick={() => onChange(propertyValue('checkbox', raw !== true))}>
+    <CheckMark checked={raw === true} />
+  </button>;
+  if (schema.type === 'select') {
+    const selected = schema.options.find(option => option.id === raw);
+    return <Popover className="ax-table-option" width={180} menuClassName="ax-table-menu" title={schema.name}
+      label={selected ? <span style={{ color: selected.colorHex }}>{selected.label}</span> : '—'}>
+      {close => <>
+        <MenuRow onClick={() => { close(); onChange(undefined); }}>{t('清除', 'Clear')}</MenuRow>
+        <hr />
+        {schema.options.map(option => <MenuRow key={option.id} selected={option.id === raw}
+          onClick={() => { close(); onChange(propertyValue('select', option.id)); }}>
+          <i className="ax-color-dot" style={{ backgroundColor: option.colorHex }} />{option.label}
+        </MenuRow>)}
+      </>}
+    </Popover>;
+  }
+  return <PropertyEditor schema={schema} value={value} onChange={onChange} />;
+}
+
+export function TableView(props: DatabaseViewProps & { summaries?: Record<string, unknown> }) {
+  const { database, config, items, compact, onOpen, onSave, onCreate, onMove, onConfig, onError, summaries = {} } = props;
+  const today = useLocalToday();
+  const [focused, setFocused] = useState<string | null>(null);
+  const [newTitle, setNewTitle] = useState('');
+  const hidden = activeView(config)?.hiddenPropertyKeys ?? [];
+  const properties = database.properties.filter(value => value.isVisibleInTable && !hidden.includes('prop:' + value.id));
+  const formulas = config.formulas.filter(value => value.isVisibleInTable && !hidden.includes('formula:' + value.id));
+  const relations = config.relations.filter(value => value.isVisibleInTable && !hidden.includes('relation:' + value.id));
+  const rollups = config.rollups.filter(value => value.isVisibleInTable && !hidden.includes('rollup:' + value.id));
+  const stages = [...database.columns].sort((a, b) => a.sortOrder - b.sortOrder);
+  // Each native column includes a trailing half-point hairline. Only the title grows.
+  const widths = [38, compact ? 205 : 258, 128, 100, 124,
+    ...properties.map(() => 148), ...[...formulas, ...relations, ...rollups].map(() => 152)];
+  const tracks = widths.map(width => width + 0.5);
+  const total = tracks.reduce((sum, width) => sum + width, 0);
+  const rowStyle: CSSProperties = {
+    gridTemplateColumns: tracks.map((width, index) => index === 1 ? 'minmax(' + width + 'px, 1fr)' : width + 'px').join(' '),
+  };
+  const grouped = config.groupBy.field !== 'none';
+  const groups = grouped ? props.groups ?? groupItems(items, database, config) : [];
+  const sort = (field: string) => {
+    const current = config.sortRules.find(rule => rule.field === field);
+    const rules = current ? current.ascending ? config.sortRules.map(rule => rule.id === current.id ? { ...rule, ascending: false } : rule)
+      : config.sortRules.filter(rule => rule.id !== current.id) : [{ id: newId(), field, ascending: true }, ...config.sortRules];
+    void onConfig({ ...config, sortRules: rules }).catch(onError);
+  };
+  const header = (title: string, field: string, Icon: LucideIcon, tint?: string) => {
+    const rule = config.sortRules.find(value => value.field === field);
+    const SortIcon = rule?.ascending ? ArrowUp : ArrowDown;
+    const content = <>
+      <Icon size={13} strokeWidth={2.4} color={tint} aria-hidden="true" /><span>{title}</span>
+      {rule && <SortIcon className="ax-table-sort" size={10} strokeWidth={2.8} aria-hidden="true" />}
+    </>;
+    if (field.startsWith('relation:')) return <span className="ax-table-heading" role="columnheader" key={field}>{content}</span>;
+    return <button type="button" className="ax-table-heading" role="columnheader" onClick={() => sort(field)}
+      aria-sort={rule ? rule.ascending ? 'ascending' : 'descending' : undefined} key={field}>{content}</button>;
+  };
+  const toggle = (item: WorkspaceItem) => { void onSave({ ...item, isCompleted: !item.isCompleted }).catch(onError); };
+  const renderRow = (item: WorkspaceItem) => {
+    const title = item.title || t('无标题', 'Untitled');
+    const overdue = item.dueDate != null && !item.isCompleted && item.dueDate < (item.hasTime ? Date.now() / 1000 : today);
+    return <div role="row" key={item.id} style={rowStyle} className={'ax-table-row' + (focused === item.id ? ' is-focused' : '')}
+      tabIndex={0} aria-label={title} aria-keyshortcuts="Space Enter"
+      onFocus={() => setFocused(item.id)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(null); }}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        if (event.key === ' ') { event.preventDefault(); toggle(item); }
+        if (event.key === 'Enter') { event.preventDefault(); onOpen(item); }
+      }}>
+      <button type="button" className="ax-table-check" role="checkbox" aria-checked={item.isCompleted}
+        aria-label={item.isCompleted ? t('将「' + title + '」标记为未完成', 'Mark ' + title + ' incomplete')
+          : t('将「' + title + '」标记为已完成', 'Mark ' + title + ' complete')} onClick={() => toggle(item)}>
+        <CheckMark checked={item.isCompleted} />
+      </button>
+      <button type="button" className={'ax-table-title' + (item.isCompleted ? ' is-completed' : '') + (config.wrapTableCells ? ' wrap' : '')}
+        onClick={() => onOpen(item)}>
+        {item.isFlagged && <Flag size={10} className="is-flagged" fill="currentColor" />}<span>{title}</span>
+      </button>
+      <div role="cell" className="ax-table-cell ax-table-picker">
+        <StageCell columns={stages} item={item} move={columnId => { void onMove(item.id, columnId).catch(onError); }} />
+      </div>
+      <div role="cell" className="ax-table-cell ax-table-picker">
+        <PriorityCell priority={item.priority} change={priority => { void onSave({ ...item, priority }).catch(onError); }} />
+      </div>
+      <button type="button" role="cell" className={'ax-table-cell ax-date-cell' + (overdue ? ' is-danger' : item.dueDate == null ? ' is-empty' : '')}
+        onClick={() => onOpen(item)}><span>{item.dueDate == null ? '—' : formatDueDate(item.dueDate, item.hasTime, today)}</span></button>
+      {properties.map(schema => <div role="cell" className="ax-table-cell ax-editable-cell" key={schema.id}>
+        <TableProperty schema={schema} value={item.propertyValues[schema.id]} onChange={value => {
+          const propertyValues = { ...item.propertyValues };
+          if (value === undefined) delete propertyValues[schema.id]; else propertyValues[schema.id] = value;
+          void onSave({ ...item, propertyValues }).catch(onError);
+        }} />
+      </div>)}
+      {formulas.map(formula => <div className="ax-table-cell ax-table-formula" role="cell" key={formula.id} title={formula.expression}>
+        <ComputedCell fieldKey={'formula:' + formula.id} item={item} expression={formula.expression} format={formula.format} revision={config.updatedAt} />
+      </div>)}
+      {relations.map(relation => <div className="ax-table-cell" role="cell" key={relation.id}>
+        <RelationCell relation={relation} item={item} config={config} onConfig={onConfig} onError={onError} />
+      </div>)}
+      {rollups.map(rollup => <div className="ax-table-cell ax-table-rollup" role="cell" key={rollup.id}>
+        <ComputedCell fieldKey={'rollup:' + rollup.id} item={item} expression={'prop(' + JSON.stringify(rollup.name) + ')'} revision={config.updatedAt} />
+      </div>)}
+    </div>;
+  };
+  const footer = (field: string, fallback: string, name: string) => {
+    const fn = config.columnSummaries[field] ?? fallback;
+    const narrow = field === 'builtin:isCompleted';
+    const label = summaryLabel(fn, summaries[field], narrow);
+    return <Popover key={field} className={'ax-summary-cell' + (narrow ? ' is-narrow' : '') + (fn === 'none' ? ' is-empty' : '')}
+      width={156} menuClassName="ax-table-menu" title={name + ' · ' + label} label={<span>{label}</span>}>
+      {close => summaryOptions.map(option => <MenuRow key={option} selected={fn === option} onClick={() => {
+        close();
+        void onConfig({ ...config, columnSummaries: { ...config.columnSummaries, [field]: option } }).catch(onError);
+      }}>{summaryName(option)}</MenuRow>)}
+    </Popover>;
+  };
+  const completed = t('完成状态', 'Completion'), title = t('标题', 'Title'), status = t('状态', 'Status');
+  const priority = t('优先级', 'Priority'), dueDate = t('截止日期', 'Due Date');
+  return <div className="ax-table-scroll ax-v2-grid"><div className="ax-table" role="table" aria-label={database.title} style={{ minWidth: total }}>
+    <div role="row" className="ax-table-header" style={rowStyle}>
+      <span className="ax-table-heading" role="columnheader" aria-label={completed}><CircleCheck size={13} strokeWidth={2.4} /></span>
+      {header(title, 'builtin:title', AlignLeft)}{header(status, 'builtin:status', CircleDashed)}
+      {header(priority, 'builtin:priority', CircleAlert)}{header(dueDate, 'builtin:dueDate', CalendarDays)}
+      {properties.map(property => header(property.name, 'prop:' + property.id, propertyIcons[property.type] ?? AlignLeft))}
+      {formulas.map(formula => header(formula.name, 'formula:' + formula.id, SquareFunction, 'var(--ws-accent)'))}
+      {relations.map(relation => header(relation.name, 'relation:' + relation.id, ExternalLink, 'var(--ws-accent)'))}
+      {rollups.map(rollup => header(rollup.name, 'rollup:' + rollup.id, Search, 'var(--ax-table-purple)'))}
+    </div>
+    {grouped ? groups.map(group => <div className="ax-table-group" key={group.key}>
+      <GroupHeader group={group} config={config} onConfig={onConfig} onError={onError} />
+      {!group.collapsed && <>{group.items.map(renderRow)}<GroupCreator group={group} onCreate={onCreate} onError={onError} /></>}
+    </div>) : <>
+      {!items.length && <p className="ax-table-empty">{t('暂无匹配的数据库记录。可在下方新建记录或调整筛选条件。', 'No matching database records. Add a record below or adjust active filters.')}</p>}
+      {items.map(renderRow)}
+      <form className="ax-table-creator" onSubmit={event => {
+        event.preventDefault();
+        if (!newTitle.trim()) return;
+        const submitted = newTitle;
+        void onCreate({ title: submitted.trim() }).then(created => {
+          if (created) setNewTitle(current => current === submitted ? '' : current);
+        }).catch(onError);
+      }}>
+        <Plus size={12} strokeWidth={2.6} /><input placeholder={t('新建记录…', 'New row…')} value={newTitle}
+          onChange={event => setNewTitle(event.target.value)} aria-label={t('新记录标题', 'New record title')} />
+      </form>
+    </>}
+    <div className="ax-table-footer" role="row" style={rowStyle}>
+      {footer('builtin:isCompleted', 'checked_percent', completed)}{footer('builtin:title', 'count', title)}
+      {footer('builtin:status', 'none', status)}{footer('builtin:priority', 'none', priority)}{footer('builtin:dueDate', 'count_values', dueDate)}
+      {properties.map(property => footer('prop:' + property.id, property.type === 'number' ? 'sum' : 'none', property.name))}
+      {formulas.map(formula => footer('formula:' + formula.id, 'average', formula.name))}
+      {relations.map(relation => footer('relation:' + relation.id, 'count_values', relation.name))}
+      {rollups.map(rollup => footer('rollup:' + rollup.id, 'none', rollup.name))}
+    </div>
+  </div></div>;
+}
+
+export function GroupHeader({ group, config, onConfig, onError }: {
+  group: ItemGroup; config: DatabaseViewProps['config']; onConfig: DatabaseViewProps['onConfig']; onError: DatabaseViewProps['onError'];
+}) {
+  const percent = group.items.length ? Math.round(group.items.filter(item => item.isCompleted).length / group.items.length * 100) : 0;
+  return <button type="button" className="ax-group-header" aria-expanded={!group.collapsed} onClick={() => {
+    const collapsed = config.groupBy.collapsedGroupKeys;
+    void onConfig({ ...config, groupBy: { ...config.groupBy, collapsedGroupKeys: group.collapsed ? collapsed.filter(key => key !== group.key) : [...collapsed, group.key] } }).catch(onError);
+  }}>{group.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}<Circle size={8} fill={group.colorHex} color={group.colorHex} />
+    <strong>{group.title}</strong><span className="ax-count-badge" style={{ color: group.colorHex }}>{group.items.length}</span>
+    {group.items.length > 0 && <span className="ax-muted">{t('已完成 ', '')}{percent}{t('%', '% done')}</span>}</button>;
+}
+
+export function GroupCreator({ group, onCreate, onError }: { group: ItemGroup; onCreate: DatabaseViewProps['onCreate']; onError: DatabaseViewProps['onError'] }) {
+  const [title, setTitle] = useState('');
+  return <form className="ax-table-creator" onSubmit={event => {
+    event.preventDefault();
+    if (!title.trim()) return;
+    void onCreate({ ...group.defaults, title: title.trim() }).then(created => {
+      if (created) setTitle(current => current === title ? '' : current);
+    }).catch(onError);
+  }}>
+    <Plus size={12} /><input value={title} onChange={event => setTitle(event.target.value)} placeholder={t('在「' + group.title + '」中新建…', 'New in ' + group.title + '…')} />
+  </form>;
+}

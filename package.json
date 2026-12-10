@@ -1,0 +1,52 @@
+{
+  "name": "aexus-note-cross",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 1420",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2",
+    "@tauri-apps/plugin-fs": "^2",
+    "@tauri-apps/plugin-clipboard-manager": "^2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zustand": "^5",
+    "lucide-react": "^0.468.0",
+    "@floating-ui/react": "^0.27",
+    "@tiptap/react": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
+    "@tiptap/extension-table": "^3.35.2",
+    "@tiptap/extension-task-list": "^3.35.2",
+    "@tiptap/extension-task-item": "^3.35.2",
+    "@tiptap/extension-placeholder": "^3.35.2",
+    "@tiptap/extension-link": "^3.35.2",
+    "@tiptap/extension-image": "^3.35.2",
+    "@tiptap/extension-highlight": "^3.35.2",
+    "@tiptap/extension-text-align": "^3.35.2",
+    "@tiptap/extension-text-style": "^3.35.2",
+    "@tiptap/extension-code-block-lowlight": "^3.35.2",
+    "@tiptap/extension-typography": "^3.35.2",
+    "lowlight": "^3",
+    "katex": "^0.16.22",
+    "dompurify": "^3",
+    "clsx": "^2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/katex": "^0.16",
+    "@types/node": "^24",
+    "@vitejs/plugin-react": "^5",
+    "typescript": "^5.9.3",
+    "vite": "^7",
+    "@playwright/test": "^1.57"
+  }
+}

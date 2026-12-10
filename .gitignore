@@ -1,12 +1,13 @@
-.build/
-.swiftpm/
-build/
-Aexus Notes.app/
-Aexus-Note.app/
+target/
+dist/
+node_modules/
+Discussion/
 Resources/drawio-webapp/
 .DS_Store
-*.xcuserstate
-.worktrees/
-Discussion/
-Discussion_V2/
-docs/verification/
+*.log
+.playwright/
+test-results/
+playwright-report/
+.vite-cache/
+src-tauri/gen/schemas/
+__pycache__/

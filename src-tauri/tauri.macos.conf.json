@@ -1,0 +1,30 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Aexus-Note-cross",
+        "width": 1380,
+        "height": 860,
+        "minWidth": 860,
+        "minHeight": 540,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 19,
+          "y": 28
+        },
+        "decorations": true,
+        "visible": true
+      }
+    ]
+  },
+  "bundle": {
+    "fileAssociations": [
+      { "ext": ["md", "markdown"], "name": "Markdown Document", "contentTypes": ["net.daringfireball.markdown", "public.markdown"], "rank": "Alternate" },
+      { "ext": ["txt"], "name": "Plain Text Document", "contentTypes": ["public.plain-text"], "rank": "Alternate" },
+      { "ext": ["rtf"], "name": "Rich Text Document", "contentTypes": ["public.rtf"], "rank": "Alternate" },
+      { "ext": ["drawio"], "name": "Aexus Pad Diagram", "rank": "Alternate" }
+    ]
+  }
+}

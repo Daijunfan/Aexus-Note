@@ -1,0 +1,163 @@
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { Check, CheckCircle2, Circle, Flag, Link2, Plus, Trash2, X } from 'lucide-react';
+import { workspaceRequest as request } from './api';
+import type { DatabaseConfig, PropertySchema, PropertyValue, RelationSpec, WorkspaceDatabase, WorkspaceItem } from './domain';
+import { newId, nowSeconds, priorityColors, propertyText, propertyValue, readProperty } from './domain';
+import { workspaceApi } from './api';
+import { addDays, formatDueDate, fromDateInput, startOfDay, toDateInput } from './dates';
+import { priorityName, stageName } from './query';
+import { IconButton, MenuRow, Modal, Popover, Select, t } from './ui';
+import { useDurableDraft } from './useDurableDraft';
+
+export function PropertyEditor({ schema, value, onChange }: { schema: PropertySchema; value?: PropertyValue; onChange: (value: PropertyValue | undefined) => void }) {
+  const raw = readProperty(value);
+  if (schema.type === 'checkbox') return <input type="checkbox" aria-label={schema.name} checked={raw === true} onChange={event => onChange(propertyValue('checkbox', event.target.checked))} />;
+  if (schema.type === 'select') return <Select value={typeof raw === 'string' ? raw : ''} label={schema.name}
+    options={[{ value: '', label: t('清除', 'Clear') }, ...schema.options.map(option => ({ value: option.id, label: option.label, color: option.colorHex }))]}
+    onChange={next => onChange(propertyValue('select', next || null))} />;
+  if (schema.type === 'multiSelect') {
+    const selected = Array.isArray(raw) ? raw as string[] : [];
+    return <Popover className="ax-select" label={propertyText(value, schema) || t('选择…', 'Select…')} title={schema.name}>
+      {schema.options.map(option => <MenuRow key={option.id} selected={selected.includes(option.id)} onClick={() => onChange(propertyValue('multiSelect',
+        selected.includes(option.id) ? selected.filter(id => id !== option.id) : [...selected, option.id]))}><i className="ax-color-dot" style={{ background: option.colorHex }} />{option.label}</MenuRow>)}
+    </Popover>;
+  }
+  if (schema.type === 'date') return <input type="date" aria-label={schema.name} value={toDateInput(typeof raw === 'number' ? raw : null)}
+    onChange={event => onChange(propertyValue('date', fromDateInput(event.target.value)))} />;
+  return <TextPropertyInput schema={schema} raw={raw} onChange={onChange} />;
+}
+function TextPropertyInput({ schema, raw, onChange }: { schema: PropertySchema; raw: unknown; onChange: (value: PropertyValue | undefined) => void }) {
+  const [text, setText] = useState(raw == null ? '' : String(raw));
+  const focused = useRef(false), composing = useRef(false);
+  useEffect(() => { if (!focused.current) setText(raw == null ? '' : String(raw)); }, [raw]);
+  const commit = (value: string) => {
+    if (schema.type === 'number') {
+      if (!value.trim()) onChange(undefined);
+      else if (Number.isFinite(Number(value))) onChange(propertyValue('number', Number(value)));
+    } else onChange(propertyValue(schema.type, value));
+  };
+  return <input type={schema.type === 'url' ? 'url' : 'text'} inputMode={schema.type === 'number' ? 'decimal' : undefined}
+    aria-label={schema.name} value={text} onFocus={() => { focused.current = true; }}
+    onChange={event => { setText(event.target.value); if (!composing.current) commit(event.target.value); }}
+    onCompositionStart={() => { composing.current = true; }} onCompositionEnd={event => { composing.current = false; setText(event.currentTarget.value); commit(event.currentTarget.value); }}
+    onBlur={event => { focused.current = false; if (!composing.current) commit(event.currentTarget.value); }} />;
+}
+export function RelationCell({ relation, item, config, onConfig, onError }: {
+  relation: RelationSpec; item: WorkspaceItem; config: DatabaseConfig;
+  onConfig: (config: DatabaseConfig) => Promise<void>; onError: (error: unknown) => void;
+}) {
+  const [pool, setPool] = useState<WorkspaceItem[]>([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void workspaceApi.items(relation.targetDatabaseId).then(values => { if (!cancelled) setPool(values); }).catch(onError);
+    return () => { cancelled = true; };
+  }, [relation.targetDatabaseId, item.updatedAt]);
+  const ids = config.itemRelationsByKey[item.id]?.[relation.id] ?? [];
+  return <Popover open={open} onOpenChange={setOpen} title={relation.name} className="ax-relation-cell"
+    label={<><Link2 size={12} /><span>{pool.filter(value => ids.includes(value.id)).map(value => value.title).join(', ') || t('+ 关联', '+ Link')}</span></>}>
+    {!pool.length && <p className="ax-muted">{t('目标数据库中暂无记录', 'No records in target database')}</p>}
+    {pool.map(candidate => <MenuRow key={candidate.id} selected={ids.includes(candidate.id)} onClick={() => {
+      const next = ids.includes(candidate.id) ? ids.filter(id => id !== candidate.id) : relation.allowMultiple ? [...ids, candidate.id] : [candidate.id];
+      void onConfig({ ...config, itemRelationsByKey: { ...config.itemRelationsByKey,
+        [item.id]: { ...config.itemRelationsByKey[item.id], [relation.id]: next } } }).catch(onError);
+    }}>{candidate.title || t('无标题', 'Untitled')}</MenuRow>)}
+  </Popover>;
+}
+export function DueDateControl({ value, hasTime, onChange, trigger, onCommit }: {
+  trigger?: ReactNode; onCommit?: () => void;
+  value?: number | null; hasTime: boolean; onChange: (value: number | null, hasTime: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const commit = (day: number | null) => {
+    if (day != null && hasTime && value != null) {
+      const date = new Date(day * 1000), previous = new Date(value * 1000);
+      date.setHours(previous.getHours(), previous.getMinutes(), 0, 0);
+      day = date.getTime() / 1000;
+    }
+    onChange(day, day != null && hasTime); setOpen(false); onCommit?.();
+  };
+  return <Popover className="ax-select ax-due-control" width={268} open={open} onOpenChange={setOpen}
+    title={t('截止日期', 'Due Date')} label={trigger ?? (value == null ? t('设置日期', 'Set date') : formatDueDate(value, hasTime))}>
+    <div className="ax-control-popover"><div className="ax-control-line">
+      <button className="ax-text-button" onClick={() => commit(startOfDay())}>{t('今天', 'Today')}</button>
+      <button className="ax-text-button" onClick={() => commit(addDays(startOfDay(), 1))}>{t('明天', 'Tomorrow')}</button>
+      <button className="ax-text-button" onClick={() => commit(addDays(startOfDay(), 7))}>{t('一周后', 'In a week')}</button>
+    </div><input type="date" aria-label={t('日期', 'Date')} value={toDateInput(value)} onChange={event => {
+      const next = fromDateInput(event.target.value); if (next == null) { onChange(null, false); return; }
+      const date = new Date(next * 1000), previous = value == null ? new Date() : new Date(value * 1000);
+      if (hasTime) date.setHours(previous.getHours(), previous.getMinutes(), 0, 0);
+      onChange(+date / 1000, hasTime);
+    }} />
+      <label className="ax-check-line"><input type="checkbox" checked={hasTime} onChange={event => onChange(event.target.checked ? value ?? startOfDay() : startOfDay(value ?? undefined), event.target.checked)} />{t('包含时间', 'Include time')}</label>
+      {hasTime && <input type="time" aria-label={t('时间', 'Time')} value={value == null ? '09:00' : new Date(value * 1000).toTimeString().slice(0, 5)} onChange={event => {
+        const [hours, minutes] = event.target.value.split(':').map(Number);
+        if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return;
+        const date = new Date((value ?? startOfDay()) * 1000); date.setHours(hours, minutes, 0, 0); onChange(+date / 1000, true);
+      }} />}
+      {value != null && <button className="ax-text-button is-danger" onClick={() => commit(null)}>{t('移除日期', 'Remove date')}</button>}
+    </div>
+  </Popover>;
+}
+export function ItemDetail({ item, database, onClose, onSave, onDelete, onError, onOpenNote, onRetry }: {
+  item: WorkspaceItem; database: WorkspaceDatabase; onClose: () => void; onSave: (item: WorkspaceItem) => Promise<WorkspaceItem | void>;
+  onDelete: (id: string) => Promise<void>; onError: (error: unknown) => void; onOpenNote?: (id: string) => void; onRetry: () => Promise<void>;
+}) {
+  const { draft, change, flush, status } = useDurableDraft(item, onSave, onError);
+  const [notes, setNotes] = useState<{ id: string; title: string; isLocked?: boolean }[]>([]);
+  const [tag, setTag] = useState(''), [subtask, setSubtask] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  useEffect(() => { let cancelled = false; void request<{ id: string; title: string; isLocked?: boolean }[]>('note.list').then(values => {
+    if (!cancelled) setNotes(values);
+  }).catch(onError); return () => { cancelled = true; }; }, []);
+  const close = () => { void flush().then(onClose).catch(onError); };
+  const addTag = () => { const text = tag.trim().replace(/^#/, ''); if (text && !draft.tags.includes(text)) change({ ...draft, tags: [...draft.tags, text] }); setTag(''); };
+  const addSubtask = () => { if (!subtask.trim()) return; change({ ...draft, subtasks: [...draft.subtasks, { id: newId(), title: subtask.trim(), isCompleted: false, sortOrder: draft.subtasks.length }] }); setSubtask(''); };
+  return <Modal title={t('记录详情', 'Record Details')} onClose={close} className="ax-item-detail" footer={<>
+    <span className={`ax-save-status ${status}`}>{status === 'saving' ? t('保存中…', 'Saving…') : status === 'error' ? t('保存失败', 'Save failed') : t('已保存', 'Saved')}</span>
+    {status === 'error' && <button className="ax-secondary-button" onClick={() => void onRetry().then(flush).catch(onError)}>{t('重新载入并重试编辑', 'Reload and Retry Edits')}</button>}
+    <button className="ax-text-button is-danger" onClick={() => setConfirmDelete(true)}><Trash2 size={13} />{t('删除', 'Delete')}</button>
+    <button className="ax-primary-button" onClick={close}>{t('完成', 'Done')}</button>
+  </>}>
+    {draft.coverColorHex && <div className="ax-item-cover" style={{ background: `linear-gradient(90deg,${draft.coverColorHex}75,${draft.coverColorHex}24)` }} />}
+    <div className="ax-item-title-line"><button className="ax-completion" title={t('切换完成状态', 'Toggle completion')}
+      onClick={() => change({ ...draft, isCompleted: !draft.isCompleted, completedAt: draft.isCompleted ? null : nowSeconds() })}>{draft.isCompleted ? <CheckCircle2 size={23} /> : <Circle size={23} />}</button>
+      <input className={draft.isCompleted ? 'is-completed' : ''} value={draft.title} aria-label={t('记录标题', 'Record title')}
+        placeholder={t('无标题项目', 'Untitled Item')} onChange={event => change({ ...draft, title: event.target.value })} onBlur={() => void flush().catch(onError)} /></div>
+    <div className="ax-item-properties">
+      <label>{t('状态', 'Status')}</label><Select value={draft.columnId} options={database.columns.map(column => ({ value: column.id, label: stageName(column.name), color: column.colorHex }))}
+        onChange={columnId => { const column = database.columns.find(value => value.id === columnId); change({ ...draft, columnId,
+          isCompleted: column?.isCompletedStage ?? draft.isCompleted, completedAt: column?.isCompletedStage ? nowSeconds() : null }); }} />
+      <label>{t('截止日期', 'Due Date')}</label><DueDateControl value={draft.dueDate} hasTime={draft.hasTime} onChange={(dueDate, hasTime) => change({ ...draft, dueDate, hasTime })} />
+      <label>{t('优先级', 'Priority')}</label><Select value={String(draft.priority)} options={[0, 1, 2, 3].map(value => ({ value: String(value), label: priorityName(value), color: priorityColors[value] }))}
+        onChange={value => change({ ...draft, priority: Number(value) })} />
+      <label>{t('标旗', 'Flag')}</label><button className={`ax-text-button ${draft.isFlagged ? 'is-flagged' : ''}`} onClick={() => change({ ...draft, isFlagged: !draft.isFlagged })}><Flag size={14} fill={draft.isFlagged ? 'currentColor' : 'none'} />{draft.isFlagged ? t('已标旗', 'Flagged') : t('标旗记录', 'Flag record')}</button>
+      <label>{t('卡片颜色', 'Cover Color')}</label><div className="ax-control-line"><input type="color" value={draft.coverColorHex || database.colorHex} onChange={event => change({ ...draft, coverColorHex: event.target.value })} />
+        {draft.coverColorHex && <IconButton icon={X} label={t('移除颜色', 'Remove color')} onClick={() => change({ ...draft, coverColorHex: null })} />}</div>
+      <label>{t('标签', 'Tags')}</label><div className="ax-tag-editor">{draft.tags.map(value => <span key={value} className="ax-tag">{value}<button aria-label={t('删除标签', 'Remove tag')} onClick={() => change({ ...draft, tags: draft.tags.filter(tag => tag !== value) })}><X size={10} /></button></span>)}
+        <input value={tag} placeholder={t('添加标签…', 'Add tag…')} onChange={event => setTag(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addTag(); } }} onBlur={addTag} /></div>
+      <label>{t('关联笔记', 'Linked Note')}</label><div className="ax-control-line"><Select value={draft.linkedNoteId ?? ''}
+        options={[{ value: '', label: t('无', 'None') }, ...notes.map(note => ({ value: note.id, label: note.title || t('无标题', 'Untitled') }))]}
+        onChange={value => change({ ...draft, linkedNoteId: value || null, linkedChecklistItemId: null })} />
+        {draft.linkedNoteId && onOpenNote && <button className="ax-text-button" onClick={() => { const id = draft.linkedNoteId; if (id) void flush().then(() => onOpenNote(id)).catch(onError); }}><Link2 size={13} /></button>}</div>
+      {database.properties.map(schema => <div className="ax-property-pair" key={schema.id}><label>{schema.name}</label><PropertyEditor schema={schema} value={draft.propertyValues[schema.id]}
+        onChange={value => { const propertyValues = { ...draft.propertyValues }; if (value === undefined) delete propertyValues[schema.id]; else propertyValues[schema.id] = value; change({ ...draft, propertyValues }); }} /></div>)}
+    </div>
+    <section className="ax-detail-section"><h3>{t('子任务', 'Subtasks')} <span>{draft.subtasks.filter(value => value.isCompleted).length}/{draft.subtasks.length}</span></h3>
+      {draft.subtasks.map(task => <div key={task.id} className="ax-control-line"><button className="ax-completion" aria-label={t('切换子任务完成状态', 'Toggle subtask')} onClick={() => change({ ...draft,
+        subtasks: draft.subtasks.map(value => value.id === task.id ? { ...value, isCompleted: !value.isCompleted } : value) })}>{task.isCompleted ? <Check size={15} /> : <Circle size={15} />}</button>
+        <input value={task.title} className={task.isCompleted ? 'is-completed' : ''} aria-label={t('子任务标题', 'Subtask title')}
+          onChange={event => change({ ...draft, subtasks: draft.subtasks.map(value => value.id === task.id ? { ...value, title: event.target.value } : value) })} />
+        <IconButton icon={X} label={t('删除子任务', 'Remove subtask')} onClick={() => change({ ...draft, subtasks: draft.subtasks.filter(value => value.id !== task.id) })} /></div>)}
+      <div className="ax-control-line"><Plus size={14} /><input value={subtask} onChange={event => setSubtask(event.target.value)} placeholder={t('新建子任务…', 'New subtask…')}
+        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addSubtask(); } }} /><button className="ax-text-button" onClick={addSubtask}>{t('添加', 'Add')}</button></div>
+    </section>
+    <section className="ax-detail-section"><h3>{t('备注', 'Notes')}</h3><textarea className="ax-item-notes" value={draft.notes}
+      placeholder={t('添加备注…', 'Add notes…')} onChange={event => change({ ...draft, notes: event.target.value })} onBlur={() => void flush().catch(onError)} /></section>
+    {confirmDelete && <Modal title={t('删除这条记录？', 'Delete this record?')} onClose={() => setConfirmDelete(false)} footer={<>
+      <button className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
+      <button className="ax-danger-button" onClick={() => void flush().then(() => onDelete(draft.id)).then(onClose).catch(onError)}>{t('删除', 'Delete')}</button></>}>
+      <p>{draft.title}</p></Modal>}
+  </Modal>;
+}

@@ -1,0 +1,375 @@
+//! A shared Notes/Notion hierarchy, preserving placement and trash ownership.
+mod duplicate;
+mod retention;
+mod trash;
+
+pub(crate) use retention::expire_notes;
+use retention::purge_old_notes;
+
+use crate::workspace::{array, boolean, required, string};
+use crate::{Error, Result};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum Kind { Note, Page }
+impl Kind {
+    fn parse(raw:&str)->Result<Self>{
+        match raw{"notes"|"note"=>Ok(Self::Note),"notion"|"page"|"pages"=>Ok(Self::Page),
+            _=>Err(Error::Message(format!("Unknown page kind: {raw}")))}
+    }
+    fn name(self)->&'static str{match self{Self::Note=>"notes",Self::Page=>"notion"}}
+    fn table(self)->&'static str{match self{Self::Note=>"notes",Self::Page=>"block_pages"}}
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+struct Reference { kind:Kind, id:String }
+impl Reference {
+    fn from_value(value:&Value)->Result<Self>{
+        Ok(Self{kind:Kind::parse(string(value,"kind").unwrap_or("notes"))?,id:required(value,"id")?.to_owned()})
+    }
+    fn value(&self)->Value{json!({"kind":self.kind.name(),"id":self.id})}
+}
+
+#[derive(Clone)]
+struct Record {
+    reference:Reference,
+    parent:Option<Reference>,
+    folder:Option<String>,
+    title:String,
+    icon:String,
+    deleted:bool,
+    visible:bool,
+    locked:bool,
+    favorite:bool,
+    order:i64,
+    created:f64,
+    updated:f64,
+    trash_root:Option<String>,
+    snippet:String,
+}
+
+pub(crate) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Value>{
+    if payload.get("expectedUpdatedAt").is_some(){
+        if operation=="tree.create"||operation=="trash.empty"||(operation=="note.purge"&&payload.get("id").is_none()&&payload.get("ref").is_none()){
+            return Err(Error::Message("This operation requires per-entity expectedUpdatedAts rather than a singular token".into()));
+        }
+        if !matches!(operation,"tree.list"|"trash.list"|"tree.reorder"){
+            let reference=reference(payload)?;
+            crate::workspace::input::check(conn,payload,if reference.kind==Kind::Note{"note"}else{"page"},&reference.id)?;
+        }
+    }
+    match operation{
+        "tree.list"=>Ok(Value::Array(list(conn,payload)?)),
+        "trash.list"=>{
+            let mut options=payload.clone();options["includeDeleted"]=json!(true);options["deletedOnly"]=json!(true);
+            Ok(Value::Array(list(conn,&options)?))
+        },
+        "tree.create"=>create(conn,payload),
+        "tree.move"|"note.move"=>move_node(conn,payload),
+        "tree.reorder"=>reorder(conn,payload),
+        "tree.delete"|"note.delete"=>{
+            let reference=reference(payload)?;
+            lifecycle(conn,&reference,true)?;
+            Ok(json!({"deleted":true,"id":reference.id,"kind":reference.kind.name()}))
+        }
+        "tree.restore"|"note.restore"|"trash.restore"=>{
+            let reference=reference(payload)?;
+            lifecycle(conn,&reference,false)?;
+            entity(conn,&reference)
+        }
+        "tree.duplicate"|"note.duplicate"=>duplicate::duplicate(conn,&reference(payload)?),
+        "note.purge" if payload.get("id").is_none()&&payload.get("ref").is_none()=>purge_old_notes(conn,payload),
+        "note.purge"|"tree.purge"|"trash.purge"=>purge(conn,&reference(payload)?),
+        "trash.empty"=>trash::empty(conn,payload),
+        _=>Err(Error::Message(format!("Unsupported tree operation: {operation}"))),
+    }
+}
+
+fn reference(payload:&Value)->Result<Reference>{
+    Reference::from_value(payload.get("ref").unwrap_or(payload))
+}
+
+fn records(conn:&Connection)->Result<Vec<Record>>{
+    let sql="SELECT 'notes',id,parent_note_id,parent_page_id,folder_id,title,'note.text',is_deleted,1,is_locked,is_pinned,sort_order,created_at,updated_at,page_trash_root_id,snippet
+        FROM notes UNION ALL
+        SELECT 'notion',id,parent_note_id,parent_page_id,folder_id,title,icon,is_deleted,
+        (is_template=0 AND IFNULL(CASE WHEN json_valid(properties_json) THEN json_extract(properties_json,'$._syncedSource') END,'')!='true'),
+        0,is_favorite,sort_order,created_at,updated_at,page_trash_root_id,'' FROM block_pages
+        ORDER BY 12,13,2,1";
+    let mut statement=conn.prepare(sql)?;
+    let rows=statement.query_map([],|row|{
+        let kind=if row.get::<_,String>(0)?=="notes"{Kind::Note}else{Kind::Page};
+        let note:Option<String>=row.get(2)?;let page:Option<String>=row.get(3)?;
+        Ok(Record{
+            reference:Reference{kind,id:row.get(1)?},
+            parent:note.map(|id|Reference{kind:Kind::Note,id}).or_else(||page.map(|id|Reference{kind:Kind::Page,id})),
+            folder:row.get(4)?,title:row.get(5)?,icon:row.get(6)?,deleted:row.get(7)?,
+            visible:row.get(8)?,locked:row.get(9)?,favorite:row.get(10)?,order:row.get(11)?,
+            created:row.get(12)?,updated:row.get(13)?,trash_root:row.get(14)?,snippet:row.get(15)?
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn index(records:&[Record])->HashMap<Reference,&Record>{
+    records.iter().map(|record|(record.reference.clone(),record)).collect()
+}
+
+fn folder_of(record:&Record,by_ref:&HashMap<Reference,&Record>)->Option<String>{
+    let mut folder=record.folder.clone();
+    let mut current=Some(record);let mut visited=HashSet::new();
+    while let Some(record)=current{
+        if !visited.insert(record.reference.clone()){break;}
+        if record.folder.is_some(){folder=record.folder.clone();}
+        current=record.parent.as_ref().and_then(|reference|by_ref.get(reference).copied());
+    }
+    folder
+}
+
+fn visible_parent(record:&Record,by_ref:&HashMap<Reference,&Record>)->Option<Reference>{
+    record.parent.as_ref().and_then(|parent|by_ref.get(parent))
+        .filter(|parent|parent.visible&&parent.deleted==record.deleted)
+        .map(|record|record.reference.clone())
+}
+
+fn entry(record:&Record,by_ref:&HashMap<Reference,&Record>,fallback:&str)->Value{
+    let parent=visible_parent(record,by_ref);
+    json!({
+        "id":record.reference.id,"kind":record.reference.kind.name(),
+        "ref":record.reference.value(),"reference":record.reference.value(),
+        "parent":parent.as_ref().map(Reference::value),
+        "originalParent":if record.deleted{record.parent.as_ref().map(Reference::value)}else{None},
+        "parentNoteId":record.parent.as_ref().filter(|p|p.kind==Kind::Note).map(|p|&p.id),
+        "parentPageId":record.parent.as_ref().filter(|p|p.kind==Kind::Page).map(|p|&p.id),
+        "folderId":folder_of(record,by_ref).unwrap_or_else(||fallback.to_owned()),
+        "title":record.title,"icon":record.icon,"isDeleted":record.deleted,"isLocked":record.locked,
+        "isPinned":record.favorite,"isFavorite":record.favorite,
+        "sortOrder":record.order,"createdAt":record.created,"updatedAt":record.updated,
+        "pageTrashRootId":record.trash_root,"snippet":record.snippet
+    })
+}
+
+pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
+    let fallback=crate::notes::default_folder(conn)?;
+    let records=records(conn)?;let by_ref=index(&records);
+    let kind=string(options,"kind").map(Kind::parse).transpose()?;
+    let mut result=Vec::new();
+    for record in &records{
+        if !record.visible||kind.is_some_and(|kind|record.reference.kind!=kind){continue;}
+        if boolean(options,"deletedOnly",false){
+            if !record.deleted{continue;}
+        }else if !boolean(options,"includeDeleted",false)&&record.deleted{continue;}
+        let item=entry(record,&by_ref,&fallback);
+        if let Some(folder)=string(options,"folderId"){
+            if string(&item,"folderId")!=Some(folder){continue;}
+        }
+        result.push(item);
+    }
+    Ok(result)
+}
+
+fn entity(conn:&Connection,reference:&Reference)->Result<Value>{
+    match reference.kind{Kind::Note=>crate::notes::get(conn,&reference.id),Kind::Page=>crate::pages::get(conn,&reference.id)}
+}
+
+fn create(conn:&Connection,payload:&Value)->Result<Value>{
+    let kind=Kind::parse(string(payload,"kind").unwrap_or("notes"))?;
+    let mut input=payload.clone();
+    if let Some(object)=input.as_object_mut(){
+        for key in ["parent","parentNoteId","parentPageId"]{object.remove(key);}
+    }
+    let saved=match kind{
+        Kind::Note=>crate::notes::execute(conn,"note.create",&input)?,
+        Kind::Page=>{
+            // PageTreeRepository passes an empty title for a blank child.
+            // Standalone pages.create keeps BlockPageRepository's default.
+            if input.get("title").is_none() { input["title"] = json!(""); }
+            crate::pages::create(conn,&input)?
+        }
+    };
+    let id=required(&saved,"id")?.to_owned();
+    let mut location=payload.clone();location["id"]=json!(id);location["kind"]=json!(kind.name());
+    move_node(conn,&location)?;
+    entity(conn,&Reference{kind,id})
+}
+
+fn destination(payload:&Value)->Result<Option<Reference>>{
+    if let Some(parent)=payload.get("parent"){
+        if parent.is_null(){return Ok(None);}
+        return Reference::from_value(parent).map(Some);
+    }
+    if let Some(id)=string(payload,"parentNoteId"){return Ok(Some(Reference{kind:Kind::Note,id:id.into()}));}
+    if let Some(id)=string(payload,"parentPageId"){return Ok(Some(Reference{kind:Kind::Page,id:id.into()}));}
+    if let Some(destination)=payload.get("destination"){
+        if let Some(parent)=destination.get("page"){return Reference::from_value(parent).map(Some);}
+        if destination.get("kind").is_some(){return Reference::from_value(destination).map(Some);}
+    }
+    Ok(None)
+}
+
+fn move_node(conn:&Connection,payload:&Value)->Result<Value>{
+    let reference=reference(payload)?;
+    let records=records(conn)?;let by_ref=index(&records);
+    let source=by_ref.get(&reference).copied().ok_or_else(||Error::Message(format!("Page not found: {}",reference.id)))?;
+    if source.deleted{return Err(Error::Message("Restore the page before moving it".into()));}
+    let parent=destination(payload)?;
+    let fallback=crate::notes::default_folder(conn)?;
+    let folder=if let Some(target)=parent.as_ref(){
+        let target_record=by_ref.get(target).copied().filter(|r|r.visible&&!r.deleted)
+            .ok_or_else(||Error::Message(format!("Parent page not found: {}",target.id)))?;
+        let mut cursor=Some(target.clone());let mut visited=HashSet::new();
+        while let Some(next)=cursor{
+            if next==reference{return Err(Error::Message("A page cannot be moved inside itself or one of its descendants".into()));}
+            if !visited.insert(next.clone()){return Err(Error::Message("The destination hierarchy contains a cycle".into()));}
+            cursor=by_ref.get(&next).and_then(|r|r.parent.clone());
+        }
+        folder_of(target_record,&by_ref).or_else(||source.folder.clone()).unwrap_or(fallback)
+    }else{
+        string(payload,"folderId").or_else(||payload.get("destination").and_then(|d|string(d,"folderId")))
+            .map(str::to_owned).or_else(||folder_of(source,&by_ref)).unwrap_or(fallback)
+    };
+    let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM folders WHERE id=?1)",[&folder],|r|r.get(0))?;
+    if !exists{return Err(Error::Message(format!("Folder not found: {folder}")));}
+    let order=payload.get("sortOrder").and_then(Value::as_i64).unwrap_or_else(||{
+        records.iter().filter(|r|r.reference!=reference&&r.visible&&!r.deleted&&r.parent==parent&&
+            (parent.is_some()||folder_of(r,&by_ref).as_deref()==Some(folder.as_str())))
+            .map(|r|r.order).max().unwrap_or(-1)+1
+    });
+    write_location(conn,&reference,parent.as_ref(),Some(&folder),order)?;
+    for descendant in branch(source,&records,false){
+        if descendant.reference==reference{continue;}
+        conn.execute(&format!("UPDATE {} SET folder_id=?1,updated_at=MAX(updated_at+0.000001,?3) WHERE id=?2",descendant.reference.kind.table()),
+            params![folder,descendant.reference.id,crate::util::now()])?;
+    }
+    entity(conn,&reference)
+}
+
+fn write_location(conn:&Connection,reference:&Reference,parent:Option<&Reference>,folder:Option<&str>,order:i64)->Result<()>{
+    conn.execute(&format!("UPDATE {} SET parent_note_id=?1,parent_page_id=?2,folder_id=COALESCE(?3,folder_id),sort_order=?4,updated_at=MAX(?5,updated_at+0.000001) WHERE id=?6",reference.kind.table()),
+        params![parent.filter(|r|r.kind==Kind::Note).map(|r|&r.id),parent.filter(|r|r.kind==Kind::Page).map(|r|&r.id),folder,order,crate::util::now(),reference.id])?;
+    Ok(())
+}
+
+fn branch<'a>(root:&'a Record,records:&'a [Record],active_only:bool)->Vec<&'a Record>{
+    let mut result=Vec::new();let mut stack=vec![root];let mut visited=HashSet::new();
+    while let Some(record)=stack.pop(){
+        if !visited.insert(record.reference.clone()){continue;}
+        result.push(record);
+        stack.extend(records.iter().rev().filter(|child|child.parent.as_ref()==Some(&record.reference)&&(!active_only||!child.deleted)));
+    }
+    result
+}
+
+fn lifecycle(conn:&Connection,reference:&Reference,deleted:bool)->Result<()>{
+    let records=records(conn)?;let by_ref=index(&records);
+    let root=by_ref.get(reference).copied().ok_or_else(||Error::Message(format!("Page not found: {}",reference.id)))?;
+    if root.deleted==deleted{return Ok(());}
+    if !deleted&&root.parent.as_ref().and_then(|p|by_ref.get(p)).is_some_and(|p|p.deleted){
+        let fallback=crate::notes::default_folder(conn)?;
+        let folder=folder_of(root,&by_ref).unwrap_or(fallback);
+        write_location(conn,reference,None,Some(&folder),root.order)?;
+    }
+    let mut stack=vec![root];let mut visited=HashSet::new();let now=crate::util::now();
+    while let Some(record)=stack.pop(){
+        if !visited.insert(record.reference.clone()){continue;}
+        let trash_root=if deleted{Some(reference.id.as_str())}else{None};
+        set_deleted(conn,record,deleted,trash_root,now)?;
+        if deleted||(root.trash_root.is_some()||reference.kind==Kind::Page){
+            stack.extend(records.iter().filter(|child|child.parent.as_ref()==Some(&record.reference)&&
+                if deleted{!child.deleted}else{child.deleted&&child.trash_root==root.trash_root}));
+        }
+    }
+    Ok(())
+}
+
+fn set_deleted(conn:&Connection,record:&Record,deleted:bool,root:Option<&str>,now:f64)->Result<()>{
+    match record.reference.kind{
+        Kind::Note=>{
+            if deleted { crate::studios::redact_note(conn,&record.reference.id)?; }
+            conn.execute("UPDATE notes SET is_deleted=?1,is_pinned=CASE WHEN ?1 THEN 0 ELSE is_pinned END,deleted_at=?2,page_trash_root_id=?3,updated_at=MAX(?4,updated_at+0.000001) WHERE id=?5",
+                params![deleted,deleted.then_some(now),root,now,record.reference.id])?;
+            crate::notes::refresh_indexes(conn,&record.reference.id)?;
+        }
+        Kind::Page=>{
+            conn.execute("UPDATE block_pages SET is_deleted=?1,page_trash_root_id=?2,updated_at=MAX(?3,updated_at+0.000001) WHERE id=?4",
+                params![deleted,root,now,record.reference.id])?;
+        }
+    }
+    Ok(())
+}
+
+fn reorder(conn:&Connection,payload:&Value)->Result<Value>{
+    let nodes=if let Some(nodes)=payload.get("nodes").and_then(Value::as_array){nodes.clone()}
+        else{array(payload,"ids").into_iter().map(|id|json!({"id":id,"kind":string(payload,"kind").unwrap_or("notes")})).collect()};
+    let references=nodes.iter().map(reference).collect::<Result<Vec<_>>>()?;
+    check_versions(conn,payload,&references)?;
+    let current=records(conn)?;
+    let mut result=Vec::new();let mut visited=HashSet::new();
+    for node in nodes{
+        let reference=reference(&node)?;
+        if !visited.insert(reference.clone()){continue;}
+        crate::workspace::input::check(conn,&node,if reference.kind==Kind::Note{"note"}else{"page"},&reference.id)?;
+        let mut location=payload.clone();
+        if let Some(object)=location.as_object_mut(){object.remove("ref");object.remove("expectedUpdatedAt");}
+        location["id"]=json!(reference.id);location["kind"]=json!(reference.kind.name());
+        if ["parent","parentNoteId","parentPageId","folderId","destination"].iter().all(|key|payload.get(*key).is_none()){
+            let original=current.iter().find(|record|record.reference==reference).ok_or_else(||Error::Message("Reordered page not found".into()))?;
+            location["parent"]=original.parent.as_ref().map(Reference::value).unwrap_or(Value::Null);
+        }
+        location["sortOrder"]=json!(result.len());result.push(move_node(conn,&location)?);
+    }
+    Ok(Value::Array(result))
+}
+
+fn check_versions(conn:&Connection,payload:&Value,references:&[Reference])->Result<()>{
+    if payload.get("expectedUpdatedAt").is_some(){
+        if references.len()!=1{return Err(Error::Message("A multi-page operation uses expectedUpdatedAts keyed by kind:id".into()));}
+        let reference=&references[0];
+        crate::workspace::input::check(conn,payload,if reference.kind==Kind::Note{"note"}else{"page"},&reference.id)?;
+    }
+    let Some(tokens)=payload.get("expectedUpdatedAts")else{return Ok(());};
+    let tokens=tokens.as_object().ok_or_else(||Error::Message("expectedUpdatedAts must be an object".into()))?;
+    for (key,token) in tokens{
+        let matches=references.iter().filter(|reference|key==&reference.id||key==&format!("{}:{}",reference.kind.name(),reference.id)).collect::<Vec<_>>();
+        if matches.len()!=1{return Err(Error::Message(format!("Version key must identify exactly one affected page: {key}")));}
+        let reference=matches[0];
+        crate::workspace::input::check(conn,&json!({"expectedUpdatedAt":token}),if reference.kind==Kind::Note{"note"}else{"page"},&reference.id)?;
+    }
+    Ok(())
+}
+
+/// Capture file addresses while their owner still exists. The transaction
+/// retires only unreferenced paths after the database commit.
+fn prepare_purge(conn: &Connection, reference: &Reference) -> Result<Vec<String>> {
+    let mut paths = Vec::new();
+    if reference.kind == Kind::Note {
+        let mut attachments = conn.prepare(
+            "SELECT relative_path FROM attachments WHERE note_id=?1 ORDER BY id",
+        )?;
+        paths = attachments.query_map([&reference.id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        crate::studios::remove_note_references(conn, &reference.id)?;
+        conn.execute("DELETE FROM notes_fts WHERE note_id=?1", [&reference.id])?;
+    }
+    let kind = if reference.kind == Kind::Note { "note" } else { "blockPage" };
+    conn.execute(
+        "DELETE FROM entity_cross_links WHERE (source_kind=?1 AND source_id=?2)
+         OR (target_kind=?1 AND target_id=?2)",
+        params![kind, reference.id],
+    )?;
+    Ok(paths)
+}
+
+fn purge(conn: &Connection, reference: &Reference) -> Result<Value> {
+    entity(conn, reference)?;
+    let paths = prepare_purge(conn, reference)?;
+    let notes = if reference.kind == Kind::Note { vec![&reference.id] } else { Vec::new() };
+    // Swift permanently deletes only the requested entity. Foreign keys detach children.
+    conn.execute(&format!("DELETE FROM {} WHERE id=?1", reference.kind.table()), [&reference.id])?;
+    Ok(json!({"deleted":true,"id":reference.id,"kind":reference.kind.name(),
+              "purgedNoteIds":notes,"purgedAttachmentPaths":paths}))
+}
+
+
