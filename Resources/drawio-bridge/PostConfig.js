@@ -365,22 +365,25 @@ window.ICON_SERVICE_PATH = null;
     var isLockedBadge = Boolean(meta && meta.isLocked && (meta.isRedacted || meta.snippet === 'Locked Note'));
     var accentColor = (meta && meta.folderColorHex) ? meta.folderColorHex : (dark ? '#F59E0B' : '#D97706');
 
-    // Normal mode: ultra-minimal transparent borderless intrinsic interior corner micro-icon
+    // Normal mode: compact crisp floating corner badge with opaque backing so it never obscures inner text
     if (!heatmapMode) {
-      var size = opts.isCompact ? 10 : 13;
-      var strokeOpacity = dark ? '0.88' : '0.82';
-      var fillOpacity = dark ? '0.20' : '0.16';
+      var size = opts.isCompact ? 14 : 17;
+      var chipFill = dark ? '#232326' : '#FFFFFF';
+      var chipBorderOpacity = dark ? '0.52' : '0.42';
+      var strokeOpacity = dark ? '0.94' : '0.90';
+      var fillOpacity = dark ? '0.24' : '0.18';
       var glyphMarkup = isLockedBadge
-        ? '<path d="M4.2 5.7V4.1a2.3 2.3 0 0 1 4.6 0v1.6" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>' +
-          '<rect x="2.6" y="5.7" width="7.8" height="5.8" rx="1.4" fill="' + accentColor + '" fill-opacity="' + fillOpacity + '" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.2" stroke-linejoin="round"/>' +
+        ? '<path d="M4.2 5.7V4.1a2.3 2.3 0 0 1 4.6 0v1.6" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<rect x="2.6" y="5.7" width="7.8" height="5.8" rx="1.4" fill="' + accentColor + '" fill-opacity="' + fillOpacity + '" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.25" stroke-linejoin="round"/>' +
           '<circle cx="6.5" cy="8.6" r="0.85" fill="' + accentColor + '" fill-opacity="' + strokeOpacity + '"/>'
-        : '<path d="M2.6 1.5h5.2l2.6 2.6v7.4a1 1 0 0 1-1 1H2.6a1 1 0 0 1-1-1V2.5a1 1 0 0 1 1-1z" fill="' + accentColor + '" fill-opacity="' + fillOpacity + '" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.2" stroke-linejoin="round"/>' +
-          '<path d="M7.8 1.5v2.6h2.6" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round"/>' +
-          '<path d="M3.9 6.9h4.6M3.9 9.2h3.1" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.15" stroke-linecap="round"/>';
+        : '<rect x="1.6" y="2.0" width="9.8" height="8.8" rx="1.6" fill="' + accentColor + '" fill-opacity="' + fillOpacity + '" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.18"/>' +
+          '<path d="M1.9 3.4c0-.66.54-1.2 1.2-1.2h6.8c.66 0 1.2.54 1.2 1.2v1.25H1.9V3.4z" fill="' + accentColor + '" fill-opacity="' + strokeOpacity + '"/>' +
+          '<path d="M3.5 6.6h6.0M3.5 8.5h4.0" fill="none" stroke="' + accentColor + '" stroke-opacity="' + strokeOpacity + '" stroke-width="1.05" stroke-linecap="round"/>';
 
       var iconSvg =
-        '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 13 13">' +
-        glyphMarkup +
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 18 18">' +
+        '<rect x="0.9" y="0.9" width="16.2" height="16.2" rx="4.8" fill="' + chipFill + '" stroke="' + accentColor + '" stroke-opacity="' + chipBorderOpacity + '" stroke-width="1.15"/>' +
+        '<g transform="translate(2.5 2.6)">' + glyphMarkup + '</g>' +
         '</svg>';
       return {
         url: 'data:image/svg+xml;utf8,' + encodeURIComponent(iconSvg),
@@ -687,6 +690,27 @@ window.ICON_SERVICE_PATH = null;
         '  --dark-field-color: #1C1C1F !important;',
         '  --dark-soft-color: #323236 !important;',
         '  --dark-soft-hover-color: #3A3A3F !important;',
+        '}',
+        'div.mxTooltip {',
+        '  background: rgba(255, 255, 255, 0.96) !important;',
+        '  color: #1D1D1F !important;',
+        '  border: 1px solid rgba(28, 28, 30, 0.12) !important;',
+        '  border-radius: 7px !important;',
+        '  padding: 5px 9px !important;',
+        '  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif !important;',
+        '  font-size: 11.5px !important;',
+        '  line-height: 1.4 !important;',
+        '  max-width: 340px !important;',
+        '  white-space: normal !important;',
+        '  word-break: break-word !important;',
+        '  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12) !important;',
+        '  pointer-events: none !important;',
+        '}',
+        'body.geDarkMode div.mxTooltip {',
+        '  background: rgba(38, 38, 41, 0.96) !important;',
+        '  color: #F2F2F7 !important;',
+        '  border-color: rgba(255, 255, 255, 0.14) !important;',
+        '  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42) !important;',
         '}',
         '.mxCellEditor {',
         '  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;',
@@ -1626,6 +1650,37 @@ window.ICON_SERVICE_PATH = null;
         };
       }
 
+      if (!graph._aexusTooltipWrapped) {
+        graph._aexusTooltipWrapped = true;
+        var origGetTooltipForCell = graph.getTooltipForCell;
+        graph.getTooltipForCell = function (cell) {
+          if (cell && cell.value && mxUtils.isNode(cell.value)) {
+            var explicitTip = cell.value.getAttribute('tooltip');
+            if (explicitTip != null && String(explicitTip).trim() !== '') {
+              return origGetTooltipForCell.apply(this, arguments);
+            }
+            var attrs = cell.value.attributes;
+            var hasVisibleCustomAttr = false;
+            var lines = [];
+            if (attrs) {
+              for (var ai = 0; ai < attrs.length; ai++) {
+                var aName = String(attrs[ai].nodeName || '');
+                var aLower = aName.toLowerCase();
+                if (aLower === 'label' || aLower === 'placeholders' || aLower === 'tooltip' || aLower === 'link' || aLower.indexOf('aexus') === 0) {
+                  continue;
+                }
+                if (String(attrs[ai].nodeValue || '').trim() !== '') {
+                  hasVisibleCustomAttr = true;
+                  lines.push('<b>' + escapeHtml(aName) + ':</b> ' + escapeHtml(String(attrs[ai].nodeValue)));
+                }
+              }
+            }
+            return hasVisibleCustomAttr ? lines.join('<br>') : '';
+          }
+          return origGetTooltipForCell.apply(this, arguments);
+        };
+      }
+
       model.addListener(mxEvent.CHANGE, function (_sender, evt) {
         if (self.isApplyingExternalSync) return;
         var edit = evt.getProperty('edit');
@@ -2437,18 +2492,15 @@ window.ICON_SERVICE_PATH = null;
 
         var offset;
         if (badge.isHeatmap) {
-          var hx = -Math.round(badge.width / 2) - 6;
-          var hy = 11;
-          if (geoH > 0 && geoH < 24) {
-            hy = Math.max(8, Math.round(geoH / 2));
-          }
-          offset = new mxPoint(hx, hy);
+          var hx = -Math.round(badge.width / 2) - 4;
+          offset = new mxPoint(hx, -4);
+        } else if (isTextShape) {
+          offset = new mxPoint(8, -2);
         } else if (isCompact) {
-          var ox = geoW > 0 ? -Math.min(8, Math.max(5, Math.round(geoW * 0.22))) : -8;
-          var oy = geoH > 0 ? Math.min(8, Math.max(5, Math.round(geoH * 0.28))) : 8;
-          offset = new mxPoint(ox, oy);
+          offset = new mxPoint(-2, -4);
         } else {
-          offset = new mxPoint(-12, 12);
+          // Sit neatly on the top border near the top-right shoulder so wrapped inner text and corner arrows stay unobstructed.
+          offset = new mxPoint(-12, -3);
         }
 
         var overlay = new mxCellOverlay(
