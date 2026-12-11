@@ -25,7 +25,7 @@ fn main()->ExitCode{
     let command=command_name.as_deref();
     let json_errors=arguments.json||matches!(command,Some("rpc"|"rpc-stdio"));
     let result=if arguments.version{
-        output::write_stdout(&format!("aexus-cross {}",env!("CARGO_PKG_VERSION")))
+        output::write_stdout(&format!("aexus {}",env!("CARGO_PKG_VERSION")))
     }else if arguments.help||arguments.tokens.is_empty()||command==Some("help"){
         let help_topic = arguments.tokens.get(1).filter(|_| command == Some("help"))
             .map(|topic| topic.to_lowercase());

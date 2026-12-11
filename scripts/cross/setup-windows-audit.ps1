@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $auditRoot = 'C:\AexusCrossAudit'
-$statusPath = '\\Mac\Home\develop\CS\Aexus-Note-cross\Discussion\status\windows-setup.json'
+$statusPath = '\\Mac\Home\develop\CS\Aexus-Notes\Discussion\status\windows-setup.json'
 function Write-AuditStatus([string]$phase, [string]$detail) {
     @{phase=$phase; detail=$detail; time=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath $statusPath -Encoding UTF8
 }

@@ -8,5 +8,20 @@
 	<true/>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Transcribe audio recordings that you explicitly choose in your notes.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.aexus.notes.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>aexus</string>
+				<string>aexus-notes</string>
+				<string>aexus-cross</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

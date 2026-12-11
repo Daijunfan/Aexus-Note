@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $auditRoot = 'C:\AexusCrossAudit'
-$share = '\\Mac\Home\develop\CS\Aexus-Note-cross'
+$share = '\\Mac\Home\develop\CS\Aexus-Notes'
 $statusPath = "$share\Discussion\status\windows-offline.json"
 function Status([string]$phase,[string]$detail) { @{phase=$phase;detail=$detail;time=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath $statusPath -Encoding UTF8 }
 try {

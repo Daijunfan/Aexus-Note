@@ -112,7 +112,7 @@
     const path = normalizePath(AUDIT_ROOT, 'Manager audit root', platform);
     const base = path.slice(0, path.lastIndexOf('/'));
     const directory = path.slice(path.lastIndexOf('/') + 1);
-    assert(/^aexus-cross-manager-[A-Za-z0-9_-]+$/.test(directory), 'Expected one dedicated Manager audit directory');
+    assert(/^aexus-manager-[A-Za-z0-9_-]+$/.test(directory), 'Expected one dedicated Manager audit directory');
     const validBase = platform === 'macOS' ? base === '/private/tmp' :
       /^[A-Z]:\/(?:Users\/[^/]+\/AppData\/Local\/Temp|Windows\/(?:System)?Temp|AexusCrossAudit\/tmp)$/i.test(base);
     assert(validBase, 'Manager audit root must be a direct child of an approved temporary directory');

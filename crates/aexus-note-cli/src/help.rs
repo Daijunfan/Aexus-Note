@@ -3,19 +3,19 @@ pub fn text(command:Option<&str>)->&'static str{
         "note"=>NOTE,"pages"=>PAGES,"folder"=>FOLDER,"tag"=>TAG,"smart-folder"=>SMART,"attachment"=>ATTACHMENT,
         "trash"=>TRASH,"template"=>TEMPLATE,"settings"=>SETTINGS,"canvas"=>CANVAS,"workspace"=>WORKSPACE,
         "link"=>LINK,"backup"=>BACKUP,"gui"=>GUI,"rpc"|"rpc-stdio"=>RPC,
-        "status"=>"USAGE: aexus-cross status\nShows the active database, Schema v7, WAL, and entity counts.\n",
-        "doctor"=>"USAGE: aexus-cross doctor [--prune-links]\nChecks integrity, WAL, attachments, and links.\n",
-        "search"=>"USAGE: aexus-cross search <query> [--scope all|notes|attachments|workspace|mindmap|drawio|topology] [--folder UUID] [--limit N]\n",
-        "database"=>"USAGE: aexus-cross database import <path>\nCopies an existing database into the selected cross store.\n",
-        "topology"=>"USAGE: aexus-cross topology list|get|create|update|delete [ID] [--title TEXT] [--folder UUID] [--file JSON]\n       aexus-cross topology dsl parse|serialize <path|-> [--out PATH]\n",
+        "status"=>"USAGE: aexus status\nShows the active database, Schema v7, WAL, and entity counts.\n",
+        "doctor"=>"USAGE: aexus doctor [--prune-links]\nChecks integrity, WAL, attachments, and links.\n",
+        "search"=>"USAGE: aexus search <query> [--scope all|notes|attachments|workspace|mindmap|drawio|topology] [--folder UUID] [--limit N]\n",
+        "database"=>"USAGE: aexus database import <path>\nCopies an existing database into the selected store.\n",
+        "topology"=>"USAGE: aexus topology list|get|create|update|delete [ID] [--title TEXT] [--folder UUID] [--file JSON]\n       aexus topology dsl parse|serialize <path|-> [--out PATH]\n",
         _=>ROOT,
     }
 }
 
-const ROOT:&str=r#"aexus-cross — Aexus-Note-cross CLI (Schema v7 WAL)
+const ROOT:&str=r#"aexus — Aexus-Note CLI (Schema v7 WAL)
 
 USAGE:
-  aexus-cross [global-options] <command> [subcommand] [options]
+  aexus [global-options] <command> [subcommand] [options]
 
 GLOBAL OPTIONS:
   --db <path>             Database override (AEXUS_DB_PATH)
@@ -45,7 +45,7 @@ COMMANDS:
 Exit status: 0 success, 1 runtime error, 2 usage error, 3 not found.
 "#;
 
-const NOTE:&str=r#"USAGE: aexus-cross note <action> [options]
+const NOTE:&str=r#"USAGE: aexus note <action> [options]
   list [--folder UUID] [--deleted] [--pinned] [--quick-note] [--tag NAME]
   get UUID [--format text|md|json] [--password PASSWORD] [--meta-only]
   create [--title TEXT] [--body MARKDOWN] [--file PATH|-] [--folder UUID] [--pin] [--quick-note] [--tag NAME ...]
@@ -67,7 +67,7 @@ const NOTE:&str=r#"USAGE: aexus-cross note <action> [options]
   export-all --out DIRECTORY
   import PATH [--folder UUID]
 "#;
-const PAGES:&str=r#"USAGE: aexus-cross pages <action> [options]
+const PAGES:&str=r#"USAGE: aexus pages <action> [options]
   tree [--folder UUID] [--trash]
   create notes|notion [--title TEXT] [--body MARKDOWN] [--folder UUID|--parent KIND:UUID]
   duplicate KIND:UUID
@@ -76,7 +76,7 @@ const PAGES:&str=r#"USAGE: aexus-cross pages <action> [options]
   restore KIND:UUID
 Page references: notes:<UUID> or notion:<UUID>.
 "#;
-const FOLDER:&str=r#"USAGE: aexus-cross folder <action> [options]
+const FOLDER:&str=r#"USAGE: aexus folder <action> [options]
   list
   create NAME [--parent UUID] [--icon SYMBOL] [--color HEX]
   rename UUID NAME
@@ -84,17 +84,17 @@ const FOLDER:&str=r#"USAGE: aexus-cross folder <action> [options]
   delete UUID
   sort UUID [manual|dateEdited|dateCreated|title|inherit]
 "#;
-const TAG:&str=r#"USAGE: aexus-cross tag list [--query TEXT]
-       aexus-cross tag notes NAME [NAME ...]
-       aexus-cross tag rename OLD NEW
-       aexus-cross tag delete NAME
+const TAG:&str=r#"USAGE: aexus tag list [--query TEXT]
+       aexus tag notes NAME [NAME ...]
+       aexus tag rename OLD NEW
+       aexus tag delete NAME
 "#;
-const SMART:&str=r#"USAGE: aexus-cross smart-folder list|notes|create|update|delete [UUID] [options]
+const SMART:&str=r#"USAGE: aexus smart-folder list|notes|create|update|delete [UUID] [options]
   create --name TEXT [--mode all|any] [--icon SYMBOL] --rule KIND=VALUE ...
   update UUID [--name TEXT] [--mode all|any] [--icon SYMBOL] [--rule KIND=VALUE ...]
 Rules: tag,text,created-days,edited-days,checklist,attachment,folder,pinned,locked,quick-note,links.
 "#;
-const ATTACHMENT:&str=r#"USAGE: aexus-cross attachment <action> [options]
+const ATTACHMENT:&str=r#"USAGE: aexus attachment <action> [options]
   list [--kind image|pdf|audio|sketch|file] [--note UUID] [--query TEXT]
   preview UUID [--out PATH]
   source UUID [--anchor]
@@ -102,21 +102,21 @@ const ATTACHMENT:&str=r#"USAGE: aexus-cross attachment <action> [options]
   reindex UUID | --missing [--note UUID]
   delete UUID
 "#;
-const TRASH:&str="USAGE: aexus-cross trash list [--kind notes|notion]\n       aexus-cross trash restore|delete KIND:UUID\n       aexus-cross trash empty\n";
-const TEMPLATE:&str=r#"USAGE: aexus-cross template <action> [options]
+const TRASH:&str="USAGE: aexus trash list [--kind notes|notion]\n       aexus trash restore|delete KIND:UUID\n       aexus trash empty\n";
+const TEMPLATE:&str=r#"USAGE: aexus template <action> [options]
   list [--kind built-in|custom] [--query TEXT]
   preview UUID
   use UUID [--folder UUID]
   save NOTE_UUID --name TEXT [--icon SYMBOL] [--description TEXT]
   delete UUID
 "#;
-const SETTINGS:&str=r#"USAGE: aexus-cross settings get
-       aexus-cross settings set KEY VALUE
+const SETTINGS:&str=r#"USAGE: aexus settings get
+       aexus settings set KEY VALUE
 Keys: appearance,accentColorHex,defaultSort,sortDirection,groupByDate,newNoteStartsWith,
 defaultFontSize,zoomScale,sortCheckedItemsToBottom,enableMarkdownShortcuts,
 enableMathNotes,showWordCountBar,useBiometricsForLockedNotes,autoLockMinutes,taskCompletionGraceDelay.
 "#;
-const CANVAS:&str=r#"USAGE: aexus-cross canvas <action> [options]
+const CANVAS:&str=r#"USAGE: aexus canvas <action> [options]
   list [--kind all|mindmap|diagram]
   get UUID [--format dsl|json|xml|svg]
   create [--kind mindmap|diagram] [--title TEXT] [--dsl PATH|-] [--template NAME] [--var KEY=VALUE ...]
@@ -144,7 +144,7 @@ const CANVAS:&str=r#"USAGE: aexus-cross canvas <action> [options]
   dsl templates
   dsl template NAME [--var KEY=VALUE ...] [--create] [--title TEXT]
 "#;
-const WORKSPACE:&str=r#"USAGE: aexus-cross workspace <action> [options]
+const WORKSPACE:&str=r#"USAGE: aexus workspace <action> [options]
   pages [--tree] [--deleted]
   page-get UUID [--format text|md|json]
   page-create --title TEXT [--body MARKDOWN] [--file PATH|-] [--parent UUID] [--favorite]
@@ -179,7 +179,7 @@ const WORKSPACE:&str=r#"USAGE: aexus-cross workspace <action> [options]
   export DB_UUID [--format csv|markdown] [--out PATH]
   formula EXPRESSION [--database UUID] [--item UUID]
 "#;
-const LINK:&str=r#"USAGE: aexus-cross link <action> [options]
+const LINK:&str=r#"USAGE: aexus link <action> [options]
   list [--kind KIND --id UUID [--sub ANCHOR]|--entity aexus://...]
   add --from KIND:UUID --to KIND:UUID [--relation TYPE]
   remove [--id] LINK_UUID|SOURCE_UUID->TARGET_UUID
@@ -188,14 +188,14 @@ const LINK:&str=r#"USAGE: aexus-cross link <action> [options]
     [--folder UUID] [--search TEXT] [--shared-tags] [--no-cross-links]
     [--kind KIND --id UUID --sub ANCHOR|--entity aexus://...]
 "#;
-const BACKUP:&str="USAGE: aexus-cross backup create|restore|inspect PATH\n";
-const GUI:&str=r#"USAGE: aexus-cross gui open [note:UUID|drawio:UUID|new|quick-note|aexus://...]
-       aexus-cross gui focus
-       aexus-cross gui reload [--entity NAME]
-Uses the installed app. Set AEXUS_CROSS_GUI to open a standalone build.
+const BACKUP:&str="USAGE: aexus backup create|restore|inspect PATH\n";
+const GUI:&str=r#"USAGE: aexus gui open [note:UUID|drawio:UUID|new|quick-note|aexus://...]
+       aexus gui focus
+       aexus gui reload [--entity NAME]
+Uses the installed app. Set AEXUS_GUI to open a standalone build.
 "#;
-const RPC:&str=r#"USAGE: aexus-cross [--db PATH] rpc --operation OP [--payload JSON|--file PATH|-]
-       aexus-cross [--db PATH] rpc-stdio
+const RPC:&str=r#"USAGE: aexus [--db PATH] rpc --operation OP [--payload JSON|--file PATH|-]
+       aexus [--db PATH] rpc-stdio
 
 rpc-stdio reads one JSON object per line: {"id":optional,"operation":"OP","payload":{...}}
 Responses are one-line {ok,data,error} objects, with the optional id echoed.

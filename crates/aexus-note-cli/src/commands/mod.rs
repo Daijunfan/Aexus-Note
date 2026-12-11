@@ -29,7 +29,7 @@ pub fn dispatch(arguments: &GlobalArgs, session: &mut Session) -> Result<Output>
         "link" => links::run(rest, session),
         "status" | "doctor" | "search" | "backup" | "gui" | "database" | "topology" =>
             misc::run(&command, rest, session),
-        _ => Err(CliError::usage(format!("Unknown command '{command}'. Run 'aexus-cross --help'."))),
+        _ => Err(CliError::usage(format!("Unknown command '{command}'. Run 'aexus --help'."))),
     }
 }
 

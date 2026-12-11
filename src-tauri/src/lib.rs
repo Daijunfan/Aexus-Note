@@ -50,7 +50,7 @@ pub fn run() {
         if let Some(configuration) = &audit_configuration {
             configuration.fail_before_runtime(&error);
         }
-        panic!("Cannot open the independent Aexus-Note-cross workspace: {error}");
+        panic!("Cannot open the independent Aexus-Note workspace: {error}");
     });
 
     // Native idle locking must drain every editor before clearing session plaintext.
@@ -253,7 +253,7 @@ pub fn run() {
         if let Some(configuration) = &audit_configuration {
             configuration.fail_before_runtime(&error.to_string());
         }
-        panic!("Cannot initialize Aexus-Note-cross: {error}");
+        panic!("Cannot initialize Aexus-Note: {error}");
     });
     #[cfg(all(debug_assertions, target_os = "macos"))]
     let mut app = app;

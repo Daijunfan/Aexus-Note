@@ -80,7 +80,7 @@ pub(super) fn store(account: &str, password: &str) -> Result<(), String> {
         // SAFETY: all dictionary keys below are immutable framework constants.
         values.push(pair(unsafe { kSecAttrAccessControl }, access.clone()));
         values.push(pair(unsafe { kSecValueData }, data.clone()));
-        values.push(pair(unsafe { kSecAttrLabel }, CFString::new("Aexus-Note-cross note password")));
+        values.push(pair(unsafe { kSecAttrLabel }, CFString::new("Aexus-Note note password")));
         let dictionary = CFDictionary::from_CFType_pairs(&values);
         // SAFETY: Security copies values before returning; no result object is requested.
         let status = unsafe { SecItemAdd(dictionary.as_concrete_TypeRef(), std::ptr::null_mut()) };

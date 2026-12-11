@@ -3,8 +3,8 @@
  * Manager only. Start the loopback RPC session and matching Vite/preview proxy,
  * check /__aexus_health and initialize an empty disposable DB via status first.
  * node scripts/cross/map_performance.mjs --engines both \
- *   --db /tmp/aexus-cross-manager-ID/browser-functional-map/qa.sqlite \
- *   --output /tmp/aexus-cross-manager-ID/map-samples --nodes 96 --events 120 --idle-intervals 60
+ *   --db /tmp/aexus-manager-ID/browser-functional-map/qa.sqlite \
+ *   --output /tmp/aexus-manager-ID/map-samples --nodes 96 --events 120 --idle-intervals 60
  * The preview must expose /__aexus_rpc on its own origin. No dev store imports.
  */
 import { randomUUID } from 'node:crypto';

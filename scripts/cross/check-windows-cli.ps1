@@ -265,7 +265,7 @@ try {
     $script:qaExe = Get-AuditPath -Path $Cli -Kind 'file'
     $fixturePath = Get-AuditPath -Path $PdfFixture -Kind 'file'
     $script:qaDir = Get-AuditPath -Path $WorkDir -Kind 'new'
-    Assert-Audit ([IO.Path]::GetFileName($script:qaExe) -match '^aexus-cross(?:-[a-z0-9_-]+)?\.exe$') 'Expected an Aexus cross CLI executable'
+    Assert-Audit ([IO.Path]::GetFileName($script:qaExe) -match '^aexus(?:-[a-z0-9_-]+)?\.exe$') 'Expected an Aexus cross CLI executable'
     Assert-Audit ([IO.Path]::GetExtension($fixturePath) -ieq '.pdf') 'Expected the synthetic vector PDF fixture'
     $null = New-Item -ItemType Directory -Path $script:qaDir -ErrorAction Stop
     $script:qaDir = Get-AuditPath -Path $script:qaDir -Kind 'directory'

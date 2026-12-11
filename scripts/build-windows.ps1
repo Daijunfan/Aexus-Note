@@ -44,10 +44,10 @@ try {
     $tauri = Join-Path $projectRoot 'node_modules/.bin/tauri.cmd'
     if (-not (Test-Path -LiteralPath $tauri)) { throw 'Run npm ci in this repository before packaging.' }
     $extractDrawio = Join-Path $projectRoot 'scripts/extract-drawio-webapp.py'
-    if (Get-Command 'py.exe' -ErrorAction SilentlyContinue) {
-        Invoke-Checked 'py.exe' @('-3', $extractDrawio)
-    } elseif (Get-Command 'python.exe' -ErrorAction SilentlyContinue) {
+    if (Get-Command 'python.exe' -ErrorAction SilentlyContinue) {
         Invoke-Checked 'python.exe' @($extractDrawio)
+    } elseif (Get-Command 'py.exe' -ErrorAction SilentlyContinue) {
+        Invoke-Checked 'py.exe' @('-3', $extractDrawio)
     } else {
         throw 'Install Python 3 to prepare the offline Pad engine before packaging.'
     }

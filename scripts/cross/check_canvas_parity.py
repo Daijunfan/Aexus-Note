@@ -1073,7 +1073,7 @@ class JSONArgumentParser(argparse.ArgumentParser):
 
 def main() -> int:
     parser = JSONArgumentParser(description=__doc__)
-    parser.add_argument("--cross-cli", required=True, help="Absolute path to built aexus-cross CLI")
+    parser.add_argument("--cross-cli", required=True, help="Absolute path to built aexus CLI")
     parser.add_argument("--reference-cli", required=True, help="Absolute path to original aexus CLI")
     parser.add_argument("--work-dir", required=True, help="Absolute new/empty isolated evidence directory")
     parser.add_argument("--timeout", type=float, default=30.0, help="Per CLI command timeout in seconds")

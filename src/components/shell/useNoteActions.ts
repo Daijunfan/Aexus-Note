@@ -46,7 +46,7 @@ export function useNoteActions(note: NoteActionTarget | null, host: Host) {
   });
   const copyDeepLink = async (): Promise<void> => {
     if (!note) return;
-    await writeClipboardText(`aexus-cross://note/${note.id.toUpperCase()}`);
+    await writeClipboardText(`aexus://note/${note.id.toUpperCase()}`);
     host.onNotice(t('已复制链接到剪贴板', 'Copied link to clipboard'));
   };
   const openWindow = async (id: string): Promise<void> => {

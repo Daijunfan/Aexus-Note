@@ -204,7 +204,7 @@ fn file_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
     append(app, &menu, english, &[
         ("", "", "", None),
         ("app.settings", "设置…", "Settings…", Some("CmdOrCtrl+,")),
-        ("app.quit", "退出 Aexus-Note-cross", "Quit Aexus-Note-cross", Some("CmdOrCtrl+Q")),
+        ("app.quit", "退出 Aexus-Note", "Quit Aexus-Note", Some("CmdOrCtrl+Q")),
     ])?;
     Ok(menu)
 }
@@ -357,7 +357,7 @@ pub(crate) fn build(app: &AppHandle, english: bool) -> tauri::Result<Menu<tauri:
     };
     #[cfg(target_os = "macos")]
     {
-        let application = Submenu::new(app, "Aexus-Note-cross", true)?;
+        let application = Submenu::new(app, "Aexus-Note", true)?;
         application.append(&PredefinedMenuItem::about(app, None, Some(about))?)?;
         append(app, &application, english, &[
             ("", "", "", None),
@@ -366,12 +366,12 @@ pub(crate) fn build(app: &AppHandle, english: bool) -> tauri::Result<Menu<tauri:
         ])?;
         application.append(&PredefinedMenuItem::services(app, Some(label(english, "服务", "Services")))?)?;
         application.append(&PredefinedMenuItem::separator(app)?)?;
-        application.append(&PredefinedMenuItem::hide(app, Some(label(english, "隐藏 Aexus-Note-cross", "Hide Aexus-Note-cross")))?)?;
+        application.append(&PredefinedMenuItem::hide(app, Some(label(english, "隐藏 Aexus-Note", "Hide Aexus-Note")))?)?;
         application.append(&PredefinedMenuItem::hide_others(app, Some(label(english, "隐藏其他", "Hide Others")))?)?;
         application.append(&PredefinedMenuItem::show_all(app, Some(label(english, "全部显示", "Show All")))?)?;
         append(app, &application, english, &[
             ("", "", "", None),
-            ("app.quit", "退出 Aexus-Note-cross", "Quit Aexus-Note-cross", Some("CmdOrCtrl+Q")),
+            ("app.quit", "退出 Aexus-Note", "Quit Aexus-Note", Some("CmdOrCtrl+Q")),
         ])?;
         menu.append(&application)?;
     }

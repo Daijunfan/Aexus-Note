@@ -1,0 +1,207 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to upload assets to (e.g. v2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  DRAWIO_VERSION: '32.7.4'
+  RUST_VERSION: '1.95.0'
+  NODE_VERSION: '24'
+
+jobs:
+  prepare-release:
+    name: Prepare GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve metadata and ensure Release exists
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          tag="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+          fi
+          if ! gh release view "${tag}" >/dev/null 2>&1; then
+            gh release create "${tag}" \
+              --title "Aexus-Note ${tag} (macOS & Windows)" \
+              --notes "Cross-platform macOS (arm64) and Windows (x64) release."
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+  windows-x64:
+    name: Windows x64 (NSIS .exe)
+    needs: prepare-release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: win-x64
+
+      - name: Install npm dependencies
+        shell: pwsh
+        run: npm ci
+
+      - name: Fetch draw.io desktop app.asar (${{ env.DRAWIO_VERSION }})
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP "drawio-win"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $zip = Join-Path $dir "drawio.zip"
+          $url = "https://github.com/jgraph/drawio-desktop/releases/download/v$($env:DRAWIO_VERSION)/draw.io-$($env:DRAWIO_VERSION)-windows.zip"
+          curl.exe -fsSL --retry 3 -o $zip $url
+          7z x $zip "-o$dir" "resources/app.asar*" -y | Out-Null
+          $asar = Join-Path $dir "resources/app.asar"
+          if (-not (Test-Path -LiteralPath $asar)) { throw "Failed to locate extracted app.asar at $asar" }
+          "DRAWIO_ASAR_PATH=$asar" >> $env:GITHUB_ENV
+
+      - name: Build Windows x64 NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./scripts/build-windows.ps1 -Target x86_64-pc-windows-msvc
+          $nsisDir = "target/x86_64-pc-windows-msvc/release/bundle/nsis"
+          $exe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS setup .exe not found under $nsisDir" }
+          $outDir = Join-Path $env:RUNNER_TEMP "release-assets"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $destName = "Aexus-Note-$($env:VERSION)-windows-x64-setup.exe"
+          $dest = Join-Path $outDir $destName
+          Copy-Item -LiteralPath $exe.FullName -Destination $dest -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dest).Hash.ToLowerInvariant()
+          "$hash  $destName" | Set-Content -LiteralPath "$dest.sha256" -Encoding ascii
+          Write-Output "Built $dest ($($exe.Length) bytes) sha256=$hash"
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aexus-Note-windows-x64
+          path: ${{ runner.temp }}/release-assets/*
+
+      - name: Publish Windows installer to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $env:RUNNER_TEMP "release-assets"
+          gh release upload $env:TAG `
+            (Join-Path $outDir "Aexus-Note-$env:VERSION-windows-x64-setup.exe") `
+            (Join-Path $outDir "Aexus-Note-$env:VERSION-windows-x64-setup.exe.sha256") `
+            --clobber
+
+  macos-arm64:
+    name: macOS arm64 (.dmg)
+    needs: prepare-release
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-arm64
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Fetch draw.io desktop app.asar (${{ env.DRAWIO_VERSION }})
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/drawio-mac"
+          mkdir -p "${dir}"
+          curl -fsSL --retry 3 -o "${dir}/drawio.zip" \
+            "https://github.com/jgraph/drawio-desktop/releases/download/v${DRAWIO_VERSION}/draw.io-arm64-${DRAWIO_VERSION}.zip"
+          unzip -oq "${dir}/drawio.zip" 'draw.io.app/Contents/Resources/app.asar*' -d "${dir}"
+          echo "DRAWIO_ASAR_PATH=${dir}/draw.io.app/Contents/Resources/app.asar" >> "${GITHUB_ENV}"
+
+      - name: Build macOS arm64 app and DMG
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-app.sh scripts/build-dmg.sh
+          ./scripts/build-app.sh
+          out_dir="${RUNNER_TEMP}/release-assets"
+          mkdir -p "${out_dir}"
+          dmg_name="Aexus-Note-${VERSION}-macos-arm64.dmg"
+          ./scripts/build-dmg.sh "target/release/bundle/macos/Aexus-Note.app" "${out_dir}/${dmg_name}"
+          (cd "${out_dir}" && shasum -a 256 "${dmg_name}" > "${dmg_name}.sha256")
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aexus-Note-macos-arm64
+          path: ${{ runner.temp }}/release-assets/*
+
+      - name: Publish macOS DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/release-assets"
+          gh release upload "${TAG}" \
+            "${out_dir}/Aexus-Note-${VERSION}-macos-arm64.dmg" \
+            "${out_dir}/Aexus-Note-${VERSION}-macos-arm64.dmg.sha256" \
+            --clobber

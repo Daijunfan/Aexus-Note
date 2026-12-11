@@ -9,7 +9,7 @@
  *   AEXUS_CROSS_AUDIT_TIMEOUT_MS=120000
  *
  * Replace the single double-quoted AUDIT_ROOT sentinel with the JSON string
- * literal for the exact aexus-cross-manager-<suffix> directory under /tmp
+ * literal for the exact aexus-manager-<suffix> directory under /tmp
  * (or /private/tmp) or the actual Windows Temp directory. No trailing slash.
  * Use only a temporary copy. Seed an unlocked synthetic note in that isolated
  * database and replace the single NOTE_PDF_ID sentinel with its validated UUID.
@@ -166,7 +166,7 @@
     const path = normalizePath(AUDIT_ROOT, 'Manager audit root', platform);
     const base = path.slice(0, path.lastIndexOf('/'));
     const directory = path.slice(path.lastIndexOf('/') + 1);
-    assert(/^aexus-cross-manager-[A-Za-z0-9_-]+$/.test(directory), 'Expected one dedicated Manager audit directory');
+    assert(/^aexus-manager-[A-Za-z0-9_-]+$/.test(directory), 'Expected one dedicated Manager audit directory');
     const validBase = platform === 'macOS' ? base === '/private/tmp' :
       /^[A-Z]:\/(?:Users\/[^/]+\/AppData\/Local\/Temp|Windows\/(?:System)?Temp|AexusCrossAudit\/tmp)$/i.test(base);
     assert(validBase, 'Manager audit root must be a direct child of an approved temporary directory');

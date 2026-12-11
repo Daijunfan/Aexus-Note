@@ -2,7 +2,7 @@
 /**
  * Manager-only genuine headless smoke/capture driver. AUTHORED, NOT EXECUTED.
  *
- * node scripts/cross/browser_acceptance.mjs --db /tmp/aexus-cross-manager-ID/browser-run/qa.sqlite
+ * node scripts/cross/browser_acceptance.mjs --db /tmp/aexus-manager-ID/browser-run/qa.sqlite
  *   --reference-manifest /tmp/.../reference/audit-manifest.json --output /tmp/.../browser-captures
  * Optional: --base-url http://127.0.0.1:1420 --bridge-url http://127.0.0.1:14731
  *   --entities JSON_FILE_OR_INLINE --timeout-ms 30000
@@ -67,7 +67,7 @@ const settingsTabs = {
   general: /^(通用|常规|General)$/, editor: /^(编辑器|Editor)$/,
   lock: /^(笔记锁|笔记锁定|Note Lock)$/, data: /^(数据与备份|Data & Backup)$/,
 };
-const REFERENCE_AUDIT = '/tmp/aexus-cross-manager-wind9n3j/main-ref/Sources/AexusNotesApp/OffscreenVisualAudit.swift';
+const REFERENCE_AUDIT = '/tmp/aexus-manager-wind9n3j/main-ref/Sources/AexusNotesApp/OffscreenVisualAudit.swift';
 const now = () => new Date().toISOString();
 const sha = value => createHash('sha256').update(value).digest('hex');
 const json = value => JSON.stringify(value, null, 2) + '\n';
@@ -210,9 +210,9 @@ async function prepare() {
     expectedDB = await fs.realpath(path.resolve(args.db));
     const parts = expectedDB.split(path.sep);
     if (!(/^\/(?:private\/)?tmp\//.test(expectedDB) &&
-          parts.some(part => part.startsWith('aexus-cross-manager-')) &&
+          parts.some(part => part.startsWith('aexus-manager-')) &&
           parts.some(part => part.startsWith('browser-')))) {
-      throw new Blocked('--db must be a copied fixture under /tmp/aexus-cross-manager-*/browser-*');
+      throw new Blocked('--db must be a copied fixture under /tmp/aexus-manager-*/browser-*');
     }
     const dbStat = await fs.stat(expectedDB);
     if (!dbStat.isFile() || dbStat.nlink !== 1) throw new Blocked('DB must be an independent regular file, not a hard link');

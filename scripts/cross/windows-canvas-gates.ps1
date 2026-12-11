@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $auditRoot = 'C:\AexusCrossAudit'
-$share = '\\Mac\Home\develop\CS\Aexus-Note-cross'
+$share = '\\Mac\Home\develop\CS\Aexus-Notes'
 $worktree = "$auditRoot\worktree"
 $statusPath = "$share\Discussion\status\windows-canvas-gates.json"
 function Status([string]$phase,[object]$detail) { @{phase=$phase;detail=$detail;time=(Get-Date).ToString('o')} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $statusPath -Encoding UTF8 }

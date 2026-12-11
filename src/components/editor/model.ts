@@ -137,7 +137,7 @@ export function safeURL(value: unknown): string | undefined {
 export function inlineLinkHref(value: unknown): string | undefined {
   const link = record(value);
   const noteId = text(record(link.note).noteId);
-  if (noteId) return UUID.test(noteId) ? "aexus-cross://note/" + noteId.toUpperCase() : undefined;
+  if (noteId) return UUID.test(noteId) ? "aexus://note/" + noteId.toUpperCase() : undefined;
   return safeURL(record(link.url)._0);
 }
 export function modifierLabel(): string {

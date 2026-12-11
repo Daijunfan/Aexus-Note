@@ -1,17 +1,17 @@
 [package]
-name = "aexus-note-cross"
+name = "aexus-note"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-default-run = "Aexus-Note-cross"
+default-run = "Aexus-Note"
 
 [lib]
-name = "aexus_note_cross"
+name = "aexus_note"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "Aexus-Note-cross"
+name = "Aexus-Note"
 path = "src/main.rs"
 
 [build-dependencies]

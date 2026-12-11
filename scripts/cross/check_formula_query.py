@@ -641,7 +641,7 @@ def main() -> int:
     args.work_dir = args.work_dir.expanduser().resolve()
     protected = [Path(REFERENCE_ROOT), Path("/Applications/Aexus-Note.app"),
                  Path.home() / "Library/Application Support/AexusNotes",
-                 Path.home() / "Library/Application Support/Aexus-Note-cross"]
+                 Path.home() / "Library/Application Support/Aexus-Note"]
     if any(args.work_dir == p or p in args.work_dir.parents for p in protected):
         parser.error("--work-dir must be a synthetic location outside reference/live data paths")
     if args.timeout <= 0 or not math.isfinite(args.timeout):

@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $auditRoot = 'C:\AexusCrossAudit'
-$sourceZip = '\\Mac\Home\develop\CS\Aexus-Note-cross\Discussion\status\windows-source.zip'
-$statusPath = '\\Mac\Home\develop\CS\Aexus-Note-cross\Discussion\status\windows-warmup.json'
+$sourceZip = '\\Mac\Home\develop\CS\Aexus-Notes\Discussion\status\windows-source.zip'
+$statusPath = '\\Mac\Home\develop\CS\Aexus-Notes\Discussion\status\windows-warmup.json'
 $worktree = "$auditRoot\worktree"
 function Write-AuditStatus([string]$phase, [string]$detail) { @{phase=$phase;detail=$detail;time=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath $statusPath -Encoding UTF8 }
 try {

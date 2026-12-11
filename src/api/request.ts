@@ -32,7 +32,7 @@ async function browserRequest<T>(operation: string, payload: RequestPayload): Pr
   if (!contentType.includes('application/json')) {
     throw new WorkspaceRequestError(
       operation,
-      'The local Rust workspace bridge is unavailable. Open Aexus-Note-cross or start the configured development bridge.',
+      'The local Rust workspace bridge is unavailable. Open Aexus-Note or start the configured development bridge.',
       'BRIDGE_UNAVAILABLE',
     );
   }

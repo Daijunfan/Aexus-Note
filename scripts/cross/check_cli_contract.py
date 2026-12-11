@@ -2,7 +2,7 @@
 """Manager-only public CLI contract acceptance; Python standard library only.
 
 Required: --cross-cli --reference-cli --work-dir (an existing owned
-/tmp/aexus-cross-manager-* directory). Creates a unique cli-contract-* child;
+/tmp/aexus-manager-* directory). Creates a unique cli-contract-* child;
 all DBs, attachments, input/output files and logs remain inside that child.
 The Swift reference binary must itself be inside the SAME owned manager tree.
 No RPC, mocked storage, GUI launch, build, git, cleanup or real user DB.
@@ -93,9 +93,9 @@ def manager_root(path: Path) -> Path:
     try:
         first = resolved.relative_to(temporary).parts[0]
     except (ValueError, IndexError) as exc:
-        raise ValueError("work/reference path must be inside /tmp/aexus-cross-manager-*") from exc
-    if not first.startswith("aexus-cross-manager-") or first == "aexus-cross-manager-":
-        raise ValueError("A dedicated aexus-cross-manager-* root is required")
+        raise ValueError("work/reference path must be inside /tmp/aexus-manager-*") from exc
+    if not first.startswith("aexus-manager-") or first == "aexus-manager-":
+        raise ValueError("A dedicated aexus-manager-* root is required")
     root = temporary / first
     info = root.stat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or root.is_symlink():
@@ -124,8 +124,8 @@ def parse_args() -> argparse.Namespace:
             setattr(args, field, executable)
         if manager_root(args.reference_cli) != root:
             raise ValueError("Reference binary and --work-dir must share the same isolated manager root")
-        if not args.cross_cli.name.lower().startswith("aexus-cross"):
-            raise ValueError("--cross-cli must name the actual aexus-cross CLI, never the GUI app")
+        if args.cross_cli.name.lower() not in {"aexus", "aexus.exe"}:
+            raise ValueError("--cross-cli must name the actual aexus CLI, never the GUI app")
         if args.reference_cli.name.lower() not in {"aexus", "aexus.exe"}:
             raise ValueError("--reference-cli must be the isolated aexus CLI, never AexusNotesApp")
         if args.cross_cli == args.reference_cli:

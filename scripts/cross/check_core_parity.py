@@ -44,7 +44,7 @@ from typing import Any
 import uuid
 
 
-TEST_PASSWORD = "aexus-cross-fixture-only-2026"
+TEST_PASSWORD = "aexus-fixture-only-2026"
 WRONG_PASSWORD = "incorrect-aexus-fixture-password"
 SECRET = "synthetic-lock-sentinel-研究跨端"
 VIEW_TYPES = {"list", "board", "table", "calendar", "gallery", "timeline"}
@@ -69,7 +69,7 @@ class Blocked(RuntimeError):
 
 
 def uid(name: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, "aexus-cross-parity/" + name)).upper()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "aexus-parity/" + name)).upper()
 
 
 def json_dump(value: Any) -> str:
@@ -995,7 +995,7 @@ def check_database_import(h: Harness) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cross-cli", type=Path, required=True, help="Built aexus-cross CLI binary; never builds it.")
+    parser.add_argument("--cross-cli", type=Path, required=True, help="Built aexus CLI binary; never builds it.")
     parser.add_argument("--reference-cli", type=Path, required=True, help="Original headless aexus CLI binary.")
     parser.add_argument("--work-dir", type=Path, required=True, help="Parent for a new, uniquely owned synthetic run directory.")
     parser.add_argument("--timeout", type=float, default=45, help="Maximum seconds per CLI request (default: 45).")

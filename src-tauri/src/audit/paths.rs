@@ -6,7 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const ROOT_PREFIX: &str = "aexus-cross-manager-";
+const ROOT_PREFIX: &str = "aexus-manager-";
 
 pub(super) struct IsolatedFile {
     pub(super) path: PathBuf,

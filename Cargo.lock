@@ -44,68 +44,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "aexus-note-canvas"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "flate2",
- "quick-xml 0.37.5",
- "regex",
- "serde",
- "serde_json",
- "unicode-normalization",
- "unicode-segmentation",
- "urlencoding",
- "uuid",
-]
-
-[[package]]
-name = "aexus-note-cli"
-version = "0.1.0"
-dependencies = [
- "aexus-note-canvas",
- "aexus-note-core",
- "aexus-note-native-text",
- "base64 0.22.1",
- "chrono",
- "serde_json",
- "unicode-segmentation",
- "uuid",
-]
-
-[[package]]
-name = "aexus-note-core"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "aexus-note-canvas",
- "base64 0.22.1",
- "chrono",
- "directories",
- "encoding_rs",
- "flate2",
- "mime_guess",
- "pbkdf2",
- "quick-xml 0.37.5",
- "rand",
- "regex",
- "rusqlite",
- "same-file",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "symphonia",
- "tempfile",
- "thiserror 2.0.21",
- "unicode-normalization",
- "unicode-segmentation",
- "uuid",
-]
-
-[[package]]
-name = "aexus-note-cross"
-version = "0.1.0"
+name = "aexus-note"
+version = "2.0.0"
 dependencies = [
  "aexus-note-canvas",
  "aexus-note-core",
@@ -146,8 +86,68 @@ dependencies = [
 ]
 
 [[package]]
+name = "aexus-note-canvas"
+version = "2.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "flate2",
+ "quick-xml 0.37.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "urlencoding",
+ "uuid",
+]
+
+[[package]]
+name = "aexus-note-cli"
+version = "2.0.0"
+dependencies = [
+ "aexus-note-canvas",
+ "aexus-note-core",
+ "aexus-note-native-text",
+ "base64 0.22.1",
+ "chrono",
+ "serde_json",
+ "unicode-segmentation",
+ "uuid",
+]
+
+[[package]]
+name = "aexus-note-core"
+version = "2.0.0"
+dependencies = [
+ "aes-gcm",
+ "aexus-note-canvas",
+ "base64 0.22.1",
+ "chrono",
+ "directories",
+ "encoding_rs",
+ "flate2",
+ "mime_guess",
+ "pbkdf2",
+ "quick-xml 0.37.5",
+ "rand",
+ "regex",
+ "rusqlite",
+ "same-file",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "symphonia",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "uuid",
+]
+
+[[package]]
 name = "aexus-note-native-text"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "block2",
  "libloading",

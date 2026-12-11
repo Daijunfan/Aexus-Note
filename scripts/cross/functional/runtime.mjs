@@ -110,7 +110,7 @@ export class Harness {
   async prepare() {
     this.database = await fs.realpath(path.resolve(this.args.db));
     const parts = this.database.split(path.sep);
-    if (!parts.some(part => part.startsWith('aexus-cross-manager-') || part === 'test-results') ||
+    if (!parts.some(part => part.startsWith('aexus-manager-') || part === 'test-results') ||
         !parts.some(part => part.startsWith('browser-functional-') || part.startsWith('functional-')) ||
         parts.includes('AexusNotes') || inside(this.database, '/Users/djf/develop/CS/Aexus-Notes')) {
       throw new Blocked('Require a disposable functional DB in a Manager-owned isolated directory');
@@ -120,7 +120,7 @@ export class Harness {
     const requested = path.resolve(this.args.output);
     const parent = await fs.realpath(path.dirname(requested));
     this.output = path.join(parent, path.basename(requested));
-    if (!this.output.split(path.sep).some(part => part.startsWith('aexus-cross-manager-') || part === 'test-results') ||
+    if (!this.output.split(path.sep).some(part => part.startsWith('aexus-manager-') || part === 'test-results') ||
         inside(this.output, '/Users/djf/develop/CS/Aexus-Notes') || inside(this.output, '/Applications')) {
       throw new Blocked('Report output must be Manager-owned isolated storage');
     }

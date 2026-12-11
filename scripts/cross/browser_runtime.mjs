@@ -101,9 +101,9 @@ export async function createManagedRuntime({ caseRoot, referenceManifestPath, so
   const root = path.join(parent, path.basename(requested));
   const parts = root.split(path.sep);
   requireValue(/^\/(?:private\/)?tmp\//.test(root) &&
-    parts.some(part => part.startsWith('aexus-cross-manager-')) &&
+    parts.some(part => part.startsWith('aexus-manager-')) &&
     parts.some(part => part.startsWith('browser-')),
-  '--case-root must be a fresh /tmp/aexus-cross-manager-*/browser-* directory');
+  '--case-root must be a fresh /tmp/aexus-manager-*/browser-* directory');
   try {
     const stat = await fs.lstat(root);
     requireValue(stat.isDirectory() && !stat.isSymbolicLink() && (await fs.readdir(root)).length === 0,

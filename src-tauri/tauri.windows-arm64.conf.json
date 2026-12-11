@@ -4,7 +4,7 @@
       "../Resources/drawio-webapp/": "drawio-webapp/",
       "../Resources/drawio-bridge/": "drawio-bridge/",
       "../Resources/native/pdfium/chromium-8193/win-arm64/": "pdfium/",
-      "../target/aarch64-pc-windows-msvc/release/aexus-cross.exe": "aexus-cross.exe"
+      "../target/aarch64-pc-windows-msvc/release/aexus.exe": "aexus.exe"
     }
   }
 }

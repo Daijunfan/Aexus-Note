@@ -111,7 +111,7 @@ impl AexusStore {
         }
         let dirs = directories::BaseDirs::new()
             .ok_or_else(|| Error::Message("Application data directory is unavailable".into()))?;
-        let parent = dirs.data_local_dir().join("Aexus-Note-cross");
+        let parent = dirs.data_local_dir().join("AexusNotes");
         if !parent.is_absolute() {
             return Err(Error::Message("Application data directory must be absolute".into()));
         }
