@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, FolderCog, Hash, MoreHorizontal, Pencil, Plus, Search, Tag, Trash2, X } from 'lucide-react';
+import { FolderCog, Hash, MoreHorizontal, Pencil, Plus, Search, Tag, Trash2, X } from 'lucide-react';
 import { request } from '../../api';
 import { formatForDisplay } from '../common/formulaDisplay';
 import type { SidebarProps } from './props';
@@ -8,7 +8,7 @@ import type { SidebarNote, SidebarSmartFolder, SidebarTag } from './model';
 import * as sidebarApi from './sidebarApi';
 import { SmartFolderEditor } from './SmartFolderEditor';
 import { useSidebarProjection } from './useSidebarProjection';
-import { anchorAt, SidebarConfirmDialog, SidebarMenu, SidebarTextDialog, useSidebarLabels } from './ui';
+import { anchorAt, NoteTextSymbol, SidebarConfirmDialog, SidebarMenu, SidebarTextDialog, useSidebarLabels } from './ui';
 import type { MenuAnchor, SidebarMenuItem, TextDialogState } from './ui';
 
 interface TagsSidebarProps extends SidebarProps { selectTagRequest?: string | null; onSelectTagRequestConsumed?: () => void; createSmartFolderRequest?: number | null; onCreateSmartFolderRequestConsumed?: () => void; viewState?: TagsSidebarViewState; onViewStateChange?: (state: TagsSidebarViewState) => void }
@@ -166,7 +166,7 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
         : !loading && <p className="ax-sidebar-hint"><Tag size={14} />{l('在笔记中添加 #标签，即可在这里筛选。', 'Add #tags in your notes to filter them here.')}</p>}
     </div>
     {hasFilters && <><div className="ax-sidebar-hairline" /><div className="ax-tag-results"><header><div><strong>{l(filteredNotes.length + ' 条匹配笔记', filteredNotes.length + ' Matching Notes')}</strong><span title={filterTitle}>{filterTitle}</span></div><button type="button" onClick={() => { setSelectedTags(new Set()); setSelectedFolderId(null); setQuery(''); }}>{l('清除', 'Clear')}</button></header>
-      <div className="ax-tag-result-list">{filteredNotes.map(note => <button type="button" key={note.id} className={note.id === selectedId ? 'is-selected' : undefined} onClick={() => onSelect(note.id, 'notes')}><FileText size={14} /><span>{formatForDisplay(note.title) || l('未命名笔记', 'Untitled Note')}</span></button>)}
+      <div className="ax-tag-result-list">{filteredNotes.map(note => <button type="button" key={note.id} className={note.id === selectedId ? 'is-selected' : undefined} onClick={() => onSelect(note.id, 'notes')}><NoteTextSymbol size={14} /><span>{formatForDisplay(note.title) || l('未命名笔记', 'Untitled Note')}</span></button>)}
         {!loading && filteredNotes.length === 0 && <p className="ax-sidebar-hint">{l('没有符合条件的笔记。', 'No notes match the current filters.')}</p>}</div>
     </div></>}
     {menu && <SidebarMenu anchor={menu.anchor} items={menu.items} onClose={closeMenu} />}

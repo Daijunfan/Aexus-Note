@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, FileText, Folder, LockKeyhole, X } from 'lucide-react';
+import { Check, Layers, X } from 'lucide-react';
+import { PageBadge } from '../workspace/PageNavigation';
 import type { TreeRow } from './model';
 
 export type Labeler = (chinese: string, english: string) => string;
@@ -20,12 +21,58 @@ export function useSidebarLabels(): Labeler {
 export function isMacPlatform(): boolean { return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform); }
 export function primaryModifier(event: { metaKey: boolean; ctrlKey: boolean }): boolean { return isMacPlatform() ? event.metaKey : event.ctrlKey; }
 export function primaryKey(): string { return isMacPlatform() ? '⌘' : 'Ctrl+'; }
+export function FolderSymbol({ className = 'ax-sidebar-row-icon is-folder' }: { className?: string }) {
+  return <svg className={className} viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2.2 4.35C2.2 3.16 3.16 2.2 4.35 2.2H7.22C7.82 2.2 8.39 2.45 8.8 2.89L9.65 3.82C9.88 4.07 10.2 4.21 10.54 4.21H15.65C16.84 4.21 17.8 5.17 17.8 6.36V11.65C17.8 12.84 16.84 13.8 15.65 13.8H4.35C3.16 13.8 2.2 12.84 2.2 11.65V4.35Z" />
+  </svg>;
+}
+export function NoteTextSymbol({ className = 'ax-sidebar-row-icon is-note', size }: { className?: string; size?: number }) {
+  return <svg className={className} width={size} height={size ? Math.round(size * 16 / 18) : undefined} viewBox="0 0 18 16" fill="none" stroke="currentColor" aria-hidden="true">
+    <rect x="1.55" y="1.75" width="14.9" height="12.5" rx="2.1" strokeWidth="1.42" />
+    <path d="M1.85 3.6C1.85 2.66 2.61 1.9 3.55 1.9H14.45C15.39 1.9 16.15 2.66 16.15 3.6V5.15H1.85V3.6Z" fill="currentColor" stroke="none" />
+    <path d="M4.25 7.75H13.75M4.25 9.95H13.75M4.25 12.1H9.8" strokeWidth="1.2" strokeLinecap="round" />
+  </svg>;
+}
+export function DocTextSymbol({ className = 'ax-sidebar-row-icon is-doc', size }: { className?: string; size?: number }) {
+  return <svg className={className} width={size} height={size ? Math.round(size * 18 / 16) : undefined} viewBox="0 0 16 18" fill="none" stroke="currentColor" aria-hidden="true">
+    <path d="M4.15 1.65H9.55L13.5 5.6V14.35C13.5 15.45 12.6 16.35 11.5 16.35H4.15C3.05 16.35 2.15 15.45 2.15 14.35V3.65C2.15 2.55 3.05 1.65 4.15 1.65Z" strokeWidth="1.4" strokeLinejoin="round" />
+    <path d="M9.4 1.75V4.65C9.4 5.26 9.89 5.75 10.5 5.75H13.4" strokeWidth="1.28" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M4.85 8.9H10.8M4.85 11.25H10.8M4.85 13.6H8.3" strokeWidth="1.18" strokeLinecap="round" />
+  </svg>;
+}
+function LockDocSymbol({ className = 'ax-sidebar-row-icon is-doc is-note' }: { className?: string }) {
+  return <svg className={className} viewBox="0 0 16 18" fill="none" stroke="currentColor" aria-hidden="true">
+    <path d="M4.15 1.65H9.55L13.5 5.6V14.35C13.5 15.45 12.6 16.35 11.5 16.35H4.15C3.05 16.35 2.15 15.45 2.15 14.35V3.65C2.15 2.55 3.05 1.65 4.15 1.65Z" strokeWidth="1.4" strokeLinejoin="round" />
+    <path d="M9.4 1.75V4.65C9.4 5.26 9.89 5.75 10.5 5.75H13.4" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    <rect x="5.2" y="10.2" width="5.2" height="3.9" rx="0.9" fill="currentColor" stroke="none" />
+    <path d="M6.25 10.2V9.1C6.25 8.24 6.94 7.55 7.8 7.55C8.66 7.55 9.35 8.24 9.35 9.1V10.2" strokeWidth="1.2" strokeLinecap="round" />
+  </svg>;
+}
+export function DisclosureChevronSymbol({ expanded }: { expanded: boolean }) {
+  return <svg className={'ax-tree-chevron-icon' + (expanded ? ' is-expanded' : '')} viewBox="0 0 8 12" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M1.85 1.85L6.05 6L1.85 10.15" />
+  </svg>;
+}
 export function RowIcon({ row }: { row: Pick<TreeRow, 'kind' | 'icon' | 'isLocked'> }) {
-  const className = row.kind === 'notes' ? 'ax-sidebar-row-icon is-note' : 'ax-sidebar-row-icon';
-  if (row.isLocked) return <LockKeyhole className={className} size={14} aria-hidden="true" />;
-  if (row.icon && /[^\x00-\x7F]/.test(row.icon) && !row.icon.includes('.')) return <span className="ax-sidebar-page-icon" aria-hidden="true">{row.icon}</span>;
-  if (row.kind === 'folder') return <Folder className={className} size={14} aria-hidden="true" />;
-  return <FileText className={className} size={14} aria-hidden="true" />;
+  const trimmed = row.icon.trim();
+  const isNote = row.kind === 'notes';
+  let glyph: ReactNode;
+  if (row.isLocked) {
+    glyph = <LockDocSymbol className={isNote ? 'ax-sidebar-row-icon is-doc is-note' : 'ax-sidebar-row-icon is-doc'} />;
+  } else if (trimmed && /[^\x00-\x7F]/.test(trimmed) && !trimmed.includes('.')) {
+    glyph = <span className="ax-sidebar-page-icon" aria-hidden="true">{trimmed}</span>;
+  } else if (row.kind === 'folder') {
+    glyph = <FolderSymbol />;
+  } else if (isNote) {
+    glyph = <NoteTextSymbol />;
+  } else if (trimmed === 'square.stack.3d.up') {
+    glyph = <Layers className="ax-sidebar-row-icon is-symbol" strokeWidth={1.6} aria-hidden="true" />;
+  } else if (trimmed && !['doc', 'doc.text', 'doc.richtext', 'note.text'].includes(trimmed)) {
+    glyph = <span className="ax-sidebar-row-icon is-symbol" aria-hidden="true"><PageBadge icon={trimmed} size={14} /></span>;
+  } else {
+    glyph = <DocTextSymbol />;
+  }
+  return <span className="ax-sidebar-row-icon-box" aria-hidden="true">{glyph}</span>;
 }
 export interface MenuAnchor {
   left: number; top: number; bottom: number; right?: number;

@@ -6,7 +6,7 @@ import { formatForDisplay } from '../common/formulaDisplay';
 import type { SidebarProps } from './props';
 import type { SidebarNote } from './model';
 import { errorMessage, loadNotes } from './sidebarApi';
-import { useSidebarLabels } from './ui';
+import { DocTextSymbol, NoteTextSymbol, useSidebarLabels } from './ui';
 
 interface AttachmentSummary { id: string; noteId: string; filename: string; kind: string; byteSize: number }
 interface DeletedSummary { id: string; kind: 'notes' | 'notion' }
@@ -82,7 +82,7 @@ export function TrashSidebar({ revision, onError, onFilterChange, initialKind }:
     return () => { active = false; };
   }, [revision, epoch, onError]);
   useEffect(() => { onFilterChange?.({ trashKind: initialFilter.current }); }, [onFilterChange]);
-  const filters = [{ kind: null, title: l('全部', 'All'), icon: Trash2 }, { kind: 'notes' as const, title: l('笔记', 'Notes'), icon: FileText }, { kind: 'notion' as const, title: l('块页面', 'Block Pages'), icon: File }];
+  const filters = [{ kind: null, title: l('全部', 'All'), icon: Trash2 }, { kind: 'notes' as const, title: l('笔记', 'Notes'), icon: NoteTextSymbol }, { kind: 'notion' as const, title: l('块页面', 'Block Pages'), icon: DocTextSymbol }];
   return <section className="ax-sidebar-panel ax-trash-sidebar" aria-label={l('最近删除', 'Recently Deleted')}>
     <header className="ax-sidebar-header ax-sidebar-tall-header"><h2>{l('最近删除', 'Recently Deleted')}</h2></header><div className="ax-sidebar-hairline" />
     {error && <div className="ax-sidebar-error" role="alert"><span>{error}</span><button type="button" onClick={() => setEpoch(value => value + 1)}>{l('重试', 'Retry')}</button></div>}
