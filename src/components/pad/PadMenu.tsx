@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
+import { useWorkspaceStore } from '../../store/workspace';
 
 interface PadMenuProps {
   title: string;
@@ -18,9 +19,11 @@ interface PadMenuProps {
 
 /** Arrowless, viewport-clamped menu matching WorkspaceDropdownKit. */
 export function PadMenu({ title, label, children, width = 248, maxHeight: heightLimit = 560, className = '', disabled, contextPoint, onPresent, mode = 'menu' }: PadMenuProps) {
+  const isPadActive = useWorkspaceStore((state) => state.section === 'pad');
   const [open, setOpen] = useState(false);
   const [point, setPoint] = useState<{x: number; y: number} | null>(null);
-  useEffect(() => { if (contextPoint && !disabled) { setPoint(contextPoint); setOpen(true); } }, [contextPoint?.version, disabled]);
+  useEffect(() => { if (!isPadActive) { setOpen(false); setPoint(null); } }, [isPadActive]);
+  useEffect(() => { if (contextPoint && !disabled && isPadActive) { setPoint(contextPoint); setOpen(true); } }, [contextPoint?.version, disabled, isPadActive]);
   const [position, setPosition] = useState<CSSProperties>({ visibility: 'hidden' });
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -92,7 +95,7 @@ export function PadMenu({ title, label, children, width = 248, maxHeight: height
       onClick={() => { if (!open) onPresent?.(); setPoint(null); setOpen(value => !value); }} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); if (!open) onPresent?.(); setOpen(true); } }}>
       {label}
     </button>
-    {open && createPortal(<div ref={menu} id={id} className={`pad-menu ${mode === 'popover' ? 'pad-popover' : ''}`} role={mode === 'popover' ? 'dialog' : 'menu'} aria-label={title} style={position}
+    {open && isPadActive && createPortal(<div ref={menu} id={id} className={`pad-menu ${mode === 'popover' ? 'pad-popover' : ''}`} role={mode === 'popover' ? 'dialog' : 'menu'} aria-label={title} style={position}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }

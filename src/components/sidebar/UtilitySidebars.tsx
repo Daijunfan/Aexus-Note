@@ -89,7 +89,7 @@ export function TrashSidebar({ revision, onError, onFilterChange, initialKind }:
     <div className="ax-trash-filters">{filters.map(filter => {
       const Icon = filter.icon;
       const count = items && !error ? items.filter(item => filter.kind === null || item.kind === filter.kind).length.toLocaleString() : '—';
-      return <button type="button" className={kind === filter.kind ? 'is-selected' : undefined} key={filter.kind ?? 'all'} aria-pressed={kind === filter.kind} onClick={() => { setKind(filter.kind); onFilterChange?.({ trashKind: filter.kind }); }}><Icon size={16} /><span>{filter.title}</span><span className="ax-sidebar-count">{count}</span></button>;
+      return <button type="button" className={kind === filter.kind ? 'is-selected' : undefined} key={filter.kind ?? 'all'} aria-pressed={kind === filter.kind} onClick={() => { setKind(filter.kind); onFilterChange?.({ trashKind: filter.kind }); }}><span className="ax-trash-filter-icon" aria-hidden="true"><Icon size={15} /></span><span>{filter.title}</span><span className="ax-sidebar-count">{count}</span></button>;
     })}</div>
   </section>;
 }

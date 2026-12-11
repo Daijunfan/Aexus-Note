@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpToLine, ChevronRight, Copy, Folder, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpToLine, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
+import { FolderBadgePlusSymbol, FolderSymbol } from '../sidebar/ui';
 import type { DragEvent as ReactDragEvent, ReactNode } from 'react';
-import { useWorkspaceStore } from '../../store';
+import { afterWorkspaceInert, isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
 import { flushWorkspaceChanges } from '../../store/transitions';
 import { MapConfirmDialog } from './MapDialog';
 import { MapInlineField } from './MapObjects';
-import { MapFolderAddSymbol, TopologySymbol } from './MapSymbols';
+import { TopologySymbol } from './MapSymbols';
 import { MapPopover } from './MapPopover';
 import { errorText, mapApi, requireEntityToken } from './mapApi';
 import { mergeMapSummaries, subscribeMapSummaries } from './metadata';
@@ -34,6 +35,8 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
   const [maps, setMaps] = useState<MapSummary[]>([]);
   const [folders, setFolders] = useState<MapFolder[]>([]);
   const mapsRef = useRef<MapSummary[]>([]);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const pendingDeleteFocusId = useRef<string | null | undefined>(undefined);
   const ownedVersions = useRef(new Map<string, Map<number, number>>());
   const receiveMaps = useCallback((received: MapSummary[]) => {
     const merged = mergeMapSummaries(mapsRef.current, received);
@@ -63,13 +66,22 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     const [nextMaps, nextFolders] = await Promise.all([mapApi.list(), mapApi.folders()]);
     receiveMaps(nextMaps); setFolders(nextFolders);
   }, []);
+  const isMapActive = useWorkspaceStore(state => state.section === 'map');
+  const dirtyRef = useRef(true);
+  const lastRevisionRef = useRef<number | null>(null);
+  useEffect(() => { if (!isMapActive) setMenu(null); }, [isMapActive]);
   useEffect(() => {
+    if (lastRevisionRef.current !== revision) {
+      lastRevisionRef.current = revision;
+      dirtyRef.current = true;
+    }
+    if (!isMapActive || !dirtyRef.current) return;
     let active = true;
     void Promise.all([mapApi.list(), mapApi.folders()]).then(([nextMaps, nextFolders]) => {
-      if (active) { receiveMaps(nextMaps); setFolders(nextFolders); setError(null); }
+      if (active) { dirtyRef.current = false; receiveMaps(nextMaps); setFolders(nextFolders); setError(null); }
     }).catch((cause: unknown) => { if (active) setError(errorText(cause)); });
     return () => { active = false; };
-  }, [revision]);
+  }, [revision, isMapActive, receiveMaps]);
   useEffect(() => {
     const folderById = new Map(folders.map(folder => [folder.id, folder]));
     setFocusedFolder(current => current && folderById.has(current) ? current : null);
@@ -128,24 +140,85 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     const created = await mapApi.duplicate(id, title ? title + t(' 副本', ' Copy') : undefined);
     select(created.id);
   };
+  const flatItems = (() => {
+    const sm = [...maps].sort((a, b) => a.sortOrder - b.sortOrder || b.updatedAt - a.updatedAt);
+    const sf = [...folders].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
+    const fIds = new Set(folders.map(folder => folder.id));
+    const list: LibraryItem[] = [];
+    const visit = (parentId: string | null) => {
+      const belongs = (id: string | null) => (id && fIds.has(id) ? id : null) === parentId;
+      for (const folder of sf.filter(item => belongs(item.parentId))) {
+        list.push(asFolder(folder));
+        if (expanded.has(folder.id)) visit(folder.id);
+      }
+      for (const map of sm.filter(item => belongs(item.folderId))) list.push(asMap(map));
+    };
+    visit(null);
+    return list;
+  })();
+  const flatItemsRef = useRef<LibraryItem[]>(flatItems);
+  flatItemsRef.current = flatItems;
+  useEffect(() => registerWorkspaceCommand('file.delete', () => {
+    const focused = document.activeElement?.closest<HTMLElement>('[role="treeitem"][data-map-id]');
+    const id = focused?.dataset.mapId ?? focusedFolder ?? selected;
+    const kind = focused?.dataset.mapKind ?? (focusedFolder ? 'folder' : 'map');
+    const match = flatItemsRef.current.find(item => item.id === id && item.kind === kind);
+    if (!match) return false;
+    setDeleting(match);
+    return true;
+  }, {
+    priority: 90,
+    when: () => useWorkspaceStore.getState().section === 'map' && useWorkspaceStore.getState().focusContext === 'tree' && !useWorkspaceStore.getState().isComposing && !isTextEditingTarget(document.activeElement),
+  }), [focusedFolder, selected]);
   const remove = async () => {
     if (!deleting) return;
     const target = deleting;
+    const before = flatItemsRef.current;
+    const idx = before.findIndex(item => item.id === target.id && item.kind === target.kind);
+    const nextSibling = before.slice(idx + 1).find(item => !(item.id === target.id && item.kind === target.kind))
+      ?? before.slice(0, Math.max(0, idx)).reverse().find(item => !(item.id === target.id && item.kind === target.kind))
+      ?? null;
     await perform(async () => {
       if (target.kind === 'map') {
         const current = mapsRef.current.find(map => map.id === target.id);
         if (!current) throw new Error(t('图谱已不存在，请刷新。', 'The map no longer exists. Reload the library.'));
         await mapApi.remove(target.id, mutationToken(target.id, target.expectedUpdatedAt));
         useWorkspaceStore.getState().forgetEntity(target.id, 'map');
-        if (selected === target.id) select(mapsRef.current.find(map => map.id !== target.id)?.id ?? null);
+        if (selected === target.id) {
+          const visibleMaps = before.filter(item => item.kind === 'map');
+          const mIdx = visibleMaps.findIndex(item => item.id === target.id);
+          select(visibleMaps[mIdx + 1]?.id ?? visibleMaps[mIdx - 1]?.id ?? null);
+        }
+        if (nextSibling?.kind === 'folder') setFocusedFolder(nextSibling.id);
       } else {
         const current = folders.find(folder => folder.id === target.id);
         if (!current) throw new Error(t('文件夹已不存在，请刷新。', 'The folder no longer exists. Reload the library.'));
         await mapApi.removeFolder(target.id, target.expectedUpdatedAt);
+        if (focusedFolder === target.id) {
+          if (nextSibling?.kind === 'folder') setFocusedFolder(nextSibling.id);
+          else { setFocusedFolder(null); if (nextSibling) select(nextSibling.id); }
+        }
       }
+      pendingDeleteFocusId.current = nextSibling?.id ?? null;
       setDeleting(null);
     });
   };
+  useEffect(() => {
+    if (deleting !== null || pendingDeleteFocusId.current === undefined) return;
+    const targetId = pendingDeleteFocusId.current;
+    pendingDeleteFocusId.current = undefined;
+    const applyFocus = () => afterWorkspaceInert(() => {
+      if (!treeRef.current || treeRef.current.closest('[hidden], [inert]') || useWorkspaceStore.getState().section !== 'map') return;
+      const el = targetId
+        ? treeRef.current?.querySelector<HTMLElement>(`[role="treeitem"][data-map-id="${CSS.escape(targetId)}"]`)
+        : treeRef.current?.querySelector<HTMLElement>('[role="treeitem"]');
+      (el ?? treeRef.current)?.focus({ preventScroll: true });
+      useWorkspaceStore.getState().setFocusContext('tree');
+    });
+    applyFocus();
+    const raf = requestAnimationFrame(applyFocus);
+    return () => cancelAnimationFrame(raf);
+  }, [deleting, maps, folders]);
   const toggle = (id: string) => setExpanded(current => {
     const next = new Set(current);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -184,16 +257,32 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       if (isFolder) { setFocusedFolder(item.id); toggle(item.id); }
       else void flush().then(() => select(item.id)).catch((cause: unknown) => setError(errorText(cause)));
     };
-    return <div key={item.id} role="treeitem" aria-level={depth + 1} aria-selected={selectedRow} aria-expanded={isFolder ? open : undefined}
+    return <div key={item.id} role="treeitem" data-map-id={item.id} data-map-kind={item.kind} aria-level={depth + 1} aria-selected={selectedRow} aria-expanded={isFolder ? open : undefined}
       tabIndex={edit ? -1 : 0} className={classes} aria-current={active ? 'page' : undefined} style={{ paddingLeft: 6 + depth * 14 }}
       draggable={!edit} onDragStart={event => {
         event.dataTransfer.setData(isFolder ? folderDragType : dragType, item.id);
         event.dataTransfer.effectAllowed = 'move';
       }}
       onDragEnd={() => setDropTarget(null)} onDragOver={event => dragOver(event, target)} onDrop={event => drop(event, target)}
-      onClick={choose} onDoubleClick={() => { if (!edit && !isFolder) setRenaming(item); }}
+      onClick={event => {
+        event.currentTarget.focus({ preventScroll: true });
+        useWorkspaceStore.getState().setFocusContext('tree');
+        choose();
+      }} onDoubleClick={() => { if (!edit) setRenaming(item); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || edit) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const els = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
+          const pos = els.indexOf(event.currentTarget);
+          els[Math.max(0, Math.min(els.length - 1, pos + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
+          return;
+        }
+        if (isFolder && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+          event.preventDefault();
+          if ((event.key === 'ArrowRight') !== open) toggle(item.id);
+          return;
+        }
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); }
         if (event.key === 'F2') { event.preventDefault(); setRenaming(item); }
         if (event.key === 'Delete' || (event.key === 'Backspace' && (event.metaKey || event.ctrlKey))) {
@@ -208,10 +297,10 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       {isFolder ? <>
         <button className="map-library-disclosure" aria-label={open ? t('折叠', 'Collapse') : t('展开', 'Expand')} aria-expanded={open}
           onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); toggle(item.id); }}>
-          <ChevronRight size={12} strokeWidth={2.5} />
+          <ChevronRight size={10} strokeWidth={2.5} />
         </button>
-        <Folder size={16} fill={open ? 'currentColor' : 'none'} strokeWidth={1.7} />
-      </> : <><span className="map-library-indent" /><TopologySymbol size={16} strokeWidth={active ? 2.3 : 1.8} /></>}
+        <FolderSymbol className="map-library-folder-icon" filled={open} />
+      </> : <><span className="map-library-indent" /><TopologySymbol className="map-library-topo-icon" strokeWidth={active ? 2.1 : 1.75} /></>}
       {edit ? <MapInlineField value={edit.draft ?? edit.name} label={isFolder ? t('文件夹名称', 'Folder Name') : t('图谱名称', 'Map Name')}
         onCommit={name => saveName(edit, name)} onCancel={() => setRenaming(null)} /> : <span className="map-library-title">{item.name}</span>}
     </div>;
@@ -234,14 +323,14 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     <header onDragOver={event => dragOver(event, null)} onDrop={event => drop(event, null)}>
       <strong>{t('图谱', 'Maps')}</strong><span />
       <button className="map-icon-button" disabled={busy} title={t('新建文件夹', 'New Folder')} aria-label={t('新建文件夹', 'New Folder')}
-        onClick={() => create('folder', focusedFolder)}><MapFolderAddSymbol size={18} strokeWidth={1.65} /></button>
+        onClick={() => create('folder', focusedFolder)}><FolderBadgePlusSymbol className="map-hdr-folder-plus" /></button>
     </header>
     <button className="map-library-new" disabled={busy} title={t('新建图谱', 'Create New Map')}
-      onClick={() => create('map', focusedFolder)}><Plus size={12} strokeWidth={2.6} /><span>{t('新建图谱', 'New Map')}</span></button>
+      onClick={() => create('map', focusedFolder)}><Plus className="map-create-plus" strokeWidth={2.4} /><span>{t('新建图谱', 'New Map')}</span></button>
     {error && <div className="map-error" role="alert"><span>{error}</span><button onClick={() => {
       void reload().then(() => setError(null)).catch((cause: unknown) => setError(errorText(cause)));
     }}>{t('重新载入', 'Reload')}</button></div>}
-    <div className="map-library-tree" role="tree" aria-label={t('图谱', 'Maps')} onDragOver={event => dragOver(event, null)}
+    <div ref={treeRef} className="map-library-tree" role="tree" tabIndex={-1} aria-label={t('图谱', 'Maps')} onDragOver={event => dragOver(event, null)}
       onDrop={event => drop(event, null)} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null); }}
       onClick={event => { if (event.target instanceof Element && !event.target.closest('.map-library-row')) setFocusedFolder(null); }}
       onContextMenu={event => { event.preventDefault(); setMenu({ point: { x: event.clientX, y: event.clientY }, item: null }); }}>
@@ -255,7 +344,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     {menu && <MapPopover anchor={menu.point} onClose={() => setMenu(null)} label={t('图谱资料库操作', 'Map Library Actions')}>
       {(!target || target.kind === 'folder') && <>
         <button className="map-menu-row" onClick={() => create('map', target?.id ?? null)}><Plus size={14} /><span>{target ? t('在此文件夹新建图谱', 'New Map Here') : t('新建图谱', 'New Map')}</span></button>
-        <button className="map-menu-row" onClick={() => create('folder', target?.id ?? null)}><MapFolderAddSymbol size={14} /><span>{target ? t('新建子文件夹', 'New Subfolder') : t('新建文件夹', 'New Folder')}</span></button>
+        <button className="map-menu-row" onClick={() => create('folder', target?.id ?? null)}><FolderBadgePlusSymbol size={15} /><span>{target ? t('新建子文件夹', 'New Subfolder') : t('新建文件夹', 'New Folder')}</span></button>
         {target && <div className="map-menu-divider" />}
       </>}
       {target && <>

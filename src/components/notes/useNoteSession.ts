@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { recoverLockedNoteSession } from '../../store';
+import { discardNoteEditorPending, flushNoteEditorDrafts, subscribeNoteEditorSettled } from '../../store/workspace';
 import type { DraftRecoveryCredential } from '../../store';
 import { flushSync } from 'react-dom';
 import { request, WorkspaceRequestError } from '../../api';
@@ -25,19 +26,50 @@ const suspendedMessage = () => document.documentElement.lang.startsWith('en')
 export function useNoteSession(id: string | null, revision: number, onSaved: () => void) {
   const [note, setNote] = useState<NoteRecord | null>(null);
   const [loading, setLoading] = useState(false);
+  const [revalidatingMask, setRevalidatingMask] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveConflict, setSaveConflict] = useState(false);
   const failed = useRef(new Map<string, { message: string; conflict: boolean }>());
   const [saveState, setSaveState] = useState<'saved' | 'pending' | 'saving' | 'error'>('saved');
   const drafts = useRef(new Map<string, Draft>());
+  const pendingDiscardReload = useRef(new Set<string>());
+  const deferredExternal = useRef<{ id: string; loaded: NoteRecord; seq: number } | null>(null);
+  const noteCache = useRef(new Map<string, NoteRecord>());
   const acknowledged = useRef(new Map<string, number>());
+  const acknowledgedDoc = useRef(new Map<string, { updatedAt: number; document: unknown }>());
+  const rememberAckDoc = useCallback((noteId: string, updatedAt: number, document: unknown) => {
+    acknowledgedDoc.current.delete(noteId);
+    acknowledgedDoc.current.set(noteId, { updatedAt, document });
+    if (acknowledgedDoc.current.size > 25) {
+      const oldest = acknowledgedDoc.current.keys().next().value;
+      if (oldest !== undefined) acknowledgedDoc.current.delete(oldest);
+    }
+  }, []);
+  const cacheNote = useCallback((entry: NoteRecord) => {
+    if (editable(entry) && !entry.isLocked) {
+      noteCache.current.delete(entry.id);
+      noteCache.current.set(entry.id, entry);
+      if (noteCache.current.size > 25) {
+        const oldest = noteCache.current.keys().next().value;
+        if (oldest !== undefined) noteCache.current.delete(oldest);
+      }
+    } else {
+      noteCache.current.delete(entry.id);
+    }
+  }, []);
   const saveGeneration = useRef(new Map<string, number>());
   const noteRef = useRef(note); noteRef.current = note;
   const activeId = useRef(id); activeId.current = id;
   const loadSequence = useRef(0);
   const storeEpoch = useRef(0);
   const visibilityEpoch = useRef(0);
+  const globalEvictEpoch = useRef(0);
+  const evictEpoch = useRef(0);
+  const pendingGlobalTeardown = useRef<{ id: string; epoch: number } | null>(null);
+  const revisionRef = useRef(revision); revisionRef.current = revision;
+  const reloadingDiscard = useRef<{ id: string; owner: symbol | null; eviction: number } | null>(null);
+  const flushingForGlobalEvict = useRef<NoteRecord | null>(null);
   const editVersion = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const drain = useRef<Promise<boolean> | null>(null);
@@ -46,6 +78,8 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
   const owner = useRef<symbol | null>(null);
   useLayoutEffect(() => {
     owner.current = Symbol();
+    pendingGlobalTeardown.current = null;
+    setRevalidatingMask(false);
     return () => { owner.current = null; };
   }, [id]);
 
@@ -75,6 +109,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     if (drafts.current.size === 0) return Promise.resolve(true);
     const workspace = storeEpoch.current;
     const visibility = visibilityEpoch.current;
+    const globalEvict = globalEvictEpoch.current;
     const work = async (): Promise<boolean> => {
       while (drafts.current.size > 0) {
         const entry = drafts.current.entries().next().value as [string, Draft] | undefined;
@@ -90,11 +125,35 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
           if (storeEpoch.current !== workspace || visibilityEpoch.current !== visibility) return false;
           if (saved.id !== noteId || typeof saved.updatedAt !== 'number' || !Number.isFinite(saved.updatedAt)) throw new Error('保存响应缺少有效版本，草稿已保留。');
           acknowledged.current.set(noteId, saved.updatedAt);
+          if (editable(saved)) {
+            rememberAckDoc(noteId, saved.updatedAt, draft.document);
+          } else {
+            acknowledgedDoc.current.delete(noteId);
+          }
           saveGeneration.current.set(noteId, (saveGeneration.current.get(noteId) ?? 0) + 1);
           if (drafts.current.get(noteId)?.version === draft.version) drafts.current.delete(noteId);
           const latest = drafts.current.get(noteId);
           if (latest && typeof saved.updatedAt === 'number') latest.expectedUpdatedAt = saved.updatedAt;
-          if (activeId.current === noteId) setNote(project(saved, latest));
+          // Preserve CAS acknowledgement above even if an unscoped global eviction landed mid-save,
+          // without caching or painting until the revalidation note.get confirms the note survived.
+          if (globalEvictEpoch.current !== globalEvict) {
+            if (activeId.current === noteId && (
+              noteRef.current?.id !== noteId
+              || typeof noteRef.current.updatedAt !== 'number'
+              || noteRef.current.updatedAt < saved.updatedAt
+            )) {
+              setReloadToken((value) => value + 1);
+            }
+            if (drafts.current.size > 0) continue;
+            break;
+          }
+          // Preserve our exact authored document object reference on our own save ack so
+          // backend JSON key normalization never echoes into setContent and resets the caret/undo stack.
+          const projected = project(saved, latest ?? draft);
+          cacheNote(projected);
+          if (activeId.current === noteId) {
+            startTransition(() => setNote(projected));
+          }
         } catch (failure) {
           if (storeEpoch.current !== workspace || visibilityEpoch.current !== visibility) return false;
           const conflict = failure instanceof WorkspaceRequestError && failure.code === 'conflict';
@@ -103,49 +162,191 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
         }
       }
       setSaveState('saved');
-      savedCallback.current();
+      // In Tauri desktop, commands::request already broadcasts aexus://data-changed.
+      if (!('__TAURI_INTERNALS__' in window)) savedCallback.current();
       return true;
     };
     const promise = work().finally(() => { if (drain.current === promise) drain.current = null; });
     drain.current = promise;
     return promise;
-  }, []);
+  }, [cacheNote, rememberAckDoc]);
   const updateDocument = useCallback((document: unknown) => {
     const noteId = activeId.current;
-    const source = noteRef.current;
+    const source = noteRef.current ?? flushingForGlobalEvict.current;
     if (!noteId || !source || source.id !== noteId || !editable(source)) return;
+    if (reloadingDiscard.current?.id === noteId) return;
     const previous = drafts.current.get(noteId);
     if (previous?.protected && !source.isLocked) return;
     drafts.current.set(noteId, { document, version: ++editVersion.current, protected: source.isLocked, expectedUpdatedAt: previous?.expectedUpdatedAt ?? acknowledged.current.get(noteId) });
-    setNote((current) => current?.id === noteId && editable(current) ? { ...current, document } : current);
+    startTransition(() => {
+      setNote((current) => current?.id === noteId && editable(current) ? { ...current, document } : current);
+    });
     if (timer.current) clearTimeout(timer.current);
     if (failed.current.has(noteId)) return;
     setSaveState('pending'); setSaveError(null); setSaveConflict(false);
-    timer.current = setTimeout(() => { void flush(); }, 350);
+    timer.current = setTimeout(() => { void flush(); }, 750);
   }, [flush]);
+  const applyLoadedNote = useCallback((id: string, loaded: NoteRecord) => {
+    if (activeId.current !== id) return;
+    if (pendingGlobalTeardown.current?.id === id) pendingGlobalTeardown.current = null;
+    setRevalidatingMask(false);
+    const isDiscard = pendingDiscardReload.current.delete(id);
+    if (!isDiscard && !drafts.current.has(id) && editable(loaded)) {
+      const probeState = flushNoteEditorDrafts(id);
+      if (probeState === 'composing') {
+        deferredExternal.current = { id, loaded, seq: loadSequence.current };
+        setLoading(false);
+        return;
+      }
+    }
+    if (deferredExternal.current?.id === id) deferredExternal.current = null;
+    if (isDiscard) {
+      discardNoteEditorPending(id);
+      const freshDoc = loaded.document && typeof loaded.document === 'object'
+        ? { ...(loaded.document as Record<string, unknown>) }
+        : loaded.document;
+      const resetNote = project({ ...loaded, document: freshDoc });
+      if (typeof loaded.updatedAt === 'number' && Number.isFinite(loaded.updatedAt)) {
+        acknowledged.current.set(id, loaded.updatedAt);
+      }
+      cacheNote(resetNote);
+      setNote(resetNote);
+      setLoading(false);
+      return;
+    }
+    if (!editable(loaded)) acknowledgedDoc.current.delete(id);
+    const draft = drafts.current.get(id);
+    const existing = noteRef.current;
+    const cachedEntry = noteCache.current.get(id);
+    const ackEntry = acknowledgedDoc.current.get(id);
+    const versionMatches = !draft && editable(loaded) && typeof loaded.updatedAt === 'number'
+      && loaded.updatedAt === acknowledged.current.get(id);
+    const preservedDoc = versionMatches
+      ? (existing?.id === id && editable(existing) && existing.updatedAt === loaded.updatedAt
+        ? existing.document
+        : ackEntry && ackEntry.updatedAt === loaded.updatedAt
+          ? ackEntry.document
+          : cachedEntry && editable(cachedEntry) && cachedEntry.updatedAt === loaded.updatedAt
+            ? cachedEntry.document
+            : undefined)
+      : (cachedEntry && !draft && editable(loaded) && editable(cachedEntry)
+        && typeof loaded.updatedAt === 'number' && cachedEntry.updatedAt === loaded.updatedAt
+        ? cachedEntry.document
+        : undefined);
+    if (!draft && typeof loaded.updatedAt === 'number' && Number.isFinite(loaded.updatedAt)) {
+      acknowledged.current.set(id, loaded.updatedAt);
+      if (ackEntry && ackEntry.updatedAt !== loaded.updatedAt) acknowledgedDoc.current.delete(id);
+    }
+    if (preservedDoc !== undefined) {
+      const merged: NoteRecord = { ...loaded, document: preservedDoc };
+      cacheNote(merged);
+      if (!existing || existing.id !== id || existing.document !== preservedDoc
+        || loaded.title !== existing.title || loaded.snippet !== existing.snippet || loaded.isPinned !== existing.isPinned
+        || loaded.isDeleted !== existing.isDeleted || loaded.folderId !== existing.folderId || loaded.updatedAt !== existing.updatedAt) {
+        startTransition(() => setNote(merged));
+      }
+      setLoading(false);
+      return;
+    }
+    const projected = project(loaded, draft);
+    cacheNote(projected);
+    setNote(projected); setLoading(false);
+  }, [cacheNote]);
   useEffect(() => {
+    if (!id) return;
+    return subscribeNoteEditorSettled(id, () => {
+      const teardown = pendingGlobalTeardown.current;
+      if (teardown && teardown.id === id && teardown.epoch === globalEvictEpoch.current) {
+        const visible = noteRef.current;
+        const cleanupSource = visible?.id === id && editable(visible) ? visible : null;
+        if (cleanupSource && flushNoteEditorDrafts(id) === 'composing') return;
+        pendingGlobalTeardown.current = null;
+        noteRef.current = null;
+        flushingForGlobalEvict.current = cleanupSource;
+        try {
+          flushSync(() => {
+            setRevalidatingMask(false);
+            setNote(null);
+            setLoading(true);
+          });
+        } finally {
+          flushingForGlobalEvict.current = null;
+        }
+        return;
+      }
+      const pending = deferredExternal.current;
+      if (!pending || pending.id !== id || pending.seq !== loadSequence.current) return;
+      deferredExternal.current = null;
+      applyLoadedNote(id, pending.loaded);
+    });
+  }, [id, applyLoadedNote]);
+  useEffect(() => {
+    if (id && reloadingDiscard.current && reloadingDiscard.current.id === id && reloadingDiscard.current.owner === owner.current && reloadingDiscard.current.eviction === evictEpoch.current) {
+      return;
+    }
+    if (reloadingDiscard.current && (reloadingDiscard.current.id !== id || reloadingDiscard.current.owner !== owner.current)) {
+      reloadingDiscard.current = null;
+    }
     const current = ++loadSequence.current;
+    deferredExternal.current = null;
     if (!id) { setNote(null); setLoading(false); setError(null); return; }
     const savedAtStart = saveGeneration.current.get(id) ?? 0;
-    setLoading(true); setError(null);
+    const isSwitching = noteRef.current?.id !== id;
+    let loadingTimer: ReturnType<typeof setTimeout> | null = null;
+    if (isSwitching) {
+      // Never render an unverified cached body before note.get confirms existence and access.
+      setNote(null);
+      setLoading(false);
+      loadingTimer = setTimeout(() => {
+        if (loadSequence.current === current) setLoading(true);
+      }, 80);
+    }
+    setError(null);
     void request('note.get', { id }).then((value) => {
+      if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       if (loadSequence.current !== current) return;
-      if ((saveGeneration.current.get(id) ?? 0) !== savedAtStart) { setLoading(false); return; }
+      const needsReveal = noteRef.current?.id !== id || pendingGlobalTeardown.current?.id === id;
+      const saveAdvanced = (saveGeneration.current.get(id) ?? 0) !== savedAtStart;
+      if (saveAdvanced && !needsReveal) { setLoading(false); return; }
       const loaded = noteRecord(value);
       if (loaded.id !== id) throw new Error('笔记响应与当前选择不一致。');
-      const draft = drafts.current.get(id);
-      if (!draft && typeof loaded.updatedAt === 'number' && Number.isFinite(loaded.updatedAt)) acknowledged.current.set(id, loaded.updatedAt);
-      setNote(project(loaded, draft)); setLoading(false);
+      const ack = acknowledged.current.get(id);
+      if (saveAdvanced && editable(loaded) && ack !== undefined && (typeof loaded.updatedAt !== 'number' || loaded.updatedAt < ack)) {
+        setReloadToken((next) => next + 1);
+        return;
+      }
+      applyLoadedNote(id, loaded);
     }).catch((failure: unknown) => {
+      if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
       if (loadSequence.current === current) {
+        const text = message(failure);
+        const notFound = (failure instanceof WorkspaceRequestError && failure.code === 'not_found')
+          || /not found|does not exist|不存在|找不到/i.test(text);
+        if (notFound) {
+          pendingGlobalTeardown.current = null;
+          setRevalidatingMask(false);
+          pendingDiscardReload.current.delete(id);
+          noteCache.current.delete(id);
+          drafts.current.delete(id);
+          acknowledged.current.delete(id);
+          acknowledgedDoc.current.delete(id);
+          failed.current.delete(id);
+          deferredExternal.current = null;
+          setNote(null);
+          setLoading(false); setError(text);
+          return;
+        }
         // A failed refresh must not unmount this note's live editor or media drafts.
         // New selections never borrow the previous note; valid lock/delete responses still replace it above.
         setNote((existing) => existing?.id === id ? existing : null);
-        setLoading(false); setError(message(failure));
+        setLoading(false); setError(text);
       }
     });
-    return () => { loadSequence.current += 1; };
-  }, [id, revision, reloadToken]);
+    return () => {
+      if (loadingTimer) clearTimeout(loadingTimer);
+      loadSequence.current += 1;
+    };
+  }, [id, revision, reloadToken, applyLoadedNote]);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (drafts.current.size === 0) return;
@@ -164,6 +365,18 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
   useEffect(() => {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<NoteVisibilityInvalidation>).detail;
+      if (detail?.noteIds) {
+        const drop = new Set(detail.noteIds.map((key) => key.toLowerCase()));
+        for (const cachedId of Array.from(noteCache.current.keys())) {
+          if (drop.has(cachedId.toLowerCase())) noteCache.current.delete(cachedId);
+        }
+        for (const ackId of Array.from(acknowledgedDoc.current.keys())) {
+          if (drop.has(ackId.toLowerCase())) acknowledgedDoc.current.delete(ackId);
+        }
+      } else {
+        noteCache.current.clear();
+        acknowledgedDoc.current.clear();
+      }
       const noteId = activeId.current;
       if (!noteId || !detail) return;
       const visible = noteRef.current;
@@ -173,6 +386,9 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       // Reject the old read and any late write projection before React can paint.
       visibilityEpoch.current += 1;
       loadSequence.current += 1;
+      pendingGlobalTeardown.current = null;
+      reloadingDiscard.current = null;
+      deferredExternal.current = null;
       if (timer.current) { clearTimeout(timer.current); timer.current = null; }
       noteRef.current = null;
       const draft = drafts.current.get(noteId);
@@ -181,6 +397,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
         if (!failed.current.has(noteId)) failed.current.set(noteId, { message: suspendedMessage(), conflict: false });
       }
       flushSync(() => {
+        setRevalidatingMask(false);
         setNote(null); setError(null); setLoading(true);
         const failure = failed.current.get(noteId);
         if (failure) { setSaveState('error'); setSaveError(failure.message); setSaveConflict(failure.conflict); }
@@ -193,28 +410,173 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       noteRef.current = null;
       if (timer.current) { clearTimeout(timer.current); timer.current = null; }
       loadSequence.current += 1;
-      drafts.current.clear(); acknowledged.current.clear(); saveGeneration.current.clear(); failed.current.clear();
+      pendingGlobalTeardown.current = null;
+      setRevalidatingMask(false);
+      reloadingDiscard.current = null;
+      deferredExternal.current = null;
+      pendingDiscardReload.current.clear();
+      drafts.current.clear(); noteCache.current.clear(); acknowledged.current.clear(); acknowledgedDoc.current.clear(); saveGeneration.current.clear(); failed.current.clear();
       setSaveConflict(false);
       setNote(null); setSaveError(null); setError(null); setSaveState('saved');
       setReloadToken((value) => value + 1);
     };
+    const deleteMapKeys = <T,>(map: Map<string, T>, targets: Set<string> | null) => {
+      if (!targets) { map.clear(); return; }
+      for (const key of Array.from(map.keys())) {
+        if (targets.has(key.toLowerCase())) map.delete(key);
+      }
+    };
+    const deleteSetKeys = (set: Set<string>, targets: Set<string> | null) => {
+      if (!targets) { set.clear(); return; }
+      for (const key of Array.from(set.values())) {
+        if (targets.has(key.toLowerCase())) set.delete(key);
+      }
+    };
+    const evict = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string; ids?: string[]; permanent?: boolean } | undefined>).detail;
+      let targets: Set<string> | null;
+      if (Array.isArray(detail?.ids)) {
+        targets = new Set(detail.ids.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0).map((entry) => entry.toLowerCase()));
+        if (targets.size === 0) return;
+      } else if (typeof detail?.id === 'string' && detail.id) {
+        targets = new Set([detail.id.toLowerCase()]);
+      } else {
+        targets = null;
+      }
+      const permanent = detail?.permanent !== false;
+      deleteMapKeys(noteCache.current, targets);
+      if (permanent) {
+        if (targets) {
+          deleteSetKeys(pendingDiscardReload.current, targets);
+          deleteMapKeys(drafts.current, targets);
+          deleteMapKeys(acknowledged.current, targets);
+          deleteMapKeys(acknowledgedDoc.current, targets);
+          deleteMapKeys(failed.current, targets);
+          deleteMapKeys(saveGeneration.current, targets);
+        } else {
+          pendingDiscardReload.current.clear();
+        }
+        if (deferredExternal.current && (!targets || targets.has(deferredExternal.current.id.toLowerCase()))) {
+          deferredExternal.current = null;
+        }
+      }
+      const noteId = activeId.current;
+      if (!noteId || (targets && !targets.has(noteId.toLowerCase()))) return;
+      evictEpoch.current += 1;
+      loadSequence.current += 1;
+      reloadingDiscard.current = null;
+      deferredExternal.current = null;
+      if (permanent) {
+        if (targets) {
+          visibilityEpoch.current += 1;
+          pendingGlobalTeardown.current = null;
+          if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+          noteRef.current = null;
+          flushSync(() => {
+            setRevalidatingMask(false);
+            setNote(null);
+            setError(null);
+            setLoading(true);
+            setSaveConflict(false);
+            setSaveError(null);
+            setSaveState(drafts.current.size ? 'pending' : 'saved');
+            setReloadToken((value) => value + 1);
+          });
+          return;
+        }
+        // Unscoped global eviction fallback: advance globalEvictEpoch (keeping in-flight CAS
+        // acknowledgements intact), mask immediately without aborting active IME composition,
+        // and preserve any pending debounced edit until revalidation note.get completes.
+        const nextGlobalEpoch = ++globalEvictEpoch.current;
+        const visible = noteRef.current;
+        const cleanupSource = visible?.id === noteId && editable(visible) ? visible : null;
+        const probeState = cleanupSource ? flushNoteEditorDrafts(noteId) : 'clean';
+        if (probeState === 'composing') {
+          pendingGlobalTeardown.current = { id: noteId, epoch: nextGlobalEpoch };
+          flushSync(() => {
+            setRevalidatingMask(true);
+            setError(null);
+            setReloadToken((value) => value + 1);
+          });
+          return;
+        }
+        pendingGlobalTeardown.current = null;
+        noteRef.current = null;
+        flushingForGlobalEvict.current = cleanupSource;
+        try {
+          flushSync(() => {
+            setRevalidatingMask(false);
+            setNote(null);
+            setError(null);
+            setLoading(true);
+            setReloadToken((value) => value + 1);
+          });
+        } finally {
+          flushingForGlobalEvict.current = null;
+        }
+        return;
+      }
+      setReloadToken((value) => value + 1);
+    };
     window.addEventListener('aexus:note-visibility-invalidated', invalidate);
+    window.addEventListener('aexus:note-evict-cache', evict);
     window.addEventListener('aexus:store-replaced', reset);
     return () => {
       window.removeEventListener('aexus:note-visibility-invalidated', invalidate);
+      window.removeEventListener('aexus:note-evict-cache', evict);
       window.removeEventListener('aexus:store-replaced', reset);
     };
   }, []);
   const discardDraft = async () => {
     const noteId = activeId.current;
+    if (!noteId || reloadingDiscard.current) return;
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    // Preserve any settled debounced editor edits inside drafts.current in case note.get fails.
+    flushNoteEditorDrafts(noteId);
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const instance = owner.current;
     const workspace = storeEpoch.current;
-    if (drain.current) await drain.current;
-    if (storeEpoch.current !== workspace || activeId.current !== noteId) return;
-    if (noteId) { drafts.current.delete(noteId); acknowledged.current.delete(noteId); failed.current.delete(noteId); }
-    setSaveConflict(false);
-    setSaveError(null); setSaveState(drafts.current.size ? 'pending' : 'saved');
-    setReloadToken((value) => value + 1);
+    const visibility = visibilityEpoch.current;
+    const eviction = evictEpoch.current;
+    const startRevision = revisionRef.current;
+    const sameDiscard = () => owner.current === instance && storeEpoch.current === workspace
+      && visibilityEpoch.current === visibility && evictEpoch.current === eviction && activeId.current === noteId;
+    reloadingDiscard.current = { id: noteId, owner: instance, eviction };
+    try {
+      if (drain.current) await drain.current;
+      if (!sameDiscard()) return;
+      const requestSeq = ++loadSequence.current;
+      const value = await request('note.get', { id: noteId });
+      if (!sameDiscard()) return;
+      const loaded = noteRecord(value);
+      if (loaded.id !== noteId) throw new Error('笔记响应与当前选择不一致。');
+      if (editable(loaded) && (typeof loaded.updatedAt !== 'number' || !Number.isFinite(loaded.updatedAt))) {
+        throw new Error('笔记响应缺少有效版本，草稿已保留。');
+      }
+      loadSequence.current = Math.max(loadSequence.current, requestSeq) + 1;
+      noteCache.current.delete(noteId);
+      drafts.current.delete(noteId);
+      acknowledged.current.delete(noteId);
+      acknowledgedDoc.current.delete(noteId);
+      failed.current.delete(noteId);
+      deferredExternal.current = null;
+      pendingDiscardReload.current.add(noteId);
+      flushSync(() => {
+        setSaveConflict(false);
+        setSaveError(null);
+        setError(null);
+        setSaveState(drafts.current.size ? 'pending' : 'saved');
+        applyLoadedNote(noteId, loaded);
+      });
+      await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+    } finally {
+      if (reloadingDiscard.current?.owner === instance && reloadingDiscard.current.id === noteId && reloadingDiscard.current.eviction === eviction) {
+        reloadingDiscard.current = null;
+      }
+    }
+    if (revisionRef.current !== startRevision && sameDiscard()) {
+      setReloadToken((value) => value + 1);
+    }
   };
   const saveDraftAsNew = async (): Promise<string> => {
     const current = noteRef.current;
@@ -237,5 +599,5 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     if (!failed.current.get(noteId)?.conflict) failed.current.delete(noteId);
     return flush();
   };
-  return { note: note?.id === id ? note : null, setNote, loading, error, saveError, saveConflict, saveState, updateDocument, recoverAccess, flush, retrySave, discardDraft, saveDraftAsNew, reload: () => setReloadToken((value) => value + 1) };
+  return { note: note?.id === id ? note : null, setNote, loading, revalidatingMask, error, saveError, saveConflict, saveState, updateDocument, recoverAccess, flush, retrySave, discardDraft, saveDraftAsNew, reload: () => setReloadToken((value) => value + 1) };
 }

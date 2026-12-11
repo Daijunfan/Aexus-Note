@@ -1,19 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
+import { Extension } from "@tiptap/core";
 import type { Editor, JSONContent } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Plugin, TextSelection } from "@tiptap/pm/state";
+import { CalendarClock, CheckCheck, Clipboard, Columns3, Copy, Link2, ListChecks, Mic, Minus, Paperclip, PenTool, Plus, Scissors, Sigma, Square, Table2, Trash2 } from "lucide-react";
 import { withWorkspaceWriteBarrier } from "../../store";
+import { canonicalEditorTextColor } from "../../styles/theme";
+import { InlineFormatColorMenu } from "../common/InlineFormatColorMenu";
+import type { ContextMenuEntry, InlineFormatAction } from "../common/InlineFormatColorMenu";
+import { isMac, modifierLabel } from "../common/models";
+import { activeNoteHighlightHex, recordColorUsage, resolveNoteHighlightPatch } from "../common/smartColorPalette";
+import type { SmartColorPaletteKind } from "../common/smartColorPalette";
+import { UniversalColorPicker } from "../common/UniversalColorPicker";
 import StarterKit from "@tiptap/starter-kit";
 import Code from "@tiptap/extension-code";
 import { paragraphsToTipTap, tipTapToParagraphs } from "./codec";
-import { AexusInteractions, AexusLink, AexusMath, AexusOpaqueInline, AexusParagraph, AexusRun, AexusStyle } from "./extensions";
+import { AexusInteractions, AexusLink, AexusMath, AexusOpaqueInline, AexusParagraph, AexusRun, AexusStyle, interactionsKey } from "./extensions";
 import type { TaskTarget } from "./extensions";
 import { FindHighlights } from "./find";
 import { SyntaxHighlighting, syntaxKey } from "./syntax";
 import { MathNotes, mathNotesKey } from "./mathNotes";
-import { array, isRecord, jsonKey, makeParagraph, newId, noteDestination, readSegment, record, safeColor, text } from "./model";
-import { insertInlineLink, updateParagraphs } from "./commands";
-import { parseMarkdownDocument } from "./markdown";
-import { matchSmartTrigger } from "./smartInput";
+import { headingLevel, isList, array, isRecord, jsonKey, newId, noteDestination, number, readSegment, record, safeColor, text } from "./model";
+import { insertInlineLink, setRunStyle, updateParagraphs } from "./commands";
+import { looksLikeMarkdownOrLaTeX, parseMarkdownDocument } from "./markdown";
+import { BREAK_HISTORY_META, matchSmartTrigger } from "./smartInput";
 import type { SmartTrigger } from "./smartInput";
 import { matchingSlashItems, SmartMenu } from "./SmartMenu";
 import { useLanguage } from "../common/useLanguage";
@@ -23,10 +35,16 @@ import type { SmartMenuItem } from "./SmartMenu";
 import type { EditorCommandName, NoteEditorProps } from "./types";
 
 const CLIPBOARD_TYPE = "com.aexus.notes.paragraphs";
+export interface SegmentFlushHandle {
+  flush: () => boolean;
+  discard: () => void;
+  isComposing: () => boolean;
+}
 export interface RichTextSegmentProps {
   noteId: string;
   segmentId: string;
   paragraphs: unknown;
+  syncVersion?: number;
   isCurrentParagraphs: (id: string, paragraphs: unknown) => boolean;
   readOnly: boolean;
   markdown: boolean;
@@ -36,8 +54,10 @@ export interface RichTextSegmentProps {
   notes: NonNullable<NoteEditorProps["availableNotes"]>;
   tags: readonly string[];
   categories: NonNullable<NoteEditorProps["taskCategories"]>;
-  onChange: (paragraphs: unknown[]) => void;
+  onChange: (paragraphs: unknown[], options?: { breakHistory?: boolean; beforeSelection?: { from: number; to: number } }) => void;
   onReady: (id: string, editor: Editor) => () => void;
+  onFlushRegister?: (id: string, handle: SegmentFlushHandle) => () => void;
+  onCompositionSettled?: (committed: boolean) => void;
   onFocus: (id: string) => void;
   onCommand: (command: EditorCommandName, value?: unknown, editor?: Editor) => void;
   onTask: (target: TaskTarget) => void;
@@ -53,8 +73,57 @@ export interface RichTextSegmentProps {
 function freshParagraphIds(paragraphs: unknown[]): unknown[] {
   return paragraphs.map(value => {
     if (!isRecord(value)) return value;
-    return { ...value, id: newId(), runs: array(value.runs).map(run => isRecord(run) ? { ...run, id: newId() } : run) };
+    return {
+      ...value,
+      id: newId(),
+      runs: array(value.runs).map(run => {
+        if (!isRecord(run)) return run;
+        const copy: Record<string, unknown> = { ...run, id: newId() };
+        delete copy.mathResult;
+        return copy;
+      }),
+    };
   });
+}
+
+function insertPlainMultiline(editor: Editor, plain: string) {
+  const { $from } = editor.state.selection;
+  const lines = plain.split("\n");
+  if (lines.length <= 1) {
+    editor.view.dispatch(editor.state.tr.insertText(plain).setMeta(BREAK_HISTORY_META, true).scrollIntoView());
+    return;
+  }
+  const style = text($from.parent.attrs.style, "body");
+  const indentLevel = Math.max(0, Math.min(6, number($from.parent.attrs.indentLevel)));
+  const alignment = text($from.parent.attrs.alignment, "leading");
+  const codeLanguage = style === "monostyled" ? ($from.parent.attrs.codeLanguage ?? null) : null;
+  const continuationStyle = (isList(style) || style === "monostyled" || style === "blockQuote") ? style : headingLevel(style) > 0 ? "body" : style;
+  const continuationIndent = headingLevel(style) > 0 ? 0 : indentLevel;
+  let chain = editor.chain().focus().deleteSelection();
+  if (lines[0]) chain = chain.insertContent({ type: "text", text: lines[0] });
+  for (let i = 1; i < lines.length; i++) {
+    const lineText = lines[i];
+    chain = chain.splitBlock().command(({ tr }) => {
+      const next = tr.selection.$from;
+      if (next.parent.type.name === "aexusParagraph") {
+        tr.setNodeMarkup(next.before(), undefined, {
+          ...next.parent.attrs,
+          id: newId(),
+          style: continuationStyle,
+          indentLevel: continuationIndent,
+          alignment,
+          isChecked: false,
+          isCollapsed: false,
+          codeLanguage: continuationStyle === "monostyled" ? codeLanguage : null,
+          taskMeta: null,
+        });
+      }
+      if (lineText) tr.insertText(lineText);
+      tr.setMeta(BREAK_HISTORY_META, true);
+      return true;
+    });
+  }
+  chain.run();
 }
 
 function caretBounds(editor: Editor, position: number): DOMRect | null {
@@ -77,12 +146,41 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const t = useLanguage();
   const latest = useRef(props); latest.current = props;
   const editorRef = useRef<Editor | null>(null);
-  const lastEmitted = useRef(jsonKey(props.paragraphs));
-  const lastProp = useRef(jsonKey(props.paragraphs));
+  const lastEmitted = useRef("");
+  const lastEmittedParagraphs = useRef<unknown>(props.paragraphs);
+  const lastEmittedPmDoc = useRef<ProseMirrorNode | null>(null);
+  const lastPropRef = useRef<unknown>(props.paragraphs);
+  const lastProp = useRef("");
+  const pendingEmitTimer = useRef<number | null>(null);
+  const compositionTimer = useRef<number | null>(null);
+  const compositionRaf = useRef<number | null>(null);
+  const pendingBeforeSel = useRef<{ from: number; to: number } | null>(null);
+  const pendingPreBreak = useRef<{ doc: ProseMirrorNode; beforeSelection: { from: number; to: number } } | null>(null);
+  const lastSelection = useRef<{ from: number; to: number }>({ from: 1, to: 1 });
   const [trigger, setTrigger] = useState<SmartTrigger | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [selected, setSelected] = useState(0);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    from: number;
+    to: number;
+    checklistTarget: TaskTarget | null;
+    formats: Set<InlineFormatAction>;
+    textColor: string | null;
+    highlightColor: string | null;
+    hasSelection: boolean;
+  } | null>(null);
+  const [colorPicker, setColorPicker] = useState<{
+    kind: SmartColorPaletteKind;
+    origin: { x: number; y: number };
+    initialHex: string | null;
+    from: number;
+    to: number;
+  } | null>(null);
   const triggerRef = useRef<SmartTrigger | null>(null);
+  const applyingExternalRef = useRef(false);
+  const preDocSelection = useRef<{ from: number; to: number }>({ from: 1, to: 1 });
   const selectedRef = useRef(0);
   const itemsRef = useRef<SmartMenuItem[]>([]);
   const closeTrigger = () => { triggerRef.current = null; setTrigger(null); setAnchor(null); };
@@ -97,11 +195,76 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     setTrigger(next);
     setAnchor(caretBounds(editor, next.to));
   };
-  const emit = (editor: Editor) => {
+  const clearPendingEmit = () => {
+    if (pendingEmitTimer.current !== null) { window.clearTimeout(pendingEmitTimer.current); pendingEmitTimer.current = null; }
+    if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
+    if (compositionRaf.current !== null) { cancelAnimationFrame(compositionRaf.current); compositionRaf.current = null; }
+    pendingBeforeSel.current = null;
+    pendingPreBreak.current = null;
+  };
+  const emitDoc = (pmDoc: ProseMirrorNode, breakHistory: boolean, beforeSelection: { from: number; to: number }): boolean => {
+    if (lastEmittedPmDoc.current === pmDoc) return false;
+    if (pendingEmitTimer.current !== null) { window.clearTimeout(pendingEmitTimer.current); pendingEmitTimer.current = null; }
+    pendingBeforeSel.current = null;
+    const paragraphs = tipTapToParagraphs(pmDoc.toJSON());
+    lastEmittedPmDoc.current = pmDoc;
+    lastEmittedParagraphs.current = paragraphs;
+    lastEmitted.current = "";
+    latest.current.onChange(paragraphs, { breakHistory, beforeSelection: { ...beforeSelection } });
+    return true;
+  };
+  const flushPendingEmit = (target?: Editor | null): boolean => {
+    const instance = target ?? editorRef.current;
+    if (!instance || instance.isDestroyed || instance.view.composing || !instance.isEditable) return false;
+    let emitted = false;
+    const pre = pendingPreBreak.current;
+    if (pre) {
+      pendingPreBreak.current = null;
+      emitted = emitDoc(pre.doc, false, pre.beforeSelection) || emitted;
+    }
+    if (pendingEmitTimer.current !== null || lastEmittedPmDoc.current !== instance.state.doc) {
+      emitted = emitDoc(instance.state.doc, false, pendingBeforeSel.current ?? preDocSelection.current) || emitted;
+    }
+    return emitted;
+  };
+  const discardPendingEmit = (target?: Editor | null) => {
+    clearPendingEmit();
+    const instance = target ?? editorRef.current;
+    if (instance && !instance.isDestroyed) {
+      lastEmittedPmDoc.current = null;
+      lastEmitted.current = "";
+      lastPropRef.current = null;
+      lastProp.current = "";
+    }
+  };
+  const scheduleEmit = (editor: Editor, breakHistory = false) => {
     if (editor.isDestroyed || editor.view.composing || !editor.isEditable) return;
-    const paragraphs = tipTapToParagraphs(editor.getJSON());
-    const key = jsonKey(paragraphs);
-    if (key !== lastEmitted.current) { lastEmitted.current = key; latest.current.onChange(paragraphs); }
+    if (breakHistory) {
+      const pre = pendingPreBreak.current;
+      pendingPreBreak.current = null;
+      if (pre) emitDoc(pre.doc, false, pre.beforeSelection);
+      emitDoc(editor.state.doc, true, preDocSelection.current);
+      return;
+    }
+    if (pendingEmitTimer.current !== null) window.clearTimeout(pendingEmitTimer.current);
+    pendingEmitTimer.current = window.setTimeout(() => {
+      pendingEmitTimer.current = null;
+      flushPendingEmit();
+    }, 140);
+  };
+  const openWikiTitle = (rawTitle: string) => {
+    const clean = rawTitle.trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    const match = latest.current.notes.find(note => note.title.trim().toLowerCase() === lower);
+    if (match) { latest.current.onOpenNote(match.id); return; }
+    if (!latest.current.readOnly && latest.current.onCreateNote) {
+      const captured = latest.current;
+      void withWorkspaceWriteBarrier(async () => {
+        const id = await captured.onCreateNote?.(clean);
+        if (id) captured.onOpenNote(id);
+      }).catch(error => captured.onError(error instanceof Error ? error.message : editorText("无法创建链接笔记", "Unable to create the linked note")));
+    }
   };
   const applyNote = (noteId: string, title: string, target: SmartTrigger) => {
     const active = editorRef.current;
@@ -123,44 +286,102 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       onFind: () => latest.current.onCommand("find", undefined, editorRef.current ?? undefined),
       onLink: () => latest.current.onCommand("link", undefined, editorRef.current ?? undefined),
       onOpenNote: (id, subId) => latest.current.onOpenNote(id, subId),
+      onOpenWiki: title => openWikiTitle(title),
       onSelectTag: tag => latest.current.onSelectTag(tag),
       onTask: target => latest.current.onTask(target),
       onBlock: (command, value) => latest.current.onCommand(command, value, editorRef.current ?? undefined),
     }),
     MathNotes.configure({ enabled: props.mathNotes, linesBefore: () => latest.current.linesBefore }),
+    Extension.create({
+      name: "aexusPreSelection",
+      addProseMirrorPlugins() {
+        return [new Plugin({
+          state: {
+            init: (_, state) => {
+              preDocSelection.current = { from: state.selection.from, to: state.selection.to };
+              return null;
+            },
+            apply: (tr, _prev, oldState) => {
+              if (applyingExternalRef.current) {
+                preDocSelection.current = { from: tr.selection.from, to: tr.selection.to };
+                return null;
+              }
+              if (tr.docChanged) {
+                const prevSel = { from: oldState.selection.from, to: oldState.selection.to };
+                if (tr.getMeta(BREAK_HISTORY_META) === true) {
+                  if ((pendingEmitTimer.current !== null || (lastEmittedPmDoc.current && lastEmittedPmDoc.current !== oldState.doc)) && !pendingPreBreak.current) {
+                    pendingPreBreak.current = { doc: oldState.doc, beforeSelection: pendingBeforeSel.current ?? prevSel };
+                  }
+                } else if (pendingBeforeSel.current === null) {
+                  pendingBeforeSel.current = prevSel;
+                }
+                preDocSelection.current = prevSel;
+              }
+              return null;
+            },
+          },
+        })];
+      },
+    }),
   ], [props.noteId, props.segmentId, props.markdown, props.mathNotes, props.sortChecked]);
 
   const editor = useEditor({
     extensions, content: paragraphsToTipTap(props.paragraphs), editable: !props.readOnly,
     immediatelyRender: false, shouldRerenderOnTransaction: false, enableInputRules: false, enablePasteRules: false,
-    onCreate: ({ editor: instance }) => { editorRef.current = instance; },
+    onCreate: ({ editor: instance }) => {
+      editorRef.current = instance;
+      lastEmittedPmDoc.current = instance.state.doc;
+      const sel = { from: instance.state.selection.from, to: instance.state.selection.to };
+      lastSelection.current = sel;
+      preDocSelection.current = sel;
+    },
     onFocus: () => latest.current.onFocus(latest.current.segmentId),
-    onUpdate: ({ editor: instance }) => { emit(instance); updateTrigger(instance, true); },
-    onSelectionUpdate: ({ editor: instance }) => updateTrigger(instance, false),
+    onBlur: () => { flushPendingEmit(); },
+    onUpdate: ({ editor: instance, transaction }) => {
+      scheduleEmit(instance, transaction.getMeta(BREAK_HISTORY_META) === true);
+      lastSelection.current = { from: instance.state.selection.from, to: instance.state.selection.to };
+      updateTrigger(instance, true);
+    },
+    onSelectionUpdate: ({ editor: instance }) => {
+      lastSelection.current = { from: instance.state.selection.from, to: instance.state.selection.to };
+      updateTrigger(instance, false);
+    },
     editorProps: {
       attributes: { class: "ax-editor-prosemirror", role: "textbox", "aria-label": editorText("笔记正文", "Note Body"), "aria-multiline": "true", spellcheck: "false" },
       handleKeyDown: (view, event) => {
-        if (view.composing || event.isComposing || !triggerRef.current) return false;
+        if (view.composing || event.isComposing || event.keyCode === 229 || !triggerRef.current) return false;
         const items = itemsRef.current;
         if (event.key === "Escape") { event.preventDefault(); closeTrigger(); return true; }
         if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
           const index = (selectedRef.current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
           selectedRef.current = index; setSelected(index); event.preventDefault(); return true;
         }
-        if ((event.key === "Enter" || event.key === "Tab") && items.length) {
-          event.preventDefault(); items[Math.min(selectedRef.current, items.length - 1)].activate(); return true;
+        if (event.key === "Enter" || event.key === "Tab") {
+          if (items.length) { event.preventDefault(); items[Math.min(selectedRef.current, items.length - 1)].activate(); return true; }
+          closeTrigger();
         }
         return false;
       },
       handleDOMEvents: {
         compositionend: () => {
-          queueMicrotask(() => {
+          if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
+          if (compositionRaf.current !== null) { cancelAnimationFrame(compositionRaf.current); compositionRaf.current = null; }
+          const finish = () => {
+            compositionRaf.current = null;
+            compositionTimer.current = null;
             const instance = editorRef.current;
-            if (instance && !instance.isDestroyed) {
-              instance.view.dispatch(instance.state.tr.setMeta(syntaxKey, true).setMeta(mathNotesKey, true).setMeta("addToHistory", false));
-              emit(instance); updateTrigger(instance, true);
+            if (!instance || instance.isDestroyed) return;
+            // ProseMirror keeps view.composing true briefly across its Safari/WKWebView grace period.
+            if (instance.view.composing) {
+              compositionTimer.current = window.setTimeout(finish, 25);
+              return;
             }
-          });
+            instance.view.dispatch(instance.state.tr.setMeta(interactionsKey, true).setMeta(syntaxKey, true).setMeta(mathNotesKey, true).setMeta("addToHistory", false));
+            const committed = flushPendingEmit(instance);
+            updateTrigger(instance, true);
+            latest.current.onCompositionSettled?.(committed);
+          };
+          compositionRaf.current = requestAnimationFrame(finish);
           return false;
         },
         copy: (view, event) => {
@@ -177,10 +398,10 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           if (!view.editable || view.state.selection.empty || !event.clipboardData) return false;
           const content = view.state.selection.content().content.toJSON() as JSONContent[] | null;
           const paragraphs = tipTapToParagraphs({ type: "doc", content: content ?? [] });
-          const plain = view.state.doc.textBetween(view.state.selection.from, view.state.selection.to, "\n");
+          const plain = view.state.doc.textBetween(view.state.selection.from, view.state.selection.to, "\n", node => text(record(node.attrs.raw).text));
           event.clipboardData.setData("text/plain", plain);
           event.clipboardData.setData(CLIPBOARD_TYPE, JSON.stringify({ paragraphs, isInlineFragment: paragraphs.length === 1, endsWithNewline: plain.endsWith("\n") }));
-          event.preventDefault(); view.dispatch(view.state.tr.deleteSelection().scrollIntoView()); return true;
+          event.preventDefault(); view.dispatch(view.state.tr.deleteSelection().setMeta(BREAK_HISTORY_META, true).scrollIntoView()); return true;
         },
       },
       handlePaste: (view, event) => {
@@ -195,7 +416,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
             if (paragraphs.length) {
               const content = paragraphsToTipTap(paragraphs).content ?? [];
               if (view.state.selection.$from.parent.attrs.style === "monostyled") {
-                view.dispatch(view.state.tr.insertText(paragraphs.map(paragraph => array(record(paragraph).runs).map(run => text(record(run).text)).join("")).join("\n")));
+                insertPlainMultiline(instance, paragraphs.map(paragraph => array(record(paragraph).runs).map(run => text(record(run).text)).join("")).join("\n"));
               } else instance.commands.insertContent(payload.isInlineFragment === true && content.length === 1 ? content[0].content ?? [] : content);
               event.preventDefault(); return true;
             }
@@ -208,7 +429,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         plain = plain.replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
         if (plain.endsWith("\n") && plain !== "\n" && !plain.slice(0, -1).includes("\n")) plain = plain.slice(0, -1);
         if (view.state.selection.$from.parent.attrs.style === "monostyled") {
-          view.dispatch(view.state.tr.insertText(plain)); event.preventDefault(); return true;
+          insertPlainMultiline(instance, plain); event.preventDefault(); return true;
         }
         // Preserve a copied note URL (or the label of one complete HTML link) without importing foreign markup.
         let noteURL = noteDestination(plain) ? plain.trim() : "";
@@ -225,8 +446,13 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           instance.commands.insertContent({ type: "text", text: plain, marks: [{ type: "aexusLink", attrs: { target: { url: { _0: noteURL } } } }] });
           event.preventDefault(); return true;
         }
-        const segments = latest.current.markdown ? parseMarkdownDocument(plain, latest.current.notes)
-          : [{ richText: { id: newId(), paragraphs: plain.split("\n").map(line => makeParagraph("body", line)) } }];
+        const { $from, $to } = view.state.selection;
+        const replacingEntireLine = $from.sameParent($to) && $from.parentOffset === 0 && $to.parentOffset === $to.parent.content.size;
+        if (!latest.current.markdown || !looksLikeMarkdownOrLaTeX(plain, replacingEntireLine)) {
+          insertPlainMultiline(instance, plain);
+          event.preventDefault(); return true;
+        }
+        const segments = parseMarkdownDocument(plain, latest.current.notes);
         const nonRich = segments.some(segment => readSegment(segment).kind !== "richText");
         if (nonRich) {
           instance.commands.deleteSelection();
@@ -235,7 +461,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           const paragraphs = segments.flatMap(segment => array(readSegment(segment).data.paragraphs));
           const content = paragraphsToTipTap(paragraphs).content ?? [];
           const single = !plain.includes("\n") && content.length === 1;
-          if (single && view.state.selection.$from.parent.textContent.trim()
+          if (single && !replacingEntireLine && $from.parent.textContent.trim()
             && text(record(paragraphs[0]).style) !== "body") instance.commands.insertContent({ type: "text", text: plain });
           else instance.commands.insertContent(single && text(record(paragraphs[0]).style) === "body" ? content[0].content ?? [] : content);
         }
@@ -273,14 +499,56 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     }
   }, [editor, mathContext, props.mathNotes, props.readOnly]);
   useEffect(() => {
-    const key = jsonKey(props.paragraphs);
-    if (!editor || editor.isDestroyed || key === lastProp.current || editor.view.composing
+    const captured = editor;
+    const handle: SegmentFlushHandle = {
+      flush: () => flushPendingEmit(captured),
+      discard: () => discardPendingEmit(captured),
+      isComposing: () => !!captured && !captured.isDestroyed && (captured.view.composing || compositionTimer.current !== null || compositionRaf.current !== null),
+    };
+    const unregister = props.onFlushRegister?.(props.segmentId, handle);
+    return () => {
+      flushPendingEmit(captured);
+      clearPendingEmit();
+      unregister?.();
+    };
+  }, [editor, props.segmentId, props.onFlushRegister]);
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || editor.view.composing
         || !props.isCurrentParagraphs(props.segmentId, props.paragraphs)) return;
+    if (props.paragraphs === lastEmittedParagraphs.current && lastEmittedPmDoc.current === editor.state.doc) {
+      lastPropRef.current = props.paragraphs;
+      lastProp.current = "";
+      return;
+    }
+    const key = jsonKey(props.paragraphs);
+    if (props.paragraphs === lastPropRef.current && key === (lastEmitted.current || (lastEmitted.current = jsonKey(lastEmittedParagraphs.current)))) return;
+    lastPropRef.current = props.paragraphs;
     lastProp.current = key;
-    if (key === lastEmitted.current) return;
-    editor.commands.setContent(paragraphsToTipTap(props.paragraphs), { emitUpdate: false });
+    const emittedKey = lastEmitted.current || (lastEmitted.current = jsonKey(lastEmittedParagraphs.current));
+    if (key === emittedKey && lastEmittedPmDoc.current === editor.state.doc) return;
+    const wasFocused = editor.isFocused;
+    const prevFrom = editor.state.selection.from;
+    const prevTo = editor.state.selection.to;
+    clearPendingEmit();
+    applyingExternalRef.current = true;
+    try {
+      editor.commands.setContent(paragraphsToTipTap(props.paragraphs), { emitUpdate: false });
+      if (wasFocused) {
+        const max = Math.max(0, editor.state.doc.content.size);
+        const from = Math.max(0, Math.min(max, prevFrom));
+        const to = Math.max(0, Math.min(max, prevTo));
+        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.between(editor.state.doc.resolve(from), editor.state.doc.resolve(to))).setMeta("addToHistory", false));
+      }
+    } finally {
+      applyingExternalRef.current = false;
+    }
+    pendingBeforeSel.current = null;
+    pendingPreBreak.current = null;
+    preDocSelection.current = { from: editor.state.selection.from, to: editor.state.selection.to };
+    lastEmittedPmDoc.current = editor.state.doc;
+    lastEmittedParagraphs.current = props.paragraphs;
     lastEmitted.current = key;
-  }, [editor, props.isCurrentParagraphs, props.paragraphs, props.segmentId]);
+  }, [editor, props.isCurrentParagraphs, props.paragraphs, props.segmentId, props.syncVersion]);
 
   const items: SmartMenuItem[] = [];
   if (trigger && editor) {
@@ -352,11 +620,196 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       }
     }
   }
+  const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (props.readOnly || !editor || editor.isDestroyed || !editor.isEditable) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const coords = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+    let checklistTarget: TaskTarget | null = null;
+    const paragraphs: { id: string; pos: number; size: number; isChecklist: boolean }[] = [];
+    editor.state.doc.forEach((node, pos) => {
+      if (node.type.name === "aexusParagraph") {
+        paragraphs.push({ id: String(node.attrs.id ?? ""), pos, size: node.nodeSize, isChecklist: node.attrs.style === "checklist" });
+      }
+    });
+    const probePos = coords?.pos ?? editor.state.selection.from;
+    const hitIdx = paragraphs.findIndex(item => probePos >= item.pos && probePos <= item.pos + item.size);
+    const chosenIdx = [hitIdx, hitIdx - 1, hitIdx + 1].find(idx => idx >= 0 && idx < paragraphs.length && paragraphs[idx].isChecklist);
+    if (chosenIdx !== undefined) {
+      const target = paragraphs[chosenIdx];
+      checklistTarget = { editor, paragraphId: target.id, position: target.pos, anchor: new DOMRect(event.clientX, event.clientY, 1, 1) };
+    }
+    const formats = new Set<InlineFormatAction>();
+    if (editor.isActive("bold")) formats.add("bold");
+    if (editor.isActive("italic")) formats.add("italic");
+    if (editor.isActive("underline")) formats.add("underline");
+    if (editor.isActive("strike")) formats.add("strike");
+    if (editor.isActive("code")) formats.add("inlineCode");
+    const styleAttrs = editor.getAttributes("aexusStyle");
+    const { from, to } = editor.state.selection;
+    setColorPicker(null);
+    setCtxMenu({
+      x: event.clientX,
+      y: event.clientY,
+      from,
+      to,
+      checklistTarget,
+      formats,
+      textColor: canonicalEditorTextColor(styleAttrs.textColorHex) ?? (typeof styleAttrs.textColorHex === "string" ? styleAttrs.textColorHex : null),
+      highlightColor: activeNoteHighlightHex(styleAttrs.highlight, styleAttrs.highlightHex),
+      hasSelection: !editor.state.selection.empty,
+    });
+  };
+  const copySelection = (cut: boolean) => {
+    if (!editor || editor.isDestroyed || editor.state.selection.empty) return;
+    const { from, to } = editor.state.selection;
+    const plain = editor.state.doc.textBetween(from, to, "\n", node => text(record(node.attrs.raw).text));
+    const ran = typeof document.execCommand === "function" && document.execCommand(cut ? "cut" : "copy");
+    if (!ran && navigator.clipboard?.writeText) {
+      const docAtCopy = editor.state.doc;
+      void navigator.clipboard.writeText(plain).then(() => {
+        if (!cut || editor.isDestroyed || !editor.isEditable || editor.state.doc !== docAtCopy) return;
+        editor.view.dispatch(editor.state.tr.delete(from, to).scrollIntoView());
+      }).catch(() => {
+        if (cut) latest.current.onError(editorText("无法写入剪贴板，已保留选中文本。", "Could not access the clipboard. Your selection was kept."));
+      });
+    }
+  };
+  const pastePlain = () => {
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
+    if (navigator.clipboard?.readText) {
+      void navigator.clipboard.readText().then(raw => {
+        if (!raw || editor.isDestroyed || !editor.isEditable) return;
+        const normalized = raw.replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
+        insertPlainMultiline(editor, normalized);
+      }).catch(() => undefined);
+    }
+  };
+  const pasteClipboard = () => {
+    if (!editor || editor.isDestroyed || !editor.isEditable) return;
+    const ran = typeof document.execCommand === "function" && document.execCommand("paste");
+    if (!ran) pastePlain();
+  };
+  const mod = modifierLabel();
+  const shiftOpt = isMac() ? "⇧⌥" : "Ctrl+Shift+";
+  const ctxItems: ContextMenuEntry[] = ctxMenu && editor ? [
+    ...(ctxMenu.checklistTarget ? [{
+      id: "task-meta-top",
+      label: t("设置分类与截止日期…", "Set Category & Due Date…"),
+      icon: <CalendarClock size={13.5} />,
+      onSelect: () => latest.current.onTask(ctxMenu.checklistTarget!),
+    } satisfies ContextMenuEntry] : []),
+    {
+      type: "submenu",
+      id: "checklist-sub",
+      label: t("清单", "Checklist"),
+      icon: <ListChecks size={13.5} />,
+      items: [
+        { id: "toggle-checklist", label: t("切换清单", "Toggle Checklist"), icon: <ListChecks size={13} />, onSelect: () => latest.current.onCommand("checklist", undefined, editor) },
+        { id: "check-all", label: t("全部勾选", "Check All"), icon: <CheckCheck size={13} />, onSelect: () => latest.current.onCommand("checkAll", undefined, editor) },
+        { id: "uncheck-all", label: t("全部取消勾选", "Uncheck All"), icon: <Square size={13} />, onSelect: () => latest.current.onCommand("uncheckAll", undefined, editor) },
+        { id: "delete-checked", label: t("删除已勾选项", "Delete Checked Items"), icon: <Trash2 size={13} />, onSelect: () => latest.current.onCommand("deleteChecked", undefined, editor) },
+        { type: "separator" },
+        {
+          id: "task-meta-sub",
+          label: t("设置分类与截止日期…", "Set Category & Due Date…"),
+          icon: <CalendarClock size={13} />,
+          disabled: !ctxMenu.checklistTarget,
+          onSelect: () => { if (ctxMenu.checklistTarget) latest.current.onTask(ctxMenu.checklistTarget); },
+        },
+      ],
+    },
+    {
+      type: "submenu",
+      id: "insert-sub",
+      label: t("插入", "Insert"),
+      icon: <Plus size={13.5} />,
+      items: [
+        { id: "ins-table", label: t("表格", "Table"), icon: <Table2 size={13} />, onSelect: () => latest.current.onCommand("table", undefined, editor) },
+        { id: "ins-sketch", label: t("手绘涂鸦", "Sketch"), icon: <PenTool size={13} />, onSelect: () => latest.current.onCommand("sketch", undefined, editor) },
+        { id: "ins-audio", label: t("语音录音", "Audio Recording"), icon: <Mic size={13} />, onSelect: () => latest.current.onCommand("audio", undefined, editor) },
+        { id: "ins-latex", label: t("LaTeX 公式", "LaTeX Equation"), icon: <Sigma size={13} />, onSelect: () => latest.current.onCommand("latex", undefined, editor) },
+        { id: "ins-attach", label: t("附件…", "Attachment…"), icon: <Paperclip size={13} />, onSelect: () => latest.current.onCommand("attachment", undefined, editor) },
+        { id: "ins-divider", label: t("分割线", "Divider"), icon: <Minus size={13} />, onSelect: () => latest.current.onCommand("divider", undefined, editor) },
+        { id: "ins-link", label: t("添加链接…", "Add Link…"), icon: <Link2 size={13} />, onSelect: () => latest.current.onCommand("link", undefined, editor) },
+        { type: "separator" },
+        { id: "ins-db", label: t("数据库", "Database"), icon: <Table2 size={13} />, onSelect: () => latest.current.onCommand("database", "table", editor) },
+        { id: "ins-board", label: t("看板", "Kanban Board"), icon: <Columns3 size={13} />, onSelect: () => latest.current.onCommand("database", "board", editor) },
+      ],
+    },
+    { type: "separator" },
+    { id: "cut", label: t("剪切", "Cut"), icon: <Scissors size={13} />, shortcut: `${mod}X`, disabled: !ctxMenu.hasSelection, onSelect: () => copySelection(true) },
+    { id: "copy", label: t("拷贝", "Copy"), icon: <Copy size={13} />, shortcut: `${mod}C`, disabled: !ctxMenu.hasSelection, onSelect: () => copySelection(false) },
+    { id: "paste", label: t("粘贴", "Paste"), icon: <Clipboard size={13} />, shortcut: `${mod}V`, onSelect: pasteClipboard },
+    { id: "paste-plain", label: t("粘贴并匹配样式", "Paste and Match Style"), shortcut: isMac() ? `${shiftOpt}${mod}V` : `${shiftOpt}V`, onSelect: pastePlain },
+    { type: "separator" },
+    { id: "select-all", label: t("全选", "Select All"), shortcut: `${mod}A`, onSelect: () => { editor.chain().focus().selectAll().run(); } },
+  ] : [];
   itemsRef.current = items;
-  return <div className="ax-editor-rich-segment" data-segment-id={props.segmentId}>
+  return <div className="ax-editor-rich-segment" data-segment-id={props.segmentId}
+    onMouseDown={event => {
+      if (event.button === 2 && editor && !editor.isDestroyed && !editor.state.selection.empty) {
+        const hit = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+        const { from, to } = editor.state.selection;
+        if (hit && hit.pos >= from && hit.pos <= to) event.preventDefault();
+      }
+    }}
+    onContextMenu={handleContextMenu}>
     <EditorContent editor={editor} />
     {trigger && editor && !editor.isDestroyed && !props.readOnly && <SmartMenu anchor={anchor}
       contextElement={editor.view.dom} getCaret={() => caretBounds(editor, trigger.to)} kind={trigger.kind} query={trigger.query} items={items} selected={selected}
       onSelect={index => { selectedRef.current = index; setSelected(index); }} onClose={closeTrigger} />}
+    {ctxMenu && editor && !editor.isDestroyed && !props.readOnly && <InlineFormatColorMenu
+      point={{ x: ctxMenu.x, y: ctxMenu.y }}
+      activeFormats={ctxMenu.formats}
+      activeTextColor={ctxMenu.textColor}
+      activeHighlightColor={ctxMenu.highlightColor}
+      onFormat={action => {
+        const max = editor.state.doc.content.size;
+        editor.chain().focus().setTextSelection({ from: Math.min(ctxMenu.from, max), to: Math.min(ctxMenu.to, max) }).run();
+        latest.current.onCommand(action, undefined, editor);
+      }}
+      onTextColor={hex => {
+        const max = editor.state.doc.content.size;
+        editor.chain().focus().setTextSelection({ from: Math.min(ctxMenu.from, max), to: Math.min(ctxMenu.to, max) }).run();
+        latest.current.onCommand("textColor", hex, editor);
+      }}
+      onHighlightColor={hex => {
+        const max = editor.state.doc.content.size;
+        editor.chain().focus().setTextSelection({ from: Math.min(ctxMenu.from, max), to: Math.min(ctxMenu.to, max) }).run();
+        latest.current.onCommand("highlight", hex, editor);
+      }}
+      onOpenCustomColor={(kind, origin) => {
+        setColorPicker({ kind, origin, initialHex: kind === "textColor" ? ctxMenu.textColor : ctxMenu.highlightColor, from: ctxMenu.from, to: ctxMenu.to });
+      }}
+      items={ctxItems}
+      onClose={() => setCtxMenu(null)}
+    />}
+    {colorPicker && editor && !editor.isDestroyed && !props.readOnly && <UniversalColorPicker
+      anchor={colorPicker.origin}
+      initialHex={colorPicker.initialHex}
+      kind={colorPicker.kind}
+      title={colorPicker.kind === "textColor" ? t("自定义文字颜色", "Custom Text Color") : t("自定义高亮颜色", "Custom Highlight Color")}
+      onChange={hex => {
+        const max = editor.state.doc.content.size;
+        const from = Math.min(colorPicker.from, max);
+        const to = Math.min(colorPicker.to, max);
+        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.between(editor.state.doc.resolve(from), editor.state.doc.resolve(to))));
+        const patch = colorPicker.kind === "textColor" ? { textColorHex: hex } : resolveNoteHighlightPatch(hex);
+        setRunStyle(editor, patch, false);
+      }}
+      onCommit={hex => {
+        recordColorUsage(colorPicker.kind, hex);
+        const max = editor.state.doc.content.size;
+        editor.chain().focus().setTextSelection({ from: Math.min(colorPicker.from, max), to: Math.min(colorPicker.to, max) }).run();
+        latest.current.onCommand(colorPicker.kind === "textColor" ? "textColor" : "highlight", hex, editor);
+      }}
+      onReset={() => {
+        const max = editor.state.doc.content.size;
+        editor.chain().focus().setTextSelection({ from: Math.min(colorPicker.from, max), to: Math.min(colorPicker.to, max) }).run();
+        latest.current.onCommand(colorPicker.kind === "textColor" ? "textColor" : "highlight", null, editor);
+      }}
+      onClose={() => setColorPicker(null)}
+    />}
   </div>;
 }

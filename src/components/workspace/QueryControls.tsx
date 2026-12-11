@@ -114,14 +114,14 @@ export function QueryControls({ database, config, query, onQuery, onConfig, onDa
         placeholder={t('搜索记录…', 'Search rows…')} aria-label={t('搜索记录', 'Search rows')} />
         {query && <button aria-label={t('清除搜索', 'Clear search')} onClick={() => onQuery('')}><X size={11} /></button>}</label>
       <Popover width={520} className={`ax-control-pill ${filterCount ? 'is-active' : ''}`} title={t('复合筛选', 'Compound Filters')}
-        label={<><ListFilter size={14} />{t('筛选', 'Filter')}{filterCount > 0 && ' · ' + filterCount}</>}>
+        label={<><ListFilter size={12} />{t('筛选', 'Filter')}{filterCount > 0 && ' · ' + filterCount}</>}>
         <div className="ax-control-popover"><label className="ax-check-line"><input type="checkbox" checked={current?.showCompleted ?? true}
           onChange={event => save({ viewTabs: config.viewTabs.map(tab => tab.id === current?.id ? { ...tab, showCompleted: event.target.checked } : tab) })} />{t('包含已完成项目', 'Include completed items')}</label>
           <FilterEditor group={config.filterGroup} database={database} config={config} onChange={filterGroup => save({ filterGroup })} />
         </div>
       </Popover>
       <Popover width={390} className={`ax-control-pill ${config.sortRules.length ? 'is-active' : ''}`} title={t('多级排序', 'Multi-level Sort')}
-        label={<><ArrowUpDown size={14} />{t('排序', 'Sort')}{config.sortRules.length > 0 && ' · ' + config.sortRules.length}</>}>
+        label={<><ArrowUpDown size={12} />{t('排序', 'Sort')}{config.sortRules.length > 0 && ' · ' + config.sortRules.length}</>}>
         <div className="ax-control-popover"><strong>{t('排序规则', 'Sort Rules')}</strong>
           {config.sortRules.map((rule, index) => <div className="ax-control-line" key={rule.id}><span className="ax-muted">{index + 1}</span>
             <Select value={rule.field} options={fieldOptions(database, config)} onChange={field => save({ sortRules: config.sortRules.map(value => value.id === rule.id ? { ...value, field } : value) })} />
@@ -132,7 +132,7 @@ export function QueryControls({ database, config, query, onQuery, onConfig, onDa
         </div>
       </Popover>
       <Popover width={250} className={`ax-control-pill ${grouped ? 'is-active' : ''}`} title={t('分组', 'Group')}
-        label={<><PanelsTopLeft size={14} />{grouped && currentGroup ? t('分组：', 'Group: ') + currentGroup : t('分组', 'Group')}</>}>
+        label={<><PanelsTopLeft size={12} />{grouped && currentGroup ? t('分组：', 'Group: ') + currentGroup : t('分组', 'Group')}</>}>
         <div className="ax-control-popover"><Select value={config.groupBy.field} options={groupOptions}
           onChange={field => save({ groupBy: { ...config.groupBy, field } })} />
           <label className="ax-check-line"><input type="checkbox" checked={config.groupBy.ascending} onChange={event => save({ groupBy: { ...config.groupBy, ascending: event.target.checked } })} />{t('升序排列', 'Ascending')}</label>
@@ -141,8 +141,8 @@ export function QueryControls({ database, config, query, onQuery, onConfig, onDa
         </div>
       </Popover>
       {advancedCount > 0 && <button type="button" className="ax-control-pill is-active" onClick={() => openSchema('formulas')}>
-        <Sigma size={13} />{t('公式', 'Formulas')} · {advancedCount}</button>}
-      <Popover width={268} title={t('数据库工具', 'Database Tools')} className="ax-control-pill ax-db-more" label={<><MoreHorizontal size={14} />{!compact && t('工具', 'Tools')}</>}>
+        <Sigma size={12} />{t('公式', 'Formulas')} · {advancedCount}</button>}
+      <Popover width={268} title={t('数据库工具', 'Database Tools')} className="ax-control-pill ax-db-more" label={<><MoreHorizontal size={12} />{!compact && t('工具', 'Tools')}</>}>
         {close => <><span className="ax-menu-heading">{t('结构与自动化', 'Schema & Automation')}</span>
           <MenuRow icon={Settings2} onClick={() => { close(); openSchema('properties'); }}>{t('属性、公式与关联', 'Properties, Formulas & Relations')}</MenuRow>
           <MenuRow icon={Sparkles} onClick={() => { close(); openSchema('templates'); }}>{t('行模板', 'Row Templates')}</MenuRow>

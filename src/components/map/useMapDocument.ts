@@ -6,6 +6,7 @@ import type { EntityConflict } from './conflicts';
 import { snapshotMap } from './mapRecovery';
 import type { MapSnapshot } from './mapRecovery';
 import { registerWorkspaceFlush } from '../../store/transitions';
+import { useWorkspaceStore } from '../../store/workspace';
 import type { DetachedNote, MapDocument } from './types';
 import { subscribeMapStore, useMapStoreLease } from './storeLifetime';
 import { mapVisibility, useMapVisibility } from './mapVisibility';
@@ -65,10 +66,31 @@ export function useMapDocument(id: string | null, revision: number) {
     });
     return () => { mounted.current = false; unregister(); unsubscribe(); if (!store.current()) reset(); };
   }, [store, setRecovery]);
+  const isMapActive = useWorkspaceStore(state => state.section === 'map');
+  const dirtyRef = useRef(true);
+  const lastLoadKeyRef = useRef('');
   useEffect(() => {
+    const loadKey = `${id ?? ''}:${revision}:${visibility}`;
+    const prevParts = lastLoadKeyRef.current.split(':');
+    const visibilityChanged = prevParts.length === 3 && prevParts[2] !== String(visibility);
+    if (lastLoadKeyRef.current !== loadKey) {
+      lastLoadKeyRef.current = loadKey;
+      dirtyRef.current = true;
+    }
     let active = true;
-    if (!id) { mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setLoading(false); return; }
+    if (!id) { dirtyRef.current = false; mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setLoading(false); return; }
     const changedMap = mapRef.current?.id !== id;
+    if (visibilityChanged && !isMapActive) {
+      // Keep hidden visibility-invalidated projections empty and unverified until reactivated.
+      mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setVerified(null); setLoading(false);
+      return;
+    }
+    if (!isMapActive && !changedMap) return;
+    if (!isMapActive && changedMap) {
+      mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setLoading(false);
+      return;
+    }
+    if (!dirtyRef.current && !changedMap) return;
     if (changedMap) { mapRef.current = null; setMap(null); notesRef.current = []; setNotes([]); }
     setLoading(changedMap);
     const requestedVersion = version.current;
@@ -81,6 +103,7 @@ export function useMapDocument(id: string | null, revision: number) {
     }).then(result => {
       if (!result || !active || !store.current() || visibility !== mapVisibility() || currentId.current !== id) return;
       const [nextMap, nextNotes] = result;
+      dirtyRef.current = false;
       setVerified({ id, visibility });
       if (requestedVersion !== version.current || (!changedMap && failure.current)) return;
       acknowledged.current.set(nextMap.id, nextMap);
@@ -89,7 +112,7 @@ export function useMapDocument(id: string | null, revision: number) {
     }).catch((cause: unknown) => { if (active && store.current() && visibility === mapVisibility()) setError(errorText(cause)); })
       .finally(() => { if (active && store.current() && visibility === mapVisibility()) setLoading(false); });
     return () => { active = false; };
-  }, [id, revision, visibility]);
+  }, [id, revision, visibility, isMapActive, checkingVisibility, store]);
 
   const registerDetached = useCallback((note: DetachedNote) => {
     if (!store.current()) return;

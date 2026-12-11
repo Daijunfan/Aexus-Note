@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { Check, CheckCircle2, Circle, Flag, Link2, Plus, Trash2, X } from 'lucide-react';
+import { DatePickerButton, InlineCalendar, TimePickerButton } from '../common/CustomDateTimePicker';
+import { UniversalColorSwatchButton } from '../common/UniversalColorPicker';
 import { workspaceRequest as request } from './api';
 import type { DatabaseConfig, PropertySchema, PropertyValue, RelationSpec, WorkspaceDatabase, WorkspaceItem } from './domain';
-import { newId, nowSeconds, priorityColors, propertyText, propertyValue, readProperty } from './domain';
+import { newId, nowSeconds, priorityColors, propertyValue, readProperty, swatches } from './domain';
 import { workspaceApi } from './api';
 import { addDays, formatDueDate, fromDateInput, startOfDay, toDateInput } from './dates';
 import { priorityName, stageName } from './query';
@@ -18,13 +20,18 @@ export function PropertyEditor({ schema, value, onChange }: { schema: PropertySc
     onChange={next => onChange(propertyValue('select', next || null))} />;
   if (schema.type === 'multiSelect') {
     const selected = Array.isArray(raw) ? raw as string[] : [];
-    return <Popover className="ax-select" label={propertyText(value, schema) || t('选择…', 'Select…')} title={schema.name}>
+    const chosen = schema.options.filter(option => selected.includes(option.id));
+    return <Popover className="ax-select" label={chosen.length > 0 ? <span className="ax-multi-pills">{chosen.map(option => (
+      <span key={option.id} className="ax-multi-pill" style={{ '--pill-color': option.colorHex } as CSSProperties}>
+        <i className="ax-multi-pill-dot" aria-hidden="true" />{option.label}
+      </span>
+    ))}</span> : '—'} title={schema.name}>
       {schema.options.map(option => <MenuRow key={option.id} selected={selected.includes(option.id)} onClick={() => onChange(propertyValue('multiSelect',
         selected.includes(option.id) ? selected.filter(id => id !== option.id) : [...selected, option.id]))}><i className="ax-color-dot" style={{ background: option.colorHex }} />{option.label}</MenuRow>)}
     </Popover>;
   }
-  if (schema.type === 'date') return <input type="date" aria-label={schema.name} value={toDateInput(typeof raw === 'number' ? raw : null)}
-    onChange={event => onChange(propertyValue('date', fromDateInput(event.target.value)))} />;
+  if (schema.type === 'date') return <DatePickerButton ariaLabel={schema.name} value={toDateInput(typeof raw === 'number' ? raw : null)}
+    onChange={nextIso => onChange(propertyValue('date', fromDateInput(nextIso)))} />;
   return <TextPropertyInput schema={schema} raw={raw} onChange={onChange} />;
 }
 function TextPropertyInput({ schema, raw, onChange }: { schema: PropertySchema; raw: unknown; onChange: (value: PropertyValue | undefined) => void }) {
@@ -84,18 +91,17 @@ export function DueDateControl({ value, hasTime, onChange, trigger, onCommit }: 
       <button className="ax-text-button" onClick={() => commit(startOfDay())}>{t('今天', 'Today')}</button>
       <button className="ax-text-button" onClick={() => commit(addDays(startOfDay(), 1))}>{t('明天', 'Tomorrow')}</button>
       <button className="ax-text-button" onClick={() => commit(addDays(startOfDay(), 7))}>{t('一周后', 'In a week')}</button>
-    </div><input type="date" aria-label={t('日期', 'Date')} value={toDateInput(value)} onChange={event => {
-      const next = fromDateInput(event.target.value); if (next == null) { onChange(null, false); return; }
+    </div><InlineCalendar value={toDateInput(value)} onChange={nextIso => {
+      const next = fromDateInput(nextIso); if (next == null) { onChange(null, false); return; }
       const date = new Date(next * 1000), previous = value == null ? new Date() : new Date(value * 1000);
       if (hasTime) date.setHours(previous.getHours(), previous.getMinutes(), 0, 0);
       onChange(+date / 1000, hasTime);
     }} />
-      <label className="ax-check-line"><input type="checkbox" checked={hasTime} onChange={event => onChange(event.target.checked ? value ?? startOfDay() : startOfDay(value ?? undefined), event.target.checked)} />{t('包含时间', 'Include time')}</label>
-      {hasTime && <input type="time" aria-label={t('时间', 'Time')} value={value == null ? '09:00' : new Date(value * 1000).toTimeString().slice(0, 5)} onChange={event => {
-        const [hours, minutes] = event.target.value.split(':').map(Number);
+      <label className="ax-check-line"><input type="checkbox" checked={hasTime} onChange={event => onChange(event.target.checked ? value ?? startOfDay() : startOfDay(value ?? undefined), event.target.checked)} />{t('包含时间', 'Include time')}{hasTime && <TimePickerButton ariaLabel={t('时间', 'Time')} value={value == null ? '09:00' : new Date(value * 1000).toTimeString().slice(0, 5)} onChange={nextTime => {
+        const [hours, minutes] = nextTime.split(':').map(Number);
         if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return;
         const date = new Date((value ?? startOfDay()) * 1000); date.setHours(hours, minutes, 0, 0); onChange(+date / 1000, true);
-      }} />}
+      }} />}</label>
       {value != null && <button className="ax-text-button is-danger" onClick={() => commit(null)}>{t('移除日期', 'Remove date')}</button>}
     </div>
   </Popover>;
@@ -133,7 +139,13 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onError,
       <label>{t('优先级', 'Priority')}</label><Select value={String(draft.priority)} options={[0, 1, 2, 3].map(value => ({ value: String(value), label: priorityName(value), color: priorityColors[value] }))}
         onChange={value => change({ ...draft, priority: Number(value) })} />
       <label>{t('标旗', 'Flag')}</label><button className={`ax-text-button ${draft.isFlagged ? 'is-flagged' : ''}`} onClick={() => change({ ...draft, isFlagged: !draft.isFlagged })}><Flag size={14} fill={draft.isFlagged ? 'currentColor' : 'none'} />{draft.isFlagged ? t('已标旗', 'Flagged') : t('标旗记录', 'Flag record')}</button>
-      <label>{t('卡片颜色', 'Cover Color')}</label><div className="ax-control-line"><input type="color" value={draft.coverColorHex || database.colorHex} onChange={event => change({ ...draft, coverColorHex: event.target.value })} />
+      <label>{t('卡片颜色', 'Cover Color')}</label><div className="ax-cover-swatches">
+        {swatches.map(hex => <button key={hex} type="button" className={'ax-cover-swatch' + (draft.coverColorHex?.toLowerCase() === hex.toLowerCase() ? ' is-active' : '')}
+          style={{ backgroundColor: hex }} aria-label={hex} onClick={() => change({ ...draft, coverColorHex: hex })}>
+          {draft.coverColorHex?.toLowerCase() === hex.toLowerCase() && <Check size={10} strokeWidth={3} />}
+        </button>)}
+        <UniversalColorSwatchButton value={draft.coverColorHex || database.colorHex} ariaLabel={t('自定义卡片颜色', 'Custom Cover Color')} size={20}
+          onChange={hex => change({ ...draft, coverColorHex: hex })} onReset={() => change({ ...draft, coverColorHex: null })} />
         {draft.coverColorHex && <IconButton icon={X} label={t('移除颜色', 'Remove color')} onClick={() => change({ ...draft, coverColorHex: null })} />}</div>
       <label>{t('标签', 'Tags')}</label><div className="ax-tag-editor">{draft.tags.map(value => <span key={value} className="ax-tag">{value}<button aria-label={t('删除标签', 'Remove tag')} onClick={() => change({ ...draft, tags: draft.tags.filter(tag => tag !== value) })}><X size={10} /></button></span>)}
         <input value={tag} placeholder={t('添加标签…', 'Add tag…')} onChange={event => setTag(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addTag(); } }} onBlur={addTag} /></div>

@@ -16,9 +16,9 @@
 .pad-floating-note-window.is-narrow .pad-floating-note-actions { gap: 4px; }
 .pad-floating-note-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--pad-paper, var(--editor-bg, #fff)); }
 .pad-floating-note-content > * { flex: 1; min-width: 0; min-height: 0; }
-[data-theme='dark'] .pad-floating-note-window { box-shadow: 0 12px 26px rgb(0 0 0 / 48%); }
-[data-theme='dark'] .pad-floating-note-window::after { border-color: rgb(255 255 255 / 14%); }
-[data-theme='dark'] .pad-floating-note-badge.is-detached { color: #bf5af2; background: rgb(191 90 242 / 13%); }
+:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-floating-note-window { box-shadow: 0 12px 26px rgb(0 0 0 / 48%); }
+:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-floating-note-window::after { border-color: rgb(255 255 255 / 14%); }
+:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-floating-note-badge.is-detached { color: #bf5af2; background: rgb(191 90 242 / 13%); }
 @media (prefers-reduced-motion: no-preference) {
   .pad-floating-note-window { animation: pad-floating-note-appear var(--duration-snappy) var(--ease-snappy); transition: width var(--duration-snappy) var(--ease-snappy), height var(--duration-snappy) var(--ease-snappy), transform var(--duration-snappy) var(--ease-snappy); }
   .pad-floating-note-window.is-dragging { transition: none; }

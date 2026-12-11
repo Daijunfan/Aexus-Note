@@ -25,7 +25,7 @@
   height: 22px; font-size: 15px; padding: 0; flex: 1; min-width: 0;
 }
 .ax-workspace .ax-list-view.is-compact .ax-list-quick-title > input { height: 20px; font-size: 13.5px; }
-.ax-workspace .ax-list-quick-title > input::placeholder { color: color-mix(in srgb, currentColor 80%, transparent); opacity: 1; }
+.ax-workspace .ax-list-quick-title > input::placeholder { color: var(--ws-faint, rgba(0, 0, 0, .28)); opacity: 1; }
 .ax-workspace .ax-list-quick-title .ax-list-plus {
   display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 50%; color: white;
 }

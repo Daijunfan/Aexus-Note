@@ -52,7 +52,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   const input = useRef<HTMLInputElement>(null);
   const host = useWorkspaceBounds();
   const commandMode = category === 'commands' || query.trimStart().startsWith('>');
-  const { rows, waiting, error, reload, mode, isCurrent } = useOmniResults(query.trim(), category, commandMode, folderId);
+  const { rows, waiting, stale, error, reload, mode, isCurrent } = useOmniResults(query.trim(), category, commandMode, folderId);
   const commands: Command[] = [
     { id: 'new-note', kind: 'note', symbol: 'square.and.pencil', title: t('新建笔记', 'New Note'), subtitle: shortcutLabel('N'), run: () => onNew('notes') },
     { id: 'new-page', kind: 'page', symbol: 'doc.richtext', title: t('新建块页面', 'New Block Page'), subtitle: shortcutLabel('N', { alt: true }), run: () => onNew('pages') },
@@ -123,7 +123,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
         {query && <button type="button" className="ax-omni-clear" aria-label={t('清除搜索', 'Clear Search')} onClick={() => { changeQuery(''); input.current?.focus(); }}><CircleX size={15} /></button>}
         <kbd>ESC</kbd>
       </div>
-      <div className="ax-omni-results" id="ax-search-results" role="listbox" aria-busy={waiting} data-empty={!waiting && !error && count === 0}>
+      <div className="ax-omni-results" id="ax-search-results" role="listbox" aria-busy={waiting || stale} data-stale={stale || undefined} data-empty={!waiting && !error && count === 0} style={stale ? { opacity: 0.55, pointerEvents: 'none' } : undefined}>
         {waiting ? <LoadingState /> : error ? <ErrorState error={error} onRetry={reload} /> : count === 0
           ? <div className="ax-omni-empty"><Search size={24} strokeWidth={1.3} />{t('未找到匹配结果', 'No matching results')}</div>
           : hits.map((entry, index) => {
@@ -133,7 +133,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
             const title = entry.title || (entry.kind === 'page' ? t('无标题页面', 'Untitled Page')
               : entry.kind === 'note' ? t('无标题笔记', 'Untitled Note') : t('无标题', 'Untitled'));
             return <button type="button" className="ax-omni-result" id={'ax-search-option-' + index} key={entry.kind + ':' + entry.id}
-              data-kind={entry.kind} role="option" aria-selected={selected === index} onMouseEnter={() => setSelected(index)} onClick={() => activate(index)}>
+              data-kind={entry.kind} role="option" aria-selected={selected === index} disabled={!cmd && stale} aria-disabled={(!cmd && stale) || undefined} onMouseEnter={() => { if (cmd || !stale) setSelected(index); }} onClick={() => activate(index)}>
               <span className="ax-omni-result-icon" aria-hidden="true"><OmniSymbol name={symbol} /></span>
               <span className="ax-omni-result-copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
               <span className="ax-omni-kind">{cmd ? t('命令', 'Command') : badges[entry.kind]}</span>

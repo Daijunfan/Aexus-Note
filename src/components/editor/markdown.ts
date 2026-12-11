@@ -81,10 +81,10 @@ export function parseMarkdownDocument(value: string, notes: readonly NoteReferen
     const indentation = Math.min(6, Math.floor((line.match(/^\s*/)?.[0].replace(/\t/g, "    ").length ?? 0) / 2));
     let style = "body", body = line, checked = false;
     const heading = trimmed.match(/^(#{1,6})\s+(.*)$/);
-    const checklist = trimmed.match(/^(?:-\s+)?\[([ xX])?\]\s*(.*)$/);
+    const checklist = trimmed.match(/^(?:-\s+)?\[([ xX])?\]\s+(.*)$/);
     if (heading) { style = heading[1].length === 1 ? "title" : heading[1].length === 2 ? "heading" : "subheading"; body = heading[2]; }
     else if (checklist) { style = "checklist"; body = checklist[2]; checked = /x/i.test(checklist[1] ?? ""); }
-    else if (/^>\s?/.test(trimmed)) { style = "blockQuote"; body = trimmed.replace(/^>\s?/, ""); }
+    else if (/^>\s+/.test(trimmed)) { style = "blockQuote"; body = trimmed.replace(/^>\s+/, ""); }
     else if (/^--\s+/.test(trimmed)) { style = "dashedList"; body = trimmed.replace(/^--\s+/, ""); }
     else if (/^[-*+]\s+/.test(trimmed)) { style = "bulletList"; body = trimmed.replace(/^[-*+]\s+/, ""); }
     else if (/^\d+\.\s+/.test(trimmed)) { style = "numberedList"; body = trimmed.replace(/^\d+\.\s+/, ""); }
@@ -92,4 +92,21 @@ export function parseMarkdownDocument(value: string, notes: readonly NoteReferen
   }
   flush();
   return segments;
+}
+
+export function looksLikeMarkdownOrLaTeX(plain: string, replacingEntireLine: boolean): boolean {
+  const lines = plain.split("\n");
+  const multi = lines.length >= 2;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("```") || trimmed.startsWith("$$") || /^\\\[.+\\\]$/.test(trimmed)) return true;
+    if ((multi || replacingEntireLine) && /^(?:---|\*\*\*|___)$/.test(trimmed)) return true;
+    if ((multi || replacingEntireLine) && /^#{1,6}\s+\S/.test(trimmed)) return true;
+    if ((multi || replacingEntireLine) && /^(?:-\s+)?\[([ xX])?\]\s+\S/.test(trimmed)) return true;
+    if ((multi || replacingEntireLine) && /^>\s+\S/.test(trimmed)) return true;
+    if (multi && /^(?:[-*+]|--|\d+\.)\s+\S/.test(trimmed)) return true;
+    if (i + 1 < lines.length && lines[i].includes("|") && tableCells(lines[i + 1]).every(cell => /^:?-{3,}:?$/.test(cell))) return true;
+  }
+  return /\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|==[^=\n]+==|`[^`\n]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|(?<![\\$])\$[^\s$\n](?:[^$\n]*[^\s$\n])?\$(?!\$)|\\\([^)\n]+\\\)/.test(plain);
 }

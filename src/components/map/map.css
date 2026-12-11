@@ -15,15 +15,16 @@
   --map-edge: rgba(112, 112, 116, .58);
   --map-purple: #af52de;
   --map-glass: rgba(255, 255, 255, .88);
-  --map-toolbar-glass: color-mix(in srgb, var(--map-paper) 47%, var(--map-surface) 46%);
+  --map-toolbar-glass: color-mix(in srgb, var(--map-paper) 76%, var(--map-surface) 14%);
   color: var(--map-text);
   font-size: 12px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
-[data-theme="dark"] .aexus-map-theme {
+:is([data-theme="dark"], [data-resolved-theme="dark"]) .aexus-map-theme {
   --map-grid: rgba(255, 255, 255, .095);
   --map-edge: rgba(178, 178, 184, .58);
   --map-glass: rgba(40, 40, 43, .87);
+  --map-toolbar-glass: rgba(38, 38, 41, .78);
 }
 /* Base resets are shared; keep Map controls independent of editor and shell button rules. */
 :where(.aexus-map-theme) button:disabled { cursor: default; opacity: .42; }
@@ -36,15 +37,18 @@
 .map-header-count { font-size: 11.5px; color: var(--map-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .map-header-spacer { flex: 1; min-width: 8px; }
 .map-accent { color: var(--map-accent-ink); flex-shrink: 0; }
-.aexus-map-theme .map-icon-button { display: inline-flex; width: 28px; height: 28px; flex: 0 0 28px; align-items: center; justify-content: center; border-radius: 7px; color: var(--map-text-secondary); }
-.aexus-map-theme .map-icon-button:hover:not(:disabled) { background: var(--map-hover); }
-.aexus-map-theme .map-button { display: inline-flex; flex-shrink: 0; gap: 4px; justify-content: center; align-items: center; padding: 5px 9px; min-height: 26px; border-radius: 7px; background: var(--map-surface); box-shadow: inset 0 0 0 .75px var(--map-divider); font-size: 12px; line-height: 15px; font-weight: 500; white-space: nowrap; }
-.aexus-map-theme .map-button:hover:not(:disabled) { filter: brightness(.97); }
-.aexus-map-theme .map-button.is-primary { background: var(--map-accent); color: var(--accent-foreground, #201b0b); box-shadow: none; font-weight: 600; }
+.aexus-map-theme .map-icon-button { display: inline-flex; width: 28px; height: 28px; flex: 0 0 28px; align-items: center; justify-content: center; border-radius: 7px; border: .75px solid transparent; color: var(--map-text-secondary); transition: background-color 120ms ease-out, border-color 120ms ease-out, transform 120ms ease-out; }
+.aexus-map-theme .map-icon-button:hover:not(:disabled) { background: var(--aexus-hover, var(--map-hover)); }
+.aexus-map-theme .map-header .map-icon-button:hover:not(:disabled) { border-color: var(--aexus-hairline, var(--map-divider)); }
+.aexus-map-theme .map-button { display: inline-flex; flex-shrink: 0; gap: 4px; justify-content: center; align-items: center; padding: 5px 9px; min-height: 26px; border-radius: 7px; background: var(--map-surface); box-shadow: inset 0 0 0 .75px var(--map-divider); font-size: 12px; line-height: 15px; font-weight: 500; white-space: nowrap; transition: background-color 120ms ease-out, transform 120ms ease-out; }
+.aexus-map-theme .map-button:hover:not(:disabled) { background: color-mix(in srgb, var(--map-text) 7%, var(--map-surface)); }
+.aexus-map-theme .map-button:active:not(:disabled), .aexus-map-theme .map-pill:active:not(:disabled) { transform: scale(.96); }
+.aexus-map-theme .map-button.is-primary { background: var(--map-accent); color: var(--on-accent, rgba(0, 0, 0, .88)); box-shadow: none; font-weight: 600; }
 .aexus-map-theme .map-button.is-danger { background: #d9363e; color: white; box-shadow: none; }
-.aexus-map-theme .map-pill { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 4px; border-radius: 999px; padding: 5px 10px; background: var(--map-surface); font-size: 12px; line-height: 15px; font-weight: 500; white-space: nowrap; }
+.aexus-map-theme .map-pill { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 4px; border-radius: 999px; padding: 5px 10px; background: var(--map-surface); font-size: 12px; line-height: 15px; font-weight: 500; white-space: nowrap; transition: background-color 120ms ease-out, transform 120ms ease-out; }
 .aexus-map-theme .map-pill.is-accent { color: var(--map-accent-ink); background: color-mix(in srgb, var(--map-accent-ink) 14%, transparent); font-weight: 600; }
-.aexus-map-theme .map-pill:hover:not(:disabled) { filter: brightness(.97); }
+.aexus-map-theme .map-pill:hover:not(:disabled) { background: color-mix(in srgb, var(--map-text) 6%, var(--map-surface)); }
+.aexus-map-theme .map-pill.is-accent:hover:not(:disabled) { background: color-mix(in srgb, var(--map-accent-ink) 20%, transparent); }
 .map-workspace-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .map-canvas { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; touch-action: none; outline: none; user-select: none; background: var(--map-paper); }
 .map-canvas.is-panning { cursor: grabbing; }
@@ -90,10 +94,10 @@
 .aexus-map-theme .map-actions .map-pill:not(.is-accent) { color: var(--map-text); }
 .map-node .map-node-connector svg { color: #fff; }
 .map-zoom-pill > button > svg { stroke-width: 2.5; }
-.aexus-map-theme .map-header .map-button { min-height: 25px; padding: 4px 9px; }
-.map-header .map-button > svg { flex: 0 0 17px; }
+.aexus-map-theme .map-header .map-button { min-height: 26px; padding: 5px 9px; }
+.map-header .map-button > svg { flex: 0 0 auto; }
 .map-action-divider { height: 16px; width: .5px; background: var(--map-divider); flex-shrink: 0; }
-.aexus-map-theme .map-actions .map-icon-button { width: 26px; height: 26px; flex-basis: 26px; }
+.aexus-map-theme .map-actions .map-icon-button { width: 26px; height: 26px; flex-basis: 26px; border-radius: 6px; border: 0; }
 .aexus-map-theme .map-color-button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex-shrink: 0; border-radius: 50%; background: var(--map-surface); }
 .aexus-map-theme .map-color-button > span { width: 14px; height: 14px; border-radius: 50%; }
 .map-edge-actions input { width: 136px; min-width: 48px; background: transparent; border: 0; outline: none; padding: 0; font-size: 12px; user-select: text; }

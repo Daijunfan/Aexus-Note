@@ -101,6 +101,22 @@ function TableProperty({ schema, value, onChange }: {
       </>}
     </Popover>;
   }
+  if (schema.type === 'multiSelect') {
+    const selectedIds = Array.isArray(raw) ? raw as string[] : [];
+    const chosen = schema.options.filter(option => selectedIds.includes(option.id));
+    return <Popover className="ax-table-option" width={196} menuClassName="ax-table-menu" title={schema.name}
+      label={chosen.length ? <span className="ax-multi-pills">{chosen.map(option => (
+        <span key={option.id} className="ax-multi-pill" style={{ ['--pill-color' as string]: option.colorHex }}>
+          <i className="ax-multi-pill-dot" />{option.label}
+        </span>
+      ))}</span> : '—'}>
+      {schema.options.map(option => <MenuRow key={option.id} selected={selectedIds.includes(option.id)}
+        onClick={() => onChange(propertyValue('multiSelect',
+          selectedIds.includes(option.id) ? selectedIds.filter(id => id !== option.id) : [...selectedIds, option.id]))}>
+        <i className="ax-color-dot" style={{ backgroundColor: option.colorHex }} />{option.label}
+      </MenuRow>)}
+    </Popover>;
+  }
   return <PropertyEditor schema={schema} value={value} onChange={onChange} />;
 }
 

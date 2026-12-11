@@ -6,6 +6,41 @@ use serde_json::Value;
 
 use crate::{asset_files, detached_assets, util, Error, Result};
 
+pub(super) const MAX_PAGE_COVER_BYTES: u64 = 32 * 1024 * 1024;
+const ALLOWED_COVER_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "heic"];
+
+pub(super) fn has_table(connection: &Connection, name: &str) -> Result<bool> {
+    let mut statement = connection.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1;",
+    )?;
+    Ok(statement.exists([name])?)
+}
+
+pub(super) fn managed_cover_leaf(value: &str) -> Result<Option<(&str, String)>> {
+    const PREFIX: &str = "Attachments/Covers/";
+    let trimmed = value.trim();
+    if trimmed.replace('\\', "/").starts_with(PREFIX) && !trimmed.starts_with(PREFIX) {
+        return Err(Error::Message("Invalid page cover path separator in backup".into()));
+    }
+    if !trimmed.starts_with(PREFIX) {
+        return Ok(None);
+    }
+    if trimmed != value {
+        return Err(Error::Message("Page cover reference contains ambiguous surrounding whitespace".into()));
+    }
+    let leaf = &value[PREFIX.len()..];
+    if leaf.is_empty() || matches!(leaf, "." | "..") || leaf.contains(['/', '\\', '\0', ':']) {
+        return Err(Error::Message("Invalid page cover path in backup".into()));
+    }
+    let ext = Path::new(leaf)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .filter(|value| ALLOWED_COVER_EXTENSIONS.contains(&value.as_str()))
+        .ok_or_else(|| Error::Message("Unsupported page cover extension in backup".into()))?;
+    Ok(Some((leaf, ext)))
+}
+
 pub(super) struct StagingDirectory {
     path: PathBuf,
     published: bool,
@@ -126,6 +161,18 @@ pub(super) fn references(connection: &Connection) -> Result<Vec<String>> {
     for attachment in detached_assets::all(connection)? {
         references.push(util::required_str(&attachment, "relativePath")?.to_owned());
     }
+    if has_table(connection, "block_pages")? {
+        let mut statement = connection.prepare(
+            "SELECT cover_style FROM block_pages WHERE cover_style IS NOT NULL ORDER BY id;",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let cover = row?;
+            if managed_cover_leaf(&cover)?.is_some() {
+                references.push(cover);
+            }
+        }
+    }
     Ok(references)
 }
 
@@ -169,7 +216,11 @@ pub(super) fn restore_attachments(
         let original_target = asset_files::resolved(destination, &relative)?;
         let identical = original_target.is_file() && identical_files(&entry.canonical, &original_target)?;
         let relative = if original_target.exists() && !identical {
-            format!("Attachments/{prefix}/{original}")
+            if let Some(leaf) = original.strip_prefix("Covers/").filter(|leaf| !leaf.contains('/')) {
+                format!("Attachments/Covers/restore-{}-{leaf}", util::new_id())
+            } else {
+                format!("Attachments/{prefix}/{original}")
+            }
         } else { relative };
         let installed = if identical { original_target } else {
             asset_files::copy_new(destination, &entry.canonical, &relative)?
@@ -218,6 +269,23 @@ fn rewrite_paths(connection: &Connection, replacements: &HashMap<String, String>
             "UPDATE templates SET document_json = ?1 WHERE id = ?2;",
             params![serde_json::to_vec(&content)?, id],
         )?;
+    }
+    if has_table(connection, "block_pages")? {
+        let mut statement = connection.prepare(
+            "SELECT id, cover_style FROM block_pages WHERE cover_style IS NOT NULL ORDER BY id;",
+        )?;
+        let pages = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+        for (id, cover) in pages {
+            if managed_cover_leaf(&cover)?.is_some() {
+                let next = replacement(&cover, replacements)?;
+                connection.execute(
+                    "UPDATE block_pages SET cover_style = ?1 WHERE id = ?2;",
+                    params![next, id],
+                )?;
+            }
+        }
     }
     Ok(())
 }

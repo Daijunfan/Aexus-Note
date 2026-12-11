@@ -226,7 +226,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   </>}</Popover>;
   return <div className="ax-workspace ax-pages-workspace" onFocusCapture={() => useWorkspaceStore.getState().setFocusContext('editor')}
     onCompositionStart={() => useWorkspaceStore.getState().setComposing(true)} onCompositionEnd={() => useWorkspaceStore.getState().setComposing(false)}>
-    {!!selectedId && (home || database || !page) && <header className="ax-pages-topbar"><button onClick={() => navigate(null)}><FileText size={14} />Pages</button>
+    {catalogReady && !loading && !!selectedId && (home || database || (!page && !!error)) && <header className="ax-pages-topbar"><button onClick={() => navigate(null)}><FileText size={14} />Pages</button>
       {(selectedId || selectedFolder) && <><ChevronRight size={12} /><Popover title={t('切换页面', 'Switch Page')} label={<><EntityIcon icon={page?.icon} database={!!database} size={13} /><span>{heading}</span><ChevronDown size={10} /></>} width={300}>
         {close => <><div className="ax-menu-heading">{t('页面', 'Pages')}</div>{pages.map(value => <MenuRow key={value.id} icon={FileText} selected={value.id === selectedId} onClick={() => { navigate(value.id); close(); }}>{value.title || t('无标题', 'Untitled')}</MenuRow>)}
           <div className="ax-menu-heading">{t('数据库', 'Databases')}</div>{databases.map(value => <MenuRow key={value.id} icon={Table2} selected={value.id === selectedId} onClick={() => { navigate(value.id); close(); }}>{value.title}</MenuRow>)}</>}

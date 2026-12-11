@@ -235,7 +235,7 @@
 }
 
 .ax-workspace .ax-v2-grid .ax-table-creator > input::placeholder {
-  color: color-mix(in srgb, var(--ax-grid-primary) 86%, transparent);
+  color: var(--ws-faint, rgba(0, 0, 0, .28));
   opacity: 1;
 }
 

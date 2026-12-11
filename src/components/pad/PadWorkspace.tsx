@@ -171,20 +171,53 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     return () => { window.removeEventListener('aexus:store-replaced', replace); unregisterSession(); unregister(); void controller.flush().catch(controller.report); };
   }, [controller]);
 
+  useLayoutEffect(() => {
+    controller.setActiveView(active);
+    if (!active) {
+      setDialog(null);
+      setTemplatesVisible(false);
+      if (controller.getSnapshot().advancedShapesOpen || controller.getSnapshot().pickCellId) {
+        controller.patch({ advancedShapesOpen: false, pickCellId: null });
+      }
+    }
+  }, [controller, active]);
+
   useEffect(() => {
-    if (!active) { if (controller.getSnapshot().diagram) void controller.refreshNotes().catch(controller.report); return; }
+    if (!active) return;
     let cancelled = false;
     void controller.refreshCatalog().then(async (catalog) => {
       if (cancelled) return;
       const desired = latestChoice.current;
       if (desired && catalog.some((item) => item.id === desired)) await controller.open(desired);
-      else if (!controller.getSnapshot().diagram && selectedId === undefined && catalog[0]) { await controller.open(catalog[0].id); choose(catalog[0].id); }
+      else if (desired && !catalog.some((item) => item.id === desired)) {
+        const fallback = catalog[0]?.id ?? null;
+        choose(fallback);
+        await controller.open(fallback);
+      } else if (!controller.getSnapshot().diagram && selectedId === undefined && catalog[0]) {
+        await controller.open(catalog[0].id);
+        choose(catalog[0].id);
+      }
       if (!cancelled) await controller.refreshNotes();
     }).catch(controller.report);
     return () => { cancelled = true; };
   }, [active, revision, controller]);
 
-  useEffect(() => { if (active && chosenId) void controller.open(chosenId).catch(controller.report); }, [active, chosenId, controller, state.privacyPending, state.visibilityRevision]);
+  useEffect(() => {
+    if (!active) return;
+    if (!chosenId) {
+      if (controller.getSnapshot().diagram) void controller.open(null).catch(controller.report);
+      return;
+    }
+    let cancelled = false;
+    void controller.open(chosenId).then((opened) => {
+      if (cancelled || opened || latestChoice.current !== chosenId) return;
+      const catalog = controller.getSnapshot().catalog;
+      if (!catalog.some((item) => item.id === chosenId)) choose(catalog[0]?.id ?? null);
+    }).catch((reason: unknown) => {
+      if (!cancelled && latestChoice.current === chosenId) controller.report(reason);
+    });
+    return () => { cancelled = true; };
+  }, [active, chosenId, controller, state.privacyPending, state.visibilityRevision]);
   useEffect(() => {
     if (active && returnTarget) void controller.locate(returnTarget.diagramId, returnTarget).catch(controller.report);
   }, [active, returnTarget, controller]);
@@ -346,7 +379,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
       onHeatmap={() => { const next = !heatmap; setHeatmap(next); controller.notes.heatmap = next; guard(() => controller.applyPreferences().then(() => controller.refreshNotes())); }}
       onWalkthrough={() => guard(startWalkthrough)} onSynthesize={() => guard(synthesize)} run={run}/>
     <input ref={importInput} type="file" accept=".drawio,.xml,.aexuscanvas" className="pad-file-input" aria-label={t('导入画布文件', 'Import canvas file')} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) guard(() => importDiagram(file)); }}/>
-    {state.error && <div className="pad-error-banner" role="alert"><span>{state.error}</span><button type="button" onClick={() => guard(async () => { if (state.privacyPending) { controller.retryVisibility(); } else if (!state.engineReady) { controller.patch({ error: '' }); setFrameKey((value) => value + 1); } else { await controller.retry(); if (!controller.getSnapshot().visualReady && !unavailable) await controller.mountDiagram(); await controller.refreshCatalog(); } })}><RefreshCw size={13}/>{t('重试', 'Retry')}</button>{!state.privacyPending && isPadConflict(state.failure) && <button type="button" onClick={() => guard(async () => { const copy = await controller.saveConflictCopy(); choose(copy.id); })}>{t('将画布草稿保存为副本', 'Save canvas draft as a copy')}</button>}</div>}
+    {state.error && <div className="pad-error-banner" role="alert"><span>{state.error}</span><button type="button" onClick={() => { const retryTarget = chosenId; guard(async () => { if (state.privacyPending) { controller.retryVisibility(); } else if (!state.engineReady) { controller.patch({ error: '', failure: null }); setFrameKey((value) => value + 1); } else { try { const outcome = await controller.retry(retryTarget); if (outcome === 'stale' || latestChoice.current !== retryTarget) return; if (outcome === 'missing') { choose(controller.getSnapshot().catalog[0]?.id ?? null); } } catch (reason) { if (latestChoice.current === retryTarget) throw reason; } } }); }}><RefreshCw size={13}/>{t('重试', 'Retry')}</button>{!state.privacyPending && isPadConflict(state.failure) && <button type="button" onClick={() => guard(async () => { const copy = await controller.saveConflictCopy(); choose(copy.id); })}>{t('将画布草稿保存为副本', 'Save canvas draft as a copy')}</button>}</div>}
     {state.privacyPending && <div className="pad-privacy-notice" role="status"><LockKeyhole size={16}/><span>{t('正在重新确认笔记的访问权限…', 'Checking access to linked notes…')}</span></div>}
     <div ref={body} className="pad-workspace-body" inert={state.privacyPending} style={{ opacity: state.privacyPending ? 0 : undefined }}>
       <div className="pad-stage">
@@ -382,13 +415,19 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
             </div>}
             {state.selection.selectionCount === 1 && state.selection.isVertex && state.tool !== 'connect' && steps.length === 0 && <div className="pad-binding-pill">
               {state.selection.noteId ? <>
-                {selectedNote && isPrivateNote(selectedNote) ? <LockKeyhole size={13}/> : <FileText size={13}/>}
-                <button type="button" className="pad-binding-title" onClick={() => guard(async () => { await withWorkspaceWriteBarrier(() => { controller.patch({ noteId: state.selection.noteId ?? null, noteDetached: controller.notes.isDetached(state.selection.noteId ?? '') }); setNoteVisible(true); }); })}>{safeBoundTitle}</button>
-                <PadMenu title={t('笔记绑定操作', 'Note binding actions')} label={<Link2 size={13}/>}>{(close) => <>
+                <span className={`pad-binding-doc-icon ${controller.notes.isDetached(state.selection.noteId) ? 'is-detached' : ''}`} aria-hidden="true">{selectedNote && isPrivateNote(selectedNote) ? <LockKeyhole size={12.5}/> : <FileText size={12.5}/>}</span>
+                <span className="pad-binding-label">{safeBoundTitle}</span>
+                <span className="pad-binding-sep" aria-hidden="true"/>
+                <button type="button" className={`pad-binding-chip ${controller.notes.isDetached(state.selection.noteId) ? 'is-purple' : 'is-accent'}`} onClick={() => guard(async () => { await withWorkspaceWriteBarrier(() => { controller.patch({ noteId: state.selection.noteId ?? null, noteDetached: controller.notes.isDetached(state.selection.noteId ?? '') }); setNoteVisible(true); }); })}>{t('编辑笔记', 'Edit Note')}</button>
+                <PadMenu title={t('笔记绑定操作', 'Note binding actions')} label={<Link2 size={12.5}/>}>{(close) => <>
                   <PadMenuItem icon={<Link2 size={14}/>} onClick={() => { close(); controller.patch({ pickCellId: state.selection.cellId ?? null }); }}>{t('绑定其他笔记…', 'Bind another note…')}</PadMenuItem>
                   <PadMenuItem icon={<Unlink size={14}/>} danger={controller.notes.isDetached(state.selection.noteId ?? '')} onClick={() => { close(); if (controller.notes.isDetached(state.selection.noteId ?? '')) setDialog({ title: t('解除绑定并删除独立笔记？', 'Unbind and delete Pad-only note?'), description: t('这篇笔记仅属于 Pad。最后一个绑定移除后将删除该独立笔记。', 'This note belongs to Pad. It will be deleted when its last binding is removed.'), submitLabel: t('解除绑定', 'Unbind'), danger: true, submit: unbind }); else guard(unbind); }}>{t('解除绑定', 'Unbind note')}</PadMenuItem>
                 </>}</PadMenu>
-              </> : <button type="button" onClick={() => controller.patch({ pickCellId: state.selection.cellId ?? null })}><Link2 size={14}/>{t('绑定笔记', 'Bind a note')}</button>}
+              </> : <>
+                {state.selection.plainTitle.trim() && <><span className="pad-binding-node-name">{state.selection.plainTitle.trim()}</span><span className="pad-binding-sep" aria-hidden="true"/></>}
+                <button type="button" className="pad-binding-chip is-purple" onClick={() => { controller.patch({ pickCellId: state.selection.cellId ?? null }); guard(() => createBound(state.selection.plainTitle.trim() || t('新节点', 'New Node'), true)); }}><FileText size={12}/>{t('画板笔记', 'Pad Note')}</button>
+                <button type="button" className="pad-binding-chip is-accent" onClick={() => controller.patch({ pickCellId: state.selection.cellId ?? null })}><Link2 size={12}/>{t('绑定笔记', 'Bind Note')}</button>
+              </>}
             </div>}
             <PadToolbar tool={state.tool} advancedShapesOpen={state.advancedShapesOpen} walkthrough={steps.length > 0} zoom={state.zoom} selection={state.selection} pages={state.pages} pageId={state.pageId} disabled={!state.visualReady || state.loading || Boolean(state.error)} t={t} run={run}
               note={selectedNote} detached={controller.notes.isDetached(state.selection.noteId ?? '')}
@@ -418,7 +457,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
               inlineVisible={noteVisible} onActionNoteChange={active ? onActionNoteChange : undefined} renderFloating={floating?.noteId === mainNoteId ? renderFloatingNote : undefined}
               onError={controller.report} onSelectNote={(id, detached) => controller.patch({ noteId: id, noteDetached: detached, ...(floating && floating.noteId === mainNoteId ? { floatingNote: { ...floating, noteId: id } } : {}) })}
               t={t} availableNotes={controller.notes.visibleNotes} onClose={() => setNoteVisible(false)} onOpenNote={openNote} onOpenNoteInNotes={jumpToNote} onSelectTag={(tag) => selectTag(tag, mainNoteId, mainDetached)} onSaved={refresh}/>
-              : <div className="pad-note-empty"><FileText size={28}/><p>{t('选择绑定的节点以打开笔记', 'Select a bound node to open its note')}</p><button type="button" className="pad-icon-button" aria-label={t('关闭分屏', 'Close split pane')} onClick={() => setNoteVisible(false)}><X size={14}/></button></div>}
+              : <div className="pad-note-empty"><span className="pad-note-empty-badge" aria-hidden="true"><FileText size={24}/></span><h3>{t('关联笔记分屏', 'Split Note Pane')}</h3><p>{t('在左侧画布中选择一个已绑定笔记的节点，即可在此同步阅读与编辑。', 'Select a bound node on the canvas to read and edit its note side by side.')}</p><button type="button" className="pad-icon-button" aria-label={t('关闭分屏', 'Close split pane')} onClick={() => setNoteVisible(false)}><X size={14}/></button></div>}
           </div>
           {floating && floating.noteId !== mainNoteId && <PadNotePane key={`floating:${floating.noteId}`} noteId={floating.noteId} detached={controller.notes.isDetached(floating.noteId)} revision={revision}
             summary={controller.notes.get(floating.noteId)} inlineVisible={false} renderFloating={renderFloatingNote} t={t} availableNotes={controller.notes.visibleNotes}
@@ -431,7 +470,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
         <PadCodePanel visibilityRevision={state.visibilityRevision} diagramId={state.diagram.id} xml={state.diagram.xmlContent} title={state.diagram.title} disabled={!state.visualReady} t={t} onClose={() => setCodeVisible(false)} onApply={(source) => controller.applySource(source)} onExport={savePadFile} onCopy={copyPadText}/>
       </div>}
     </div>
-    {templatesVisible && <PadTemplateGallery t={t} onClose={() => setTemplatesVisible(false)} onSelect={createFromTemplate}/>}
+    {active && templatesVisible && <PadTemplateGallery t={t} onClose={() => setTemplatesVisible(false)} onSelect={createFromTemplate}/>}
     {state.pickCellId && <PadNotePicker notes={controller.notes.visibleNotes} t={t} accentHex={state.diagram?.accentHex || '#C68A12'} onClose={() => controller.patch({ pickCellId: null })} onPick={bind} onCreate={createBound}/>}
     {dialog && <PadTextDialog key={`${dialog.title}:${dialog.initialValue ?? ''}`} title={dialog.title} initialValue={dialog.initialValue} description={dialog.description} submitLabel={dialog.submitLabel} danger={dialog.danger} t={t} onClose={() => setDialog(null)} onSubmit={dialog.submit}/>}
   </div>;

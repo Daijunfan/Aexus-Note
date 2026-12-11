@@ -18,8 +18,26 @@ function runMarks(run: JsonRecord): NonNullable<JSONContent["marks"]> {
   return marks;
 }
 
-function runContent(value: unknown): JSONContent {
+const KNOWN_RUN_KEYS = new Set([
+  "id", "text", "isBold", "isItalic", "isUnderline", "isStrikethrough", "isInlineCode",
+  "fontSizeDelta", "highlight", "highlightHex", "textColorHex", "tagName", "mathResult",
+  "link", "latexExpression",
+]);
+
+function isPlainEmptyRun(value: JsonRecord): boolean {
+  if (value.text !== "") return false;
+  for (const key of Object.keys(value)) if (!KNOWN_RUN_KEYS.has(key)) return false;
+  for (const [field] of BOOLEAN_MARKS) if (value[field] === true) return false;
+  if (number(value.fontSizeDelta) !== 0) return false;
+  for (const field of ["highlight", "highlightHex", "textColorHex", "tagName", "mathResult", "latexExpression"] as const) {
+    if (value[field] !== undefined && value[field] !== null && value[field] !== "") return false;
+  }
+  return value.link === undefined || value.link === null;
+}
+
+function runContent(value: unknown): JSONContent | null {
   if (!isRecord(value)) return { type: "aexusOpaqueInline", attrs: { raw: value } };
+  if (isPlainEmptyRun(value)) return null;
   const marks = runMarks(value);
   if (typeof value.latexExpression === "string" && value.latexExpression.length > 0) {
     return { type: "aexusMath", attrs: { raw: value, expression: value.latexExpression }, marks };
@@ -45,7 +63,7 @@ export function paragraphsToTipTap(value: unknown): JSONContent {
           isCollapsed: paragraph.isCollapsed === true, alignment: text(paragraph.alignment, "leading"),
           codeLanguage: paragraph.codeLanguage ?? null, taskMeta: paragraph.taskMeta ?? null,
         },
-        content: array(paragraph.runs).map(runContent),
+        content: array(paragraph.runs).map(runContent).filter((item): item is JSONContent => item !== null),
       };
     }),
   };

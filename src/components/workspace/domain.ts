@@ -136,6 +136,24 @@ export function defaultColumns(): KanbanColumn[] {
   return [['To Do', '#007AFF'], ['In Progress', '#FF9500'], ['Done', '#34C759']].map(([name, colorHex], index) =>
     ({ id: newId(), name, colorHex, sortOrder: index, isCompletedStage: index === 2, isDefaultNewItemStage: index === 0 }));
 }
+export const BLOCK_CODE_LANGUAGES: ReadonlyArray<readonly [string, string]> = [
+  ['text', 'Plain Text'], ['swift', 'Swift'], ['python', 'Python'],
+  ['typescript', 'TypeScript'], ['javascript', 'JavaScript'], ['rust', 'Rust'],
+  ['go', 'Go'], ['sql', 'SQL'], ['json', 'JSON'], ['yaml', 'YAML'],
+  ['html', 'HTML'], ['css', 'CSS'], ['shellscript', 'Shell'],
+  ['markdown', 'Markdown'], ['mermaid', 'Mermaid'],
+];
+const BLOCK_CODE_LANGUAGE_ALIASES: Record<string, string> = {
+  js: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript',
+  py: 'python', sh: 'shellscript', bash: 'shellscript', zsh: 'shellscript',
+  shell: 'shellscript', yml: 'yaml', md: 'markdown', rs: 'rust',
+  golang: 'go', txt: 'text', plaintext: 'text', plain: 'text',
+};
+export function normalizeBlockCodeLanguage(raw?: string | null): string {
+  const lowered = (raw ?? '').trim().toLowerCase();
+  if (!lowered) return 'text';
+  return BLOCK_CODE_LANGUAGE_ALIASES[lowered] ?? lowered;
+}
 export function makeBlock(type: BlockType = 'paragraph', text = ''): PageBlock {
   const block: PageBlock = { id: newId(), type, text, richRuns: [], isChecked: false, isExpanded: true,
     indentLevel: 0, calloutIcon: '💡', colorTone: 'default', textColorTone: 'default', codeLanguage: 'swift',

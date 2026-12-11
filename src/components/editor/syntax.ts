@@ -76,12 +76,17 @@ export const SyntaxHighlighting = Extension.create({
   name: "aexusSyntax",
   addProseMirrorPlugins() {
     const editor = this.editor, cache = new WeakMap<ProseMirrorNode, Span[]>();
+    const decorationsForParagraph = (node: ProseMirrorNode, pos: number): Decoration[] => {
+      if (node.attrs.style !== "monostyled") return [];
+      let spans = cache.get(node);
+      if (!spans) { spans = spansFor(node); cache.set(node, spans); }
+      return spans.map(span => Decoration.inline(pos + span.from, pos + span.to, { class: "ax-editor-syntax-" + span.color }));
+    };
     const decorate = (document: ProseMirrorNode) => {
       const decorations: Decoration[] = [];
       document.forEach((node, pos) => {
         if (node.attrs.style !== "monostyled") return;
-        let spans = cache.get(node); if (!spans) { spans = spansFor(node); cache.set(node, spans); }
-        for (const span of spans) decorations.push(Decoration.inline(pos + span.from, pos + span.to, { class: "ax-editor-syntax-" + span.color }));
+        decorations.push(...decorationsForParagraph(node, pos));
       });
       return DecorationSet.create(document, decorations);
     };
@@ -89,7 +94,41 @@ export const SyntaxHighlighting = Extension.create({
       key: syntaxKey,
       state: { init: (_config, state) => decorate(state.doc), apply: (tr, previous) => {
         if (!tr.docChanged && !tr.getMeta(syntaxKey)) return previous;
-        return editor.view.composing ? previous.map(tr.mapping, tr.doc) : decorate(tr.doc);
+        if (tr.getMeta(syntaxKey)) return decorate(tr.doc);
+        let mapped = previous.map(tr.mapping, tr.doc);
+        if (editor.view.composing) return mapped;
+        const size = tr.doc.content.size;
+        const visited = new Set<number>();
+        const stale: Decoration[] = [];
+        const added: Decoration[] = [];
+        const visitPos = (node: ProseMirrorNode, pos: number) => {
+          if (visited.has(pos)) return false;
+          visited.add(pos);
+          const found = mapped.find(pos, pos + node.nodeSize);
+          if (found.length) stale.push(...found);
+          if (node.attrs.style === "monostyled") added.push(...decorationsForParagraph(node, pos));
+          return false;
+        };
+        const scanRange = (rawFrom: number, rawTo: number, sliceIndex: number) => {
+          const rest = tr.mapping.slice(sliceIndex);
+          const from = Math.max(0, Math.min(size, rest.map(rawFrom, -1) - 1));
+          const to = Math.max(from, Math.min(size, rest.map(rawTo, 1) + 1));
+          tr.doc.nodesBetween(from, to, visitPos);
+        };
+        for (let i = 0; i < tr.mapping.maps.length; i += 1) {
+          tr.mapping.maps[i].forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+            scanRange(newStart, newEnd, i + 1);
+          });
+          const step = tr.steps[i] as { from?: unknown; to?: unknown; pos?: unknown } | undefined;
+          if (step && typeof step.from === "number" && typeof step.to === "number") {
+            scanRange(step.from, step.to, i);
+          } else if (step && typeof step.pos === "number") {
+            scanRange(step.pos, step.pos, i);
+          }
+        }
+        if (stale.length) mapped = mapped.remove(stale);
+        if (added.length) mapped = mapped.add(tr.doc, added);
+        return mapped;
       } },
       props: { decorations: state => syntaxKey.getState(state) ?? DecorationSet.empty },
     })];

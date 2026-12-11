@@ -325,3 +325,46 @@ fn invalid_sources_and_overlapping_destinations_never_publish_a_candidate() -> R
     assert_eq!(current.execute("status", json!({}))?["counts"]["notes"], 1);
     Ok(())
 }
+
+#[test]
+fn managed_page_covers_are_copied_independently_on_isolated_import() -> Result<()> {
+    let paths = Paths::new()?;
+    let current = AexusStore::open(&paths.current)?;
+    let mut source = AexusStore::open(&paths.source)?;
+    let covers_dir = paths.source.parent().expect("source dir").join("Attachments").join("Covers");
+    fs::create_dir_all(&covers_dir)?;
+    let shared_ref = "Attachments/Covers/SHARED-COVER.png";
+    let payload = b"\x89PNG\r\n\x1a\ncover-bytes";
+    fs::write(covers_dir.join("SHARED-COVER.png"), payload)?;
+    let p1 = source.execute("pages.create", json!({"title":"Cover One","coverStyle":shared_ref}))?;
+    let p2 = source.execute("pages.create", json!({"title":"Cover Two","coverStyle":shared_ref}))?;
+    let p3 = source.execute("pages.create", json!({"title":"Preset","coverStyle":"paper"}))?;
+    drop(source);
+
+    let pending = paths.pending(&current)?;
+    let (mut imported, summary) = pending.commit();
+    assert_eq!(summary["attachmentFiles"], 2);
+    let private_root = PathBuf::from(summary["attachmentsPath"].as_str().expect("attachments path")).join("Covers");
+    let c1 = imported.execute("pages.get", json!({"id":p1["id"]}))?["coverStyle"].as_str().unwrap().to_owned();
+    let c2 = imported.execute("pages.get", json!({"id":p2["id"]}))?["coverStyle"].as_str().unwrap().to_owned();
+    let c3 = imported.execute("pages.get", json!({"id":p3["id"]}))?["coverStyle"].as_str().unwrap().to_owned();
+    assert_eq!(c3, "paper");
+    assert_ne!(c1, c2);
+    for cover in [&c1, &c2] {
+        let leaf = cover.strip_prefix("Attachments/Covers/").expect("single-segment cover ref");
+        assert!(!leaf.contains('/') && !leaf.contains('\\'));
+        assert_eq!(fs::read(private_root.join(leaf))?, payload);
+    }
+
+    let bad = paths.source.with_file_name("bad-cover.sqlite");
+    fs::copy(&paths.source, &bad)?;
+    Connection::open(&bad)?.execute(
+        "UPDATE block_pages SET cover_style='Attachments/Covers/../escape.png' WHERE id=?1",
+        [p1["id"].as_str().unwrap()],
+    )?;
+    let isolated_err = paths.managed.join("reject-check");
+    fs::create_dir(&isolated_err)?;
+    assert!(current.import_isolated(&bad, &isolated_err).is_err());
+    assert!(fs::read_dir(&isolated_err)?.next().is_none());
+    Ok(())
+}

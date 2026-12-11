@@ -1,12 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { Extension } from '@tiptap/core';
+import { Plugin, TextSelection } from '@tiptap/pm/state';
+import { Fragment, Slice } from '@tiptap/pm/model';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { EditorContent, Mark, useEditor } from '@tiptap/react';
 import type { JSONContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Color, FontSize, TextStyle } from '@tiptap/extension-text-style';
 import Highlight from '@tiptap/extension-highlight';
 import Placeholder from '@tiptap/extension-placeholder';
-import { Bold, Code, Highlighter, Italic, Link2, Strikethrough, Underline } from 'lucide-react';
-import type { PageBlock, TextRun } from './domain';
+import { Bold, Clipboard, Code, Copy, Highlighter, Italic, Link2, Scissors, Strikethrough, Underline } from 'lucide-react';
+import { InlineFormatColorMenu, SmartColorStrip } from '../common/InlineFormatColorMenu';
+import type { ContextMenuEntry, InlineFormatAction } from '../common/InlineFormatColorMenu';
+import { isMac, modifierLabel } from '../common/models';
+import { recordColorUsage } from '../common/smartColorPalette';
+import type { SmartColorPaletteKind } from '../common/smartColorPalette';
+import { UniversalColorPicker } from '../common/UniversalColorPicker';
+import type { BlockType, PageBlock, TextRun } from './domain';
 import { newId, object } from './domain';
 import { IconButton, Popover, t } from './ui';
 
@@ -77,38 +88,226 @@ export function documentRuns(document: JSONContent): TextRun[] {
   visit(document);
   return output;
 }
-export function RichBlockInput({ block, focused, readOnly = false, onChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey }: {
-  block: PageBlock; focused?: boolean; readOnly?: boolean; onChange: (text: string, runs: TextRun[]) => void;
-  onEnter: (from: number, to: number) => void; onBackspace: () => void; onIndent: (delta: number) => void;
+export interface BlockTextSelection {
+  from: number;
+  to: number;
+}
+export type BlockFocusTarget =
+  | { blockId: string; from: number; to: number; seq: number }
+  | { blockId: string; edge: 'start' | 'end'; seq: number };
+export interface BlockMarkdownMatch {
+  type: BlockType;
+  isChecked?: boolean;
+  codeLanguage?: string;
+  removeLength: number;
+}
+
+function docText(doc: ProseMirrorNode, from = 0, to = doc.content.size): string {
+  const safeFrom = Math.max(0, Math.min(from, doc.content.size));
+  const safeTo = Math.max(safeFrom, Math.min(to, doc.content.size));
+  return doc.textBetween(safeFrom, safeTo, '\n', '\n');
+}
+function docOffset(doc: ProseMirrorNode, pos: number): number {
+  return docText(doc, 0, pos).length;
+}
+function offsetToPmPos(doc: ProseMirrorNode, targetOffset: number): number {
+  const max = Math.max(1, doc.content.size - 1);
+  if (targetOffset <= 0) return 1;
+  let seen = 0;
+  let result = max;
+  let found = false;
+  doc.nodesBetween(0, doc.content.size, (node, pos) => {
+    if (found) return false;
+    if (node.isText && node.text) {
+      if (seen + node.text.length >= targetOffset) {
+        result = pos + (targetOffset - seen);
+        found = true;
+        return false;
+      }
+      seen += node.text.length;
+    } else if (node.type.name === 'hardBreak') {
+      if (seen + 1 >= targetOffset) {
+        result = pos + node.nodeSize;
+        found = true;
+        return false;
+      }
+      seen += 1;
+    }
+    return true;
+  });
+  return Math.max(1, Math.min(max, result));
+}
+function makePlainRuns(text: string): TextRun[] {
+  return text ? [{ id: newId(), text, isBold: false, isItalic: false, isUnderline: false, isStrikethrough: false, isInlineCode: false, fontSizeDelta: 0 }] : [];
+}
+
+function detectBlockPrefixOnSpace(before: string): BlockMarkdownMatch | null {
+  const normalized = before.replace(/\u00A0/g, ' ');
+  if (normalized === '###') return { type: 'heading3', removeLength: before.length };
+  if (normalized === '##') return { type: 'heading2', removeLength: before.length };
+  if (normalized === '#') return { type: 'heading1', removeLength: before.length };
+  if (normalized === '[]' || normalized === '[ ]') return { type: 'todo', isChecked: false, removeLength: before.length };
+  if (normalized === '[x]' || normalized === '[X]') return { type: 'todo', isChecked: true, removeLength: before.length };
+  if (normalized === '-' || normalized === '*') return { type: 'bulletList', removeLength: before.length };
+  if (normalized === '1.') return { type: 'numberedList', removeLength: before.length };
+  if (normalized === '>>') return { type: 'toggle', removeLength: before.length };
+  if (normalized === '>') return { type: 'quote', removeLength: before.length };
+  if (normalized.startsWith('```') && normalized.length >= 3) {
+    return { type: 'codeBlock', codeLanguage: normalized.slice(3).trim() || undefined, removeLength: before.length };
+  }
+  return null;
+}
+
+function placeholderForBlockType(type: BlockType): string {
+  switch (type) {
+    case 'heading1': return t('标题 1', 'Heading 1');
+    case 'heading2': return t('标题 2', 'Heading 2');
+    case 'heading3': return t('标题 3', 'Heading 3');
+    case 'bulletList':
+    case 'numberedList': return t('列表项', 'List item');
+    case 'todo': return t('待办事项', 'To-do');
+    case 'toggle': return t('折叠标题', 'Toggle');
+    case 'quote': return t('引用内容…', 'Quote…');
+    case 'callout': return t('输入提示内容…', 'Type callout text…');
+    default: return t("输入 '/' 选择块类型", "Type '/' for commands");
+  }
+}
+
+export function RichBlockInput({ block, focused, focusTarget, readOnly = false, onChange, onSelectionChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert }: {
+  block: PageBlock; focused?: boolean; focusTarget?: BlockFocusTarget; readOnly?: boolean;
+  onChange: (text: string, runs: TextRun[], beforeSelection?: BlockTextSelection) => void;
+  onSelectionChange?: (selection: BlockTextSelection) => void;
+  onEnter: () => void; onBackspace: () => void; onIndent: (delta: number) => void;
   onFocus: () => void; onOpenNote?: (id: string) => void; onSlashKey?: (key: string) => boolean;
+  onMarkdownConvert?: (match: Omit<BlockMarkdownMatch, 'removeLength'>, remainingText: string, remainingRuns: TextRun[], beforeSelection?: BlockTextSelection) => void;
 }) {
-  const latest = useRef({ onChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey });
-  latest.current = { onChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey };
-  const [selection, setSelection] = useState(false), [linkOpen, setLinkOpen] = useState(false), [linkDraft, setLinkDraft] = useState(''), [formatOpen, setFormatOpen] = useState(false);
+  const latest = useRef({ onChange, onSelectionChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert, block, readOnly });
+  latest.current = { onChange, onSelectionChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert, block, readOnly };
+  const lastExternalSig = useRef(JSON.stringify([block.text, block.richRuns]));
+  const preDocSelection = useRef<BlockTextSelection>({ from: 0, to: 0 });
+  const appliedFocusSeq = useRef(-1);
+  const convertingRef = useRef(false);
+  const [selection, setSelection] = useState(false), [linkOpen, setLinkOpen] = useState(false), [linkDraft, setLinkDraft] = useState(''), [formatOpen, setFormatOpen] = useState(false), [textColorOpen, setTextColorOpen] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [, bumpToolbar] = useState(0);
+  const toolbarUiOpenRef = useRef(false);
+  toolbarUiOpenRef.current = selection || formatOpen || textColorOpen || linkOpen || ctxMenu !== null;
+  const [colorPicker, setColorPicker] = useState<{ kind: SmartColorPaletteKind; origin: { x: number; y: number }; initialHex: string | null; from: number; to: number } | null>(null);
+  const tryPrefixConvert = (view: import('@tiptap/pm/view').EditorView, from: number, to: number, inserted: string): boolean => {
+    if (latest.current.readOnly || view.composing || !latest.current.onMarkdownConvert || latest.current.block.type !== 'paragraph') return false;
+    const replacedText = docText(view.state.doc, from, to);
+    const isSpace = (from === to && (inserted === ' ' || inserted === '\u00A0'))
+      || (from < to && (inserted.endsWith(' ') || inserted.endsWith('\u00A0')) && inserted.slice(0, -1) === replacedText);
+    if (!isSpace) return false;
+    const before = docText(view.state.doc, 1, to);
+    if (before.includes('\n')) return false;
+    const match = detectBlockPrefixOnSpace(before);
+    if (!match) return false;
+    const after = docText(view.state.doc, to, view.state.doc.content.size);
+    if (match.type === 'codeBlock' && after.length > 0) return false;
+    const beforeSelection: BlockTextSelection = { from: docOffset(view.state.doc, to), to: docOffset(view.state.doc, to) };
+    convertingRef.current = true;
+    try {
+      const tr = view.state.tr.delete(1, to);
+      view.dispatch(tr);
+      const remainingText = docText(view.state.doc);
+      const nextText = match.type === 'codeBlock' ? '' : remainingText;
+      const plainRuns = makePlainRuns(nextText);
+      const currentRuns = documentRuns(view.state.doc.toJSON());
+      if (JSON.stringify(currentRuns) !== JSON.stringify(plainRuns)) {
+        const schema = view.state.schema;
+        const children: ProseMirrorNode[] = [];
+        if (nextText) {
+          const parts = nextText.split('\n');
+          parts.forEach((part, idx) => {
+            if (part) children.push(schema.text(part));
+            if (idx < parts.length - 1 && schema.nodes.hardBreak) children.push(schema.nodes.hardBreak.create());
+          });
+        }
+        const content = schema.node('paragraph', null, children);
+        const replaceTr = view.state.tr.replaceWith(0, view.state.doc.content.size, content);
+        replaceTr.setSelection(TextSelection.create(replaceTr.doc, 1));
+        view.dispatch(replaceTr);
+      }
+      lastExternalSig.current = JSON.stringify([nextText, plainRuns]);
+      latest.current.onMarkdownConvert({ type: match.type, isChecked: match.isChecked, codeLanguage: match.codeLanguage }, nextText, plainRuns, beforeSelection);
+    } finally {
+      convertingRef.current = false;
+    }
+    return true;
+  };
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
         blockquote: false, codeBlock: false, horizontalRule: false, trailingNode: false,
         link: { openOnClick: false, protocols: ['aexus-note'] } }),
       RunMetadata, TextStyle, Color, FontSize, Highlight.configure({ multicolor: true }),
-      Placeholder.configure({ placeholder: readOnly ? '' : block.type === 'callout'
-        ? t('输入提示内容…', 'Type callout text…') : t("输入 '/' 选择块类型", "Type '/' for commands") }),
+      Placeholder.configure({ placeholder: () => latest.current.readOnly ? '' : placeholderForBlockType(latest.current.block.type) }),
+      Extension.create({
+        name: 'aexusBlockPreSelection',
+        addProseMirrorPlugins() {
+          return [new Plugin({
+            state: {
+              init: (_, state) => {
+                preDocSelection.current = { from: docOffset(state.doc, state.selection.from), to: docOffset(state.doc, state.selection.to) };
+                return null;
+              },
+              apply: (tr, _prev, oldState) => {
+                if (tr.docChanged) {
+                  preDocSelection.current = { from: docOffset(oldState.doc, oldState.selection.from), to: docOffset(oldState.doc, oldState.selection.to) };
+                }
+                return null;
+              },
+            },
+          })];
+        },
+      }),
     ],
-    content: toDocument(block), editable: !readOnly, immediatelyRender: true, shouldRerenderOnTransaction: true,
+    content: toDocument(block), editable: !readOnly, immediatelyRender: true, shouldRerenderOnTransaction: false,
+    onTransaction: ({ editor: instance }) => {
+      if (!instance.state.selection.empty || toolbarUiOpenRef.current) bumpToolbar(value => value + 1);
+    },
     editorProps: {
       attributes: { role: 'textbox', 'aria-label': t('块内容', 'Block content'), spellcheck: 'true', 'data-block-input': block.id },
+      handleTextInput: (view, from, to, inserted) => tryPrefixConvert(view, from, to, inserted),
       handleKeyDown: (view, event) => {
-        if (readOnly || event.isComposing || event.keyCode === 229) return false;
+        if (readOnly || view.composing || event.isComposing || event.keyCode === 229) return false;
         if (latest.current.onSlashKey?.(event.key)) { event.preventDefault(); event.stopPropagation(); return true; }
-        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setLinkDraft(String(view.state.selection.$from.marks().find(mark => mark.type.name === 'link')?.attrs.href ?? '')); setLinkOpen(true); return true; }
-        if (event.key === 'Enter' && !event.shiftKey) {
-          const from = view.state.doc.textBetween(0, view.state.selection.from, '\n').length;
-          const to = view.state.doc.textBetween(0, view.state.selection.to, '\n').length;
-          event.preventDefault(); latest.current.onEnter(from, to); return true;
+        if (event.key === ' ' && !event.metaKey && !event.ctrlKey && !event.altKey && view.state.selection.empty) {
+          if (tryPrefixConvert(view, view.state.selection.from, view.state.selection.to, ' ')) {
+            event.preventDefault();
+            return true;
+          }
         }
-        if (event.key === 'Backspace' && view.state.selection.empty && view.state.selection.from === 1) { event.preventDefault(); latest.current.onBackspace(); return true; }
+        if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'x') {
+          event.preventDefault();
+          editor?.chain().focus().toggleStrike().run();
+          return true;
+        }
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          flushSync(() => { latest.current.onEnter(); });
+          return true;
+        }
+        if (event.key === 'Backspace' && docText(view.state.doc).length === 0 && view.state.selection.empty && view.state.selection.from === 1) {
+          event.preventDefault();
+          flushSync(() => { latest.current.onBackspace(); });
+          return true;
+        }
         if (event.key === 'Tab') { event.preventDefault(); latest.current.onIndent(event.shiftKey ? -1 : 1); return true; }
         return false;
+      },
+      handleDOMEvents: {
+        compositionend: () => {
+          queueMicrotask(() => {
+            if (!editor || editor.isDestroyed || latest.current.readOnly) return;
+            const runs = documentRuns(editor.getJSON());
+            const plain = runs.map(run => run.text).join('');
+            lastExternalSig.current = JSON.stringify([plain, runs]);
+            latest.current.onChange(plain, runs);
+          });
+          return false;
+        },
       },
       handleClick: (_view, _position, event) => {
         const anchor = (event.target as Element)?.closest('a');
@@ -119,27 +318,190 @@ export function RichBlockInput({ block, focused, readOnly = false, onChange, onE
         return false;
       },
     },
-    onUpdate: ({ editor }) => { const runs = documentRuns(editor.getJSON()); latest.current.onChange(runs.map(run => run.text).join(''), runs); },
-    onSelectionUpdate: ({ editor }) => setSelection(!editor.state.selection.empty),
-    onFocus: () => latest.current.onFocus(),
+    onUpdate: ({ editor: instance }) => {
+      if (instance.view.composing || convertingRef.current) return;
+      const runs = documentRuns(instance.getJSON());
+      const plain = runs.map(run => run.text).join('');
+      if (latest.current.block.type === 'paragraph' && (plain === '---' || plain === '***') && latest.current.onMarkdownConvert && !latest.current.readOnly) {
+        const beforeSelection = { ...preDocSelection.current };
+        convertingRef.current = true;
+        try {
+          instance.view.dispatch(instance.state.tr.delete(1, instance.state.doc.content.size - 1));
+        } finally {
+          convertingRef.current = false;
+        }
+        lastExternalSig.current = JSON.stringify(['', []]);
+        latest.current.onMarkdownConvert({ type: 'divider' }, '', [], beforeSelection);
+        return;
+      }
+      lastExternalSig.current = JSON.stringify([plain, runs]);
+      latest.current.onChange(plain, runs, { ...preDocSelection.current });
+      latest.current.onSelectionChange?.({
+        from: docOffset(instance.state.doc, instance.state.selection.from),
+        to: docOffset(instance.state.doc, instance.state.selection.to),
+      });
+    },
+    onSelectionUpdate: ({ editor: instance }) => {
+      setSelection(!instance.state.selection.empty);
+      latest.current.onSelectionChange?.({
+        from: docOffset(instance.state.doc, instance.state.selection.from),
+        to: docOffset(instance.state.doc, instance.state.selection.to),
+      });
+    },
+    onFocus: ({ editor: instance }) => {
+      latest.current.onFocus();
+      latest.current.onSelectionChange?.({
+        from: docOffset(instance.state.doc, instance.state.selection.from),
+        to: docOffset(instance.state.doc, instance.state.selection.to),
+      });
+    },
     onBlur: () => setSelection(false),
-  }, [block.id, block.type, readOnly]);
+  }, [block.id, readOnly]);
   useEffect(() => {
-    if (!editor || editor.isFocused) return;
-    const current = documentRuns(editor.getJSON()).map(run => run.text).join('');
-    if (current !== block.text) editor.commands.setContent(toDocument(block), { emitUpdate: false });
-  }, [block.text, block.richRuns, editor]);
-  useEffect(() => { if (!readOnly && focused && editor && !editor.isFocused) editor.commands.focus('end'); }, [focused, editor, readOnly]);
-  return <div className="ax-rich-block">
-    {!readOnly && (selection || linkOpen || formatOpen) && <div className="ax-inline-toolbar" onPointerDown={event => { if (!(event.target as Element).closest('input')) event.preventDefault(); }}>
+    if (!editor || editor.isDestroyed) return;
+    editor.view.dispatch(editor.state.tr.setMeta('placeholder', true).setMeta('addToHistory', false));
+  }, [block.type, editor]);
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed || editor.view.composing) return;
+    const sig = JSON.stringify([block.text, block.richRuns]);
+    if (sig === lastExternalSig.current) return;
+    lastExternalSig.current = sig;
+    const prevFrom = docOffset(editor.state.doc, editor.state.selection.from);
+    const prevTo = docOffset(editor.state.doc, editor.state.selection.to);
+    const wasFocused = editor.isFocused;
+    editor.commands.setContent(toDocument(block), { emitUpdate: false });
+    if (wasFocused && (!focusTarget || focusTarget.seq === appliedFocusSeq.current)) {
+      const pmFrom = offsetToPmPos(editor.state.doc, prevFrom);
+      const pmTo = offsetToPmPos(editor.state.doc, prevTo);
+      editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pmFrom, pmTo)).setMeta('addToHistory', false));
+    }
+  }, [block.text, block.richRuns, editor, focusTarget]);
+  useLayoutEffect(() => {
+    if (readOnly || !focused || !editor || editor.isDestroyed) return;
+    const matchingTarget = focusTarget?.blockId === block.id ? focusTarget : undefined;
+    const hasNewRequest = matchingTarget !== undefined && matchingTarget.seq !== appliedFocusSeq.current;
+    if (!hasNewRequest && editor.isFocused) return;
+    if (matchingTarget !== undefined) appliedFocusSeq.current = matchingTarget.seq;
+    const doc = editor.state.doc;
+    const max = Math.max(1, doc.content.size - 1);
+    const pmFrom = !matchingTarget || ('edge' in matchingTarget && matchingTarget.edge === 'end') ? max
+      : 'edge' in matchingTarget ? 1 : offsetToPmPos(doc, matchingTarget.from);
+    const pmTo = !matchingTarget || ('edge' in matchingTarget && matchingTarget.edge === 'end') ? max
+      : 'edge' in matchingTarget ? 1 : offsetToPmPos(doc, matchingTarget.to);
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(doc, pmFrom, pmTo)).setMeta('addToHistory', false));
+    if (!editor.isFocused) editor.view.focus();
+    latest.current.onSelectionChange?.({ from: docOffset(doc, pmFrom), to: docOffset(doc, pmTo) });
+  }, [block.id, focused, focusTarget, editor, readOnly]);
+  const targetRange = () => {
+    if (!editor || editor.isDestroyed) return null;
+    const { from, to, empty } = editor.state.selection;
+    if (!empty) return { from, to };
+    const size = editor.state.doc.content.size;
+    return size > 2 ? { from: 1, to: size - 1 } : { from, to };
+  };
+  const applyInlineFormat = (action: InlineFormatAction, range = targetRange()) => {
+    if (!editor || editor.isDestroyed || readOnly || !range) return;
+    const chain = editor.chain().focus().setTextSelection(range);
+    if (action === 'bold') chain.toggleBold().run();
+    else if (action === 'italic') chain.toggleItalic().run();
+    else if (action === 'underline') chain.toggleUnderline().run();
+    else if (action === 'strike') chain.toggleStrike().run();
+    else if (action === 'inlineCode') chain.toggleCode().run();
+    else if (action === 'clearFormatting') chain.unsetAllMarks().run();
+  };
+  const applyBlockTextColor = (hex: string | null, range = targetRange(), shouldFocus = true) => {
+    if (!editor || editor.isDestroyed || readOnly || !range) return;
+    const base = editor.chain();
+    const chain = (shouldFocus ? base.focus() : base).setTextSelection(range);
+    if (hex) chain.setColor(hex).run();
+    else chain.unsetColor().run();
+  };
+  const applyBlockHighlight = (hex: string | null, range = targetRange(), shouldFocus = true) => {
+    if (!editor || editor.isDestroyed || readOnly || !range) return;
+    const base = editor.chain();
+    const chain = (shouldFocus ? base.focus() : base).setTextSelection(range);
+    if (hex) chain.setHighlight({ color: hex }).run();
+    else chain.unsetHighlight().run();
+  };
+  const activeTextColor = (editor?.getAttributes('textStyle')?.color as string | undefined) ?? null;
+  const activeHighlightColor = (editor?.getAttributes('highlight')?.color as string | undefined) ?? null;
+  const activeFormats = new Set<InlineFormatAction>();
+  if (editor?.isActive('bold')) activeFormats.add('bold');
+  if (editor?.isActive('italic')) activeFormats.add('italic');
+  if (editor?.isActive('underline')) activeFormats.add('underline');
+  if (editor?.isActive('strike')) activeFormats.add('strike');
+  if (editor?.isActive('code')) activeFormats.add('inlineCode');
+  const mod = modifierLabel();
+  const hasSelection = !!editor && !editor.state.selection.empty;
+  const pastePlain = () => {
+    if (!editor || editor.isDestroyed || readOnly || !navigator.clipboard?.readText) return;
+    void navigator.clipboard.readText().then(raw => {
+      if (!raw || editor.isDestroyed || readOnly) return;
+      const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+      const { schema } = editor.state;
+      const nodes: ProseMirrorNode[] = [];
+      const hardBreak = schema.nodes.hardBreak;
+      lines.forEach((line, index) => {
+        if (index > 0 && hardBreak) nodes.push(hardBreak.create());
+        if (line) nodes.push(schema.text(line));
+      });
+      if (!nodes.length) return;
+      editor.view.focus();
+      editor.view.dispatch(editor.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0)).scrollIntoView());
+    }).catch(() => undefined);
+  };
+  const cutSelection = () => {
+    if (!editor || editor.isDestroyed || editor.state.selection.empty) return;
+    const { from, to } = editor.state.selection;
+    const plain = editor.state.doc.textBetween(from, to, '\n', '\n');
+    if (document.execCommand?.('cut')) return;
+    if (!navigator.clipboard?.writeText) return;
+    const docAtCopy = editor.state.doc;
+    void navigator.clipboard.writeText(plain).then(() => {
+      if (editor.isDestroyed || readOnly || editor.state.doc !== docAtCopy) return;
+      editor.view.dispatch(editor.state.tr.delete(from, to).scrollIntoView());
+    }).catch(() => undefined);
+  };
+  const ctxItems: ContextMenuEntry[] = editor ? [
+    { id: 'cut', label: t('剪切', 'Cut'), icon: <Scissors size={13} />, shortcut: `${mod}X`, disabled: !hasSelection, onSelect: cutSelection },
+    { id: 'copy', label: t('拷贝', 'Copy'), icon: <Copy size={13} />, shortcut: `${mod}C`, disabled: !hasSelection, onSelect: () => { if (!document.execCommand?.('copy') && navigator.clipboard?.writeText) void navigator.clipboard.writeText(editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, '\n')).catch(() => undefined); } },
+    { id: 'paste', label: t('粘贴', 'Paste'), icon: <Clipboard size={13} />, shortcut: `${mod}V`, onSelect: () => { if (!document.execCommand?.('paste')) pastePlain(); } },
+    { id: 'paste-plain', label: t('粘贴并匹配样式', 'Paste and Match Style'), shortcut: isMac() ? '⇧⌥⌘V' : 'Ctrl+Shift+V', onSelect: pastePlain },
+    { type: 'separator' },
+    { id: 'select-all', label: t('全选', 'Select All'), shortcut: `${mod}A`, onSelect: () => { editor.chain().focus().selectAll().run(); } },
+  ] : [];
+  return <div className="ax-rich-block"
+    onMouseDown={event => {
+      if (event.button === 2 && editor && !editor.isDestroyed && !editor.state.selection.empty) {
+        const hit = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
+        const { from, to } = editor.state.selection;
+        if (hit && hit.pos >= from && hit.pos <= to) event.preventDefault();
+      }
+    }}
+    onContextMenu={event => {
+      if (readOnly || !editor || editor.isDestroyed) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setColorPicker(null);
+      setCtxMenu({ x: event.clientX, y: event.clientY });
+    }}>
+    {!readOnly && !ctxMenu && (selection || linkOpen || formatOpen || textColorOpen) && <div className="ax-inline-toolbar" onPointerDown={event => { if (!(event.target as Element).closest('input')) event.preventDefault(); }}>
       <IconButton icon={Bold} label={t('粗体', 'Bold')} active={editor.isActive('bold')} onClick={() => { editor.chain().focus().toggleBold().run(); }} />
       <IconButton icon={Italic} label={t('斜体', 'Italic')} active={editor.isActive('italic')} onClick={() => { editor.chain().focus().toggleItalic().run(); }} />
       <IconButton icon={Underline} label={t('下划线', 'Underline')} active={editor.isActive('underline')} onClick={() => { editor.chain().focus().toggleUnderline().run(); }} />
       <IconButton icon={Strikethrough} label={t('删除线', 'Strikethrough')} active={editor.isActive('strike')} onClick={() => { editor.chain().focus().toggleStrike().run(); }} />
       <IconButton icon={Code} label={t('行内代码', 'Inline Code')} active={editor.isActive('code')} onClick={() => { editor.chain().focus().toggleCode().run(); }} />
-      <Popover open={formatOpen} onOpenChange={setFormatOpen} title={t('高亮颜色', 'Highlight Color')} label={<Highlighter size={14} />} width={190}>{close => <div className="ax-swatch-row">
-        {Object.entries(highlightColors).map(([name, color]) => <button key={name} aria-label={name} style={{ background: color }}
-          onClick={() => { editor.chain().focus().toggleHighlight({ color }).run(); close(); }} />)}</div>}</Popover>
+      <Popover open={textColorOpen} onOpenChange={setTextColorOpen} title={t('文字颜色', 'Text Color')}
+        label={<span className="ax-inline-color-letter">A<i style={{ background: activeTextColor ?? 'currentColor' }} /></span>} width={290}>{close => <div className="ax-block-color-popover">
+          <SmartColorStrip title={t('文字颜色', 'Text Color')} kind="textColor" activeHex={activeTextColor}
+            onPickColor={hex => { applyBlockTextColor(hex); close(); }}
+            onOpenUniversalPicker={origin => { const r = targetRange(); close(); if (r) setColorPicker({ kind: 'textColor', origin, initialHex: activeTextColor, ...r }); }} />
+        </div>}</Popover>
+      <Popover open={formatOpen} onOpenChange={setFormatOpen} title={t('高亮颜色', 'Highlight Color')} label={<Highlighter size={14} />} width={290}>{close => <div className="ax-block-color-popover">
+          <SmartColorStrip title={t('高亮', 'Highlight')} kind="highlight" activeHex={activeHighlightColor}
+            onPickColor={hex => { applyBlockHighlight(hex); close(); }}
+            onOpenUniversalPicker={origin => { const r = targetRange(); close(); if (r) setColorPicker({ kind: 'highlight', origin, initialHex: activeHighlightColor, ...r }); }} />
+        </div>}</Popover>
       <Popover open={linkOpen} onOpenChange={open => { setLinkOpen(open); if (open) setLinkDraft(String(editor.getAttributes('link').href ?? '')); }}
         title={t('链接', 'Link')} label={<Link2 size={14} />} width={300}>{close => <form className="ax-control-popover" onSubmit={event => {
           event.preventDefault(); const href = linkDraft.trim();
@@ -151,5 +513,43 @@ export function RichBlockInput({ block, focused, readOnly = false, onChange, onE
           <button className="ax-primary-button">{t('应用', 'Apply')}</button></form>}</Popover>
     </div>}
     <EditorContent editor={editor} />
+    {ctxMenu && editor && !editor.isDestroyed && !readOnly && <InlineFormatColorMenu
+      point={ctxMenu}
+      activeFormats={activeFormats}
+      activeTextColor={activeTextColor}
+      activeHighlightColor={activeHighlightColor}
+      onFormat={action => applyInlineFormat(action)}
+      onTextColor={hex => applyBlockTextColor(hex)}
+      onHighlightColor={hex => applyBlockHighlight(hex)}
+      onOpenCustomColor={(kind, origin) => {
+        const range = targetRange();
+        if (range) setColorPicker({ kind, origin, initialHex: kind === 'textColor' ? activeTextColor : activeHighlightColor, ...range });
+      }}
+      items={ctxItems}
+      onClose={() => setCtxMenu(null)}
+    />}
+    {colorPicker && editor && !editor.isDestroyed && !readOnly && <UniversalColorPicker
+      anchor={colorPicker.origin}
+      initialHex={colorPicker.initialHex}
+      kind={colorPicker.kind}
+      title={colorPicker.kind === 'textColor' ? t('自定义文字颜色', 'Custom Text Color') : t('自定义高亮颜色', 'Custom Highlight Color')}
+      onChange={hex => {
+        const range = { from: Math.min(colorPicker.from, editor.state.doc.content.size), to: Math.min(colorPicker.to, editor.state.doc.content.size) };
+        if (colorPicker.kind === 'textColor') applyBlockTextColor(hex, range, false);
+        else applyBlockHighlight(hex, range, false);
+      }}
+      onCommit={hex => {
+        recordColorUsage(colorPicker.kind, hex);
+        const range = { from: Math.min(colorPicker.from, editor.state.doc.content.size), to: Math.min(colorPicker.to, editor.state.doc.content.size) };
+        if (colorPicker.kind === 'textColor') applyBlockTextColor(hex, range);
+        else applyBlockHighlight(hex, range);
+      }}
+      onReset={() => {
+        const range = { from: Math.min(colorPicker.from, editor.state.doc.content.size), to: Math.min(colorPicker.to, editor.state.doc.content.size) };
+        if (colorPicker.kind === 'textColor') applyBlockTextColor(null, range);
+        else applyBlockHighlight(null, range);
+      }}
+      onClose={() => setColorPicker(null)}
+    />}
   </div>;
 }

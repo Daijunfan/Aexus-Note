@@ -1,5 +1,5 @@
 .pad-stencil {
-  --stencil-fill: var(--subtle-control-fill, color-mix(in srgb, var(--pad-ink) 5%, transparent));
+  --stencil-fill: var(--aexus-control, color-mix(in srgb, var(--pad-ink) 5%, transparent));
   display: flex; flex-direction: column; gap: 12px;
   box-sizing: border-box; width: 100%; max-width: 334px; min-width: 0;
   max-height: calc(100dvh - 60px); padding: 14px;

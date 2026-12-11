@@ -43,7 +43,7 @@ impl RetentionState {
 
     /// None defers a busy tick. The core alone owns the workspace identity,
     /// strict 30-day cutoff, deletion predicates and attachment transaction.
-    fn expire(&self, app: &AppHandle, store: &Store) -> Result<Option<u64>, String> {
+    fn expire(&self, app: &AppHandle, store: &Store) -> Result<Option<(u64, Option<Vec<String>>)>, String> {
         if lifecycle::is_global_barrier_pending(app) {
             return Ok(None);
         }
@@ -65,7 +65,7 @@ impl RetentionState {
         let result = core.expire_deleted_notes().map_err(|error| error.to_string())?;
         let count = result["count"].as_u64()
             .ok_or_else(|| "The retention operation returned an invalid count.".to_owned())?;
-        Ok(Some(count))
+        Ok(Some((count, events::purged_note_ids(OPERATION, &result))))
     }
 
     fn run(self, app: AppHandle, store: Store) {
@@ -80,8 +80,8 @@ impl RetentionState {
                     retry = (retry * 2).min(MAX_RETRY);
                     continue;
                 }
-                Ok(Some(0)) => {}
-                Ok(Some(_)) => events::changed(&app, OPERATION, None),
+                Ok(Some((0, _))) => {}
+                Ok(Some((_, purged))) => events::changed_with_purged(&app, OPERATION, None, purged),
                 Err(error) => events::native_error(&app, OPERATION, None, &error),
             }
             delay = INTERVAL;

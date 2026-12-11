@@ -278,15 +278,15 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
       </div>
     </header>
     <main className="ax-quick-body" data-workspace-focus="editor">
-      {note && readable && <div className="ax-quick-timestamp">{t('编辑于 ', 'Edited ')}{dateLabel(note.updatedAt, true)}</div>}
-      <NotePane note={note} selectedId={noteId} loading={session.loading} error={session.error} saveState={session.saveState} saveError={session.saveError} saveConflict={session.saveConflict} revision={revision} preferences={{ ...preferences.value, showWordCountBar: false }}
+      {note && readable && !session.revalidatingMask && <div className="ax-quick-timestamp">{t('编辑于 ', 'Edited ')}{dateLabel(note.updatedAt, true)}</div>}
+      <NotePane note={note} selectedId={noteId} loading={session.loading} revalidatingMask={session.revalidatingMask} error={session.error} saveState={session.saveState} saveError={session.saveError} saveConflict={session.saveConflict} revision={revision} preferences={{ ...preferences.value, showWordCountBar: false }}
         onChange={session.updateDocument} onRetry={session.reload} onRetrySave={() => run(session.retrySave)} onDiscardDraft={() => setDiscardDraft(true)} onSaveDraftAsNew={() => run(recoverAsNew)}
         onNew={() => run(() => showQuickNote(true))} onSelectTag={tag => run(() => sendToMain({ id: noteId, kind: 'notes', tag }))}
         onUnlock={() => setPassword('unlock')} nativeAuthLabel={authentication.status?.method === 'touchId' ? 'Touch ID' : 'Windows Hello'} nativeUnlockBusy={nativeUnlockBusy}
         onNativeUnlock={authentication.status?.available && authentication.status.enabled && preferences.value.useBiometricsForLockedNotes ? () => run(unlockWithNativeAuth) : undefined}
         onRestore={() => run(() => mutate('note.restore'))} onOpen={openEntity} onError={onError} onChanged={refresh} />
     </main>
-    {preferences.value.showWordCountBar && note && readable && <footer className="ax-quick-footer">
+    {preferences.value.showWordCountBar && note && readable && !session.revalidatingMask && <footer className="ax-quick-footer">
       <span>{counts.wordCount} {t('词', counts.wordCount === 1 ? 'word' : 'words')}</span><span aria-hidden="true">·</span><span>{counts.characterCount} {t('字', 'chars')}</span>
       {counts.wordCount >= 30 && <><span aria-hidden="true">·</span><span className="ax-quick-reading-time">{t('约 ', '~')}{Math.max(1, Math.ceil(counts.wordCount / 200))}{t(' 分钟阅读', ' min read')}</span></>}
       <span className="ax-quick-footer-spacer" />{floating && <span className="ax-quick-floating"><Pin size={9.5} />{t('已置顶', 'Floating')}</span>}

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, KeyboardEvent } from 'react';
-import { ArrowLeft, ArrowUpToLine, Copy, FilePlus2, FileText, Folder, FolderPlus, Home, LoaderCircle, LockKeyhole, MoreHorizontal, Pencil, Pin, Plus, Search, Table2, Trash2, X, Zap } from 'lucide-react';
+import { ArrowLeft, ArrowUpToLine, Copy, FilePlus2, FileText, Home, LoaderCircle, LockKeyhole, MoreHorizontal, Pencil, Pin, Plus, Search, SquarePen, Table2, Trash2, X, Zap } from 'lucide-react';
 import { request } from '../../api';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { makeRichText } from '../editor/model';
-import { isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
+import { afterWorkspaceInert, isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
 import type { SidebarProps } from './props';
 import type { TreeSidebarViewState } from './viewState';
 import { canDrop, itemKey, parentKey, projectTree } from './model';
@@ -13,15 +13,15 @@ import type { DropTarget, LibraryData, NoteScope, TreeDestination, TreeKind, Tre
 import * as sidebarApi from './sidebarApi';
 import { useInlineRename } from './useInlineRename';
 import { useSidebarProjection } from './useSidebarProjection';
-import { anchorAt, DisclosureChevronSymbol, primaryKey, primaryModifier, RowIcon, SidebarMenu, useSidebarLabels } from './ui';
+import { anchorAt, DisclosureChevronSymbol, EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol, isMacPlatform, primaryKey, primaryModifier, RowIcon, SidebarMenu, useSidebarLabels } from './ui';
 import type { MenuAnchor, SidebarMenuItem } from './ui';
 
 const emptyLibrary: LibraryData = { entries: [], folders: [], notes: [], defaultFolderId: null };
-interface OpenMenu { anchor: MenuAnchor; row: TreeRow | null; quickAdd?: boolean; noteList?: boolean; nesting?: boolean }
+interface OpenMenu { anchor: MenuAnchor; row: TreeRow | null; quickAdd?: boolean; noteList?: boolean; nesting?: boolean; rootArea?: boolean }
 
 interface TreeSidebarProps extends SidebarProps { createFolderRequest?: number | null; onCreateFolderRequestConsumed?: () => void; viewState?: TreeSidebarViewState; onViewStateChange?: (state: TreeSidebarViewState) => void }
 
-export function TreeSidebar({ section, selectedId, revision, defaultSort = 'dateEdited', sortDirection = 'descending', newNoteStartsWith = 'title', noteQuery: query, noteSearchIds, onNoteQueryChange: setQuery, onNoteDestinationChange, onSelect, onSectionChange, onError, onChanged, onBeforeMutation, onCreationDestinationChange, onVisibleNotesChange, createFolderRequest, onCreateFolderRequestConsumed, viewState, onViewStateChange }: TreeSidebarProps) {
+export function TreeSidebar({ section, selectedId, revision, defaultSort = 'dateEdited', sortDirection = 'descending', newNoteStartsWith = 'title', noteQuery: query, noteSearchIds, onNoteQueryChange: setQuery, onNoteDestinationChange, onSelect, onReserveSectionIntent, onSectionChange, onError, onChanged, onBeforeMutation, onCreationDestinationChange, onVisibleNotesChange, createFolderRequest, onCreateFolderRequestConsumed, viewState, onViewStateChange }: TreeSidebarProps) {
   const l = useSidebarLabels();
   const treeId = useId();
   const [data, setData] = useState<LibraryData>(emptyLibrary);
@@ -83,14 +83,26 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
   const { draft: renaming, setDraft: setRenaming } = renameSession;
   const displayError = renameSession.failure ?? error;
 
+  const isTreeActive = section === 'notes' || section === 'pages';
+  const isTreeVisible = useCallback(() => {
+    const current = useWorkspaceStore.getState().section;
+    return isCurrent() && (current === 'notes' || current === 'pages')
+      && !!panelRef.current && !panelRef.current.closest('[hidden], [inert]');
+  }, [isCurrent]);
+  const libraryDirty = useRef(true);
+  useEffect(() => { if (!isTreeActive) setMenu(null); }, [isTreeActive]);
+  useEffect(() => { libraryDirty.current = true; }, [revision, epoch, defaultSort, sortDirection]);
   useEffect(() => {
+    if (!isTreeActive || !libraryDirty.current) return;
     let active = true;
     setLoading(true);
-    void sidebarApi.loadLibrary({ sort: defaultSort, direction: sortDirection }).then(next => { if (active && isCurrent()) { setData(next); setError(null); } })
+    void sidebarApi.loadLibrary({ sort: defaultSort, direction: sortDirection }).then(next => {
+      if (active && isCurrent()) { libraryDirty.current = false; setData(next); setError(null); }
+    })
       .catch(reason => { if (active && isCurrent()) { const message = sidebarApi.errorMessage(reason); setError(message); onError?.(message); } })
       .finally(() => { if (active && isCurrent()) setLoading(false); });
     return () => { active = false; };
-  }, [revision, epoch, onError, defaultSort, sortDirection, isCurrent]);
+  }, [isTreeActive, revision, epoch, onError, defaultSort, sortDirection, isCurrent]);
 
   useEffect(() => {
     if (!isCurrent()) return;
@@ -153,18 +165,33 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
     void renameSession.commit().then(saved => { if (saved && isCurrent()) action(); });
   };
   const setScopeAndClear = (next: NoteScope) => {
-    void renameSession.commit().then(saved => {
-      if (!saved || !isCurrent()) return;
+    const originSection = useWorkspaceStore.getState().section;
+    if (originSection !== section) return;
+    const switchesToNotes = next !== 'tree' && originSection === 'pages';
+    // Reserve the section-switch intent synchronously at click time, before awaiting rename/page flush.
+    const keepIntent = switchesToNotes ? onReserveSectionIntent?.() : undefined;
+    const applyFilter = () => {
       setScope(next); setShowTreeSearch(false);
-      if (next !== 'tree') {
-        setNoteScope(next); setQuery('');
-        if (section === 'pages') onSectionChange('notes');
+      if (next !== 'tree') { setNoteScope(next); setQuery(''); }
+    };
+    void renameSession.commit().then(saved => {
+      if (!saved || !isCurrent() || (keepIntent && !keepIntent()) || useWorkspaceStore.getState().section !== originSection) return;
+      if (switchesToNotes) {
+        onSectionChange('notes', {
+          intentGuard: keepIntent,
+          canCommit: () => isCurrent() && useWorkspaceStore.getState().section === originSection,
+          onCommit: applyFilter,
+        });
+        return;
       }
+      applyFilter();
     });
   };
   const openPagesHome = () => {
+    const originSection = useWorkspaceStore.getState().section;
+    if (originSection !== section) return;
     void renameSession.commit().then(saved => {
-      if (!saved || !isCurrent()) return;
+      if (!saved || !isCurrent() || useWorkspaceStore.getState().section !== originSection) return;
       setFocused(null); onCreationDestinationChange?.({ parent: null }); onSelect('', 'notion');
     });
   };
@@ -221,30 +248,69 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
     onCreateFolderRequestConsumed?.();
     newFolder();
   }, [createFolderRequest, busy]);
-  const selectRow = (row: TreeRow, toggleChildren = true) => afterRename(() => {
-    setFocused(row.key);
-    const destination = destinationFor(row);
-    onCreationDestinationChange?.('parent' in destination ? { parent: destination.parent } : { folderId: destination.folderId ?? undefined, parent: null });
-    const toggled = row.hasChildren && toggleChildren;
-    if (toggled) toggle(row.key);
-    const changesSelection = row.id !== selectedId || row.kind !== (section === 'pages' ? 'notion' : 'notes');
-    suppressReveal.current = toggled && row.kind !== 'folder' && changesSelection ? row.key : null;
-    if (row.kind !== 'folder') onSelect(row.id, row.kind);
-    treeRef.current?.focus({ preventScroll: true });
-  });
+  const selectRow = (row: TreeRow, toggleChildren = true) => {
+    const originSection = section;
+    const originSelectedId = selectedId;
+    return afterRename(() => {
+      const storeState = useWorkspaceStore.getState();
+      if (!isTreeVisible() || storeState.section !== originSection || storeState.selectedId !== originSelectedId) return;
+      setFocused(row.key);
+      const destination = destinationFor(row);
+      onCreationDestinationChange?.('parent' in destination ? { parent: destination.parent } : { folderId: destination.folderId ?? undefined, parent: null });
+      const toggled = row.hasChildren && toggleChildren;
+      if (toggled) toggle(row.key);
+      const changesSelection = row.id !== selectedId || row.kind !== (section === 'pages' ? 'notion' : 'notes');
+      suppressReveal.current = toggled && row.kind !== 'folder' && changesSelection ? row.key : null;
+      if (row.kind !== 'folder') onSelect(row.id, row.kind);
+      treeRef.current?.focus({ preventScroll: true });
+      useWorkspaceStore.getState().setFocusContext('tree');
+    });
+  };
   const deleteRow = (row: TreeRow) => {
+    const originSection = section;
+    const originSelectedId = selectedId;
+    const matchesOrigin = (expectedSelectedId: string | null) => {
+      const storeState = useWorkspaceStore.getState();
+      return isTreeVisible() && storeState.section === originSection && storeState.selectedId === expectedSelectedId;
+    };
+    const retainTreeFocus = (expectedSelectedId: string | null, noteId?: string) => {
+      const apply = () => afterWorkspaceInert(() => {
+        if (!isTreeVisible() || useWorkspaceStore.getState().section !== originSection) return;
+        const currentSelected = useWorkspaceStore.getState().selectedId;
+        if (currentSelected !== originSelectedId && currentSelected !== expectedSelectedId) return;
+        if (noteId) {
+          const btn = panelRef.current?.querySelector<HTMLButtonElement>(`.ax-sidebar-note-row[data-note-id="${CSS.escape(noteId)}"]`);
+          btn?.focus({ preventScroll: true });
+        } else {
+          treeRef.current?.focus({ preventScroll: true });
+        }
+        useWorkspaceStore.getState().setFocusContext('tree');
+      });
+      apply();
+      requestAnimationFrame(() => { apply(); requestAnimationFrame(apply); });
+    };
+    const emitDeletedToast = () => {
+      if (row.kind !== 'folder') {
+        window.dispatchEvent(new CustomEvent('aexus:toast', { detail: { message: l('已移至最近删除', 'Moved to Recently Deleted') } }));
+      }
+    };
     if (scope !== 'tree') {
       const noteIndex = visibleNotes.findIndex(note => note.id === row.id);
       void run(async () => {
         await sidebarApi.deleteItem(row);
         if (!isCurrent()) return;
+        window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', { detail: { id: row.id, permanent: false } }));
         const latest = await sidebarApi.loadLibrary({ sort: defaultSort, direction: sortDirection });
         if (!isCurrent()) return;
         setData(latest);
+        if (!matchesOrigin(originSelectedId)) return;
         const surviving = new Set(latest.notes.filter(note => !note.isDeleted).map(note => note.id));
         const nextNote = visibleNotes.slice(noteIndex + 1).find(note => surviving.has(note.id))
           ?? visibleNotes.slice(0, noteIndex).reverse().find(note => surviving.has(note.id));
+        const nextSelectedId = nextNote?.id ?? null;
         onSelect(nextNote?.id ?? '', nextNote ? 'notes' : 'none');
+        emitDeletedToast();
+        retainTreeFocus(nextSelectedId, nextNote?.id);
       });
       return;
     }
@@ -252,19 +318,24 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
     void run(async () => {
       await sidebarApi.deleteItem(row);
       if (!isCurrent()) return;
+      if (row.kind === 'notes') window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', { detail: { id: row.id, permanent: false } }));
       const latest = await sidebarApi.loadLibrary({ sort: defaultSort, direction: sortDirection });
       if (!isCurrent()) return;
       setData(latest);
+      if (!matchesOrigin(originSelectedId)) return;
       const remaining = projectTree(latest, expanded, showTreeSearch ? query : '');
       const remainingByKey = new Map(remaining.map(item => [item.key, item]));
       const next = rows.slice(index + 1).map(item => remainingByKey.get(item.key)).find(Boolean)
         ?? rows.slice(0, index).reverse().map(item => remainingByKey.get(item.key)).find(Boolean);
       setFocused(next?.key ?? null);
+      let nextSelectedId: string | null = originSelectedId;
       if (next?.kind === 'folder') onCreationDestinationChange?.({ folderId: next.id, parent: null });
-      else if (next) onSelect(next.id, next.kind);
-      if (!next || !latest.entries.some(item => item.id === selectedId)) {
-        if (!next || next.kind === 'folder') onSelect('', 'none');
+      else if (next) { nextSelectedId = next.id; onSelect(next.id, next.kind); }
+      if (!next || !latest.entries.some(item => item.id === originSelectedId)) {
+        if (!next || next.kind === 'folder') { nextSelectedId = null; onSelect('', 'none'); }
       }
+      emitDeletedToast();
+      retainTreeFocus(nextSelectedId);
     });
   };
   const commitRename = () => {
@@ -279,7 +350,10 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
       event.preventDefault(); event.stopPropagation(); setShowTreeSearch(true); return;
     }
     if (primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete')) {
-      if (row) { event.preventDefault(); event.stopPropagation(); deleteRow(row); } return;
+      event.preventDefault(); event.stopPropagation();
+      const targetRow = row ?? rows.find(item => item.kind === (section === 'pages' ? 'notion' : 'notes') && item.id === selectedId);
+      if (targetRow && !busyRef.current) deleteRow(targetRow);
+      return;
     }
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', 'F2'].includes(event.key)) return;
     event.preventDefault(); event.stopPropagation();
@@ -325,12 +399,20 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
   };
 
   const menuItems = (): SidebarMenuItem[] => {
+    if (menu?.rootArea) {
+      const rootDest = data.defaultFolderId ? { folderId: data.defaultFolderId } : undefined;
+      return [
+        { label: l('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={14} />, onSelect: () => newFolder() },
+        { label: l('新建笔记', 'New Note'), icon: <SquarePen size={14} />, onSelect: () => create('notes', rootDest) },
+        { label: l('新建页面', 'New Page'), icon: <FilePlus2 size={14} />, onSelect: () => create('notion', rootDest) },
+      ];
+    }
     if (!menu?.row) {
       const focusedFolder = selectedRow?.kind === 'folder' ? selectedRow : null;
       const folderItems: SidebarMenuItem[] = focusedFolder ? [
-        { label: l('在“' + focusedFolder.title + '”中新建子文件夹', 'New Subfolder in “' + focusedFolder.title + '”'), icon: <FolderPlus size={15} />, onSelect: () => newFolder(focusedFolder.id) },
-        { label: l('新建顶层文件夹', 'New Top-Level Folder'), icon: <FolderPlus size={15} />, onSelect: () => newFolder() },
-      ] : [{ label: l('新建文件夹', 'New Folder'), icon: <FolderPlus size={15} />, onSelect: () => newFolder() }];
+        { label: l('在“' + focusedFolder.title + '”中新建子文件夹', 'New Subfolder in “' + focusedFolder.title + '”'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(focusedFolder.id) },
+        { label: l('新建顶层文件夹', 'New Top-Level Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder() },
+      ] : [{ label: l('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder() }];
       return [...folderItems,
       { type: 'separator' }, { type: 'label', label: l('笔记筛选', 'Notes Filters') },
       { label: l('全部笔记', 'All Notes'), icon: <FileText size={15} />, onSelect: () => setScopeAndClear('all') },
@@ -361,19 +443,29 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
       { label: row.kind === 'folder' ? l('新建笔记', 'New Note') : l('新建子笔记', 'New Subnote'), icon: <FileText size={15} />, onSelect: () => { expandBranch(row.key); create('notes', destinationFor(row, true)); } },
       { label: row.kind === 'folder' ? l('新建页面', 'New Page') : l('新建子页面', 'New Subpage'), icon: <FilePlus2 size={15} />, onSelect: () => { expandBranch(row.key); create('notion', destinationFor(row, true)); } },
     ];
-    if (row.kind === 'folder') additions.push({ label: l('新建子文件夹', 'New Subfolder'), icon: <FolderPlus size={15} />, onSelect: () => newFolder(row.id) });
-    if (menu.quickAdd) return additions;
-    const items: SidebarMenuItem[] = [{ label: l('重命名', 'Rename'), icon: <Pencil size={15} />, disabled: row.isLocked, onSelect: () => afterRename(() => setRenaming({ row, value: row.title })) }];
-    if (row.kind === 'folder') items.push({ label: l('打开文件夹主页', 'Open Folder Home'), icon: <Folder size={15} />, onSelect: () => { expandBranch(row.key); onSelect(row.id, 'folder'); } });
-    items.push({ type: 'separator' }, ...additions);
-    if (row.kind !== 'folder') items.push({ label: row.hasChildren ? l('复制页面及子页', 'Duplicate Page & Subpages') : l('复制页面', 'Duplicate Page'), icon: <Copy size={15} />, disabled: row.isLocked, onSelect: () => { void run(async () => { const ref = await sidebarApi.duplicateItem(row); if (isCurrent()) onSelect(ref.id, ref.kind); }); } });
-    items.push({ type: 'separator' }, { type: 'label', label: l('移动到', 'Move to') },
-      { label: l('顶层', 'Top Level'), icon: <ArrowUpToLine size={15} />, onSelect: () => { void run(() => sidebarApi.moveItem(row, { folderId: row.kind === 'folder' ? null : data.defaultFolderId })); } });
-    for (const folder of data.folders.filter(folder => folder.id !== data.defaultFolderId)) {
-      const target: TreeRow = { key: itemKey('folder', folder.id), id: folder.id, kind: 'folder', title: folder.name, icon: folder.icon, depth: 0, parentKey: null, hasChildren: false, isLocked: false };
-      if (canDrop(data, row, target)) items.push({ label: folder.name, icon: <Folder size={15} />, onSelect: () => { void run(() => sidebarApi.moveItem(row, { folderId: folder.id })); } });
+    if (menu.quickAdd) {
+      return row.kind === 'folder'
+        ? [...additions, { type: 'separator' }, { label: l('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(row.id) }]
+        : additions;
     }
-    if (row.kind !== 'folder' && data.entries.some(entry => !entry.isDeleted && entry.id !== row.id)) items.push({ label: l('放入页面…', 'Nest inside Page…'), icon: <FilePlus2 size={15} />, onSelect: () => setMenu({ anchor, row, nesting: true }) });
+    const items: SidebarMenuItem[] = [{ label: l('重命名', 'Rename'), icon: <Pencil size={15} />, disabled: row.isLocked, onSelect: () => afterRename(() => setRenaming({ row, value: row.title })) }];
+    if (row.kind === 'folder') {
+      items.push({ label: l('打开文件夹主页', 'Open Folder Home'), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => { expandBranch(row.key); onSelect(row.id, 'folder'); } });
+      if (row.parentKey !== null) {
+        items.push({ label: l('移至顶层', 'Move to Top Level'), icon: <ArrowUpToLine size={15} />, onSelect: () => { void run(() => sidebarApi.moveItem(row, { folderId: null })); } });
+      }
+      items.push({ type: 'separator' }, { label: l('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(row.id) }, ...additions);
+    } else {
+      items.push({ type: 'separator' }, ...additions);
+      items.push({ label: row.hasChildren ? l('复制页面及子页', 'Duplicate Page & Subpages') : l('复制页面', 'Duplicate Page'), icon: <Copy size={15} />, disabled: row.isLocked, onSelect: () => { void run(async () => { const ref = await sidebarApi.duplicateItem(row); if (isCurrent()) onSelect(ref.id, ref.kind); }); } });
+      items.push({ type: 'separator' }, { type: 'label', label: l('移动到', 'Move to') },
+        { label: l('顶层', 'Top Level'), icon: <ArrowUpToLine size={15} />, onSelect: () => { void run(() => sidebarApi.moveItem(row, { folderId: data.defaultFolderId })); } });
+      for (const folder of data.folders.filter(folder => folder.id !== data.defaultFolderId)) {
+        const target: TreeRow = { key: itemKey('folder', folder.id), id: folder.id, kind: 'folder', title: folder.name, icon: folder.icon, depth: 0, parentKey: null, hasChildren: false, isLocked: false };
+        if (canDrop(data, row, target)) items.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => { void run(() => sidebarApi.moveItem(row, { folderId: folder.id })); } });
+      }
+      if (data.entries.some(entry => !entry.isDeleted && entry.id !== row.id)) items.push({ label: l('放入页面…', 'Nest inside Page…'), icon: <FilePlus2 size={15} />, onSelect: () => setMenu({ anchor, row, nesting: true }) });
+    }
     items.push({ type: 'separator' }, { label: row.kind === 'folder' ? l('删除文件夹', 'Delete Folder') : l('移到最近删除', 'Move to Recently Deleted'), icon: <Trash2 size={15} />, destructive: true, onSelect: () => deleteRow(row) });
     return items;
   };
@@ -383,29 +475,34 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
   useEffect(() => { if (section === 'notes') onNoteDestinationChange(destination); }, [destination, onNoteDestinationChange, section]);
   const visibleIdsKey = JSON.stringify(scopeNotes.map(note => note.id));
   useEffect(() => {
-    if (isCurrent() && !loading && !error) visibleCallback.current?.(JSON.parse(visibleIdsKey) as string[]);
-  }, [loading, error, visibleIdsKey]);
+    if (isTreeActive && isCurrent() && !loading && !error) visibleCallback.current?.(JSON.parse(visibleIdsKey) as string[]);
+  }, [isTreeActive, loading, error, visibleIdsKey]);
   nativeDelete.current = () => {
-    if (!isCurrent() || renaming || busyRef.current || isTextEditingTarget(document.activeElement) || document.querySelector('[aria-modal="true"]')) return false;
-    if (!panelRef.current?.contains(document.activeElement)) return false;
-    const row = scope === 'tree' ? rows.find(item => item.key === focused)
+    if (!isTreeActive || !isCurrent() || renaming || isTextEditingTarget(document.activeElement) || document.querySelector('[aria-modal="true"]')) return false;
+    if (panelRef.current?.closest('[hidden], [inert]')) return false;
+    const inTree = panelRef.current?.contains(document.activeElement)
+      || (document.activeElement === document.body && useWorkspaceStore.getState().focusContext === 'tree');
+    if (!inTree) return false;
+    if (busyRef.current) return true;
+    const row = scope === 'tree'
+      ? (rows.find(item => item.key === focused) ?? rows.find(item => item.kind === (section === 'pages' ? 'notion' : 'notes') && item.id === selectedId))
       : data.entries.find(item => item.kind === 'notes' && item.id === selectedId);
     if (!row) return false;
     deleteRow('key' in row ? row : { ...row, key: itemKey(row.kind, row.id), depth: 0, parentKey: null, hasChildren: false });
     return true;
   };
-  useEffect(() => registerWorkspaceCommand('file.delete', () => nativeDelete.current(), { priority: 30 }), []);
+  useEffect(() => registerWorkspaceCommand('file.delete', () => nativeDelete.current(), { priority: 90 }), []);
   const searchField = <label className="ax-sidebar-search"><Search size={13} aria-hidden="true" /><input aria-label={l('筛选笔记', 'Filter Notes')} placeholder={l('筛选笔记', 'Filter Notes')} value={query} onChange={event => setQuery(event.currentTarget.value)}
     onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); if (scope === 'tree') setShowTreeSearch(false); } }} />{query && <button type="button" onClick={() => setQuery('')} aria-label={l('清除搜索', 'Clear Search')}><X size={12} /></button>}</label>;
 
-  return <section ref={panelRef} className="ax-sidebar-panel ax-tree-sidebar" aria-label={l('笔记与页面', 'Notes & Pages')}>
+  return <section ref={panelRef} data-workspace-focus="tree" className="ax-sidebar-panel ax-tree-sidebar" aria-label={l('笔记与页面', 'Notes & Pages')}>
     <header className="ax-sidebar-header"><h2>{scope === 'tree' ? l('笔记 / 页面', 'Notes & Pages') : l('笔记', 'Notes')}</h2><div className="ax-sidebar-header-actions">
-      {scope === 'tree' ? <><button type="button" className="ax-sidebar-icon-button" title={l('新建文件夹', 'New Folder') + ' (' + primaryKey() + 'Shift+N)'} aria-label={l('新建文件夹', 'New Folder')} disabled={busy} onClick={() => newFolder()}><FolderPlus size={16} strokeWidth={1.65} /></button>
-        <button type="button" className="ax-sidebar-icon-button" title={l('页面主页', 'Pages Home')} aria-label={l('页面主页', 'Pages Home')} onClick={openPagesHome}><Home size={15} strokeWidth={1.65} /></button>
-        <button type="button" className="ax-sidebar-icon-button" aria-label={l('页面选项', 'Page Options')} aria-haspopup="menu" onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null })}><MoreHorizontal size={16} strokeWidth={1.75} /></button></>
+      {scope === 'tree' ? <><button type="button" className="ax-sidebar-icon-button" title={l('新建文件夹', 'New Folder') + ' (' + primaryKey() + 'Shift+N)'} aria-label={l('新建文件夹', 'New Folder')} disabled={busy} onClick={() => newFolder()}><FolderBadgePlusSymbol className="ax-hdr-folder-plus" /></button>
+        <button type="button" className="ax-sidebar-icon-button" title={l('页面主页', 'Pages Home')} aria-label={l('页面主页', 'Pages Home')} onClick={openPagesHome}><Home className="ax-hdr-home" strokeWidth={1.6} /></button>
+        <button type="button" className="ax-sidebar-icon-button" aria-label={l('页面选项', 'Page Options')} aria-haspopup="menu" onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null })}><EllipsisSymbol className="ax-hdr-ellipsis" /></button></>
         : <button type="button" className="ax-sidebar-icon-button" aria-label={l('新建笔记', 'New Note')} disabled={busy} onClick={() => create('notes')}><FilePlus2 size={16} strokeWidth={1.65} /></button>}
     </div></header>
-    {scope === 'tree' ? <div className="ax-sidebar-create-row"><button type="button" disabled={busy} onClick={() => create('notes')}><Plus size={12} />{l('新建笔记', 'New Note')}</button><button type="button" disabled={busy} onClick={() => create('notion')}><Plus size={12} />{l('新建页面', 'New Page')}</button></div>
+    {scope === 'tree' ? <div className="ax-sidebar-create-row"><button type="button" disabled={busy} title={l('新建笔记', 'New Note') + '  ' + primaryKey() + 'N'} onClick={() => create('notes')}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建笔记', 'New Note')}</span></button><button type="button" disabled={busy} title={l('新建页面', 'New Page') + '  ' + (isMacPlatform() ? '⌥⌘N' : 'Ctrl+Alt+N')} onClick={() => create('notion')}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建页面', 'New Page')}</span></button></div>
       : <div className="ax-sidebar-scope"><span>{scope === 'all' ? l('全部笔记', 'All Notes') : scope === 'quick' ? l('快速笔记', 'Quick Notes') : l('已加密', 'Locked Notes')}</span><button type="button" onClick={() => setScopeAndClear('tree')}><ArrowLeft size={11} />{l('返回目录', 'Tree')}</button></div>}
     <div className="ax-sidebar-hairline" />
     {(scope !== 'tree' || showTreeSearch) && searchField}
@@ -426,16 +523,35 @@ export function TreeSidebar({ section, selectedId, revision, defaultSort = 'date
           {row.hasChildren ? <button type="button" className="ax-tree-chevron" aria-label={(expanded.has(row.key) ? l('折叠 ', 'Collapse ') : l('展开 ', 'Expand ')) + title} onClick={() => afterRename(() => { toggle(row.key); treeRef.current?.focus({ preventScroll: true }); })}><DisclosureChevronSymbol expanded={expanded.has(row.key)} /></button> : <span className="ax-tree-chevron-placeholder" />}
           {renaming?.row.key === row.key ? <div className="ax-tree-rename"><RowIcon row={row} /><input autoFocus aria-label={l('名称', 'Name')} disabled={renameSession.saving} value={renaming.value} onFocus={event => event.currentTarget.select()} onChange={event => setRenaming({ row, value: event.currentTarget.value })} onBlur={commitRename}
             onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); commitRename(); } else if (event.key === 'Escape' && !renameSession.saving) { event.preventDefault(); setRenaming(null); treeRef.current?.focus(); } }} /></div>
-            : <button type="button" className="ax-tree-label" onClick={() => selectRow(row)} title={row.hasChildren ? title + l('（点击展开/折叠）', ' (Click to expand/collapse)') : title}><RowIcon row={row} /><span>{title}</span></button>}
+            : <button type="button" className="ax-tree-label" onClick={() => selectRow(row)} onDoubleClick={event => { event.stopPropagation(); if (!row.isLocked && !busy) setRenaming({ row, value: row.title }); }} title={row.hasChildren ? title + l('（点击展开/折叠）', ' (Click to expand/collapse)') : title}><RowIcon row={row} /><span>{title}</span></button>}
           {!renaming && <span className="ax-tree-actions"><button type="button" aria-label={l('更多操作：', 'More actions: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row })}><MoreHorizontal size={12} /></button><button type="button" aria-label={l('添加子页面：', 'Add subpage: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row, quickAdd: true })}><Plus size={12} /></button></span>}
         </div>;
       })}
       {!loading && rows.length === 0 && !error && <div className="ax-sidebar-empty"><strong>{query ? l('没有匹配的页面', 'No Matching Pages') : l('从一张空白页开始', 'Start with a blank page')}</strong><span>{l('新建笔记或块页面。', 'Create a new Note or Block Page.')}</span></div>}
-      <div className="ax-sidebar-tree-bottom" onClick={() => afterRename(() => { setFocused(null); onCreationDestinationChange?.({ folderId: data.defaultFolderId ?? undefined, parent: null }); treeRef.current?.focus(); })} onDragOver={event => { if (dragSource.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget(null); } }} onDrop={event => drop(event, null)} />
-    </div> : <div className="ax-sidebar-note-list">{visibleNotes.map(note => <button type="button" key={note.id} className={'ax-sidebar-note-row' + (note.id === selectedId ? ' is-selected' : '')} onClick={() => onSelect(note.id, 'notes')}
+      <div className="ax-sidebar-tree-bottom" onClick={() => afterRename(() => { setFocused(null); onCreationDestinationChange?.({ folderId: data.defaultFolderId ?? undefined, parent: null }); treeRef.current?.focus(); })} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, rootArea: true }); }} onDragOver={event => { if (dragSource.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget(null); } }} onDrop={event => drop(event, null)} />
+    </div> : <div className="ax-sidebar-note-list" onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.target instanceof HTMLInputElement) return;
+      const idx = visibleNotes.findIndex(note => note.id === selectedId);
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(visibleNotes.length - 1, idx + (event.key === 'ArrowDown' ? 1 : -1)));
+        const nextNote = visibleNotes[nextIdx];
+        if (nextNote) {
+          event.preventDefault();
+          onSelect(nextNote.id, 'notes');
+          event.currentTarget.querySelector<HTMLButtonElement>(`[data-note-id="${CSS.escape(nextNote.id)}"]`)?.focus({ preventScroll: true });
+        }
+      } else if (primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete')) {
+        event.preventDefault(); event.stopPropagation();
+        const note = idx >= 0 ? visibleNotes[idx] : undefined;
+        const entry = note ? data.entries.find(item => item.kind === 'notes' && item.id === note.id) : undefined;
+        if (entry && !busyRef.current) {
+          deleteRow({ ...entry, key: itemKey('notes', note!.id), depth: 0, parentKey: null, hasChildren: false });
+        }
+      }
+    }}>{visibleNotes.map(note => <button type="button" key={note.id} data-note-id={note.id} className={'ax-sidebar-note-row' + (note.id === selectedId ? ' is-selected' : '')} onClick={event => { onSelect(note.id, 'notes'); event.currentTarget.focus({ preventScroll: true }); useWorkspaceStore.getState().setFocusContext('tree'); }}
       onContextMenu={event => { event.preventDefault(); const row = data.entries.find(entry => entry.kind === 'notes' && entry.id === note.id); if (row) setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: { ...row, key: itemKey('notes', note.id), depth: 0, parentKey: null, hasChildren: false }, noteList: true }); }}>
       <span className="ax-sidebar-note-title">{note.isPinned && <Pin size={10} />}{note.isLocked && <LockKeyhole size={11} />}{formatForDisplay(note.title) || l('无标题笔记', 'Untitled Note')}</span>{!loading && !note.isLocked && note.snippet && <span className="ax-sidebar-note-snippet">{formatForDisplay(note.snippet)}</span>}
     </button>)}{!loading && visibleNotes.length === 0 && !error && <div className="ax-sidebar-empty"><FileText size={24} /><span>{l('没有笔记', 'No Notes')}</span></div>}</div>}
-    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.quickAdd ? 210 : 244} />}
+    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.rootArea ? 188 : menu.quickAdd ? 210 : 244} />}
   </section>;
 }

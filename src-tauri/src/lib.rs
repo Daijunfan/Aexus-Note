@@ -162,6 +162,8 @@ pub fn run() {
         .on_page_load(audit::on_page_load)
         .invoke_handler(tauri::generate_handler![
             commands::request,
+            commands::pick_page_cover,
+            commands::migrate_legacy_page_cover,
             attachment_output::reveal_attachment,
             attachment_output::get_attachment_file_icon,
             attachment_output::get_attachment_pdf_preview,
@@ -207,6 +209,8 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::request,
+        commands::pick_page_cover,
+        commands::migrate_legacy_page_cover,
         attachment_output::reveal_attachment,
         attachment_output::get_attachment_file_icon,
         attachment_output::get_attachment_pdf_preview,

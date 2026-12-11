@@ -169,9 +169,9 @@ export function ActivityRail({ section, onSectionChange, onToggleSidebar, onSett
           const anchor: MenuAnchor = { ...anchorAt(event.currentTarget, true), trigger: event.currentTarget, initialFocus: event.detail === 0 ? 'first' : 'pointer' };
           setTrashCount(0);
           setMenuAnchor(current => current ? null : anchor);
-        }}><span><CircleEllipsis size={19} strokeWidth={secondary || menuAnchor ? 2.35 : 2} aria-hidden="true" /></span></button>
+        }}><span><CircleEllipsis strokeWidth={secondary || menuAnchor ? 2.1 : 1.7} aria-hidden="true" /></span></button>
       <button type="button" className="ax-rail-utility" title={l('偏好设置', 'Settings') + ' (' + primaryKey() + ',)'} aria-label={l('偏好设置', 'Settings')}
-        onClick={() => onSettings ? onSettings() : onSectionChange('settings')}><span><Settings size={17} aria-hidden="true" /></span></button>
+        onClick={() => onSettings ? onSettings() : onSectionChange('settings')}><span><Settings strokeWidth={1.7} aria-hidden="true" /></span></button>
     </div>
     {languageError && <div className="ax-sidebar-rail-error" role="alert" title={languageError}>{l('语言切换失败', 'Language change failed')}</div>}
     {menuAnchor && <SidebarMenu anchor={menuAnchor} items={items} onClose={closeMenu} width={280} railLabel={l('更多视图', 'More Views')} />}

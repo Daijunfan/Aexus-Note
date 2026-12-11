@@ -5,6 +5,9 @@ import { withWorkspaceWriteBarrier } from "../../store";
 import { shortcutLabel } from "../../api";
 import { canonicalEditorTextColor } from "../../styles/theme";
 import { AlignCenter, AlignLeft, AlignRight, Check, CodeXml, Eraser, Flag, IndentDecrease, IndentIncrease, Link2, List, ListChecks, ListOrdered, Minus, Palette, Quote, Search, X } from "lucide-react";
+import { InlineCalendar, TimePickerButton } from "../common/CustomDateTimePicker";
+import { recordColorUsage } from "../common/smartColorPalette";
+import { UniversalColorPicker } from "../common/UniversalColorPicker";
 import { FloatingPanel } from "./FloatingPanel";
 import { insertInlineLink } from "./commands";
 import { HIGHLIGHTS, localDateValue, noteDestination, number, record, safeColor, safeURL, text, TEXT_COLORS } from "./model";
@@ -18,6 +21,7 @@ export function FormatPanel({ editor, anchor, trigger, onClose, onCommand }: {
 }) {
   const t = useLanguage();
   const [, refresh] = useState(0);
+  const [pickerAnchor, setPickerAnchor] = useState<{ x: number; y: number } | null>(null);
   const highlightNames: Record<string, string> = { purple: t("紫色", "Purple"), pink: t("粉色", "Pink"), orange: t("橙色", "Orange"), mint: t("薄荷绿", "Mint"), blue: t("蓝色", "Blue") };
   useEffect(() => { const listener = () => refresh(value => value + 1); editor.on("transaction", listener); return () => { editor.off("transaction", listener); }; }, [editor]);
   useEffect(() => {
@@ -80,18 +84,31 @@ export function FormatPanel({ editor, anchor, trigger, onClose, onCommand }: {
           <span>{t("文字颜色", "Text Color")}</span>
           <button type="button" disabled={!color} title={t("恢复默认文字颜色", "Reset to Default Text Color")}
             onClick={() => onCommand("textColor", null)}>{t("重置", "Reset")}</button>
-          <label className="ax-editor-custom-color" title={t("自定义文字颜色…", "Custom Text Color…")}>
+          <button type="button" className="ax-editor-custom-color" title={t("自定义文字颜色…", "Custom Text Color…")}
+            aria-label={t("自定义文字颜色", "Custom Text Color")}
+            onClick={event => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setPickerAnchor(open => open ? null : { x: rect.left - 190, y: rect.bottom + 8 });
+            }}>
             <Palette size={13} />
-            <input type="color" aria-label={t("自定义文字颜色", "Custom Text Color")} value={color ?? "#4b5563"}
-              onChange={event => onCommand("textColor", event.target.value)} />
-          </label>
+          </button>
+          {pickerAnchor && <UniversalColorPicker
+            anchor={pickerAnchor}
+            initialHex={color ?? "#4B5563"}
+            kind="textColor"
+            title={t("自定义文字颜色", "Custom Text Color")}
+            onChange={hex => onCommand("textColor", hex)}
+            onCommit={hex => { recordColorUsage("textColor", hex); onCommand("textColor", hex); }}
+            onReset={() => onCommand("textColor", null)}
+            onClose={() => setPickerAnchor(null)}
+          />}
         </div>
         <div className="ax-editor-format-swatches">
           <button type="button" className="ax-editor-default-color" title={t("默认（重置）", "Default (Reset)")} aria-label={t("默认（重置）", "Default (Reset)")}
             aria-pressed={!color} onClick={() => onCommand("textColor", null)}>A</button>
           {TEXT_COLORS.map(([name, label, value, , english]) => <button type="button" key={name} title={t(label, english)} aria-label={t(label, english)}
             style={{ background: "var(--ax-editor-color-" + name + "," + value + ")" }} aria-pressed={color === value}
-            onClick={() => onCommand("textColor", color === value ? null : value)} />)}
+            onClick={() => { if (color !== value) recordColorUsage("textColor", value, english); onCommand("textColor", color === value ? null : value); }} />)}
         </div>
       </div>
       <div className="ax-editor-format-divider" />
@@ -241,9 +258,9 @@ export function TaskPanel({ target, categories, onClose, onCreateCategory }: { t
     <div className="ax-editor-panel-divider" /><div className="ax-editor-menu-heading">{t("截止日期", "Due Date")}</div>
     <div className="ax-editor-task-pills">{([[0, t("今天", "Today")], [1, t("明天", "Tomorrow")], [7, t("下周", "Next Week")]] as const).map(([days, label]) => <button type="button" key={days} onClick={() => quickDate(days)}>{label}</button>)}
       {date && <button type="button" aria-label={t("清除日期", "Clear Date")} onClick={() => change({ dueDate: null, hasTime: false })}><X size={12} /></button>}</div>
-    <input type="date" aria-label={t("截止日期", "Due Date")} value={date} onChange={event => {
-      if (!event.target.value) { change({ dueDate: null, hasTime: false }); return; }
-      const [year, month, day] = event.target.value.split("-").map(Number), next = new Date(year, month - 1, day);
+    <InlineCalendar value={date} onChange={nextYmd => {
+      if (!nextYmd) { change({ dueDate: null, hasTime: false }); return; }
+      const [year, month, day] = nextYmd.split("-").map(Number), next = new Date(year, month - 1, day);
       if (metadata.hasTime && typeof metadata.dueDate === "number") { const previous = new Date(metadata.dueDate * 1000); next.setHours(previous.getHours(), previous.getMinutes()); }
       if (Number.isFinite(next.getTime())) change({ dueDate: next.getTime() / 1000 });
     }} />
@@ -251,9 +268,10 @@ export function TaskPanel({ target, categories, onClose, onCreateCategory }: { t
       const next = new Date(number(metadata.dueDate) * 1000);
       if (event.target.checked && !next.getHours() && !next.getMinutes()) next.setHours(9);
       change({ hasTime: event.target.checked, dueDate: next.getTime() / 1000 });
-    }} />{t("包含时间", "Include Time")}{metadata.hasTime === true && <input type="time" aria-label={t("截止时间", "Due Time")}
-      value={new Date(number(metadata.dueDate) * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} onChange={event => {
-        const [hour, minute] = event.target.value.split(":").map(Number); if (!Number.isFinite(hour) || !Number.isFinite(minute)) return;
+    }} />{t("包含时间", "Include Time")}{metadata.hasTime === true && <TimePickerButton ariaLabel={t("截止时间", "Due Time")}
+      value={new Date(number(metadata.dueDate) * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
+      onChange={nextHm => {
+        const [hour, minute] = nextHm.split(":").map(Number); if (!Number.isFinite(hour) || !Number.isFinite(minute)) return;
         const next = new Date(number(metadata.dueDate) * 1000); next.setHours(hour, minute, 0, 0); change({ dueDate: next.getTime() / 1000, hasTime: true });
       }} />}</label>}
     <div className="ax-editor-panel-divider" /><div className="ax-editor-menu-heading">{t("优先级", "Priority")}</div>

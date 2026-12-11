@@ -264,7 +264,7 @@ export function GalleryView(props: DatabaseViewProps) {
     {!props.compact && !advanced && <div className="ax-gallery-count">{items.length} {t('张卡片', items.length === 1 ? 'card' : 'cards')}
       <button type="button" onClick={() => {
         grid.current?.querySelector<HTMLButtonElement>('.ax-new-card')?.click();
-        grid.current?.querySelector<HTMLInputElement>('.ax-new-card-form input')?.focus();
+        requestAnimationFrame(() => grid.current?.querySelector<HTMLInputElement>('.ax-new-card-form input')?.focus());
       }}><Plus size={12} />{t('新建卡片', 'New Card')}</button>
     </div>}
     {groups.map(group => <section key={group.key}>{config.groupBy.field !== 'none' && <GroupHeader group={group} config={config} onConfig={props.onConfig} onError={props.onError} />}

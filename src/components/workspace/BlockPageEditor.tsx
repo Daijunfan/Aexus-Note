@@ -1,18 +1,22 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { save } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, RefreshCw, Smile, Sparkles, Star, Table2, Trash2, Type, X } from 'lucide-react';
 import { writeClipboardText } from '../common/clipboard';
+import { registerWorkspaceCommand } from '../../store';
 import { workspaceRequest as request } from './api';
 import { workspaceApi } from './api';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
 import { makeBlock } from './domain';
 import { headingList, moveBlockBefore, walkBlocks } from './blockTreeModel';
 import { BlockTree } from './BlockTree';
+import type { BlockFocusRequest } from './BlockTree';
+import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
 import { PageBadge, PageBreadcrumbs, PageOutline, SubpageIndex, pageMetrics, usePageRelations } from './PageNavigation';
 import type { PageNavigationProps } from './PageNavigation';
+import { DeferredHeadingsContext } from './BlockEmbeds';
 import type { BlockContext } from './BlockEmbeds';
 import { IconButton, MenuRow, Modal, Popover, t } from './ui';
 import { useDurableDraft } from './useDurableDraft';
@@ -32,13 +36,16 @@ function readUiScale() {
 }
 
 const covers = ['paper', 'ocean', 'sage', 'dusk', 'sunset', 'sand', 'rose', 'aurora', 'midnight', 'graphite'];
-function coverImage(value: string | null | undefined): CSSProperties | undefined {
+function coverImage(value: string | null | undefined, attachmentsRoot: string | null): CSSProperties | undefined {
   if (!value) return undefined;
-  if (/^(?:file:\/\/|\/|[a-z]:[\\/])/i.test(value)) {
-    try {
-      const path = value.startsWith('file://') ? decodeURI(new URL(value).pathname) : value;
-      return { backgroundImage: `url("${convertFileSrc(path).replaceAll('"', '%22')}")` };
-    } catch { return undefined; }
+  const managedPrefix = 'Attachments/Covers/';
+  if (value.startsWith(managedPrefix)) {
+    const leaf = value.slice(managedPrefix.length);
+    if (!attachmentsRoot || !leaf || leaf.startsWith('.') || leaf === '..' || leaf.includes('/') || leaf.includes('\\') || leaf.includes('\0') || leaf.includes(':')) return undefined;
+    const sep = attachmentsRoot.includes('\\') ? '\\' : '/';
+    const base = attachmentsRoot.replace(/[\\/]+$/, '');
+    const full = `${base}${sep}Covers${sep}${leaf}`;
+    return { backgroundImage: `url("${convertFileSrc(full).replaceAll('"', '%22')}")` };
   }
   if (/^#[\da-f]{6}$/i.test(value)) return { backgroundImage: `linear-gradient(135deg, ${value}59, ${value}24)` };
   return undefined;
@@ -51,7 +58,23 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
 }) {
   const saver = async (value: BlockPage) => { const saved = await workspaceApi.savePage(value); onSaved(saved); return saved; };
   const { draft, change, status, flush } = useDurableDraft(page, saver, onError);
-  const [focused, setFocused] = useState<string | null>(null), [outlinePinned, setOutlinePinned] = useState(false);
+  const [focused, setFocused] = useState<string | null>(null), [focusTarget, setFocusTarget] = useState<BlockFocusTarget | undefined>(undefined), [outlinePinned, setOutlinePinned] = useState(false);
+  const focusSeq = useRef(0);
+  const focusedRef = useRef<string | null>(null);
+  focusedRef.current = focused;
+  const activeSelectionRef = useRef<{ blockId: string; from: number; to: number } | null>(null);
+  const focusBlock = (id: string | null, target?: BlockFocusRequest) => {
+    setFocused(id);
+    if (id !== null && target !== undefined) {
+      const seq = ++focusSeq.current;
+      setFocusTarget(typeof target === 'string' ? { blockId: id, edge: target, seq } : { blockId: id, from: target.from, to: target.to, seq });
+    } else {
+      setFocusTarget(undefined);
+    }
+  };
+  type HistoryEntry = { blocks: PageBlock[]; focused: string | null; selection?: BlockTextSelection };
+  const blockHistory = useRef<{ undo: HistoryEntry[]; redo: HistoryEntry[]; sig: string; time: number }>({ undo: [], redo: [], sig: '', time: 0 });
+  useEffect(() => { blockHistory.current = { undo: [], redo: [], sig: '', time: 0 }; activeSelectionRef.current = null; }, [page.id]);
   const [descriptionVisible, setDescriptionVisible] = useState(!!page.properties._description);
   const [propertyOpen, setPropertyOpen] = useState(false), [propertyName, setPropertyName] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -69,7 +92,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     if (!walkBlocks(draft.blocks).some(block => block.id === location.blockId)) {
       onError(t('找不到此页面块。', 'This page block could not be found.')); consumePageLocation(location); return;
     }
-    setRevealBlockId(location.blockId); setFocused(location.blockId);
+    setRevealBlockId(location.blockId); focusBlock(location.blockId, 'start');
     const reveal = () => {
       const element = articleRef.current?.querySelector<HTMLElement>('[data-block-id="' + CSS.escape(location.blockId) + '"]');
       if (!element) return;
@@ -81,11 +104,70 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     if (articleRef.current) observer.observe(articleRef.current, { subtree: true, childList: true });
     return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, [location, draft.id, draft.blocks, onError]);
-  const headings = useMemo(() => headingList(draft.blocks).filter(heading => heading.title.trim()), [draft.blocks]);
+  const deferredBlocks = useDeferredValue(draft.blocks);
+  const allDeferredHeadings = useMemo(() => headingList(deferredBlocks), [deferredBlocks]);
+  const headings = useMemo(() => allDeferredHeadings.filter(heading => heading.title.trim()), [allDeferredHeadings]);
   const [activeHeading, setActiveHeading] = useState<string | null>(null);
-  const metrics = useMemo(() => pageMetrics(draft.blocks), [draft.blocks]);
+  const metrics = useMemo(() => pageMetrics(deferredBlocks), [deferredBlocks]);
+  const [attachmentsRoot, setAttachmentsRoot] = useState<string | null>(null);
+  const [resolvedLegacyCover, setResolvedLegacyCover] = useState<{ key: string; managedRef: string } | null>(null);
+  const migratedCovers = useRef(new Set<string>());
+  useEffect(() => {
+    const resetRoot = () => {
+      setAttachmentsRoot(null);
+      setResolvedLegacyCover(null);
+      migratedCovers.current.clear();
+    };
+    window.addEventListener('aexus:store-replaced', resetRoot);
+    return () => window.removeEventListener('aexus:store-replaced', resetRoot);
+  }, []);
+  const effectiveCover = draft.coverStyle && resolvedLegacyCover?.key === `${draft.id}\0${draft.coverStyle}`
+    ? resolvedLegacyCover.managedRef
+    : draft.coverStyle;
+  useEffect(() => {
+    if (attachmentsRoot || !('__TAURI_INTERNALS__' in window) || !effectiveCover?.startsWith('Attachments/Covers/')) return;
+    let active = true;
+    const currentOwner = owner.current;
+    void request<{ attachmentsPath?: unknown }>('status', {}).then(status => {
+      if (active && currentOwner === owner.current && typeof status.attachmentsPath === 'string' && status.attachmentsPath) {
+        setAttachmentsRoot(status.attachmentsPath);
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [effectiveCover, draft.id, attachmentsRoot]);
   const { children, ancestors } = usePageRelations(draft, navigation.catalog);
   const readOnly = draft.properties.isLocked === '1';
+  const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly;
+  const changeRef = useRef(change); changeRef.current = change;
+  useEffect(() => {
+    const rawCover = draft.coverStyle;
+    if (!('__TAURI_INTERNALS__' in window) || !rawCover || rawCover.startsWith('Attachments/Covers/') || !/^(?:file:\/\/|\/|[a-z]:[\\/])/i.test(rawCover)) return;
+    const key = `${draft.id}\0${rawCover}`;
+    if (migratedCovers.current.has(key)) return;
+    migratedCovers.current.add(key);
+    let active = true;
+    let settled = false;
+    const currentOwner = owner.current;
+    const generation = workspaceGeneration();
+    void invoke<string | null>('migrate_legacy_page_cover', { pageId: draft.id }).then(managedRef => {
+      settled = true;
+      if (!active || currentOwner !== owner.current || generation !== workspaceGeneration()) return;
+      if (typeof managedRef === 'string' && managedRef) {
+        setResolvedLegacyCover({ key, managedRef });
+        if (!readOnlyRef.current) {
+          changeRef.current(value => value.coverStyle === rawCover ? { ...value, coverStyle: managedRef } : value);
+        }
+      }
+    }).catch(() => { settled = true; });
+    return () => { active = false; if (!settled) migratedCovers.current.delete(key); };
+  }, [draft.coverStyle, draft.id]);
+  useEffect(() => {
+    const rawCover = draft.coverStyle;
+    if (readOnly || !rawCover || rawCover.startsWith('Attachments/Covers/')) return;
+    if (resolvedLegacyCover?.key === `${draft.id}\0${rawCover}`) {
+      change(value => value.coverStyle === rawCover ? { ...value, coverStyle: resolvedLegacyCover.managedRef } : value);
+    }
+  }, [readOnly, draft.coverStyle, draft.id, resolvedLegacyCover, change]);
   const jump = (id: string) => {
     setActiveHeading(id);
     document.getElementById('ax-block-' + id)?.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -109,11 +191,75 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     for (const [key, value] of Object.entries(patch)) { if (value === undefined) delete properties[key]; else properties[key] = value; }
     return { ...value, properties };
   });
-  const setBlocks = (blocks: PageBlock[]) => {
-    if (!readOnly) change(value => value.properties.isLocked === '1' ? value : { ...value, blocks });
+  const structureSig = (items: PageBlock[]): string => items.map(item =>
+    `${item.id}:${item.type}:${item.indentLevel}:${item.isChecked ? 1 : 0}:${item.codeLanguage ?? ''}[${structureSig(item.children)}](${item.columns.map(col => structureSig(col.blocks)).join(',')})`
+  ).join('|');
+  const currentSelectionFor = (blockId: string | null): BlockTextSelection | undefined => {
+    const active = activeSelectionRef.current;
+    return blockId && active?.blockId === blockId ? { from: active.from, to: active.to } : undefined;
   };
+  const setBlocks = (blocks: PageBlock[], beforeSelection?: BlockTextSelection, beforeBlockId?: string, textOnly = false) => {
+    if (readOnly) return;
+    const entryBlockId = beforeBlockId ?? focusedRef.current;
+    const entrySelection = beforeSelection ?? currentSelectionFor(entryBlockId);
+    change(value => {
+      if (value.properties.isLocked === '1') return value;
+      const journal = blockHistory.current, now = Date.now();
+      if (textOnly) {
+        const groupKey = 'text:' + (entryBlockId ?? '');
+        if (journal.sig !== groupKey || now - journal.time > 700) {
+          journal.undo.push({ blocks: value.blocks, focused: entryBlockId, selection: entrySelection });
+          if (journal.undo.length > 60) journal.undo.shift();
+        }
+        journal.redo = [];
+        journal.sig = groupKey;
+        journal.time = now;
+        return { ...value, blocks };
+      }
+      const prevSig = structureSig(value.blocks), nextSig = structureSig(blocks);
+      const isTextOnly = prevSig === nextSig;
+      if (!isTextOnly || journal.sig !== nextSig || now - journal.time > 700) {
+        journal.undo.push({ blocks: value.blocks, focused: entryBlockId, selection: entrySelection });
+        if (journal.undo.length > 60) journal.undo.shift();
+      }
+      journal.redo = [];
+      journal.sig = isTextOnly ? nextSig : '';
+      journal.time = now;
+      return { ...value, blocks };
+    });
+  };
+  const stepBlockHistory = (direction: 'undo' | 'redo'): boolean => {
+    if (readOnly) return false;
+    const journal = blockHistory.current;
+    const source = direction === 'undo' ? journal.undo : journal.redo;
+    const target = direction === 'undo' ? journal.redo : journal.undo;
+    const entry = source.pop();
+    if (!entry) return false;
+    const currentFocused = focusedRef.current;
+    const currentSelection = currentSelectionFor(currentFocused);
+    change(value => {
+      target.push({ blocks: value.blocks, focused: currentFocused, selection: currentSelection });
+      journal.sig = '';
+      return { ...value, blocks: entry.blocks };
+    });
+    focusBlock(entry.focused, entry.selection ?? 'end');
+    return true;
+  };
+  const stepHistoryRef = useRef(stepBlockHistory);
+  stepHistoryRef.current = stepBlockHistory;
+  useEffect(() => {
+    const isPageBodyFocused = () => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !articleRef.current?.contains(active)) return false;
+      if (active instanceof HTMLTextAreaElement && active.closest('.ax-code-block')) return true;
+      return !(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement);
+    };
+    const offUndo = registerWorkspaceCommand('edit.undo', () => stepHistoryRef.current('undo'), { priority: 40, when: isPageBodyFocused });
+    const offRedo = registerWorkspaceCommand('edit.redo', () => stepHistoryRef.current('redo'), { priority: 40, when: isPageBodyFocused });
+    return () => { offUndo(); offRedo(); };
+  }, []);
   const context: BlockContext = { pageId: draft.id, pages, databases, allBlocks: draft.blocks, revealBlockId, onOpenPage, onOpenNote, onOpenMap, onError, onCatalogChange };
-  const imageStyle = coverImage(draft.coverStyle);
+  const imageStyle = coverImage(effectiveCover, attachmentsRoot);
   const coverKey = draft.coverStyle?.replace(/^blue$/, 'ocean').replace(/^green$/, 'sage').replace(/^purple$/, 'dusk').replace(/^orange$/, 'sunset')
     .replace(/^(amber|yellow)$/, 'sand').replace(/^pink$/, 'rose').replace(/^teal$/, 'aurora').replace(/^gray$/, 'graphite') || 'paper';
   const hasIcon = !!draft.icon && !['doc', 'doc.text', 'doc.richtext', 'note.text'].includes(draft.icon);
@@ -141,9 +287,9 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
   const linkedNoteId = draft.linkedNoteId;
   const chooseImage = async () => {
     if (!('__TAURI_INTERNALS__' in window)) return;
-    const path = await open({ multiple: false, filters: [{ name: t('图片', 'Images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic'] }] });
+    const managedRef = await invoke<string | null>('pick_page_cover');
     assertWorkspaceGeneration(owner.current);
-    if (typeof path === 'string' && !readOnly) change(value => ({ ...value, coverStyle: path }));
+    if (typeof managedRef === 'string' && managedRef && !readOnly) change(value => ({ ...value, coverStyle: managedRef }));
   };
   const coverPicker = <Popover label={<><ImagePlus size={13} />{draft.coverStyle ? t('更换封面', 'Change Cover') : t('添加封面', 'Add Cover')}</>} title={t('页面封面', 'Page Cover')} width={300}>
     <div className="ax-cover-picker">{covers.map(key => <button key={key} className="ax-cover-preset" data-cover={key}
@@ -159,7 +305,18 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
       <button className="ax-text-button" onClick={() => change(value => ({ ...value, icon: '' }))}>{t('移除图标', 'Remove Icon')}</button></div>
   </Popover>;
   return <article ref={articleRef} className={`ax-block-page ${readOnly ? 'is-read-only' : ''} ${centered ? 'is-centered' : 'is-full-width'} ${small ? 'is-small-text' : ''} ${outlinePinned && headings.length ? 'outline-pinned' : ''} font-${font}`}
-    style={{ '--page-zoom': zoom } as CSSProperties}>
+    style={{ '--page-zoom': zoom } as CSSProperties}
+    onKeyDownCapture={event => {
+      if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
+        const target = event.target as HTMLElement | null;
+        if (target?.classList.contains('ax-page-title') || target?.classList.contains('ax-page-description')) return;
+        if (stepBlockHistory(event.shiftKey ? 'redo' : 'undo')) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }
+    }}>
     <header className="ax-page-actionbar">
       <PageBreadcrumbs page={draft} ancestors={ancestors} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} onError={onError} />
       <div className="ax-page-actions">
@@ -206,10 +363,10 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
               <button className="ax-primary-button">{t('添加', 'Add')}</button></form>}
           </Popover>
             {!descriptionVisible && <button onClick={() => setDescriptionVisible(true)}><List size={13} />{t('添加说明', 'Add Description')}</button>}</div>}
-          <textarea readOnly={readOnly} ref={titleRef} className="ax-page-title" onFocus={() => setFocused(null)} rows={1} value={draft.title} aria-label={t('页面标题', 'Page title')} placeholder={t('新页面', 'New Page')}
-            onChange={event => { change(value => ({ ...value, title: event.target.value.replace(/\n/g, '') })); event.currentTarget.style.height = 'auto'; event.currentTarget.style.height = event.currentTarget.scrollHeight + 'px'; }}
+          <textarea readOnly={readOnly} ref={titleRef} className="ax-page-title" onFocus={() => focusBlock(null)} rows={1} value={draft.title} aria-label={t('页面标题', 'Page title')} placeholder={t('新页面', 'New Page')}
+            onChange={event => { const raw = event.target.value; const next = (event.nativeEvent as InputEvent)?.isComposing ? raw : raw.replace(/\n/g, ''); change(value => ({ ...value, title: next })); event.currentTarget.style.height = 'auto'; event.currentTarget.style.height = event.currentTarget.scrollHeight + 'px'; }}
             onKeyDown={event => { if (readOnly || event.nativeEvent.isComposing || event.key !== 'Enter') return; event.preventDefault();
-              const first = draft.blocks[0] ?? makeBlock(); if (!draft.blocks.length) setBlocks([first]); setFocused(first.id); }} />
+              const first = draft.blocks[0] ?? makeBlock(); if (!draft.blocks.length) setBlocks([first]); focusBlock(first.id, 'start'); }} />
           {descriptionVisible && <textarea className="ax-page-description" readOnly={readOnly} rows={1} value={draft.properties._description ?? ''} placeholder={t('添加页面说明…', 'Add a description…')}
             aria-label={t('页面说明', 'Page description')} onChange={event => updateProperties({ _description: event.target.value })} />}
           {(propertyEntries.length > 0 || propertyOpen) && <div className="ax-page-properties">{propertyEntries.map(([key, value]) => <div key={key}><span>{key}</span>
@@ -218,9 +375,24 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
           <SubpageIndex entries={children} readOnly={readOnly} onCreateChild={navigation.onCreateChild}
             creating={navigation.creating} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} />
         </header>
-        <BlockTree readOnly={readOnly} blocks={draft.blocks} onChange={setBlocks} context={context} focusedId={focused} onFocus={id => { setFocused(id); if (headings.some(heading => heading.id === id)) setActiveHeading(id); }}
+        <DeferredHeadingsContext.Provider value={allDeferredHeadings}>
+        <BlockTree readOnly={readOnly} blocks={draft.blocks} onChange={setBlocks} context={context} focusedId={focused} focusTarget={focusTarget}
+          onSelectionChange={(blockId, sel) => { activeSelectionRef.current = { blockId, ...sel }; }}
+          onFocus={(id, target) => { focusBlock(id, target); if (headings.some(heading => heading.id === id)) setActiveHeading(id); }}
           onMove={(id, targetId) => setBlocks(moveBlockBefore(draft.blocks, id, targetId))} />
-        {!readOnly && <button className="ax-page-bottom-insert" onClick={() => { const block = makeBlock(); setBlocks([...draft.blocks, block]); setFocused(block.id); }} aria-label={t('在页面末尾添加块', 'Add block at end of page')} />}
+        </DeferredHeadingsContext.Provider>
+        {!readOnly && <div className="ax-page-bottom-insert" aria-hidden="true" onMouseDown={event => {
+          event.preventDefault();
+          const last = draft.blocks[draft.blocks.length - 1];
+          if (last && last.type === 'paragraph' && !last.text.trim()) {
+            focusBlock(last.id, 'end');
+            articleRef.current?.querySelector<HTMLElement>(`[data-block-input="${CSS.escape(last.id)}"]`)?.focus();
+            return;
+          }
+          const block = makeBlock();
+          setBlocks([...draft.blocks, block]);
+          focusBlock(block.id, 'start');
+        }} />}
         <footer className="ax-page-stats"><span>{metrics.blocks} {t('个块', 'blocks')}</span><span>{new Date(draft.updatedAt * 1000).toLocaleString()}</span></footer>
       </div>
     </div>

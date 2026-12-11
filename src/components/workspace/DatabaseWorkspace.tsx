@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BarChart3, CalendarDays, Check, ChevronDown, Columns3, Copy, LayoutGrid, List, MoreHorizontal, Pencil, Plus, Table2, Trash2, X } from 'lucide-react';
+import { CalendarDays, CalendarRange, Check, ChevronDown, Columns3, Copy, LayoutGrid, List, MoreHorizontal, Pencil, Plus, Table2, Trash2, X } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { InlineDatabaseActions, RecordTitlePopover } from './InlineDatabaseActions';
 import type { InlineDatabaseOptions } from './InlineDatabaseActions';
@@ -20,7 +20,7 @@ import { ComputedValuesProvider } from './ComputedCell';
 import { consumeDatabaseLocation, useNavigationHandoff } from './navigation';
 import { EntityIcon, IconButton, MenuRow, Modal, Popover, Select, t } from './ui';
 
-export const viewIcons: Record<ViewType, LucideIcon> = { table: Table2, board: Columns3, timeline: BarChart3, list: List, calendar: CalendarDays, gallery: LayoutGrid };
+export const viewIcons: Record<ViewType, LucideIcon> = { table: Table2, board: Columns3, timeline: CalendarRange, list: List, calendar: CalendarDays, gallery: LayoutGrid };
 export function viewName(type: ViewType): string {
   return ({ table: t('表格', 'Table'), board: t('看板', 'Board'), timeline: t('时间轴', 'Timeline'),
     list: t('列表', 'List'), calendar: t('日历', 'Calendar'), gallery: t('画廊', 'Gallery') })[type];
@@ -121,8 +121,8 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
         label={<EntityIcon icon={database.icon} database size={compact ? 15 : 16} />} width={230}>
         <div className="ax-control-popover"><label>{t('图标', 'Icon')}<input aria-label={t('数据库图标', 'Database icon')} value={database.icon}
           onChange={event => { void data.onDatabase({ ...database, icon: event.target.value }).catch(onError); }} /></label>
-          <div className="ax-swatch-row">{swatches.map(color => <button key={color} style={{ background: color }} aria-label={color}
-            onClick={() => { void data.onDatabase({ ...database, colorHex: color }).catch(onError); }} />)}</div></div>
+          <div className="ax-swatch-row">{swatches.map(color => <button key={color} type="button" className={database.colorHex?.toLowerCase() === color.toLowerCase() ? 'is-selected' : undefined} style={{ background: color }} aria-label={color}
+            onClick={() => { void data.onDatabase({ ...database, colorHex: color }).catch(onError); }}>{database.colorHex?.toLowerCase() === color.toLowerCase() && <Check size={11} color="#fff" />}</button>)}</div></div>
       </Popover>
       {editingTitle && !readOnly ? <input className="ax-database-title-input" autoFocus value={title} onChange={event => setTitle(event.target.value)}
         onBlur={() => { setEditingTitle(false); if (title !== database.title) void data.onDatabase({ ...database, title: title.trim() || t('无标题数据库', 'Untitled Database') }).catch(onError); }}
@@ -152,14 +152,19 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       {config.viewTabs.map(tab => { const Icon = viewIcons[tab.viewType] ?? Table2; return <div key={tab.id}
         onContextMenu={event => { if (!readOnly) { event.preventDefault(); event.stopPropagation(); setMenuTab(tab.id); } }}
         className={`ax-view-tab ${current?.id === tab.id ? 'is-selected' : ''}`}>
-        <button aria-current={current?.id === tab.id ? 'page' : undefined} onClick={() => saveConfig(selectView(config, tab.id))}><Icon size={15} strokeWidth={current?.id === tab.id ? 2.2 : 1.9} />{tabLabel(tab)}</button>
+        <button aria-current={current?.id === tab.id ? 'page' : undefined} onClick={() => saveConfig(selectView(config, tab.id))}><Icon size={12.5} strokeWidth={current?.id === tab.id ? 2.1 : 1.75} />{tabLabel(tab)}</button>
         <Popover open={menuTab === tab.id} onOpenChange={open => setMenuTab(open ? tab.id : null)}
           disabled={readOnly} label={<ChevronDown size={10} />} title={t('视图选项', 'View Options')} width={230}>{close => <>
           <MenuRow icon={Pencil} onClick={() => { setRenaming(tab); setTabName(tabLabel(tab)); close(); }}>{t('重命名视图', 'Rename View')}</MenuRow>
           <MenuRow icon={Copy} onClick={() => { duplicateView(tab); close(); }}>{t('复制视图', 'Duplicate View')}</MenuRow><div className="ax-menu-divider" />
           {viewTypes.map(type => <MenuRow key={type} icon={viewIcons[type]} selected={tab.viewType === type} onClick={() => {
             const selected = selectView(config, tab.id);
-            saveConfig({ ...selected, activeViewType: type }); close();
+            saveConfig({
+              ...selected,
+              activeViewType: type,
+              viewTabs: selected.viewTabs.map(entry => entry.id === tab.id ? { ...entry, viewType: type } : entry),
+            });
+            close();
           }}>{viewName(type)}</MenuRow>)}
           <div className="ax-menu-divider" /><MenuRow icon={Trash2} danger disabled={config.viewTabs.length < 2}
             onClick={() => { removeView(tab); close(); }}>{t('删除视图', 'Delete View')}</MenuRow>
@@ -167,14 +172,14 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       {!readOnly && <Popover className="ax-add-view" width={280} title={t('新建自定义数据库视图', 'Create a new custom database view')}
         label={<><Plus size={12} strokeWidth={2.8} />{t('视图', 'View')}</>}
         onOpenChange={open => { if (open) { setNewTabName(''); setNewTabType('timeline'); } }}>
-        {close => <div className="ax-control-popover ax-add-view-menu">
+        {close => <form className="ax-control-popover ax-add-view-menu" onSubmit={event => { event.preventDefault(); addView(newTabType); close(); }}>
           <strong>{t('新建自定义数据库视图', 'New Saved Database View')}</strong>
           <input autoFocus placeholder={t('视图名称（如 迭代时间轴）', 'View Name (e.g. Sprint Timeline)')}
             aria-label={t('视图名称', 'View Name')} value={newTabName} onChange={event => setNewTabName(event.target.value)} />
           <div className="ax-control-line">{t('布局', 'Layout')}<Select value={newTabType} label={t('布局', 'Layout')}
             options={viewTypes.map(value => ({ value, label: viewName(value) }))} onChange={value => setNewTabType(value as ViewType)} /></div>
-          <button type="button" className="ax-primary-button" onClick={() => { addView(newTabType); close(); }}>{t('创建视图', 'Create View')}</button>
-        </div>}
+          <button type="submit" className="ax-primary-button">{t('创建视图', 'Create View')}</button>
+        </form>}
       </Popover>}
     </nav>
     {!readOnly && <QueryControls database={database} config={config} query={data.query} onQuery={data.setQuery}
@@ -195,7 +200,11 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       <button className="ax-primary-button" onClick={() => {
         saveConfig({ ...config, viewTabs: config.viewTabs.map(tab => tab.id === renaming.id ? { ...tab, name: tabName.trim() || viewName(tab.viewType) } : tab) }); setRenaming(null);
       }}><Check size={13} />{t('保存', 'Save')}</button></>}>
-      <input autoFocus value={tabName} aria-label={t('视图名称', 'View name')} onChange={event => setTabName(event.target.value)} />
+      <form onSubmit={event => {
+        event.preventDefault();
+        saveConfig({ ...config, viewTabs: config.viewTabs.map(tab => tab.id === renaming.id ? { ...tab, name: tabName.trim() || viewName(tab.viewType) } : tab) });
+        setRenaming(null);
+      }}><input autoFocus value={tabName} aria-label={t('视图名称', 'View name')} onChange={event => setTabName(event.target.value)} /></form>
     </Modal>}
     {!readOnly && confirmDelete && onDeleteDatabase && <Modal title={t('删除数据库？', 'Delete Database?')} onClose={() => setConfirmDelete(false)} footer={<>
       <button className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>

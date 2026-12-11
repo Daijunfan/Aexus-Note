@@ -18,7 +18,8 @@ export interface SidebarProps {
   onNoteQueryChange: (query: string) => void;
   onNoteDestinationChange: (title: string) => void;
   onSelect: (id: string, kind?: string) => void;
-  onSectionChange: (section: WorkspaceSection) => void;
+  onReserveSectionIntent?: () => () => boolean;
+  onSectionChange: (section: WorkspaceSection, options?: { canCommit?: () => boolean; onCommit?: () => void; intentGuard?: () => boolean }) => void;
   onError?: (message: string) => void;
   onChanged?: () => void;
   onBeforeMutation?: () => Promise<void>;

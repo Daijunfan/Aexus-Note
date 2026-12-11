@@ -9,6 +9,21 @@ struct DataChanged<'a> {
     id: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     revoked_note_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    purged_note_ids: Option<Vec<String>>,
+}
+
+pub(crate) fn is_purge_operation(operation: &str) -> bool {
+    matches!(operation, "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" | "trash.expire")
+}
+
+pub(crate) fn purged_note_ids(operation: &str, value: &serde_json::Value) -> Option<Vec<String>> {
+    if !is_purge_operation(operation) {
+        return None;
+    }
+    value.get("purgedNoteIds")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| items.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())
 }
 
 #[derive(Clone, Serialize)]
@@ -40,7 +55,17 @@ fn emit_change(app: &AppHandle, change: DataChanged<'_>) {
 }
 
 pub(crate) fn changed(app: &AppHandle, operation: &str, id: Option<&str>) {
-    emit_change(app, DataChanged { operation, id, revoked_note_ids: take_revocations(app) });
+    changed_with_purged(app, operation, id, None);
+}
+
+pub(crate) fn changed_with_purged(
+    app: &AppHandle,
+    operation: &str,
+    id: Option<&str>,
+    purged_note_ids: Option<Vec<String>>,
+) {
+    let purged_note_ids = if is_purge_operation(operation) { purged_note_ids } else { None };
+    emit_change(app, DataChanged { operation, id, revoked_note_ids: take_revocations(app), purged_note_ids });
 }
 
 /// Cover requests that failed before a revision bump and native services that
@@ -48,12 +73,12 @@ pub(crate) fn changed(app: &AppHandle, operation: &str, id: Option<&str>) {
 pub(crate) fn pending_revocations(app: &AppHandle) {
     let revoked_note_ids = take_revocations(app);
     if !revoked_note_ids.is_empty() {
-        emit_change(app, DataChanged { operation: "session.refresh", id: None, revoked_note_ids });
+        emit_change(app, DataChanged { operation: "session.refresh", id: None, revoked_note_ids, purged_note_ids: None });
     }
 }
 
 pub(crate) fn store_replaced(app: &AppHandle, operation: &str) {
-    let change = DataChanged { operation, id: None, revoked_note_ids: Vec::new() };
+    let change = DataChanged { operation, id: None, revoked_note_ids: Vec::new(), purged_note_ids: None };
     if let Err(error) = app.emit("aexus://store-replaced", change) {
         eprintln!("Unable to deliver workspace replacement: {error}");
     }

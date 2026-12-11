@@ -13,7 +13,7 @@ import type { WorkspaceSection } from '../types';
 import { applyPlatform } from '../styles/theme';
 import { getInterfaceLanguage, getPlatform } from './platform';
 import { notifyStoreReplaced } from './store-events';
-import { notifyNoteVisibilityInvalidated } from './visibility-events';
+import { dispatchNoteEviction, notifyNoteVisibilityInvalidated } from './visibility-events';
 import { createNativeCloseCoordinator } from './native-close';
 import type { NativeCloseRequest } from './native-close';
 import { installNativeActivity } from './native-activity';
@@ -97,6 +97,7 @@ async function installIntegration(): Promise<() => void> {
   const closeCoordinator = createNativeCloseCoordinator(menuTasks, reportError);
   cleanups.push(() => closeCoordinator.dispose());
   let refreshFrame: number | null = null;
+  let noteRefreshTimer: number | null = null;
 
   const registrations = await Promise.allSettled([
     listen<{ id: string }>('aexus://menu', ({ payload }) => {
@@ -117,15 +118,30 @@ async function installIntegration(): Promise<() => void> {
     listen<{ operation: string }>('aexus://store-replaced', ({ payload }) => {
       notifyStoreReplaced(payload.operation);
     }),
-    listen<{ operation: string; id?: string; revokedNoteIds?: string[] }>('aexus://data-changed', ({ payload }) => {
+    listen<{ operation: string; id?: string; revokedNoteIds?: string[]; purgedNoteIds?: string[] }>('aexus://data-changed', ({ payload }) => {
       // Mask projections immediately, even if an unrelated event already scheduled this frame.
       notifyNoteVisibilityInvalidated(payload.operation, payload.id, payload.revokedNoteIds);
+      dispatchNoteEviction(payload.operation, payload.id, payload.purgedNoteIds);
       if (payload.operation === 'settings.update' || payload.operation === 'gui.reload') {
         window.dispatchEvent(new CustomEvent('aexus:settings-changed'));
       }
       if (['native.auth.changed', 'security.setPassword', 'security.changePassword'].includes(payload.operation)) {
         window.dispatchEvent(new Event('aexus:auth-changed'));
       }
+      const activeEditorHost = document.activeElement instanceof Element
+        ? document.activeElement.closest('.ax-note-editor[data-note-id]') : null;
+      const isEditingSameNote = payload.operation === 'note.update' && !!payload.id
+        && activeEditorHost?.getAttribute('data-note-id') === payload.id;
+      if (isEditingSameNote) {
+        if (refreshFrame !== null) return;
+        if (noteRefreshTimer !== null) window.clearTimeout(noteRefreshTimer);
+        noteRefreshTimer = window.setTimeout(() => {
+          noteRefreshTimer = null;
+          useWorkspaceStore.getState().refresh();
+        }, 900);
+        return;
+      }
+      if (noteRefreshTimer !== null) { window.clearTimeout(noteRefreshTimer); noteRefreshTimer = null; }
       if (refreshFrame !== null) return;
       refreshFrame = requestAnimationFrame(() => {
         refreshFrame = null;
@@ -138,7 +154,10 @@ async function installIntegration(): Promise<() => void> {
     if (registration.status === 'fulfilled') listeners.push(registration.value);
   }
   cleanups.push(() => listeners.forEach((unlisten) => unlisten()));
-  cleanups.push(() => { if (refreshFrame !== null) cancelAnimationFrame(refreshFrame); });
+  cleanups.push(() => {
+    if (refreshFrame !== null) cancelAnimationFrame(refreshFrame);
+    if (noteRefreshTimer !== null) window.clearTimeout(noteRefreshTimer);
+  });
   const failure = registrations.find((registration) => registration.status === 'rejected');
   if (failure?.status === 'rejected') {
     cleanups.reverse().forEach((cleanup) => cleanup());
@@ -176,7 +195,14 @@ async function installIntegration(): Promise<() => void> {
     void invoke('set_menu_context', { context }).catch(reportError);
   };
   let contextFrame: number | null = null;
+  let contextTimer: number | null = null;
   const scheduleContext = () => {
+    if (isTextEditingTarget(document.activeElement)) {
+      if (contextTimer !== null) window.clearTimeout(contextTimer);
+      contextTimer = window.setTimeout(() => { contextTimer = null; synchronizeMenuContext(); }, 140);
+      return;
+    }
+    if (contextTimer !== null) { window.clearTimeout(contextTimer); contextTimer = null; }
     if (contextFrame !== null) return;
     contextFrame = requestAnimationFrame(() => { contextFrame = null; synchronizeMenuContext(); });
   };
@@ -190,8 +216,9 @@ async function installIntegration(): Promise<() => void> {
     document.removeEventListener('focusout', scheduleContext, true);
     menuObserver.disconnect();
     if (contextFrame !== null) cancelAnimationFrame(contextFrame);
+    if (contextTimer !== null) window.clearTimeout(contextTimer);
   });
-  cleanups.push(useWorkspaceStore.subscribe(synchronizeMenuContext));
+  cleanups.push(useWorkspaceStore.subscribe(scheduleContext));
   synchronizeMenuContext();
 
   try {

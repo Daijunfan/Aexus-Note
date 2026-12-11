@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ChevronLeft, Folder, GitFork, Minus, Plus, Undo2, UnlockKeyhole, Workflow, X } from 'lucide-react';
+import { ChevronLeft, Folder, Maximize2, Minimize2, Minus, Plus, Undo2, UnlockKeyhole, Workflow, X } from 'lucide-react';
+import { ArrowTriangleBranchSymbol } from '../sidebar/ui';
 import { shortcutLabel } from '../../api';
 import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import type { NodeFlowOrigin } from '../../store';
@@ -92,9 +93,9 @@ export function NoteStatsStrip({ note, zoomScale, revision, saveState, onSelectT
     </span>
     <div className="ax-stats-actions">
       {zoom !== 100 && <div className="ax-note-zoom">
-        <button type="button" aria-label={t('缩小', 'Zoom Out')} disabled={zoom <= 70} onClick={() => command('view.zoomOut')}><Minus size={11} /></button>
-        <button type="button" aria-label={t('重置缩放至 100%', 'Reset Zoom to 100%')} onClick={() => command('view.actualSize')}>{zoom}%</button>
-        <button type="button" aria-label={t('放大', 'Zoom In')} disabled={zoom >= 200} onClick={() => command('view.zoomIn')}><Plus size={11} /></button>
+        <button type="button" aria-label={t('缩小', 'Zoom Out')} disabled={zoom <= 70} onClick={() => command('view.zoomOut')}><Minus size={10} strokeWidth={2.5} /></button>
+        <button type="button" className="ax-note-zoom-pct" aria-label={t('重置缩放至 100%', 'Reset Zoom to 100%')} onClick={() => command('view.actualSize')}>{zoom}%</button>
+        <button type="button" aria-label={t('放大', 'Zoom In')} disabled={zoom >= 200} onClick={() => command('view.zoomIn')}><Plus size={10} strokeWidth={2.5} /></button>
       </div>}
       <button type="button" className="ax-backlinks-button" data-active={!!count} aria-label={backlinks}
         disabled={note.isDeleted} title={linksError || t('笔记反链与关联内容', 'Backlinks & Related Items') + ' (' + shortcutLabel('I', { alt: true }) + ')'}
@@ -103,13 +104,13 @@ export function NoteStatsStrip({ note, zoomScale, revision, saveState, onSelectT
           const state = useWorkspaceStore.getState();
           if (!state.inspectorVisible) state.setInspectorVisible(true);
         }}>
-        <GitFork size={12} /><span className="ax-stats-wide">{backlinks}</span>
+        <ArrowTriangleBranchSymbol size={12} /><span className="ax-stats-wide">{backlinks}</span>
         <span className="ax-stats-short">{count ?? '–'}</span>
         {!!outgoing.data?.length && <span className="ax-stats-outgoing">· {outgoing.data.length}{t(' 条出链', ' out')}</span>}
       </button>
       <button type="button" aria-label={toggleFocus} className="ax-stats-focus" aria-pressed={focus} onClick={() => command('view.focus')}
         title={t('切换专注模式', 'Toggle Focus Mode') + ' (' + shortcutLabel('D', { alt: true }) + ')'}>
-        <span className="ax-focus-glyph" aria-hidden="true"><ArrowDownLeft size={9} /><ArrowUpRight size={9} /></span><span>{toggleFocus}</span>
+        {focus ? <Minimize2 size={11} strokeWidth={2} style={{ transform: 'rotate(90deg)' }} aria-hidden="true" /> : <Maximize2 size={11} strokeWidth={2} style={{ transform: 'rotate(90deg)' }} aria-hidden="true" />}<span>{toggleFocus}</span>
       </button>
     </div>
   </footer>;

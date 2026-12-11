@@ -226,7 +226,7 @@ export class PadNoteBridge {
     return null;
   }
 
-  async refresh(diagramId: string, bridge: PadBridge | null, xmlContent?: string): Promise<boolean> {
+  async refresh(diagramId: string, bridge: PadBridge | null, xmlContent?: string, onBridgeMutated?: () => void): Promise<boolean> {
     if (this.retired) return false;
     const generation = ++this.refreshGeneration;
     const projection = await this.readProjection(diagramId, generation, xmlContent);
@@ -248,9 +248,17 @@ export class PadNoteBridge {
     const current = () => generation === this.refreshGeneration;
     const privateIds = [...this.notes.values()].filter(isPrivateNote).map((note) => note.id);
     const redacted = [...new Set([...privateIds, ...this.purgedIds])];
-    if (redacted.length) await bridge.call('redactLockedNotesAcrossAllPages', redacted);
+    if (redacted.length) {
+      onBridgeMutated?.();
+      await bridge.call('redactLockedNotesAcrossAllPages', redacted);
+      onBridgeMutated?.();
+    }
     if (!current()) return false;
-    if (this.purgedIds.size) await bridge.call('unbindNotesFromAllPages', [...this.purgedIds]);
+    if (this.purgedIds.size) {
+      onBridgeMutated?.();
+      await bridge.call('unbindNotesFromAllPages', [...this.purgedIds]);
+      onBridgeMutated?.();
+    }
     if (!current()) return false;
     await bridge.call('syncNoteMetadataOverlays', this.overlays(), this.heatmap);
     if (!current()) return false;
@@ -262,7 +270,9 @@ export class PadNoteBridge {
         this.pendingTitles.delete(id);
         continue;
       }
+      onBridgeMutated?.();
       await bridge.call('updateNoteTitleFromNative', pending.noteId, pending.title);
+      onBridgeMutated?.();
       if (current() && this.pendingTitles.get(id) === pending) this.pendingTitles.delete(id);
     }
     return current();

@@ -1,23 +1,31 @@
 import { createLucideIcon } from 'lucide-react';
 
-// The native studio uses a dotted triangle for topology, not the hierarchy glyph.
+// Matches macOS SF Symbol `point.3.connected.trianglepath.dotted` with crisp discrete dots.
 export const TopologySymbol = createLucideIcon('TopologySymbol', [
-  ['path', { d: 'M8.2 6.5H16 M6.7 10.1l3.3 5.1 M17.3 10.1 14 15.2', strokeDasharray: '0.2 2.75', key: 'edges' }],
   ['circle', { cx: '4.5', cy: '6.5', r: '2.5', key: 'left' }],
   ['circle', { cx: '19.5', cy: '6.5', r: '2.5', key: 'right' }],
-  ['circle', { cx: '12', cy: '17.7', r: '2.5', key: 'bottom' }],
+  ['circle', { cx: '12', cy: '17.6', r: '2.5', key: 'bottom' }],
+  ['circle', { cx: '9.5', cy: '6.5', r: '0.88', fill: 'currentColor', stroke: 'none', key: 't1' }],
+  ['circle', { cx: '12', cy: '6.5', r: '0.88', fill: 'currentColor', stroke: 'none', key: 't2' }],
+  ['circle', { cx: '14.5', cy: '6.5', r: '0.88', fill: 'currentColor', stroke: 'none', key: 't3' }],
+  ['circle', { cx: '6.9', cy: '10', r: '0.88', fill: 'currentColor', stroke: 'none', key: 'l1' }],
+  ['circle', { cx: '8.25', cy: '12.05', r: '0.88', fill: 'currentColor', stroke: 'none', key: 'l2' }],
+  ['circle', { cx: '9.6', cy: '14.1', r: '0.88', fill: 'currentColor', stroke: 'none', key: 'l3' }],
+  ['circle', { cx: '17.1', cy: '10', r: '0.88', fill: 'currentColor', stroke: 'none', key: 'r1' }],
+  ['circle', { cx: '15.75', cy: '12.05', r: '0.88', fill: 'currentColor', stroke: 'none', key: 'r2' }],
+  ['circle', { cx: '14.4', cy: '14.1', r: '0.88', fill: 'currentColor', stroke: 'none', key: 'r3' }],
 ]);
 
 export const MapLayoutSymbol = createLucideIcon('MapLayoutSymbol', [
-  ['rect', { x: '1', y: '5', width: '9', height: '5.1', rx: '1.3', key: 'a' }],
-  ['rect', { x: '3', y: '13.6', width: '9', height: '5.1', rx: '1.3', key: 'b' }],
-  ['rect', { x: '14.5', y: '6', width: '8.5', height: '12', rx: '1.3', key: 'c' }],
+  ['rect', { x: '2.2', y: '4.4', width: '8.8', height: '6.1', rx: '1.5', key: 'a' }],
+  ['rect', { x: '2.2', y: '13.5', width: '8.8', height: '6.1', rx: '1.5', key: 'b' }],
+  ['rect', { x: '13.8', y: '4.4', width: '8', height: '15.2', rx: '1.5', key: 'c' }],
 ]);
 
 export const MapFitSymbol = createLucideIcon('MapFitSymbol', [
-  ['circle', { cx: '10', cy: '10', r: '6.7', key: 'lens' }],
-  ['path', { d: 'm15 15 6 6', strokeWidth: '2.6', key: 'handle' }],
-  ['path', { d: 'M7.1 9.4V7.1h2.3M7.1 7.1l5.8 5.8m-2.3 0h2.3v-2.3', strokeWidth: '1.2', key: 'arrows' }],
+  ['circle', { cx: '10.4', cy: '10.4', r: '6.8', key: 'lens' }],
+  ['path', { d: 'm15.5 15.5 5.4 5.4', strokeWidth: '2.1', key: 'handle' }],
+  ['path', { d: 'M7.4 10V7.4H10M13.4 10.8v2.6h-2.6M7.6 7.6l5.6 5.6', strokeWidth: '1.35', key: 'arrows' }],
 ]);
 
 export const MapNoteSymbol = createLucideIcon('MapNoteSymbol', [

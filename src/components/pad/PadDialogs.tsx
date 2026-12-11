@@ -10,7 +10,7 @@ export function PadModal({ title, children, onClose, closeLabel = 'Close', accen
   const id = useId();
   useEffect(() => {
     const previous = document.activeElement;
-    (dialog.current?.querySelector<HTMLElement>('input, textarea') ?? dialog.current?.querySelector<HTMLElement>('button'))?.focus();
+    (dialog.current?.querySelector<HTMLElement>('[data-autofocus]') ?? dialog.current?.querySelector<HTMLElement>('input, textarea') ?? dialog.current?.querySelector<HTMLElement>('button'))?.focus();
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   return createPortal(<div className="pad-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -39,7 +39,7 @@ export function PadTextDialog({ title, initialValue, description, submitLabel, t
       {description && <p className="pad-dialog-description">{description}</p>}
       {initialValue !== undefined && <input className="pad-text-field" autoFocus value={value} aria-label={title} disabled={busy} onChange={(event) => setValue(event.target.value)} onFocus={(event) => event.target.select()}/>}
       {error && <p className="pad-inline-error" role="alert">{error}</p>}
-      <footer><button type="button" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" className={danger ? 'pad-danger-button' : 'pad-primary-button'} disabled={busy || (initialValue !== undefined && !value.trim())}>{busy ? t('处理中…', 'Working…') : submitLabel}</button></footer>
+      <footer><button type="button" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" data-autofocus={initialValue === undefined ? 'true' : undefined} className={danger ? 'pad-danger-button' : 'pad-primary-button'} disabled={busy || (initialValue !== undefined && !value.trim())}>{busy ? t('处理中…', 'Working…') : submitLabel}</button></footer>
     </form>
   </PadModal>;
 }
@@ -57,8 +57,8 @@ export function PadNotePicker({ notes, t, onClose, onPick, onCreate, accentHex }
     <div className="pad-note-picker">
       <label className="pad-search-field"><Search size={14}/><input value={query} placeholder={t('搜索笔记或输入新标题', 'Search notes or enter a title')} aria-label={t('搜索笔记', 'Search notes')} onChange={(event) => setQuery(event.target.value)}/></label>
       <div className="pad-picker-list">{matching.map((note) => <button type="button" key={note.id} disabled={busy} onClick={() => act(() => onPick(note))}><FileText size={14}/><span>{note.title || t('无标题笔记', 'Untitled Note')}</span></button>)}{matching.length === 0 && <p>{t('没有匹配的笔记', 'No matching notes')}</p>}</div>
-      <button type="button" className="pad-picker-action" disabled={busy || !query.trim()} onClick={() => act(() => onCreate(query.trim(), false))}><FileText size={14}/>{t('新建 Notes 笔记', 'Create a Notes note')}</button>
-      <button type="button" className="pad-picker-action" disabled={busy || !query.trim()} onClick={() => act(() => onCreate(query.trim(), true))}><LockKeyhole size={14}/>{t('新建 Pad 独立笔记', 'Create a Pad-only note')}</button>
+      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(query.trim() || t('无标题笔记', 'Untitled Note'), false))}><FileText size={14}/>{query.trim() ? t(`新建 Notes 笔记「${query.trim()}」`, `Create Notes note “${query.trim()}”`) : t('新建 Notes 笔记', 'Create a Notes note')}</button>
+      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(query.trim() || t('无标题节点笔记', 'Untitled Node Note'), true))}><LockKeyhole size={14}/>{query.trim() ? t(`新建 Pad 独立笔记「${query.trim()}」`, `Create Pad-only note “${query.trim()}”`) : t('新建 Pad 独立笔记', 'Create a Pad-only note')}</button>
       {error && <p className="pad-inline-error" role="alert">{error}</p>}
     </div>
   </PadModal>;

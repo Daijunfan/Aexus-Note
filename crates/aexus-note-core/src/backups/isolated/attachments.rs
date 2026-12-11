@@ -1,5 +1,5 @@
 //! Copy only recorded asset references. An unrelated sibling file is never imported.
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, io::Read, path::Path};
 
 use rusqlite::{Connection, TransactionBehavior};
 use same_file::Handle;
@@ -46,11 +46,38 @@ impl Copies<'_> {
         if let Some(first) = previous {
             // Legacy databases can share a physical path across owners. Duplicate
             // the already verified snapshot so retiring either record is safe.
-            copy_one(self.destination, self.destination, first, &target)?;
+            copy_one(self.destination, self.destination, first, &target, None)?;
         } else {
-            copy_one(self.source, self.destination, &relative, &target)?;
+            copy_one(self.source, self.destination, &relative, &target, None)?;
         }
         validate_file(self.destination, &target, filename, size)?;
+        let replacement = (target != relative).then(|| format!("Attachments/{target}"));
+        self.assigned.entry(relative).or_insert(target);
+        self.count += 1;
+        Ok(replacement)
+    }
+
+    fn place_cover(&mut self, stored: &str, ext: &str) -> Result<Option<String>> {
+        let relative = files::normalized(stored)?;
+        if self.assigned.is_empty() { ensure_entry(self.source, true)?; }
+        let previous = self.assigned.get(&relative);
+        let occupied = self.destination.join(&relative).try_exists()?;
+        // Keep relocated covers as a single leaf segment directly inside Attachments/Covers/.
+        let target = if previous.is_some() || occupied {
+            format!("Covers/{}.{ext}", util::new_id())
+        } else {
+            relative.clone()
+        };
+        let limit = Some(files::MAX_PAGE_COVER_BYTES);
+        if let Some(first) = previous {
+            copy_one(self.destination, self.destination, first, &target, limit)?;
+        } else {
+            copy_one(self.source, self.destination, &relative, &target, limit)?;
+        }
+        let copied_path = files::checked_file(self.destination, Path::new(&target))?;
+        if fs::metadata(copied_path)?.len() > files::MAX_PAGE_COVER_BYTES {
+            return Err(Error::Message(format!("Imported page cover exceeds size limit: {relative}")));
+        }
         let replacement = (target != relative).then(|| format!("Attachments/{target}"));
         self.assigned.entry(relative).or_insert(target);
         self.count += 1;
@@ -74,7 +101,7 @@ fn ensure_entry(path: &Path, directory: bool) -> Result<()> {
     Ok(())
 }
 
-fn copy_one(root: &Path, destination: &Path, relative: &str, output_name: &str) -> Result<()> {
+fn copy_one(root: &Path, destination: &Path, relative: &str, output_name: &str, max_bytes: Option<u64>) -> Result<()> {
     let mut physical = root.to_path_buf();
     let mut names = relative.split('/').peekable();
     while let Some(name) = names.next() {
@@ -89,6 +116,9 @@ fn copy_one(root: &Path, destination: &Path, relative: &str, output_name: &str) 
     if source != Handle::from_path(&physical)? || !before.is_file() {
         return Err(Error::Message(format!("Attachment source changed: {relative}")));
     }
+    if max_bytes.is_some_and(|limit| before.len() > limit) {
+        return Err(Error::Message(format!("Imported page cover exceeds size limit: {relative}")));
+    }
     let target = destination.join(output_name);
     let parent = target.parent().ok_or_else(|| Error::Message("Attachment has no parent".into()))?;
     fs::create_dir_all(parent)?;
@@ -96,7 +126,15 @@ fn copy_one(root: &Path, destination: &Path, relative: &str, output_name: &str) 
         return Err(Error::Message("Attachment destination leaves the isolated workspace".into()));
     }
     let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
-    let copied = std::io::copy(source.as_file_mut(), &mut output)?;
+    let copied = if let Some(limit) = max_bytes {
+        let written = std::io::copy(&mut source.as_file_mut().take(limit + 1), &mut output)?;
+        if written > limit {
+            return Err(Error::Message(format!("Imported page cover exceeds size limit: {relative}")));
+        }
+        written
+    } else {
+        std::io::copy(source.as_file_mut(), &mut output)?
+    };
     output.sync_all()?;
     let after = source.as_file().metadata()?;
     if copied != before.len() || copied != after.len() || before.modified()? != after.modified()?

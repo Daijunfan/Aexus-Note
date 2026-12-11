@@ -215,22 +215,49 @@ export const MathNotes = Extension.create<{ enabled: boolean; linesBefore: () =>
   addOptions() { return { enabled: true, linesBefore: () => [] }; },
   addProseMirrorPlugins() {
     const options = this.options, editor = this.editor;
+    let hasMath = true;
     return [new Plugin({
       key: mathNotesKey,
-      appendTransaction: (transactions, _oldState, state) => {
-        if (!options.enabled || !editor.isEditable || editor.view.composing
-          || !transactions.some(tr => tr.docChanged || tr.getMeta(mathNotesKey))) return null;
+      appendTransaction: (transactions, oldState, state) => {
+        if (!options.enabled || !editor.isEditable || editor.view.composing) return null;
+        const forced = transactions.some(tr => tr.getMeta(mathNotesKey));
+        if (!forced && !transactions.some(tr => tr.docChanged)) return null;
         const before = options.linesBefore();
+        if (!forced && !hasMath && !before.some(line => line.includes("="))) {
+          if (oldState.doc.childCount === state.doc.childCount && state.selection.$from.depth >= 1) {
+            const idx = state.selection.$from.index(0);
+            if (!state.doc.child(idx).textContent.includes("=")) {
+              let singleChanged = true;
+              for (let i = 0; i < state.doc.childCount; i += 1) {
+                if (i !== idx && state.doc.child(i) !== oldState.doc.child(i)) { singleChanged = false; break; }
+              }
+              if (singleChanged) return null;
+            }
+          }
+        }
         const paragraphs: { text: string; pos: number; lastTextEnd: number }[] = [];
+        let foundEquals = false;
+        let foundMark = false;
         state.doc.forEach((paragraph, pos) => {
+          const lineText = paragraph.textContent;
+          if (lineText.includes("=")) foundEquals = true;
           let lastTextEnd = 0;
-          paragraph.descendants((node, offset) => { if (node.isText) lastTextEnd = pos + 1 + offset + node.nodeSize; });
-          paragraphs.push({ text: paragraph.textContent, pos, lastTextEnd });
+          paragraph.descendants((node, offset) => {
+            if (node.isText) {
+              lastTextEnd = pos + 1 + offset + node.nodeSize;
+              if (!foundMark && node.marks.some(mark => mark.type.name === "aexusStyle" && !!text(mark.attrs.mathResult))) foundMark = true;
+            }
+          });
+          paragraphs.push({ text: lineText, pos, lastTextEnd });
         });
+        hasMath = foundEquals || foundMark;
+        if (!foundEquals && !foundMark) return null;
         const results = evaluateMathLines([...before, ...paragraphs.map(paragraph => paragraph.text)]);
         const tr = state.tr;
+        let nextFoundMark = false;
         state.doc.forEach((paragraph, pos, index) => {
           const result = results[before.length + index];
+          if (result) nextFoundMark = true;
           paragraph.descendants((node, offset) => {
             if (!node.isText) return;
             const start = pos + 1 + offset;
@@ -241,6 +268,7 @@ export const MathNotes = Extension.create<{ enabled: boolean; linesBefore: () =>
             tr.addMark(start, start + node.nodeSize, state.schema.marks.aexusStyle.create(attrs));
           });
         });
+        hasMath = foundEquals || nextFoundMark;
         return tr.docChanged ? tr.setMeta("addToHistory", false) : null;
       },
     })];

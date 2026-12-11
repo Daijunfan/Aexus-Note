@@ -23,7 +23,7 @@ impl ImportFileId {
     }
 
     /// Validate the existing snapshot handle without opening another one.
-    pub(crate) fn from_file(file: &fs::File) -> Result<Self> {
+    pub fn from_file(file: &fs::File) -> Result<Self> {
         identity::opened_id(file).map(Self)
     }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { registerWorkspaceFlush } from '../../store';
-import { Code2, Ellipsis, FilePlus2, Flame, Grid2X2, PanelRight, Pencil, Play, Plus, Redo2, Undo2, Upload, WandSparkles } from 'lucide-react';
+import { Code2, FilePlus2, Flame, Grid2X2, PanelRight, Pencil, Play, Plus, Redo2, Undo2, Upload, WandSparkles } from 'lucide-react';
+import { EllipsisSymbol } from '../sidebar/ui';
 import { PadMenu, PadMenuDivider, PadMenuItem } from './PadMenu';
 import type { PadController, PadState } from './PadController';
 import { isPadUnavailable } from './types';
@@ -68,9 +69,9 @@ export function PadHeader({ controller, state, t, shortcut, codeVisible, noteVis
       : <h2 title={diagram?.title} onDoubleClick={startRename}>{diagram?.title || t('节点流图', 'Node Flow')}</h2>}
     {state.saving && <span className="pad-saving" role="status">{t('保存中…', 'Saving…')}</span>}
     <div className="pad-header-spacer"/>
-    <button type="button" className={`pad-icon-button ${noteVisible ? 'is-active' : ''}`} disabled={!diagram || unavailable} title={t('笔记分屏', 'Split Note Pane')} aria-label={t('笔记分屏', 'Split Note Pane')} aria-pressed={noteVisible} onClick={onNote}><PanelRight size={15}/></button>
-    <button type="button" className={`pad-icon-button ${codeVisible ? 'is-active' : ''}`} disabled={!diagram || unavailable} title={t('画布代码 (DSL)', 'Canvas Code (DSL)')} aria-label={t('画布代码 (DSL)', 'Canvas Code (DSL)')} aria-pressed={codeVisible} onClick={onCode}><Code2 size={15}/></button>
-    <PadMenu title={t('更多节点流图操作', 'More Node Flow Actions')} label={<Ellipsis size={16}/>}>{(close) => <>
+    <button type="button" className={`pad-icon-button ${noteVisible ? 'is-active' : ''}`} disabled={!diagram || unavailable} title={t('笔记分屏', 'Split Note Pane')} aria-label={t('笔记分屏', 'Split Note Pane')} aria-pressed={noteVisible} onClick={onNote}><PanelRight size={14} strokeWidth={1.75}/></button>
+    <button type="button" className={`pad-icon-button ${codeVisible ? 'is-active' : ''}`} disabled={!diagram || unavailable} title={t('画布代码 (DSL)', 'Canvas Code (DSL)')} aria-label={t('画布代码 (DSL)', 'Canvas Code (DSL)')} aria-pressed={codeVisible} onClick={onCode}><Code2 size={14} strokeWidth={1.75}/></button>
+    <PadMenu title={t('更多节点流图操作', 'More Node Flow Actions')} label={<EllipsisSymbol size={14.5}/>}>{(close) => <>
       <PadMenuItem icon={<Plus size={14}/>} onClick={() => { close(); onCreate(); }}>{t('新建节点流图', 'New Node Flow')}</PadMenuItem>
       <PadMenuItem icon={<Upload size={14}/>} onClick={() => { close(); onImport(); }}>{t('导入节点流图…', 'Import Node Flow…')}</PadMenuItem>
       <PadMenuItem icon={<Pencil size={14}/>} disabled={!diagram || unavailable} onClick={() => { close(); onRename(); }}>{t('重命名…', 'Rename…')}</PadMenuItem>

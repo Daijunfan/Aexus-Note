@@ -24,7 +24,7 @@ export function MapDialog({ title, children, onClose, className = '', busy = fal
       }
     };
     target.addEventListener('keydown', key);
-    target.querySelector<HTMLElement>('textarea, input, button:not(:disabled)')?.focus();
+    (target.querySelector<HTMLElement>('[data-autofocus]') ?? target.querySelector<HTMLElement>('textarea, input, button:not(:disabled)'))?.focus();
     return () => { target.removeEventListener('keydown', key); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   return createPortal(<div className="aexus-map-theme map-dialog-backdrop" onPointerDown={event => event.stopPropagation()}>
@@ -36,6 +36,6 @@ export function MapConfirmDialog(props: ConfirmProps) {
   return <MapDialog title={props.title} onClose={props.onClose} busy={props.busy} className="map-confirm">
     <h2>{props.title}</h2><p>{props.message}</p>
     <footer><button className="map-button" disabled={props.busy} onClick={props.onClose}>{props.translate('取消', 'Cancel')}</button>
-      <button className="map-button is-danger" disabled={props.busy} onClick={props.onConfirm}>{props.confirmLabel}</button></footer>
+      <button className="map-button is-danger" data-autofocus="true" disabled={props.busy} onClick={props.onConfirm}>{props.confirmLabel}</button></footer>
   </MapDialog>;
 }

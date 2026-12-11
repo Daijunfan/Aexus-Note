@@ -246,6 +246,8 @@
   --ax-text-tertiary: var(--notes-text-tertiary);
   --ax-accent: var(--notes-accent);
   --ax-accent-ink: var(--notes-accent-ink);
+  --ax-accent-contrast: var(--on-accent);
+  --ax-destructive: var(--danger);
   --ax-workspace-accent: var(--workspace-accent);
   --ax-font-family: var(--font-ui);
 }

@@ -63,8 +63,8 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
         if (textTarget || (state.focusContext !== 'tree' && state.focusContext !== 'canvas')) return;
         event.preventDefault(); run('file.delete'); return;
       }
-      if ((key === '[' || key === ']') && textTarget) return;
-      if (key === 'k' && !event.altKey && !event.shiftKey && textTarget && window.getSelection()?.isCollapsed === false) return;
+      if ((key === '[' || key === ']') && textTarget && event.target instanceof HTMLElement && event.target.closest('.ax-note-editor')) return;
+      if (key === 'k' && !event.altKey && !event.shiftKey && textTarget && window.getSelection()?.isCollapsed === false && event.target instanceof HTMLElement && event.target.closest('.ax-note-editor')) return;
       if (['b', 'i', 'u', 'z', 'y', 'f'].includes(key) && !event.altKey && !event.shiftKey && textTarget) return;
       let combo = (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + key;
       if (isMac() && event.ctrlKey) combo = 'ctrl+' + combo;

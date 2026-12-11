@@ -65,14 +65,40 @@ function initialNavigation() {
   };
 }
 
+let inspectorBeforeFocus: boolean | null = null;
+const FOCUS_SECTIONS = new Set<WorkspaceSection>(['notes', 'tags', 'smart-folders']);
+
+function liveFocusContext(): WorkspaceFocusContext {
+  if (typeof document === 'undefined' || !(document.activeElement instanceof HTMLElement)) return 'none';
+  const context = document.activeElement.closest<HTMLElement>('[data-workspace-focus]')?.dataset.workspaceFocus;
+  return context === 'tree' || context === 'sidebar' || context === 'editor' || context === 'canvas' || context === 'search' || context === 'dialog'
+    ? context : 'none';
+}
+
+function exitFocusPatch(state: WorkspaceState): Partial<WorkspaceState> {
+  if (!state.focusMode) return {};
+  const restored = inspectorBeforeFocus;
+  inspectorBeforeFocus = null;
+  return restored === null ? { focusMode: false } : { focusMode: false, inspectorVisible: restored };
+}
+
+function sharesSidebarTree(left: WorkspaceSection, right: WorkspaceSection): boolean {
+  return left === right || ((left === 'notes' || left === 'pages') && (right === 'notes' || right === 'pages'));
+}
+
 function selectionPatch(state: WorkspaceState, target: WorkspaceNavigationTarget) {
+  const focusReset = !FOCUS_SECTIONS.has(target.section) ? exitFocusPatch(state) : {};
+  const preservedFocus = sharesSidebarTree(target.section, state.section)
+    ? (typeof document !== 'undefined' && document.body?.inert ? state.focusContext : liveFocusContext())
+    : 'none';
   return {
     section: target.section,
     selectedId: target.id,
     activeTarget: { ...target },
     selectedBySection: { ...state.selectedBySection, [target.section]: target.id },
-    focusContext: 'none' as WorkspaceFocusContext,
+    focusContext: preservedFocus,
     isComposing: false,
+    ...focusReset,
   };
 }
 
@@ -153,7 +179,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   navigateForward: () => set((state) => {
     return state.canNavigateForward ? historyPosition(state, state.historyIndex + 1) : state;
   }),
-  forgetEntity: (id, section) => set((state) => {
+  forgetEntity: (id, section) => {
+    if (typeof window !== 'undefined' && (section === undefined || section === 'notes' || section === 'tags' || section === 'smart-folders')) {
+      window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', { detail: { id } }));
+    }
+    return set((state) => {
     const matches = (target: WorkspaceNavigationTarget) =>
       target.id === id && (section === undefined || target.section === section);
     const wasSelected = section === undefined
@@ -178,7 +208,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       selectedBySection,
       ...history,
     };
-  }),
+    });
+  },
   clearNavigationHistory: () => set((state) => state.navigationHistory.length === 1
     ? state : historyState([{ ...state.activeTarget }], 0)),
   resetSession: () => set((state) => ({
@@ -193,11 +224,73 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setGlobalSearchOpen: (isGlobalSearchOpen) => set((state) => state.isGlobalSearchOpen === isGlobalSearchOpen ? state : { isGlobalSearchOpen }),
   toggleGlobalSearch: () => set((state) => ({ isGlobalSearchOpen: !state.isGlobalSearchOpen })),
   setSidebarVisible: (sidebarVisible) => set((state) => state.sidebarVisible === sidebarVisible ? state : { sidebarVisible }),
-  toggleSidebar: () => set((state) => ({ sidebarVisible: !state.sidebarVisible })),
+  toggleSidebar: () => set((state) => state.focusMode
+    ? { ...exitFocusPatch(state), sidebarVisible: true }
+    : { sidebarVisible: !state.sidebarVisible }),
   setSidebarWidth: (sidebarWidth) => set((state) => layoutPatch(state, { sidebarWidth })),
   setInspectorVisible: (inspectorVisible) => set((state) => state.inspectorVisible === inspectorVisible ? state : { inspectorVisible }),
   toggleInspector: () => set((state) => ({ inspectorVisible: !state.inspectorVisible })),
   setInspectorWidth: (inspectorWidth) => set((state) => layoutPatch(state, { inspectorWidth })),
-  setFocusMode: (focusMode) => set((state) => state.focusMode === focusMode ? state : { focusMode }),
+  setFocusMode: (focusMode) => set((state) => {
+    if (state.focusMode === focusMode) return state;
+    if (focusMode) {
+      inspectorBeforeFocus = state.inspectorVisible;
+      return { focusMode: true, inspectorVisible: false };
+    }
+    return exitFocusPatch(state);
+  }),
   applyLayoutPreferences: (preferences) => set((state) => layoutPatch(state, preferences)),
 }));
+
+export interface NoteEditorDraftProbe {
+  flushIfSettled: () => 'clean' | 'flushed' | 'composing';
+  discardPending: () => void;
+}
+const noteEditorProbes = new Map<string, Set<NoteEditorDraftProbe>>();
+const noteEditorSettledListeners = new Map<string, Set<() => void>>();
+
+export function registerNoteEditorProbe(noteId: string, probe: NoteEditorDraftProbe): () => void {
+  let set = noteEditorProbes.get(noteId);
+  if (!set) { set = new Set(); noteEditorProbes.set(noteId, set); }
+  set.add(probe);
+  return () => {
+    set?.delete(probe);
+    if (set?.size === 0) noteEditorProbes.delete(noteId);
+  };
+}
+
+export function flushNoteEditorDrafts(noteId?: string): 'clean' | 'flushed' | 'composing' {
+  const groups = noteId !== undefined ? [noteEditorProbes.get(noteId)] : Array.from(noteEditorProbes.values());
+  let outcome: 'clean' | 'flushed' | 'composing' = 'clean';
+  for (const group of groups) {
+    if (!group) continue;
+    for (const probe of Array.from(group)) {
+      const next = probe.flushIfSettled();
+      if (next === 'composing') outcome = 'composing';
+      else if (next === 'flushed' && outcome === 'clean') outcome = 'flushed';
+    }
+  }
+  return outcome;
+}
+
+export function discardNoteEditorPending(noteId: string): void {
+  const group = noteEditorProbes.get(noteId);
+  if (!group) return;
+  for (const probe of Array.from(group)) probe.discardPending();
+}
+
+export function subscribeNoteEditorSettled(noteId: string, listener: () => void): () => void {
+  let set = noteEditorSettledListeners.get(noteId);
+  if (!set) { set = new Set(); noteEditorSettledListeners.set(noteId, set); }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set?.size === 0) noteEditorSettledListeners.delete(noteId);
+  };
+}
+
+export function notifyNoteEditorSettled(noteId: string): void {
+  const group = noteEditorSettledListeners.get(noteId);
+  if (!group) return;
+  for (const listener of Array.from(group)) listener();
+}

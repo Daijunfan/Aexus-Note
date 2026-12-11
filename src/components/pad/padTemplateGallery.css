@@ -40,8 +40,8 @@
 .pad-template-footer > button:active:not(:disabled) { transform: scale(.96); }
 .pad-template-spinner { animation: pad-template-spin 1s linear infinite; }
 @keyframes pad-template-spin { to { transform: rotate(360deg); } }
-:root[data-theme='dark'] .pad-template-backdrop { background: rgb(0 0 0 / 34%); }
-:root[data-theme='dark'] .pad-template-gallery { box-shadow: 0 18px 52px rgb(0 0 0 / 48%), 0 2px 8px rgb(0 0 0 / 24%); }
+:root:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-template-backdrop { background: rgb(0 0 0 / 34%); }
+:root:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-template-gallery { box-shadow: 0 18px 52px rgb(0 0 0 / 48%), 0 2px 8px rgb(0 0 0 / 24%); }
 @media (max-width: 650px) { .pad-template-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 380px) { .pad-template-backdrop { padding: 8px; } .pad-template-gallery { padding: 16px; max-height: calc(100dvh - 16px); } }
 @media (prefers-reduced-motion: reduce) { .pad-template-gallery *, .pad-template-gallery *::before, .pad-template-gallery *::after { transition: none !important; animation: none !important; } }

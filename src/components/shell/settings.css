@@ -42,8 +42,8 @@
 /* Retain the accessible dialog name and close action without a second title bar. */
 .ax-settings-dialog > .ax-dialog-header {
   position: absolute;
-  inset-block-start: 14.5px;
-  inset-inline-end: 1px;
+  inset-block-start: 14px;
+  inset-inline-end: 4px;
   padding: 0;
   background: transparent;
   border: 0;
@@ -56,7 +56,7 @@
   white-space: nowrap;
 }
 .ax-settings-dialog > .ax-dialog-header button {
-  width: 18px; height: 24px; padding: 0;
+  width: 22px; height: 24px; padding: 0;
   color: var(--ax-text-secondary);
 }
 .ax-settings-dialog > .ax-dialog-header button svg { width: 12px; height: 12px; }
@@ -226,16 +226,19 @@
   border-radius: 50%;
 }
 
-/* Keep the system select for keyboard navigation and accessibility. */
-.ax-settings-picker { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
-.ax-settings-dialog .ax-settings-picker select.ax-field {
+/* Custom borderless popover picker matching Swift WorkspacePopoverDropdown (no native <select>). */
+.ax-settings-picker { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+.ax-settings-dialog .ax-settings-picker .ax-settings-picker-trigger {
   appearance: none;
   -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
   min-width: 0;
   width: auto;
-  height: 21px;
+  height: 24px;
   min-height: 0;
-  padding: 0 36px 0 4px;
+  padding: 0 30px 0 8px;
   background: transparent;
   border: 0;
   border-radius: 6px;
@@ -243,20 +246,23 @@
   font-size: 13px;
   line-height: 16px;
   text-align: right;
-  text-align-last: right;
+  white-space: nowrap;
   cursor: pointer;
 }
-.ax-settings-picker > span {
-  position: absolute; top: .5px; right: 3px;
+.ax-settings-picker-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ax-settings-picker > .ax-settings-picker-chevron {
+  position: absolute; top: 50%; right: 3px; transform: translateY(-50%);
   display: grid; place-items: center;
   width: 20px; height: 20px;
   background: var(--form-control);
   border-radius: 50%;
   pointer-events: none;
 }
-.ax-settings-picker select:disabled, .ax-settings-picker select:disabled + span { opacity: .4; cursor: default; }
-.ax-settings-picker select:not(:disabled):hover + span { background: var(--form-selected); }
-.ax-settings-picker select option { color: CanvasText; background: Canvas; text-align: start; }
+.ax-settings-picker .ax-settings-picker-trigger:disabled,
+.ax-settings-picker .ax-settings-picker-trigger:disabled + .ax-settings-picker-chevron { opacity: .4; cursor: default; }
+.ax-settings-picker .ax-settings-picker-trigger:not(:disabled):hover + .ax-settings-picker-chevron,
+.ax-settings-picker[data-open="true"] > .ax-settings-picker-chevron { background: var(--form-selected); }
+.ax-settings-picker .ax-settings-picker-trigger:focus-visible { outline: 1.5px solid var(--ax-workspace-accent, #007aff); outline-offset: 1px; }
 
 .ax-settings-slider { position: relative; display: inline-flex; align-items: center; }
 .ax-settings-track {
@@ -266,7 +272,7 @@
   background: color-mix(in srgb, var(--ax-text) 11%, transparent);
   pointer-events: none;
 }
-.ax-settings-track > span { display: block; height: 100%; background: var(--form-selected); }
+.ax-settings-track > span { display: block; height: 100%; background: var(--ax-accent, #e5a900); }
 .ax-settings-ticks {
   position: absolute; inset-inline: 9px; bottom: 2px;
   display: flex; justify-content: space-between;
@@ -318,7 +324,7 @@
   box-shadow: 0 .5px 2px rgb(0 0 0 / 13%);
   transition: transform var(--duration-hover, 120ms);
 }
-.ax-settings-dialog .ax-setting-control input[type="checkbox"][role="switch"]:checked { background: var(--form-selected); }
+.ax-settings-dialog .ax-setting-control input[type="checkbox"][role="switch"]:checked { background: var(--ax-accent, #e5a900); }
 .ax-settings-dialog .ax-setting-control input[role="switch"]:checked::after { transform: translateX(12px); }
 .ax-settings-dialog .ax-setting-control input[role="switch"]:disabled { cursor: default; }
 .ax-settings-dialog .ax-setting-control input[role="switch"]:disabled:not(:checked) { background: var(--form-control); }

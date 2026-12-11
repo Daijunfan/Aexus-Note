@@ -98,8 +98,10 @@ export function useOmniResults(query: string, category: OmniCategory, commandMod
   }, [category, commandMode, folderId, key, query, retired]);
 
   const matching = !retired && !commands && response?.key === key ? response : null;
+  const display = matching ?? (!retired && !commands ? response : null);
+  const stale = !retired && !commands && matching === null && display !== null;
   return {
-    rows: matching?.rows ?? [], waiting: retired || (!commands && !matching), error: matching?.error,
+    rows: display?.rows ?? [], waiting: retired || (!commands && !display), stale, error: matching?.error,
     isCurrent: () => matching !== null && matching.generation === generation.current,
     reload: () => setRetry((n) => n + 1), mode: commands ? 'commands' : preview ? 'preview' : 'search',
   };

@@ -26,7 +26,8 @@ pub(super) fn copy(conn: &Connection, copies: &mut Copies<'_>) -> Result<()> {
             detached_assets::set_relative_path(conn, util::required_str(&record, "id")?, &path)?;
         }
     }
-    templates(conn, copies)
+    templates(conn, copies)?;
+    page_covers(conn, copies)
 }
 
 fn place_record(copies: &mut Copies<'_>, record: &Value) -> Result<Option<String>> {
@@ -62,6 +63,28 @@ fn templates(conn: &Connection, copies: &mut Copies<'_>) -> Result<()> {
         if changed {
             conn.execute("UPDATE templates SET document_json=?1 WHERE id=?2",
                 params![serde_json::to_vec(&content)?, id])?;
+        }
+    }
+    Ok(())
+}
+
+fn page_covers(conn: &Connection, copies: &mut Copies<'_>) -> Result<()> {
+    let files_mod = super::super::super::files::has_table(conn, "block_pages")?;
+    if !files_mod {
+        return Ok(());
+    }
+    let mut statement = conn.prepare(
+        "SELECT id,cover_style FROM block_pages WHERE cover_style IS NOT NULL ORDER BY id",
+    )?;
+    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for (id, cover) in rows {
+        let Some((_, ext)) = super::super::super::files::managed_cover_leaf(&cover)? else {
+            continue;
+        };
+        if let Some(path) = copies.place_cover(&cover, &ext)? {
+            conn.execute("UPDATE block_pages SET cover_style=?1 WHERE id=?2", params![path, id])?;
         }
     }
     Ok(())

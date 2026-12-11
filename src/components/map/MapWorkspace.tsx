@@ -82,14 +82,31 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       }
     }));
   }, [onOpenNote, run]);
+  const isMapActive = useWorkspaceStore(state => state.section === 'map');
   useEffect(() => {
+    if (!isMapActive) {
+      setMenu(null); setConfirmUnbind(null); setEditing(null); setRenamingMap(false); setCodeTarget(null);
+    }
+  }, [isMapActive]);
+  const notesDirtyRef = useRef(true);
+  const lastNotesKeyRef = useRef('');
+  useEffect(() => {
+    const key = `${revision}:${visibility}`;
+    const visibilityChanged = !lastNotesKeyRef.current.endsWith(`:${visibility}`);
+    if (lastNotesKeyRef.current !== key) {
+      lastNotesKeyRef.current = key;
+      notesDirtyRef.current = true;
+    }
+    if (!isMapActive && !visibilityChanged) return;
+    if (!notesDirtyRef.current) return;
     let active = true;
     void mapApi.notes().then(result => {
       if (!active || !store.current() || visibility !== mapVisibility()) return;
+      notesDirtyRef.current = false;
       setNotes(result.map(projectNoteSummary)); setCatalogVisibility(visibility);
     }).catch((cause: unknown) => { if (active && store.current() && visibility === mapVisibility()) setMessage(errorText(cause)); });
     return () => { active = false; };
-  }, [revision, visibility]);
+  }, [revision, visibility, isMapActive, store]);
   useEffect(() => {
     if (visibility === 0) return;
     setMenu(null); setEditing(null); setConfirmUnbind(null); setMessage(null);
@@ -100,8 +117,11 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   useEffect(() => {
     const element = workspace.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => setWorkspaceWidth(element.clientWidth));
-    setWorkspaceWidth(element.clientWidth); observer.observe(element);
+    const observer = new ResizeObserver(() => {
+      if (element.clientWidth > 0) setWorkspaceWidth(element.clientWidth);
+    });
+    if (element.clientWidth > 0) setWorkspaceWidth(element.clientWidth);
+    observer.observe(element);
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
@@ -114,7 +134,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   }, []);
   useEffect(() => {
     let active = true;
-    if (masked) return;
+    if (!isMapActive || masked) return;
     const unsubscribe = subscribeMapFocus(noteId => {
       const node = map?.nodes.find(item => bindingId(item.noteBinding) === noteId);
       if (node) {
@@ -133,7 +153,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       }
     });
     return () => { active = false; unsubscribe(); };
-  }, [id, map, masked, run, selectMap]);
+  }, [id, map, masked, isMapActive, run, selectMap]);
 
   const editSelection = (next: Selection) => {
     if (next?.kind === 'node') {
@@ -347,7 +367,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         event.preventDefault();
         setMenu({ kind: 'overflow', anchor: { x: event.clientX, y: event.clientY } });
       }}>
-      <TopologySymbol size={17} className="map-accent" />
+      <TopologySymbol size={15} strokeWidth={1.9} className="map-accent" />
       {renamingMap && map ? <MapInlineField value={map.title} label={t('图谱名称', 'Map title')} onCancel={() => setRenamingMap(false)}
         onCommit={title => { setRenamingMap(false); if (title) run(state.mutate(current => ({ ...current, title })).then(() => useWorkspaceStore.getState().refresh())); }} />
         : <strong onDoubleClick={() => { if (map) setRenamingMap(true); }}>{map?.title || t('图谱', 'Map')}</strong>}
@@ -356,10 +376,10 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       {state.saving && <span className="map-save-dot" aria-label={t('正在保存', 'Saving')} />}
       {map && <>
         <button className="map-pill is-accent" onClick={addAtCenter} title={t('在画布中央快速新建节点（双击空白处也可新建）', 'Create a new node on canvas (or double-click empty space)')}
-          aria-label={t('新建节点', 'New Node')}><Plus size={12} strokeWidth={3} /><span>{t('新建节点', 'New Node')}</span></button>
-        <button className="map-icon-button" onClick={() => run(autoLayout())} title={t('自动整理布局', 'Auto Layout')} aria-label={t('自动整理布局', 'Auto Layout')}><MapLayoutSymbol size={18} strokeWidth={1.6} /></button>
-        <button className="map-icon-button" onClick={() => canvas.current?.fit()} title={t('适应画布', 'Fit to View')} aria-label={t('适应画布', 'Fit to View')}><MapFitSymbol size={15} /></button>
-        <button className="map-button" onClick={() => run(openCode())} title={t('导出拓扑代码或根据代码渲染图谱', 'Export topology code or render map from code')}><CodeXml size={17} strokeWidth={2.3} /><span>{t('代码', 'Code')}</span></button>
+          aria-label={t('新建节点', 'New Node')}><Plus size={11} strokeWidth={2.8} /><span>{t('新建节点', 'New Node')}</span></button>
+        <button className="map-icon-button" onClick={() => run(autoLayout())} title={t('自动整理布局', 'Auto Layout')} aria-label={t('自动整理布局', 'Auto Layout')}><MapLayoutSymbol size={16} strokeWidth={1.65} /></button>
+        <button className="map-icon-button" onClick={() => canvas.current?.fit()} title={t('适应画布', 'Fit to View')} aria-label={t('适应画布', 'Fit to View')}><MapFitSymbol size={14} strokeWidth={1.65} /></button>
+        <button className="map-button" onClick={() => run(openCode())} title={t('导出拓扑代码或根据代码渲染图谱', 'Export topology code or render map from code')}><CodeXml size={14} strokeWidth={2} /><span>{t('代码', 'Code')}</span></button>
       </>}
     </header>
     {!masked && (message || state.error || state.recovery) && <div className="map-error" role="alert" data-conflict-entity={state.conflict?.entity}><span>{state.conflict ? t('图谱已有较新版本；本地草稿已保留。 ', 'A newer map version exists; your local draft is retained. ') : ''}{message || state.error || t('本地草稿已保留，可另存为新图谱。', 'Your local draft is retained and can be saved as a new map.')}</span>
@@ -392,7 +412,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           onEdgeChange={patch => { if (selectedEdge) run(updateEdge(selectedEdge.id, patch)); }}
           onReverse={() => { if (selectedEdge) run(updateEdge(selectedEdge.id, { sourceNodeId: selectedEdge.targetNodeId, targetNodeId: selectedEdge.sourceNodeId })); }} />
       </MapCanvas>}
-      {openNode && <><div className="map-split-handle" role="separator" aria-orientation="vertical" aria-label={t('调整笔记面板宽度', 'Resize note pane')} tabIndex={0}
+      {isMapActive && openNode && <><div className="map-split-handle" role="separator" aria-orientation="vertical" aria-label={t('调整笔记面板宽度', 'Resize note pane')} tabIndex={0}
         onKeyDown={event => {
           if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault(); const width = Math.max(280, Math.min(maximumSplit, effectiveSplit + (event.key === 'ArrowLeft' ? 16 : -16)));

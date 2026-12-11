@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ChevronLeft, CircleEllipsis, CircleX, ListChecks, PanelLeft, PanelRight, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Grid2X2, Undo2 } from 'lucide-react';
+import { ChevronLeft, CircleEllipsis, CircleX, ListChecks, PanelRight, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Grid2X2, Undo2 } from 'lucide-react';
+import { SidebarLeftSymbol } from '../sidebar/ui';
 import { IconButton } from '../common/IconButton';
 import { Dropdown } from '../common/Dropdown';
 import type { MenuItem } from '../common/Dropdown';
@@ -81,9 +82,9 @@ export function Toolbar({
   return <header ref={toolbar} className="ax-toolbar" data-tauri-drag-region>
     <div ref={navigation} className="ax-toolbar-navigation">
       <IconButton label={(sidebarVisible ? t('隐藏侧边栏', 'Hide Sidebar') : t('显示侧边栏', 'Show Sidebar')) + ' (' + option + modifier + 'S)'}
-        active={sidebarVisible} onClick={onSidebar}><PanelLeft size={15.5} /></IconButton>
-      {canGoBack && <IconButton label={(nodeFlowLabel ? t('返回节点流图 · ', 'Back to Node Flow · ') + nodeFlowLabel : t('返回上一篇', 'Back')) + ' (' + modifier + '[)'}
-        active={!!nodeFlowLabel} onClick={onBack}>{nodeFlowLabel ? <Undo2 size={15.5} /> : <ChevronLeft size={15.5} />}</IconButton>}
+        active={sidebarVisible} onClick={onSidebar}><SidebarLeftSymbol size={16.5} strokeWidth={sidebarVisible ? 1.7 : 1.45} /></IconButton>
+      {(canGoBack || nodeFlowLabel) && <IconButton label={(nodeFlowLabel ? t('返回节点流图 · ', 'Back to Node Flow · ') + nodeFlowLabel : t('返回上一篇', 'Back')) + ' (' + modifier + '[)'}
+        active={!!nodeFlowLabel} disabled={!canGoBack} onClick={onBack}>{nodeFlowLabel ? <Undo2 size={16.5} strokeWidth={1.85} /> : <ChevronLeft size={17} strokeWidth={1.6} />}</IconButton>}
       <span className="ax-toolbar-window-title" data-tauri-drag-region>Aexus-Note</span>
     </div>
     <div className="ax-toolbar-search-slot">
@@ -99,7 +100,7 @@ export function Toolbar({
       </div>
     </div>
     <div ref={actions} className="ax-toolbar-actions">
-      {showNewNote && <IconButton label={t('新建笔记', 'New Note') + ' (' + modifier + 'N)'} onClick={onNew}><SquarePen size={15.5} /></IconButton>}
+      {showNewNote && <IconButton label={t('新建笔记', 'New Note') + ' (' + modifier + 'N)'} onClick={onNew}><SquarePen size={16.5} strokeWidth={1.5} /></IconButton>}
       {showEditorTools && <>
         <IconButton className="ax-toolbar-format" label={t('文本样式与颜色 (Aa)', 'Typography & Color (Aa)')} disabled={!canEdit}
           active={formatOpen} aria-haspopup="dialog" aria-expanded={formatOpen} preserveSelection
@@ -107,14 +108,14 @@ export function Toolbar({
           <span className="ax-format-symbol">Aa</span>
         </IconButton>
         <IconButton label={t('核对清单', 'Checklist') + ' (' + shift + modifier + 'L)'} disabled={!canEdit}
-          preserveSelection onClick={() => onEditorCommand('checklist')}><ListChecks size={15.5} /></IconButton>
-        <Dropdown label={t('插入', 'Insert')} disabled={!canEdit} trigger={<Plus size={15.5} />} items={insert}
+          preserveSelection onClick={() => onEditorCommand('checklist')}><ListChecks size={17} strokeWidth={1.55} /></IconButton>
+        <Dropdown label={t('插入', 'Insert')} disabled={!canEdit} trigger={<Plus size={17} strokeWidth={1.7} />} items={insert}
           help={t('插入待办、数据库、表格、附件、链接、手绘、语音、公式或节点流图', 'Insert checklist, database, table, attachment, link, sketch, audio, math, or Node Flow')}
           minWidth={288} maxWidth={340} maxHeight={540} resignFirstResponderOnOpen={false} />
       </>}
       {showInspectorToggle && <IconButton label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + option + modifier + 'I)'}
-        active={inspectorVisible} onClick={onInspector}><PanelRight size={15.5} /></IconButton>}
-      <Dropdown className="ax-toolbar-more" label={t('更多操作', 'More Actions')} trigger={<CircleEllipsis size={16.5} />}
+        active={inspectorVisible} onClick={onInspector}><PanelRight size={17} strokeWidth={inspectorVisible ? 1.85 : 1.5} /></IconButton>}
+      <Dropdown className="ax-toolbar-more" label={t('更多操作', 'More Actions')} trigger={<CircleEllipsis size={17.5} strokeWidth={1.5} />}
         items={moreItems} minWidth={288} maxWidth={340} maxHeight={560} resignFirstResponderOnOpen />
     </div>
   </header>;

@@ -7,7 +7,7 @@
 }
 .ax-note-date > button {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
-  padding: 3.5px 10px; border-radius: 6px;
+  padding: 3.5px 10px; border-radius: 8px;
   transition: background var(--duration-hover), transform var(--duration-press) var(--ease-snappy);
 }
 .ax-note-date > button:active { transform: scale(.97); }
@@ -36,7 +36,13 @@
   flex: none; color: var(--ax-accent-ink); font-size: 10.5px; line-height: 13px; font-weight: 500;
   padding: 2px 6.5px; border-radius: 999px; background: color-mix(in srgb, var(--ax-accent) 12%, transparent);
 }
-.ax-status-tags button:hover, .ax-note-status .ax-stats-actions > button:hover {
+.ax-status-tags button:hover {
+  background: color-mix(in srgb, var(--ax-accent) 20%, transparent);
+}
+.ax-note-status .ax-stats-actions > button:hover {
+  background: var(--aexus-hover, var(--ax-hover));
+}
+.ax-note-status .ax-stats-actions > button:is([data-active="true"], [aria-pressed="true"]):hover {
   background: color-mix(in srgb, var(--ax-accent) 20%, transparent);
 }
 .ax-save-status { font-size: 10.5px; color: var(--ax-text-secondary); }
@@ -47,19 +53,17 @@
 .ax-stats-actions { margin-inline-start: auto; gap: 12px; flex: none; }
 .ax-stats-actions > button {
   padding: 3.5px 9px; gap: 4.5px; border-radius: 999px; font-size: 11.5px;
-  font-weight: 500; color: var(--ax-text-secondary); background: var(--ax-surface);
+  font-weight: 500; color: var(--ax-text-secondary); background: var(--aexus-control, var(--ax-surface));
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
+.ax-stats-outgoing { color: var(--ax-text-tertiary); }
 .ax-stats-actions > button[data-active="true"], .ax-stats-actions > button[aria-pressed="true"], .ax-note-zoom {
-  background: color-mix(in srgb, var(--ax-accent) 14%, transparent); color: var(--ax-accent-ink);
+  background: color-mix(in srgb, var(--ax-accent) 15%, transparent); color: var(--ax-accent-ink);
 }
-.ax-note-zoom { gap: 3px; border-radius: 999px; font-weight: 500; padding: 1.5px 4px; }
-.ax-note-zoom button { display: grid; place-items: center; min-width: 18px; height: 18px; border-radius: 8px; }
+.ax-note-zoom { gap: 2px; border-radius: 999px; font-weight: 600; padding: 2.5px 6px; }
+.ax-note-zoom button { display: grid; place-items: center; min-width: 18px; height: 18px; border-radius: 6px; color: var(--ax-text-secondary); }
+.ax-note-zoom button.ax-note-zoom-pct { padding-inline: 3px; color: var(--ax-accent-ink); font-weight: 600; }
 .ax-note-status button:disabled { opacity: .5; cursor: default; }
-.ax-focus-glyph { position: relative; width: 12px; height: 12px; }
-.ax-focus-glyph svg { position: absolute; stroke-width: 2.2; }
-.ax-focus-glyph svg:first-child { inset: auto auto -1px -1px; }
-.ax-focus-glyph svg:last-child { inset: -1px -1px auto auto; }
-.ax-stats-focus[aria-pressed="true"] svg { transform: rotate(180deg); }
 .ax-stats-short { display: none; }
 @container note-stats (max-width: 650px) {
   .ax-stats-minutes, .ax-stats-wide, .ax-stats-outgoing, .ax-stats-focus[aria-pressed="false"] > span:last-child { display: none; }

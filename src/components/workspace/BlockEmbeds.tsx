@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { withWorkspaceWriteBarrier } from '../../store';
 import type { ReactNode } from 'react';
 import { ArrowUpRight, Copy, FileText, Globe, Link2, Network, Plus, RefreshCw, Table2, Trash2 } from 'lucide-react';
@@ -7,7 +7,7 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { workspaceRequest as request } from './api';
 import { workspaceApi } from './api';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
-import { defaultColumns, defaultConfig, makeBlock, newId, object } from './domain';
+import { BLOCK_CODE_LANGUAGES, defaultColumns, defaultConfig, makeBlock, newId, object } from './domain';
 import { cloneBlock, headingList } from './blockTreeModel';
 import { PageDatabaseEmbed } from './PageDatabaseEmbed';
 import { EntityIcon, IconButton, MenuRow, Popover, Select, t } from './ui';
@@ -16,20 +16,34 @@ import { retryEntityWrites } from './persistence';
 import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import 'katex/dist/katex.min.css';
 
+export type DeferredHeading = ReturnType<typeof headingList>[number];
+export const DeferredHeadingsContext = createContext<DeferredHeading[] | null>(null);
+
 export interface BlockContext {
   pageId: string; pages: BlockPage[]; databases: WorkspaceDatabase[]; allBlocks: PageBlock[]; revealBlockId?: string;
   onOpenPage: (id: string) => void; onOpenNote?: (id: string) => void; onOpenMap: (id: string) => void;
   onError: (error: unknown) => void; onCatalogChange: () => void;
 }
 export interface BlockEmbedProps {
-  block: PageBlock; update: (block: PageBlock) => void; context: BlockContext; unwrap?: (blocks: PageBlock[]) => void;
+  block: PageBlock; update: (block: PageBlock) => void; context: BlockContext; focused?: boolean; unwrap?: (blocks: PageBlock[]) => void;
   onRemove?: () => void; readOnly?: boolean;
 }
-export function CodeBlock({ block, update, context }: BlockEmbedProps) {
+export function CodeBlock({ block, update, context, focused = false, readOnly = false }: BlockEmbedProps) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (!focused || readOnly || !inputRef.current) return;
+    if (wrapRef.current?.contains(document.activeElement)) return;
+    inputRef.current.focus({ preventScroll: true });
+  }, [focused, readOnly]);
   const lines = block.text.split('\n').length;
-  const languages = ['text', 'swift', 'javascript', 'typescript', 'json', 'rust', 'python', 'html', 'css', 'sql', 'bash', 'c', 'cpp', 'java', 'go', 'markdown'];
-  return <div className="ax-code-block"><div className="ax-code-toolbar">
-    <Select value={block.codeLanguage} options={languages.map(value => ({ value, label: value }))} onChange={codeLanguage => update({ ...block, codeLanguage })} label={t('代码语言', 'Code language')} />
+  const baseOptions = BLOCK_CODE_LANGUAGES.map(([value, label]) => ({ value, label: value === 'text' ? t('纯文本', label) : label }));
+  const known = new Set(BLOCK_CODE_LANGUAGES.map(([value]) => value));
+  const options = block.codeLanguage && !known.has(block.codeLanguage)
+    ? [...baseOptions, { value: block.codeLanguage, label: block.codeLanguage }]
+    : baseOptions;
+  return <div ref={wrapRef} className="ax-code-block"><div className="ax-code-toolbar">
+    <Select value={block.codeLanguage} options={options} onChange={codeLanguage => update({ ...block, codeLanguage })} label={t('代码语言', 'Code language')} />
     <label className="ax-check-line"><input type="checkbox" checked={block.showLineNumbers} onChange={event => update({ ...block, showLineNumbers: event.target.checked })} />{t('行号', 'Line numbers')}</label>
     <label className="ax-check-line"><input type="checkbox" checked={block.wrapCode} onChange={event => update({ ...block, wrapCode: event.target.checked })} />{t('自动换行', 'Wrap')}</label>
     <IconButton icon={Copy} label={t('复制代码', 'Copy code')} onClick={() => {
@@ -38,7 +52,7 @@ export function CodeBlock({ block, update, context }: BlockEmbedProps) {
     }} />
   </div><div className="ax-code-input-wrap">
     {block.showLineNumbers && <div className="ax-code-line-numbers" aria-hidden="true">{Array.from({ length: lines }, (_, index) => <span key={index}>{index + 1}</span>)}</div>}
-    <textarea value={block.text} rows={Math.max(2, lines)} wrap={block.wrapCode ? 'soft' : 'off'} spellCheck={false} aria-label={t('代码', 'Code')}
+    <textarea ref={inputRef} readOnly={readOnly} value={block.text} rows={Math.max(2, lines)} wrap={block.wrapCode ? 'soft' : 'off'} spellCheck={false} aria-label={t('代码', 'Code')}
       onChange={event => update({ ...block, text: event.target.value, richRuns: [] })} onKeyDown={event => {
         if (event.key !== 'Tab' || event.nativeEvent.isComposing) return;
         event.preventDefault(); const target = event.currentTarget, from = target.selectionStart, to = target.selectionEnd;
@@ -139,6 +153,7 @@ export function InlineDatabaseBlock(props: BlockEmbedProps) {
   </div>;
 }
 export function ReferenceBlock({ block, update, context }: BlockEmbedProps) {
+  const deferredHeadings = useContext(DeferredHeadingsContext);
   const [maps, setMaps] = useState<{ id: string; title: string }[]>([]);
   useEffect(() => {
     if (block.type !== 'mindMapEmbed' || block.embeddedEntityId) return;
@@ -148,7 +163,7 @@ export function ReferenceBlock({ block, update, context }: BlockEmbedProps) {
     return () => { cancelled = true; };
   }, [block.type, block.embeddedEntityId]);
   if (block.type === 'tableOfContents') {
-    const headings = headingList(context.allBlocks);
+    const headings = deferredHeadings ?? headingList(context.allBlocks);
     return <nav className="ax-page-toc" aria-label={t('页面目录', 'Table of contents')}><strong>{t('目录', 'Table of Contents')}</strong>
       {headings.length ? headings.map(heading => <button key={heading.id} style={{ paddingInlineStart: (heading.level - 1) * 14 }} onClick={() => document.getElementById('ax-block-' + heading.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>{heading.title || t('无标题', 'Untitled')}</button>)
         : <span className="ax-muted">{t('添加一级、二级或三级标题后将自动生成目录。', 'Add H1, H2 or H3 headings to generate a table of contents.')}</span>}</nav>;

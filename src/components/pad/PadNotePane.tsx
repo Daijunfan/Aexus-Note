@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { flushSync } from 'react-dom';
 import type { NoteVisibilityInvalidation } from '../../api/visibility-events';
 import type { ReactNode } from 'react';
-import { ExternalLink, LockKeyhole, RefreshCw, X } from 'lucide-react';
+import { ExternalLink, FileText, LockKeyhole, RefreshCw, X } from 'lucide-react';
 import NoteEditor from '../editor';
 import type { TaskCategoryReference } from '../editor/types';
 import { useResource } from '../common/useResource';
@@ -322,7 +322,14 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       recovering.current = false;
     }
   };
-  const header = <header><LockKeyhole size={13} className={detached ? '' : 'pad-hidden-icon'}/><strong>{hidden ? t('关联笔记', 'Bound note') : note?.title || t('关联笔记', 'Bound note')}</strong><span>{saving ? t('保存中…', 'Saving…') : detached ? t('仅限 Pad', 'Pad only') : 'Notes'}</span>
+  const header = <header>
+      <span className={`pad-note-pane-icon ${detached ? 'is-detached' : ''}`} aria-hidden="true">
+        {privateNote && !detached ? <LockKeyhole size={13.5}/> : <FileText size={13.5}/>}
+      </span>
+      <div className="pad-note-pane-heading">
+        <strong>{hidden ? t('关联笔记', 'Bound note') : note?.title || t('关联笔记', 'Bound note')}</strong>
+        <span className={detached && !saving ? 'is-detached' : undefined}>{saving ? t('保存中…', 'Saving…') : detached ? t('Pad 独立笔记 · 与 Notes 解耦', 'Pad-only note · Detached from Notes') : 'Notes'}</span>
+      </div>
       {!detached && <button type="button" className="pad-icon-button" title={t('在 Notes 中打开', 'Open in Notes')} aria-label={t('在 Notes 中打开', 'Open in Notes')} onClick={() => onOpenNoteInNotes(noteId)}><ExternalLink size={13}/></button>}
       <button type="button" className="pad-icon-button" title={t('关闭分屏', 'Close split pane')} aria-label={t('关闭分屏', 'Close split pane')} onClick={() => navigate(onClose)}><X size={14}/></button>
     </header>;

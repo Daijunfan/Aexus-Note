@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, BarChart3, History, FileText, Tag, GitBranch, Layers, Link, ListTodo, List, Lock, Network, RectangleVertical, Table2, Workflow, X } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, BarChart3, History, FileText, Tag, GitBranch, Layers, Link, ListTodo, ListTree, Lock, Network, RectangleVertical, Table2, Workflow, X } from 'lucide-react';
+import { DocRichtextSymbol } from '../sidebar/ui';
 import type { LucideIcon } from 'lucide-react';
 import { request } from '../../api';
 import { useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
@@ -169,7 +170,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
         <span>{folder?.name || t('所有笔记', 'All Notes')}</span>
         {readable && <button className="ax-inspector-mini-button ax-inspector-convert" type="button" disabled={converting || compiling || note.isLocked === true}
           title={note.isLocked === true ? t('先移除笔记锁后再转换', 'Remove the note lock before converting') : undefined}
-          onClick={() => void convertToPage()}><FileText size={10} />{converting ? t('转换中…', 'Converting…') : t('转为块页面', 'Block Page')}</button>}
+          onClick={() => void convertToPage()}><DocRichtextSymbol size={10} />{converting ? t('转换中…', 'Converting…') : t('转为块页面', 'Block Page')}</button>}
         {onClose && <button className="ax-inspector-close" type="button" onClick={onClose}
           aria-label={t('关闭检查器', 'Close Inspector')}><X size={13} aria-hidden="true" /></button>}
       </div>
@@ -181,7 +182,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
       <p>{note.isDeleted === true ? t('已删除的笔记不能查看关联信息', 'Deleted notes cannot be inspected.')
         : t('解锁后查看大纲、标签与关联信息', 'Unlock note to inspect outline, tags, and links')}</p>
     </div> : <>
-      <InspectorSection title={t('大纲', 'Outline')} icon={List}>
+      <InspectorSection title={t('大纲', 'Outline')} icon={ListTree}>
         {headings.length === 0 ? <p className="ax-inspector-empty">{t('暂无标题大纲', 'No headings yet')}</p>
           : <div className="ax-inspector-outline">{headings.map((heading) => <button type="button" key={heading.id}
             className={`ax-inspector-heading-row${heading.level === 0 ? ' is-title' : ''}`}

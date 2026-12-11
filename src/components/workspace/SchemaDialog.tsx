@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
+import { UniversalColorSwatchButton } from '../common/UniversalColorPicker';
 import type { DatabaseConfig, FormulaSpec, PropertySchema, PropertyType, RowTemplate, WorkspaceDatabase } from './domain';
 import { newId, swatches } from './domain';
 import { workspaceApi } from './api';
@@ -45,13 +46,17 @@ export function SchemaDialog({ database, config, initialTab, onClose, onDatabase
     <div className="ax-segmented">{tabs.map(value => <button key={value.value} className={tab === value.value ? 'is-active' : ''} onClick={() => setTab(value.value)}>{value.label}</button>)}</div>
     {tab === 'properties' && <div className="ax-schema-stack">{draft.properties.map(property => <section key={property.id} className="ax-schema-card">
       <div className="ax-control-line"><input value={property.name} aria-label={t('属性名称', 'Property name')} onChange={event => patchProperty({ ...property, name: event.target.value })} />
-        <Select value={property.type} options={(['text', 'number', 'select', 'multiSelect', 'date', 'checkbox', 'url'] as PropertyType[]).map(value => ({ value, label: value }))}
+        <Select value={property.type} options={([
+          ['text', t('文本', 'Text')], ['number', t('数字', 'Number')], ['select', t('单选', 'Select')],
+          ['multiSelect', t('多选', 'Multi-Select')], ['date', t('日期', 'Date')], ['checkbox', t('复选框', 'Checkbox')], ['url', t('链接', 'URL')],
+        ] as [PropertyType, string][]).map(([value, label]) => ({ value, label }))}
           onChange={value => patchProperty({ ...property, type: value as PropertyType })} />
         <IconButton icon={Trash2} label={t('删除属性', 'Delete property')} onClick={() => setDraft(current => ({ ...current, properties: current.properties.filter(value => value.id !== property.id) }))} /></div>
       <div className="ax-control-line"><label className="ax-check-line"><input type="checkbox" checked={property.isVisibleInTable} onChange={event => patchProperty({ ...property, isVisibleInTable: event.target.checked })} />{t('显示于表格', 'Show in table')}</label>
         <label className="ax-check-line"><input type="checkbox" checked={property.isVisibleInCard} onChange={event => patchProperty({ ...property, isVisibleInCard: event.target.checked })} />{t('显示于卡片', 'Show in card')}</label></div>
       {['select', 'multiSelect'].includes(property.type) && <div className="ax-option-stack">{property.options.map(option => <div key={option.id} className="ax-control-line">
-        <input type="color" value={option.colorHex} aria-label={t('选项颜色', 'Option color')} onChange={event => patchProperty({ ...property, options: property.options.map(value => value.id === option.id ? { ...value, colorHex: event.target.value } : value) })} />
+        <UniversalColorSwatchButton value={option.colorHex} ariaLabel={t('选项颜色', 'Option color')} size={22}
+          onChange={hex => patchProperty({ ...property, options: property.options.map(value => value.id === option.id ? { ...value, colorHex: hex } : value) })} />
         <input value={option.label} aria-label={t('选项名称', 'Option label')} onChange={event => patchProperty({ ...property, options: property.options.map(value => value.id === option.id ? { ...value, label: event.target.value } : value) })} />
         <IconButton icon={Trash2} label={t('删除选项', 'Delete option')} onClick={() => patchProperty({ ...property, options: property.options.filter(value => value.id !== option.id) })} />
       </div>)}<button className="ax-text-button" onClick={() => patchProperty({ ...property, options: [...property.options, { id: newId(), label: t('选项', 'Option'), colorHex: swatches[property.options.length % swatches.length] }] })}><Plus size={13} />{t('添加选项', 'Add Option')}</button></div>}
@@ -61,7 +66,10 @@ export function SchemaDialog({ database, config, initialTab, onClose, onDatabase
     {tab === 'formulas' && <div className="ax-schema-stack">{advanced.formulas.map(formula => <section key={formula.id} className="ax-schema-card">
       <div className="ax-control-line"><input value={formula.name} aria-label={t('公式名称', 'Formula name')} onChange={event => setAdvanced(current => ({ ...current, formulas: current.formulas.map(value => value.id === formula.id ? { ...value, name: event.target.value } : value) }))} />
         <Select value={typeof formula.format === 'string' ? formula.format : Object.keys(formula.format)[0] ?? 'automatic'}
-          options={['automatic', 'number', 'currency', 'percent', 'progressBar', 'plainText', 'isoDate'].map(value => ({ value, label: value }))}
+          options={[
+            ['automatic', t('自动', 'Automatic')], ['number', t('数字', 'Number')], ['currency', t('货币', 'Currency')],
+            ['percent', t('百分比', 'Percent')], ['progressBar', t('进度条', 'Progress Bar')], ['plainText', t('纯文本', 'Plain Text')], ['isoDate', t('日期', 'Date')],
+          ].map(([value, label]) => ({ value, label }))}
           onChange={format => setAdvanced(current => ({ ...current, formulas: current.formulas.map(value => value.id === formula.id
             ? { ...value, format: { [format]: format === 'number' ? { decimals: 2 } : format === 'currency' ? { symbol: '$' } : {} } } : value) }))} />
         <IconButton icon={Trash2} label={t('删除公式', 'Delete formula')} onClick={() => setAdvanced(current => ({ ...current, formulas: current.formulas.filter(value => value.id !== formula.id) }))} /></div>

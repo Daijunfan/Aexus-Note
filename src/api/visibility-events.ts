@@ -47,10 +47,41 @@ export function notifyNoteVisibilityInvalidated(
 
 let browserRefreshPending = false;
 
+const PURGE_OPERATIONS = new Set(['note.purge', 'tree.purge', 'trash.purge', 'trash.empty', 'trash.expire']);
+
+/** Forward purge/delete eviction only for committed delete, purge, or retention operations. */
+export function dispatchNoteEviction(
+  operation: string, id?: unknown, purgedNoteIds?: unknown,
+): void {
+  if (typeof window === 'undefined') return;
+  if (PURGE_OPERATIONS.has(operation)) {
+    if (Array.isArray(purgedNoteIds)) {
+      const ids = purgedNoteIds.map(normalizedId).filter((entry): entry is string => !!entry);
+      if (ids.length > 0) {
+        window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', {
+          detail: { ids, permanent: true },
+        }));
+      }
+      return;
+    }
+    const target = operation === 'trash.empty' || operation === 'trash.expire' ? undefined : normalizedId(id);
+    window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', {
+      detail: target ? { id: target, permanent: true } : { permanent: true },
+    }));
+    return;
+  }
+  if (operation === 'note.delete') {
+    window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', {
+      detail: { id: normalizedId(id), permanent: false },
+    }));
+  }
+}
+
 /** The browser harness has no native data-changed event to schedule rehydration. */
 export function notifyBrowserVisibility(
-  operation: string, id?: unknown, revokedNoteIds?: unknown,
+  operation: string, id?: unknown, revokedNoteIds?: unknown, purgedNoteIds?: unknown,
 ): void {
+  dispatchNoteEviction(operation, id, purgedNoteIds);
   if (!notifyNoteVisibilityInvalidated(operation, id, revokedNoteIds) || browserRefreshPending) return;
   browserRefreshPending = true;
   const refresh = () => {

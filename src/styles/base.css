@@ -51,6 +51,10 @@ code, pre, kbd, samp { font-family: var(--font-mono); }
 ::selection { background: var(--selection-bg); color: inherit; }
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 :focus:not(:focus-visible) { outline: none; }
+[contenteditable="true"]:focus,
+[contenteditable="true"]:focus-visible,
+.ProseMirror:focus,
+.ProseMirror:focus-visible { outline: none; }
 
 * { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }

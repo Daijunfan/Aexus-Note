@@ -124,7 +124,8 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible' && document.hasFocus()) syncFloat(); }, 2000);
     return () => { live = false; window.removeEventListener('focus', syncFloat); window.clearInterval(timer); };
   }, [onError]);
-  const windowTitle = note ? (readable ? formatForDisplay(note.title) || t('无标题笔记', 'Untitled Note') : t('已锁定笔记', 'Locked Note')) : t('笔记', 'Note');
+  const visibleNote = session.revalidatingMask ? null : note;
+  const windowTitle = visibleNote ? (readable ? formatForDisplay(visibleNote.title) || t('无标题笔记', 'Untitled Note') : t('已锁定笔记', 'Locked Note')) : t('笔记', 'Note');
   useEffect(() => {
     document.title = windowTitle;
     if (isTauri()) void getCurrentWindow().setTitle(windowTitle).catch((failure: unknown) => onError(message(failure)));
@@ -236,20 +237,20 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
         <IconButton label={t('插入手绘草图', 'Insert Inline Sketch')} disabled={!canEdit || busy} preserveSelection onClick={() => command('sketch')}><PenTool size={15} /></IconButton>
         <IconButton label={t('添加链接', 'Add Link')} disabled={!canEdit || busy} preserveSelection onClick={() => command('link')}><Link size={15} /></IconButton>
       </div>
-      <div className="ax-detached-timestamp" data-tauri-drag-region>{note && <button type="button" title={t('点击切换显示编辑时间或创建时间', 'Click to toggle between Edited and Created timestamp')} onClick={() => setShowCreated(value => !value)}>{showCreated ? t('创建于 ', 'Created ') : t('编辑于 ', 'Edited ')}{dateLabel(showCreated ? note.createdAt : note.updatedAt, true)}</button>}</div>
+      <div className="ax-detached-timestamp" data-tauri-drag-region>{visibleNote && <button type="button" title={t('点击切换显示编辑时间或创建时间', 'Click to toggle between Edited and Created timestamp')} onClick={() => setShowCreated(value => !value)}>{showCreated ? t('创建于 ', 'Created ') : t('编辑于 ', 'Edited ')}{dateLabel(showCreated ? visibleNote.createdAt : visibleNote.updatedAt, true)}</button>}</div>
       <button type="button" className={'ax-detached-float' + (floating ? ' is-floating' : '')} aria-pressed={floating} disabled={busy || !isTauri()} title={floating ? t('取消窗口置顶', 'Disable Float on Top') : t('保持窗口置顶', 'Keep Window Floating on Top')} onClick={() => run(toggleFloat)}><Pin size={12} />{floating ? t('已置顶', 'Pinned') : t('置顶', 'Float')}</button>
       <Dropdown label={t('笔记操作', 'Note Actions')} trigger={<Ellipsis size={17} />} items={menuItems} align="end" width={260} />
     </header>
     <main className="ax-detached-body" data-workspace-focus="editor">
-      <NotePane note={note} selectedId={noteId} loading={session.loading} error={session.error} saveState={session.saveState} saveError={session.saveError} saveConflict={session.saveConflict} revision={revision} preferences={{ ...preferences.value, showWordCountBar: false }}
+      <NotePane note={note} selectedId={noteId} loading={session.loading} revalidatingMask={session.revalidatingMask} error={session.error} saveState={session.saveState} saveError={session.saveError} saveConflict={session.saveConflict} revision={revision} preferences={{ ...preferences.value, showWordCountBar: false }}
         onChange={session.updateDocument} onRetry={session.reload} onRetrySave={() => run(session.retrySave)} onDiscardDraft={() => setDiscardDraft(true)} onSaveDraftAsNew={() => run(recoverAsNew)}
         onNew={() => run(() => sendToMain({ command: 'file.newNote' }))} onSelectTag={tag => run(() => sendToMain({ id: noteId, kind: 'notes', tag }))}
         onUnlock={() => setPassword({ id: noteId, mode: 'unlock' })} nativeAuthLabel={authentication.status?.method === 'touchId' ? 'Touch ID' : 'Windows Hello'} nativeUnlockBusy={nativeUnlockBusy}
         onNativeUnlock={authentication.status?.available && authentication.status.enabled && preferences.value.useBiometricsForLockedNotes ? () => run(unlockWithNativeAuth) : undefined}
         onRestore={() => run(() => mutate('note.restore'))} onOpen={openEntity} onError={onError} onChanged={refresh} />
     </main>
-    {preferences.value.showWordCountBar && note && readable && <footer className="ax-detached-footer"><span>{counts.wordCount} {t('词', counts.wordCount === 1 ? 'word' : 'words')}</span><span aria-hidden="true">·</span><span>{counts.characterCount} {t('字符', counts.characterCount === 1 ? 'character' : 'characters')}</span>
-      {note.tags.length > 0 && <><span aria-hidden="true">·</span><span className="ax-detached-tags">{note.tags.slice(0, 4).map(tag => <span key={tag}>#{tag}</span>)}</span></>}<span className="ax-detached-save" role="status">{saveLabel}</span></footer>}
+    {preferences.value.showWordCountBar && visibleNote && readable && <footer className="ax-detached-footer"><span>{counts.wordCount} {t('词', counts.wordCount === 1 ? 'word' : 'words')}</span><span aria-hidden="true">·</span><span>{counts.characterCount} {t('字符', counts.characterCount === 1 ? 'character' : 'characters')}</span>
+      {visibleNote.tags.length > 0 && <><span aria-hidden="true">·</span><span className="ax-detached-tags">{visibleNote.tags.slice(0, 4).map(tag => <span key={tag}>#{tag}</span>)}</span></>}<span className="ax-detached-save" role="status">{saveLabel}</span></footer>}
     {password && <PasswordDialog mode={password.mode} passwordHint={master.hint} onClose={() => setPassword(null)} onSubmit={submitPassword} />}
     {discardDraft && <ConfirmDialog title={t('重新载入已保存版本？', 'Reload the Saved Version?')} description={t('当前未保存的草稿会被后端最新版本替换。若要保留内容，请先保存为新笔记。', 'The unsaved draft will be replaced with the latest saved version. Save it as a new note first to keep your changes.')} confirmLabel={t('重新载入', 'Reload')} destructive onClose={() => setDiscardDraft(false)} onConfirm={session.discardDraft} />}
     {deleting && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t('这篇笔记及其子页面将移到最近删除。', 'This note and its subpages will move to Recently Deleted.')} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting(false)} onConfirm={() => mutate('note.delete')} />}

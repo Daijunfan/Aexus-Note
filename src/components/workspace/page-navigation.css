@@ -57,10 +57,10 @@
 .ax-workspace .ax-page-child-strip > div > button > i {display:grid;place-items:center;width:20px;height:20px;flex:none;font-style:normal}
 .ax-workspace .ax-page-child-strip > div > button > span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ax-workspace .ax-page-child-strip > div > button > svg {color:var(--page-placeholder)}
-:root[data-theme="dark"] .ax-workspace .ax-page-child-strip {background:color-mix(in srgb,var(--page-elevated) 62%,transparent)}
-:root[data-theme="dark"] .ax-workspace .ax-page-child-strip > header > button {background:color-mix(in srgb,var(--ws-accent) 16%,transparent)}
-:root[data-theme="dark"] .ax-workspace .ax-page-child-strip small {background:#ffffff15}
-:root[data-theme="dark"] .ax-workspace .ax-page-child-strip > header > small {background:#ffffff1a}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-page-child-strip {background:color-mix(in srgb,var(--page-elevated) 62%,transparent)}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-page-child-strip > header > button {background:color-mix(in srgb,var(--ws-accent) 16%,transparent)}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-page-child-strip small {background:#ffffff15}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-page-child-strip > header > small {background:#ffffff1a}
 
 .ax-workspace .ax-page-outline {position:absolute;display:none;z-index:10;right:14px;top:68px;color:var(--ws-muted)}
 .ax-workspace .ax-page-outline.has-cover {top:236px}
